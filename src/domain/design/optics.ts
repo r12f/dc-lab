@@ -6,6 +6,7 @@ import { allPortRefs, parsePortRef } from '../device/ports';
 import { findProfile } from '../device/breakout';
 import { resolvePort, type ResolvedPort } from '../device/port-settings';
 import type { Placement, RackDesign } from './types';
+import { placedDevice } from './sizing';
 import { cablesPerPort } from '../ports/optic-match';
 
 /** Effective setting of one port of a placed device (instance > profile). */
@@ -72,4 +73,21 @@ export function activeCableW(lib: Library, design: RackDesign, device: DeviceDef
 /** opticId -> count for every port of the placement. */
 export function opticCounts(lib: Library, device: DeviceDefinition, placement: Placement): Map<string, number> {
   return portItemCounts(lib, device, placement).optics;
+}
+
+/** Port-attached cable id and remaining unwired leg count (after in-rack `design.cables`) for one placed port. */
+export function unwiredPortCableLegs(
+  lib: Library,
+  design: RackDesign,
+  placementId: string,
+  portRef: string,
+): { cableId: string; unwired: number } | undefined {
+  const p = design.placements.find((x) => x.id === placementId);
+  const dev = p && placedDevice(lib, design, p);
+  if (!p || !dev) return undefined;
+  const resolved = resolvePlacedPort(lib, dev, p, portRef);
+  if (!resolved?.cableId) return undefined;
+  const wired = wiredLegsByPort(design, p.id).get(portRef) ?? 0;
+  const unwired = Math.max(0, cablesPerPort(resolved.group, resolved.optic) - wired);
+  return unwired > 0 ? { cableId: resolved.cableId, unwired } : undefined;
 }

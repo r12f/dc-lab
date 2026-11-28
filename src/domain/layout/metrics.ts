@@ -2,7 +2,7 @@ import type { Library } from '../library/library';
 import { computeRackMetrics, type RackMetrics } from '../design/metrics';
 import { buildRackBom } from '../bom/rack-bom';
 import { BomBuilder } from '../bom/bom-builder';
-import { crossCableItem, crossCablePowerByAssignment, crossPairKey, crossPairLengths, pruneCrossCables } from './cross-cables';
+import { crossCableItem, crossCablePowerByAssignment, crossPairKey, crossPairLengths, crossWiredPortCablesByAssignment, pruneCrossCables } from './cross-cables';
 import { cableAssemblyPowerW, variantLabel } from '../items/variants';
 import type { BomLine } from '../bom/types';
 import type { DcLayout } from './types';
@@ -91,10 +91,32 @@ export function buildDcBomGroups(lib: Library, designs: DesignLookup, layout: Dc
 export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout): BomLine[] {
   const counts = new Map<string, number>();
   for (const a of layout.assignments) counts.set(a.designId, (counts.get(a.designId) ?? 0) + 1);
+  const replacedByDesign = new Map<string, Map<string, number>>();
+  for (const [assignmentId, byCable] of crossWiredPortCablesByAssignment(lib, designs, layout)) {
+    const a = layout.assignments.find((x) => x.id === assignmentId);
+    if (!a) continue;
+    let designMap = replacedByDesign.get(a.designId);
+    if (!designMap) {
+      designMap = new Map<string, number>();
+      replacedByDesign.set(a.designId, designMap);
+    }
+    for (const [cableId, legs] of byCable) {
+      designMap.set(cableId, (designMap.get(cableId) ?? 0) + legs);
+    }
+  }
   const bom = new BomBuilder();
   for (const [id, n] of counts) {
     const d = designs(id);
-    if (d) bom.addAll(buildRackBom(lib, d), n);
+    if (!d) continue;
+    const deducted = replacedByDesign.get(id);
+    for (const l of buildRackBom(lib, d)) {
+      const scaledQty = l.qty * n;
+      const qty = l.key.startsWith('portcable:') && l.itemTypeId
+        ? scaledQty - (deducted?.get(l.itemTypeId) ?? 0)
+        : scaledQty;
+      if (qty <= 0) continue;
+      bom.add({ ...l, qty, lengthM: l.lengthM === undefined ? undefined : l.lengthM * n });
+    }
   }
   // Equipment on the DC floor: facilities that are an item (floor PDU, cooling unit…), one line per item type.
   for (const f of layout.facilities) {

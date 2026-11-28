@@ -2,7 +2,7 @@ import type { Library } from '../../domain/library/library';
 import type { DcLayout, RackAssignment } from '../../domain/layout/types';
 import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
 import { formatTiles, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
-import { computeRackMetrics } from '../../domain/design/metrics';
+import { computeRackMetrics, rackPowerWarnings } from '../../domain/design/metrics';
 import { formatPower, formatWeight } from '../../domain/units';
 import { placedDevice } from '../../domain/design/sizing';
 
@@ -13,6 +13,14 @@ export function rackSummary(lib: Library, designs: DesignLookup, a: RackAssignme
   const rack = lib.racks.get(design.templateId);
   const m = computeRackMetrics(lib, design);
   const crossW = layout ? (crossCablePowerByAssignment(lib, designs, layout).get(a.id) ?? 0) : 0;
+  const totalMaxW = m.maxW + crossW;
+  const warnings = crossW === 0
+    ? m.warnings
+    : [
+        ...m.warnings.filter((w) => !w.startsWith('Max power ') && !w.startsWith('Payload ')),
+        ...rackPowerWarnings(totalMaxW, m.rackMaxPowerW, m.supplyCapacityW),
+        ...m.warnings.filter((w) => w.startsWith('Payload ')),
+      ];
   const tiles = tileWidthOf(lib, design);
   const counts = new Map<string, number>();
   for (const p of design.placements) {
@@ -23,9 +31,9 @@ export function rackSummary(lib: Library, designs: DesignLookup, a: RackAssignme
     `${a.label} — ${design.abbr} · ${design.name}`,
     `${rack?.name ?? design.templateId} · ${formatTiles(tiles)} tile(s) from #${formatTiles(a.startTile + 1)}`,
     `Units ${m.usedUnits}/${m.totalUnits} · ${m.deviceCount} device(s)`,
-    `Power ${formatPower(m.typicalW + crossW)} typ / ${formatPower(m.maxW + crossW)} max`,
+    `Power ${formatPower(m.typicalW + crossW)} typ / ${formatPower(totalMaxW)} max`,
     `Weight ${formatWeight(m.totalWeightKg)}`,
     ...[...counts].map(([n, c]) => `  ${c}× ${n}`),
-    ...m.warnings.map((w) => `⚠ ${w}`),
+    ...warnings.map((w) => `⚠ ${w}`),
   ];
 }

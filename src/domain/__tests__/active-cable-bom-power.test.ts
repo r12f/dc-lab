@@ -1,3 +1,5 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
@@ -10,10 +12,12 @@ import { buildRackBomTree, treeLines } from '../bom/rack-bom-tree';
 import { bomColumns } from '../bom/columns';
 import { bomToCsv, bomTreeToCsv } from '../bom/csv';
 import { lineTotalW } from '../bom/types';
-import { crossPairLengths } from '../layout/cross-cables';
+import { crossCablePowerByAssignment, crossPairLengths } from '../layout/cross-cables';
 import { buildDcBom, buildDcBomGroups, computeDcMetrics } from '../layout/metrics';
 import { computeFacilityLoads } from '../layout/facility-load';
 import { infraGroups } from '../layout/infra';
+import { computeFloorPlan } from '../layout/floor-plan';
+import { RowDrawing } from '../../features/layout/row-drawing';
 import { rackSummary } from '../../features/layout/rack-summary';
 import { formatPower } from '../units';
 import type { CableMedia } from '../optics/types';
@@ -86,11 +90,22 @@ const aecBreakoutMedia: CableMedia = {
   maxLengthM: 5,
 };
 
+const aocLowWattSku: ItemVariant = {
+  id: 'aoc-800g-6w',
+  name: 'AOC-800G-6W',
+  target: 'cable',
+  itemId: 'aoc-800g',
+  vendor: 'Acme',
+  model: 'AOC-800G-6W',
+  specs: { typicalW: 6 },
+  properties: {},
+};
+
 function makeTestLib(): Library {
   return new Library(BUILTIN_CATALOG_FOR_TESTS, {
     ...emptyProject(),
     cableMedia: [aecCopyMedia, aecBreakoutMedia],
-    variants: [aecSku, aecFixedSku, aocSku],
+    variants: [aecSku, aecFixedSku, aocSku, aocLowWattSku],
   });
 }
 
@@ -392,5 +407,287 @@ describe('active cable (AEC / AOC) power in Rack Designer and DC Layout BOMs and
     const pwrGroups = infraGroups(lib, designsWithPwr, layoutWithSidecar, 'power');
     expect(pwrGroups).toHaveLength(1);
     expect(pwrGroups[0].loadKw).toBeCloseTo((baseRackM.maxW + 48) / 1000, 6);
+  });
+
+  it('replaces port-attached cable power when cross-rack ports use 0 W or lower-wattage cables', () => {
+    const lib = makeTestLib();
+    const base = makeGpuRackDesign();
+    const withGroupAec: RackDesign = {
+      ...base,
+      bomItems: { ...base.bomItems, 'aec-800g': aecSku.id },
+      placements: base.placements.map((p) =>
+        p.id === 'sw' ? { ...p, groupSettings: { osfp: { reach: 'AEC', cableId: 'aec-800g' } } } : p,
+      ),
+    };
+    const designs = (id: string) => (id === withGroupAec.id ? withGroupAec : undefined);
+    const baseRackM = computeRackMetrics(lib, withGroupAec);
+
+    const makeCrossLayout = (mediaId: string, bomItems?: Record<string, string>): DcLayout => ({
+      id: 'dc-delta',
+      name: 'DC Delta',
+      room: { widthMm: 20000, depthMm: 20000 },
+      whitespace: { x: 1000, y: 1000, widthMm: 18000, depthMm: 18000 },
+      doors: [],
+      aisles: [{ id: 'hot1', kind: 'hot', widthMm: 1200 }],
+      rows: [
+        { id: 'r1', name: 'Row 1', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, frontFacing: 'west', powerBudgetKw: 50 },
+        { id: 'r2', name: 'Row 2', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, frontFacing: 'east', powerBudgetKw: 50 },
+      ],
+      sequence: ['r1', 'hot1', 'r2'],
+      assignments: [
+        { id: 'a1', designId: withGroupAec.id, rowId: 'r1', startTile: 0, label: 'R1' },
+        { id: 'a2', designId: withGroupAec.id, rowId: 'r2', startTile: 0, label: 'R2' },
+      ],
+      trays: [{ id: 't1', kind: 'data', widthMm: 300, overId: 'hot1' }],
+      facilities: [],
+      crossCables: [5, 6, 7, 8].map((idx, i) => ({
+        id: `xc${i + 1}`,
+        mediaId,
+        from: [{ assignmentId: 'a1', placementId: 'sw', portRef: `osfp/${idx}` }],
+        to: [{ assignmentId: 'a2', placementId: 'sw', portRef: `osfp/${idx}` }],
+      })),
+      bomItems,
+    });
+
+    // 1. Passive 0 W/end DAC replaces 4x 9 W/end port-attached AEC ends per rack (-36 W/rack)
+    const dacLayout = makeCrossLayout('dac-800g');
+    const dacDelta = crossCablePowerByAssignment(lib, designs, dacLayout);
+    expect(dacDelta.get('a1')).toBe(-36);
+    expect(dacDelta.get('a2')).toBe(-36);
+    expect(computeDcMetrics(lib, designs, dacLayout).typicalW).toBe(2 * (baseRackM.typicalW - 36));
+
+    // 2. Generic 0 W/end AOC before DC BOM SKU selection also deducts 36 W/rack
+    const genericAocLayout = makeCrossLayout('aoc-800g');
+    expect(crossCablePowerByAssignment(lib, designs, genericAocLayout).get('a1')).toBe(-36);
+
+    // 3. Lower-wattage 6 W/end AOC SKU against 9 W/end port-attached AEC yields -12 W/rack (4 * (6 - 9))
+    const len = crossPairLengths(lib, designs, genericAocLayout).get('a1|a2')!;
+    const lowWattLayout = makeCrossLayout('aoc-800g', { [`aoc-800g@${len}`]: aocLowWattSku.id });
+    const lowDelta = crossCablePowerByAssignment(lib, designs, lowWattLayout);
+    expect(lowDelta.get('a1')).toBe(-12);
+    expect(lowDelta.get('a2')).toBe(-12);
+    expect(computeDcMetrics(lib, designs, lowWattLayout).typicalW).toBe(2 * (baseRackM.typicalW - 12));
+  });
+
+  it('deducts cross-rack-wired port-attached legs from portcable lines in buildDcBom and omits zero-qty lines', () => {
+    const lib = makeTestLib();
+    const base = makeGpuRackDesign();
+    const withGroupAec: RackDesign = {
+      ...base,
+      bomItems: { ...base.bomItems, 'aec-800g': aecSku.id },
+      placements: base.placements.map((p) =>
+        p.id === 'sw' ? { ...p, groupSettings: { osfp: { reach: 'AEC', cableId: 'aec-800g' } } } : p,
+      ),
+    };
+    const designs = (id: string) => (id === withGroupAec.id ? withGroupAec : undefined);
+
+    const baseLayout: DcLayout = {
+      id: 'dc-bom-deduct',
+      name: 'DC BOM Deduct',
+      room: { widthMm: 20000, depthMm: 20000 },
+      whitespace: { x: 1000, y: 1000, widthMm: 18000, depthMm: 18000 },
+      doors: [],
+      aisles: [{ id: 'hot1', kind: 'hot', widthMm: 1200 }],
+      rows: [
+        { id: 'r1', name: 'Row 1', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, frontFacing: 'west', powerBudgetKw: 50 },
+        { id: 'r2', name: 'Row 2', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, frontFacing: 'east', powerBudgetKw: 50 },
+      ],
+      sequence: ['r1', 'hot1', 'r2'],
+      assignments: [
+        { id: 'a1', designId: withGroupAec.id, rowId: 'r1', startTile: 0, label: 'R1' },
+        { id: 'a2', designId: withGroupAec.id, rowId: 'r2', startTile: 0, label: 'R2' },
+        { id: 'a3', designId: withGroupAec.id, rowId: 'r1', startTile: 2, label: 'R3' },
+      ],
+      trays: [{ id: 't1', kind: 'data', widthMm: 300, overId: 'hot1' }],
+      facilities: [],
+      crossCables: [5, 6, 7, 8].map((idx, i) => ({
+        id: `xc${i + 1}`,
+        mediaId: 'aoc-800g',
+        from: [{ assignmentId: 'a1', placementId: 'sw', portRef: `osfp/${idx}` }],
+        to: [{ assignmentId: 'a2', placementId: 'sw', portRef: `osfp/${idx}` }],
+      })),
+    };
+    const len = crossPairLengths(lib, designs, baseLayout).get('a1|a2')!;
+    const layout: DcLayout = {
+      ...baseLayout,
+      bomItems: { [`aoc-800g@${len}`]: aocSku.id },
+    };
+
+    // 3 racks * 60 unwired port-attached legs = 180, minus 4 cross-rack legs on R1 and 4 on R2 (R3 unconnected) = 172
+    const dcBom = buildDcBom(lib, designs, layout);
+    const portCable = dcBom.find((l) => l.key === 'portcable:aec-800g')!;
+    expect(portCable.qty).toBe(172);
+    expect(portCable.unitW).toBe(9);
+    expect(lineTotalW(portCable)).toBe(172 * 9);
+
+    const groups = buildDcBomGroups(lib, designs, layout);
+    expect(groups.inRack.find((l) => l.key === 'portcable:aec-800g')?.qty).toBe(172);
+    expect(groups.dc.crossRack[0]).toMatchObject({ qty: 4, unitW: 24 });
+    expect(bomToCsv(dcBom)).toContain('800G OSFP AEC,Cable,Acme AEC-800G-9W,172,,9,1548,port-attached');
+
+    // DC BOM total watts matches computeDcMetrics typicalW across the 3 racks
+    const bomTotalW = dcBom.reduce((sum, l) => sum + lineTotalW(l), 0);
+    expect(bomTotalW).toBe(computeDcMetrics(lib, designs, layout).typicalW);
+
+    // When all unwired port-attached ports are wired cross-rack (net qty = 0), portcable line is omitted
+    const onlyCrossPortAec: RackDesign = {
+      ...base,
+      id: 'd-zero',
+      bomItems: { ...base.bomItems, 'aec-800g': aecSku.id },
+      placements: base.placements.map((p) =>
+        p.id === 'sw'
+          ? {
+              ...p,
+              portSettings: Object.fromEntries(
+                [5, 6, 7, 8].map((idx) => [`osfp/${idx}`, { reach: 'AEC' as const, cableId: 'aec-800g' }]),
+              ),
+            }
+          : p,
+      ),
+    };
+    const zeroLayout: DcLayout = {
+      ...layout,
+      assignments: [
+        { id: 'a1', designId: onlyCrossPortAec.id, rowId: 'r1', startTile: 0, label: 'R1' },
+        { id: 'a2', designId: onlyCrossPortAec.id, rowId: 'r2', startTile: 0, label: 'R2' },
+      ],
+    };
+    const zeroBom = buildDcBom(
+      lib,
+      (id) => (id === onlyCrossPortAec.id ? onlyCrossPortAec : undefined),
+      zeroLayout,
+    );
+    expect(zeroBom.find((l) => l.key === 'portcable:aec-800g')).toBeUndefined();
+  });
+
+  it('re-evaluates rackSummary rack-rating and supply-capacity warnings against m.maxW + crossW', () => {
+    const baseLib = makeTestLib();
+    const baseDesign = makeGpuRackDesign();
+    const baseRackM = computeRackMetrics(baseLib, baseDesign);
+    const baseRackTemplate = baseLib.racks.get('server-48ru-800')!;
+    const baseShelf = baseLib.devices.get('power-shelf-mgx-33kw')!;
+
+    // Set both rackMaxPowerW and shelf supplyCapacityW to baseRackM.maxW + 20 (safe alone, exceeded with +48 W cross-rack AOC)
+    const capW = baseRackM.maxW + 20;
+    const customLib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
+      ...emptyProject(),
+      cableMedia: [aecCopyMedia],
+      variants: [aecSku, aocSku],
+      racks: [{ ...baseRackTemplate, id: 'tight-rack', maxPowerW: capW }],
+      devices: [{ ...baseShelf, id: 'tight-shelf', name: 'Tight Shelf', power: { typicalW: 0, maxW: 0, capacityW: capW } }],
+    });
+    const d: RackDesign = {
+      ...baseDesign,
+      templateId: 'tight-rack',
+      placements: [
+        ...baseDesign.placements,
+        newPlacement('ps', 'tight-shelf', 'PS1', { kind: 'rack', position: 20, face: 'front' }),
+      ],
+    };
+    const designs = (id: string) => (id === d.id ? d : undefined);
+
+    const baseLayout: DcLayout = {
+      id: 'dc-warn',
+      name: 'DC Warn',
+      room: { widthMm: 20000, depthMm: 20000 },
+      whitespace: { x: 1000, y: 1000, widthMm: 18000, depthMm: 18000 },
+      doors: [],
+      aisles: [{ id: 'hot1', kind: 'hot', widthMm: 1200 }],
+      rows: [
+        { id: 'r1', name: 'Row 1', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, frontFacing: 'west', powerBudgetKw: 50 },
+        { id: 'r2', name: 'Row 2', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, frontFacing: 'east', powerBudgetKw: 50 },
+      ],
+      sequence: ['r1', 'hot1', 'r2'],
+      assignments: [
+        { id: 'a1', designId: d.id, rowId: 'r1', startTile: 0, label: 'R1' },
+        { id: 'a2', designId: d.id, rowId: 'r2', startTile: 0, label: 'R2' },
+      ],
+      trays: [{ id: 't1', kind: 'data', widthMm: 300, overId: 'hot1' }],
+      facilities: [],
+      crossCables: [5, 6, 7, 8].map((idx, i) => ({
+        id: `xc${i + 1}`,
+        mediaId: 'aoc-800g',
+        from: [{ assignmentId: 'a1', placementId: 'sw', portRef: `osfp/${idx}` }],
+        to: [{ assignmentId: 'a2', placementId: 'sw', portRef: `osfp/${idx}` }],
+      })),
+    };
+    const len = crossPairLengths(customLib, designs, baseLayout).get('a1|a2')!;
+    const layout: DcLayout = {
+      ...baseLayout,
+      bomItems: { [`aoc-800g@${len}`]: aocSku.id },
+    };
+
+    expect(rackSummary(customLib, designs, layout.assignments[0]).some((l) => l.startsWith('⚠'))).toBe(false);
+
+    const summary = rackSummary(customLib, designs, layout.assignments[0], layout);
+    expect(summary).toContain(
+      `⚠ Max power ${formatPower(baseRackM.maxW + 48)} exceeds rack rating ${formatPower(capW)}`,
+    );
+    expect(summary).toContain(
+      `⚠ Max power ${formatPower(baseRackM.maxW + 48)} exceeds supply capacity ${formatPower(capW)}`,
+    );
+  });
+
+  it('renders cross-rack active cable power on IT rack floor-plan tiles in RowDrawing', () => {
+    const lib = makeTestLib();
+    const d = makeGpuRackDesign();
+    const designs = (id: string) => (id === d.id ? d : undefined);
+    const baseRackM = computeRackMetrics(lib, d);
+
+    const baseLayout: DcLayout = {
+      id: 'dc-tile',
+      name: 'DC Tile',
+      room: { widthMm: 20000, depthMm: 20000 },
+      whitespace: { x: 1000, y: 1000, widthMm: 18000, depthMm: 18000 },
+      doors: [],
+      aisles: [{ id: 'hot1', kind: 'hot', widthMm: 1200 }],
+      rows: [
+        { id: 'r1', name: 'Row 1', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, frontFacing: 'west', powerBudgetKw: 50 },
+        { id: 'r2', name: 'Row 2', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, frontFacing: 'east', powerBudgetKw: 50 },
+      ],
+      sequence: ['r1', 'hot1', 'r2'],
+      assignments: [
+        { id: 'a1', designId: d.id, rowId: 'r1', startTile: 0, label: 'R1' },
+        { id: 'a2', designId: d.id, rowId: 'r2', startTile: 0, label: 'R2' },
+      ],
+      trays: [{ id: 't1', kind: 'data', widthMm: 300, overId: 'hot1' }],
+      facilities: [],
+      crossCables: [5, 6, 7, 8].map((idx, i) => ({
+        id: `xc${i + 1}`,
+        mediaId: 'aoc-800g',
+        from: [{ assignmentId: 'a1', placementId: 'sw', portRef: `osfp/${idx}` }],
+        to: [{ assignmentId: 'a2', placementId: 'sw', portRef: `osfp/${idx}` }],
+      })),
+    };
+    const len = crossPairLengths(lib, designs, baseLayout).get('a1|a2')!;
+    const layout: DcLayout = {
+      ...baseLayout,
+      bomItems: { [`aoc-800g@${len}`]: aocSku.id },
+    };
+
+    const plan = computeFloorPlan(layout);
+    const rowRect = plan.rects.get('r1')!;
+    const rowMetrics = computeDcMetrics(lib, designs, layout).rows[0];
+    const svg = renderToStaticMarkup(
+      createElement(
+        'svg',
+        null,
+        createElement(RowDrawing, {
+          lib,
+          designs,
+          layout,
+          row: layout.rows[0],
+          rect: rowRect,
+          powerW: rowMetrics.typicalW,
+          onSelect: () => {},
+          onHeaderPointerDown: () => {},
+          onRackPointerDown: () => {},
+          onRackHover: () => {},
+        }),
+      ),
+    );
+
+    expect(svg).toContain(`>${formatPower(baseRackM.typicalW + 48)}<`);
+    expect(svg).not.toContain(`>${formatPower(baseRackM.typicalW)}<`);
   });
 });

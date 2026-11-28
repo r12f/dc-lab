@@ -26,7 +26,17 @@ export interface RackMetrics {
   warnings: string[];
 }
 
-/** Rack metrics; cached per (library, design) snapshot. */
+/** Rack max-power capacity warnings (0 rating / capacity = unrated). */
+export function rackPowerWarnings(maxW: number, rackMaxPowerW: number, supplyCapacityW: number): string[] {
+  const out: string[] = [];
+  if (rackMaxPowerW > 0 && maxW > rackMaxPowerW) {
+    out.push(`Max power ${formatPower(maxW)} exceeds rack rating ${formatPower(rackMaxPowerW)}`);
+  }
+  if (supplyCapacityW > 0 && maxW > supplyCapacityW) {
+    out.push(`Max power ${formatPower(maxW)} exceeds supply capacity ${formatPower(supplyCapacityW)}`);
+  }
+  return out;
+}
 export const computeRackMetrics = memoByDesign(rackMetrics);
 
 function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
@@ -86,9 +96,7 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
   m.totalWeightKg += m.deviceWeightKg;
 
   // A 0 rating / load limit means "not rated" (e.g. a sidecar frame whose device carries everything).
-  if (rack && rack.maxPowerW > 0 && m.maxW > rack.maxPowerW) m.warnings.push(`Max power ${formatPower(m.maxW)} exceeds rack rating ${formatPower(rack.maxPowerW)}`);
-  if (m.supplyCapacityW > 0 && m.maxW > m.supplyCapacityW)
-    m.warnings.push(`Max power ${formatPower(m.maxW)} exceeds supply capacity ${formatPower(m.supplyCapacityW)}`);
+  m.warnings.push(...rackPowerWarnings(m.maxW, m.rackMaxPowerW, m.supplyCapacityW));
   if (rack && rack.maxLoadKg > 0 && m.deviceWeightKg > rack.maxLoadKg)
     m.warnings.push(`Payload ${m.deviceWeightKg.toFixed(0)} kg exceeds rated load ${rack.maxLoadKg} kg`);
   return m;
