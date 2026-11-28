@@ -1,13 +1,14 @@
-import { opticPowerW } from '../items/variants';
+import { cableAssemblyPowerW, opticPowerW } from '../items/variants';
 import { traitsOf } from '../device/categories';
 import type { Library } from '../library/library';
 import { formatPower, unitsIn } from '../units';
 import type { RackDesign } from './types';
+import { effectiveLengthM } from './cabling';
 import { activeCableW, opticCounts } from './optics';
 import { placementProblem } from './placement';
 import { placedDevice } from './sizing';
 import { memoByDesign } from './memo';
-import { bomItem } from './bom-items';
+import { bomItem, cableRunItem } from './bom-items';
 
 export interface RackMetrics {
   totalUnits: number;
@@ -72,6 +73,15 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
     m.maxW += cableW;
     const problem = placementProblem(lib, design, device, p.mount, p.id);
     if (problem) m.warnings.push(`${p.label}: ${problem}`);
+  }
+  for (const c of design.cables) {
+    const media = lib.cableMedia.get(c.mediaId);
+    if (!media) continue;
+    const len = effectiveLengthM(lib, design, c);
+    const { item: cv } = cableRunItem(lib, design, c, len);
+    const runW = cableAssemblyPowerW(cv, media) * c.quantity;
+    m.typicalW += runW;
+    m.maxW += runW;
   }
   m.totalWeightKg += m.deviceWeightKg;
 

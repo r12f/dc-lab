@@ -8,6 +8,7 @@ import { TextField } from '../../ui/fields';
 import type { LayoutEditor } from './use-layout-editor';
 import type { LayoutSelection, TileSelection } from './selection';
 import type { RackAssignment } from '../../domain/layout/types';
+import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
 import { assignmentRole, infraGroups, servedRacks } from '../../domain/layout/infra';
 
 /** Which IT racks a power / CDU rack serves (default: adjacent), and its group's capacity vs load. */
@@ -69,10 +70,11 @@ export function TilePanel({ lib, designs, layout, editor, selection }: Props) {
   if (assignment) {
     const d = designs(assignment.designId);
     const m = d && computeRackMetrics(lib, d);
+    const crossW = m ? (crossCablePowerByAssignment(lib, designs, layout).get(assignment.id) ?? 0) : 0;
     return (
       <div className="card">
         <TextField label="Rack label" value={assignment.label} onChange={(v) => editor.relabel(assignment.id, v)} />
-        <p className="muted">{`${d ? `${d.abbr} · ${d.name}` : assignment.designId} · tiles ${formatTiles(assignment.startTile + 1)}–${formatTiles(assignment.startTile + tileWidthOf(lib, d))} · ${m ? formatPower(m.typicalW) : ''}`}</p>
+        <p className="muted">{`${d ? `${d.abbr} · ${d.name}` : assignment.designId} · tiles ${formatTiles(assignment.startTile + 1)}–${formatTiles(assignment.startTile + tileWidthOf(lib, d))} · ${m ? formatPower(m.typicalW + crossW) : ''}`}</p>
         {assignmentRole(lib, designs, assignment) !== 'it' && (
           <ServesEditor lib={lib} designs={designs} layout={layout} editor={editor} infra={assignment} />
         )}
@@ -99,7 +101,11 @@ function RacksPanel({ lib, designs, layout, ids }: {
   lib: Library; designs: DesignLookup; layout: DcLayout; ids: string[];
 }) {
   const racks = layout.assignments.filter((a) => ids.includes(a.id));
-  const kw = racks.reduce((n, a) => { const d = designs(a.designId); return n + (d ? computeRackMetrics(lib, d).typicalW : 0); }, 0);
+  const crossPower = crossCablePowerByAssignment(lib, designs, layout);
+  const kw = racks.reduce((n, a) => {
+    const d = designs(a.designId);
+    return n + (d ? computeRackMetrics(lib, d).typicalW + (crossPower.get(a.id) ?? 0) : 0);
+  }, 0);
   return (
     <div className="card">
       <strong>{`${racks.length} racks selected · ${formatPower(kw)}`}</strong>

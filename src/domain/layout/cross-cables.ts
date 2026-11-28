@@ -1,6 +1,9 @@
 import type { Library } from '../library/library';
 import type { CableEndpoint, Placement, RackDesign } from '../design/types';
 import type { CableMedia } from '../optics/types';
+import { cablePowerWPerEnd } from '../items/variants';
+import { bomItem } from '../design/bom-items';
+import { resolvePlacedPort } from '../design/optics';
 import { endFits, endpointKey, endpointLeg } from '../design/cable-assign';
 import { placedDevice } from '../design/sizing';
 import { unitsIn } from '../units';
@@ -338,6 +341,66 @@ export function pruneCrossCables(designs: DesignLookup, layout: DcLayout): DcLay
   };
   const kept = layout.crossCables.filter((c) => [...c.from, ...c.to].every(ok));
   return kept.length === layout.crossCables.length ? layout : { ...layout, crossCables: kept };
+}
+
+/** Item bought for cross-rack cables of one type and length: the DC BOM pick (length key, then type), else Generic. */
+export function crossCableItem(lib: Library, layout: DcLayout, mediaId: string, pickKey: string) {
+  for (const k of [pickKey, mediaId]) {
+    const v = lib.variants.get(layout.bomItems?.[k] ?? '');
+    if (v && v.itemId === mediaId) return v;
+  }
+  return lib.variants.defaultOf(mediaId);
+}
+
+function portAttachedEndPowerW(lib: Library, design: RackDesign | undefined, e: CrossRackEnd): number {
+  if (!design || !e.portRef) return 0;
+  const p = design.placements.find((x) => x.id === e.placementId);
+  const dev = p && placedDevice(lib, design, p);
+  if (!p || !dev) return 0;
+  // Only subtract if the port was not already excluded as an in-rack wired leg.
+  const wiredInRack = design.cables.some((r) => [...r.from, ...r.to].some((ep) => ep.placementId === p.id && ep.portRef === e.portRef));
+  if (wiredInRack) return 0;
+  const resolved = resolvePlacedPort(lib, dev, p, e.portRef);
+  if (!resolved?.cableId) return 0;
+  return cablePowerWPerEnd(bomItem(lib, design, resolved.cableId), lib.cableMedia.get(resolved.cableId));
+}
+
+/**
+ * Active plug power (W) drawn by cross-rack cables (`AEC` / `AOC`) in each rack assignment (`assignmentId -> watts`),
+ * using the item picked in the DC BOM (`<mediaId>@<lengthM>`, falling back to `<mediaId>`, else Generic).
+ */
+export function crossCablePowerByAssignment(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+): Map<string, number> {
+  const pruned = pruneCrossCables(designs, layout);
+  const cables = pruned.crossCables ?? [];
+  const out = new Map<string, number>();
+  if (!cables.length) return out;
+  const lengths = crossPairLengths(lib, designs, pruned);
+  const assignmentDesign = new Map<string, RackDesign | undefined>();
+  for (const a of pruned.assignments) assignmentDesign.set(a.id, designs(a.designId));
+  for (const c of cables) {
+    const len = lengths.get(crossPairKey(c));
+    if (len === undefined) continue;
+    const media = lib.cableMedia.get(c.mediaId);
+    if (!media) continue;
+    const item = crossCableItem(lib, layout, c.mediaId, `${c.mediaId}@${len}`);
+    const perEndW = cablePowerWPerEnd(item, media);
+    if (!perEndW) continue;
+    const addSide = (ends: CrossRackEnd[], sideCount: number) => {
+      if (!ends.length) return;
+      const sideEndW = (perEndW * sideCount) / ends.length;
+      for (const e of ends) {
+        const deltaW = Math.max(0, sideEndW - portAttachedEndPowerW(lib, assignmentDesign.get(e.assignmentId), e));
+        if (deltaW > 0) out.set(e.assignmentId, (out.get(e.assignmentId) ?? 0) + deltaW);
+      }
+    };
+    addSide(c.from, media.ends.a.count);
+    addSide(c.to, media.ends.b.count);
+  }
+  return out;
 }
 
 export interface TraceBundle {
