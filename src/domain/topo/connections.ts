@@ -144,7 +144,7 @@ function evaluateInstanceKey(member: GroupMember, keyTemplate: string): string |
   const vars = keyVars(keyTemplate);
   if (!vars.length) return undefined;
   let missing = false;
-  const rendered = keyTemplate.replace(/\$\{([\w.]+)\}/g, (_match, varName: string) => {
+  const rendered = keyTemplate.replace(/\$\{([\w.-]+)\}/g, (_match, varName: string) => {
     if (varName.endsWith('.index')) {
       const idx = member.indices[varName.slice(0, -6)];
       if (idx === undefined) {

@@ -97,6 +97,116 @@ export function deleteGroup(src: string, name: string): string {
   return setYamlIn(out, ['device_set_groups', name], undefined);
 }
 
+const BUILTIN_ID_TOKENS = new Set([
+  'dc.id',
+  'topology.id',
+  'group.id',
+  'group.role',
+  'device.index',
+  'set.index',
+  'set.device.index',
+]);
+
+function renameIdFormatVar(fmt: string, from: string, to: string): string {
+  return fmt.replace(/\{([^{}]+)\}/g, (raw, inner: string) => {
+    const colon = inner.indexOf(':');
+    const name = colon < 0 ? inner : inner.slice(0, colon);
+    const suffix = colon < 0 ? '' : inner.slice(colon);
+    if (BUILTIN_ID_TOKENS.has(name)) return raw;
+    if (name === from) return `{${to}${suffix}}`;
+    if (name === `${from}.index`) return `{${to}.index${suffix}}`;
+    return raw;
+  });
+}
+
+function renameKeyTemplateVar(key: string, from: string, to: string): string {
+  return key.replace(/\$\{([\w.-]+)\}/g, (raw, name: string) => {
+    if (name === from) return `\${${to}}`;
+    if (name === `${from}.index`) return `\${${to}.index}`;
+    return raw;
+  });
+}
+
+function renameSetIndexVar(val: string, from: string, to: string): string {
+  return val.replace(/\$\{([\w.-]+)\}/g, (raw, name: string) => (name === `set.${from}.index` ? `\${set.${to}.index}` : raw));
+}
+
+/**
+ * Renames a group's partition key at `index`, keeping references to that group's partition consistent across
+ * sibling `per` lists, the group's `id_format` template, link ends (`key` and `filters`), and `mapping` `set_keys`.
+ */
+export function renamePartition(src: string, group: string, index: number, to: string): string {
+  const d0 = topoDoc(src);
+  const g0 = groupsOf(d0)[group];
+  const parts0 = isObj(g0) && Array.isArray(g0.partitions) ? g0.partitions : [];
+  const target = parts0[index];
+  const from = isObj(target) && typeof target.key === 'string' ? target.key : undefined;
+  if (!from || from === to) return src;
+  if (parts0.some((p, j) => j !== index && isObj(p) && p.key === to)) return src;
+
+  let out = setYamlIn(src, ['device_set_groups', group, 'partitions', index, 'key'], to);
+
+  // Sibling `per` dependencies and `id_format` on the same group.
+  const g1 = groupsOf(topoDoc(out))[group];
+  if (isObj(g1)) {
+    if (Array.isArray(g1.partitions)) {
+      g1.partitions.forEach((p, j) => {
+        if (j !== index && isObj(p) && Array.isArray(p.per)) {
+          p.per.forEach((dep, m) => {
+            if (dep === from) out = setYamlIn(out, ['device_set_groups', group, 'partitions', j, 'per', m], to);
+          });
+        }
+      });
+    }
+    if (typeof g1.id_format === 'string') {
+      const nextFmt = renameIdFormatVar(g1.id_format, from, to);
+      if (nextFmt !== g1.id_format) out = setGroupField(out, group, ['id_format'], nextFmt);
+    }
+  }
+
+  // Link ends targeting `group`: `key` templates and `filters` (`<key>` and `<key>.index`).
+  linksOf(topoDoc(out)).forEach((t, i) => {
+    for (const side of SIDES) {
+      const end = isObj(t) ? t[side] : undefined;
+      if (!isObj(end) || end.group !== group) continue;
+      if (typeof end.key === 'string') {
+        const nextKey = renameKeyTemplateVar(end.key, from, to);
+        if (nextKey !== end.key) out = setYamlIn(out, ['topo', i, side, 'key'], nextKey);
+      }
+      if (isObj(end.filters)) {
+        for (const fk of Object.keys(end.filters)) {
+          if (fk === from && !(to in end.filters)) {
+            out = renameYamlKey(out, ['topo', i, side, 'filters', fk], to);
+          } else if (fk === `${from}.index` && !(`${to}.index` in end.filters)) {
+            out = renameYamlKey(out, ['topo', i, side, 'filters', fk], `${to}.index`);
+          }
+        }
+      }
+    }
+  });
+
+  // Mapping entries targeting `group`: `set_keys` map keys and `${set.<key>.index}` value references.
+  mappingOf(topoDoc(out)).forEach((m, mi) => {
+    if (!isObj(m) || m.group !== group || !Array.isArray(m.members)) return;
+    m.members.forEach((batch, bi) => {
+      if (!isObj(batch) || !isObj(batch.set_keys)) return;
+      for (const [sk, sv] of Object.entries(batch.set_keys)) {
+        if (typeof sv === 'string') {
+          const nextSv = renameSetIndexVar(sv, from, to);
+          if (nextSv !== sv) out = setYamlIn(out, ['mapping', mi, 'members', bi, 'set_keys', sk], nextSv);
+        }
+      }
+      const refreshed = mappingOf(topoDoc(out))[mi];
+      const refreshedBatch = isObj(refreshed) && Array.isArray(refreshed.members) ? refreshed.members[bi] : undefined;
+      if (isObj(refreshedBatch) && isObj(refreshedBatch.set_keys) && from in refreshedBatch.set_keys && !(to in refreshedBatch.set_keys)) {
+        out = renameYamlKey(out, ['mapping', mi, 'members', bi, 'set_keys', from], to);
+      }
+    });
+  });
+
+  return out;
+}
+
 /** Renames a group's port pool, and the link ends using it. */
 export function renamePool(src: string, group: string, from: string, to: string): string {
   let out = renameYamlKey(src, ['device_set_groups', group, 'ports', from], to);

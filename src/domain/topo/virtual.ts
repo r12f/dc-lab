@@ -143,7 +143,7 @@ function rangeSize(v: string): number | undefined {
 
 /** Variables of a key template: "${su}.${plane}" -> [su, plane]. */
 export function keyVars(key: string): string[] {
-  return [...key.matchAll(/\$\{([\w.]+)\}/g)].map((m) => m[1]);
+  return [...key.matchAll(/\$\{([\w.-]+)\}/g)].map((m) => m[1]);
 }
 
 /** Parses the virtual part (device_set_groups + topo) of a topology file. */
