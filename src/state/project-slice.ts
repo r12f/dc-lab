@@ -5,6 +5,8 @@ import { emptyProject, type BuiltinProfiles, type Project } from '../domain/proj
 import { mergeProjects } from '../domain/project/serializer';
 import type { PropertyDef, PropertyValue } from '../domain/properties/types';
 import { withValue } from '../domain/properties/properties';
+import { useTraces } from './traces';
+import type { UiSlice } from './ui-slice';
 
 export type ListKey = 'devices' | 'racks' | 'optics' | 'cableMedia' | 'variants' | 'rackDesigns' | 'layouts' | 'topologies';
 type ItemOf<K extends ListKey> = Project[K][number];
@@ -26,8 +28,17 @@ function syncLayoutCrossCables(project: Project, deletedCableMediaId?: string): 
   return changed ? { ...project, layouts } : project;
 }
 
+function nextLayoutEpoch(epochs: Record<string, number>, id: string): Record<string, number> {
+  const prev = Object.hasOwn(epochs, id) ? epochs[id] : 0;
+  return { ...epochs, [id]: prev + 1 };
+}
+
 export interface ProjectSlice {
   project: Project;
+  /** Monotonic counter incremented whenever `setProject` replaces the active project (`New`, `Open`, `Reload`). */
+  projectEpoch: number;
+  /** Per-layout generation counter incremented when a layout is created or deleted so recreated IDs never inherit stale UI state. */
+  layoutEpochs: Record<string, number>;
   setProject(project: Project): void;
   importProject(incoming: Project): void;
   renameProject(name: string): void;
@@ -42,9 +53,28 @@ export interface ProjectSlice {
   setBuiltinProfiles(deviceId: string, profiles: BuiltinProfiles | undefined): void;
 }
 
-export const createProjectSlice: StateCreator<ProjectSlice, [], [], ProjectSlice> = (set) => ({
+export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlice, 'selected'>>, [], [], ProjectSlice> = (set) => ({
   project: emptyProject(),
-  setProject: (project) => set({ project }),
+  projectEpoch: 0,
+  layoutEpochs: {},
+  setProject: (project) => {
+    useTraces.getState().clear();
+    set((s) => ({
+      project,
+      projectEpoch: s.projectEpoch + 1,
+      layoutEpochs: {},
+      ...(s.selected
+        ? {
+            selected: {
+              ...s.selected,
+              designer: project.rackDesigns.some((d) => d.id === s.selected?.designer) ? s.selected.designer : undefined,
+              layout: project.layouts.some((l) => l.id === s.selected?.layout) ? s.selected.layout : undefined,
+              topo: project.topologies.some((t) => t.id === s.selected?.topo) ? s.selected.topo : undefined,
+            },
+          }
+        : {}),
+    }));
+  },
   importProject: (incoming) => set((s) => ({ project: mergeProjects(s.project, incoming) })),
   renameProject: (name) => set((s) => ({ project: { ...s.project, name } })),
   upsert: (key, item) =>
@@ -53,7 +83,10 @@ export const createProjectSlice: StateCreator<ProjectSlice, [], [], ProjectSlice
       const exists = list.some((i) => i.id === item.id);
       const nextList = exists ? list.map((i) => (i.id === item.id ? item : i)) : [...list, item];
       const nextProject = { ...s.project, [key]: nextList };
-      return { project: key === 'rackDesigns' ? syncLayoutCrossCables(nextProject) : nextProject };
+      return {
+        project: key === 'rackDesigns' ? syncLayoutCrossCables(nextProject) : nextProject,
+        ...(key === 'layouts' && !exists ? { layoutEpochs: nextLayoutEpoch(s.layoutEpochs, item.id) } : {}),
+      };
     }),
   update: (key, id, fn) =>
     set((s) => {
@@ -62,13 +95,22 @@ export const createProjectSlice: StateCreator<ProjectSlice, [], [], ProjectSlice
       const nextProject = { ...s.project, [key]: nextList };
       return { project: key === 'rackDesigns' ? syncLayoutCrossCables(nextProject) : nextProject };
     }),
-  remove: (key, id) =>
+  remove: (key, id) => {
+    if (key === 'layouts') useTraces.getState().removeLayout(id);
     set((s) => {
       const nextProject = { ...s.project, [key]: (s.project[key] as { id: string }[]).filter((i) => i.id !== id) };
       if (key === 'rackDesigns') return { project: syncLayoutCrossCables(nextProject) };
       if (key === 'cableMedia') return { project: syncLayoutCrossCables(nextProject, id) };
+      if (key === 'layouts') {
+        return {
+          project: nextProject,
+          layoutEpochs: nextLayoutEpoch(s.layoutEpochs, id),
+          ...(s.selected && s.selected.layout === id ? { selected: { ...s.selected, layout: undefined } } : {}),
+        };
+      }
       return { project: nextProject };
-    }),
+    });
+  },
   upsertPropertyDef: (def) =>
     set((s) => {
       const defs = s.project.propertyDefs;
