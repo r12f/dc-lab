@@ -54,6 +54,7 @@ export function CableEditor({ lib, design, editor, c }: Props) {
   const fm = m && fiberMap(m);
   const estimate = estimateLengthM(lib, design, c);
   const issues = cableIssues(lib, design, c);
+  const hasBoundPort = [...c.from, ...c.to].some((ep) => Boolean(ep.portRef));
   return (
     <>
       <SelectField label="Cable" value={c.mediaId}
@@ -76,17 +77,21 @@ export function CableEditor({ lib, design, editor, c }: Props) {
       <SelectField label="Item (vendor / PN)" value={lib.variants.get(c.itemId)?.itemId === c.mediaId ? c.itemId ?? '' : ''}
         options={[{ value: '', label: 'Decided in BOM' }, ...lib.variants.of(c.mediaId).map((v) => ({ value: v.id, label: v.id.endsWith(GENERIC_SUFFIX) ? 'Generic' : variantLabel(v) || v.id }))]}
         onChange={(itemId) => set({ itemId: itemId || undefined })} />
-      <EndList lib={lib} design={design} side="A" end={m?.ends.a} eps={c.from} onChange={(from) => set({ from })} />
-      <EndList lib={lib} design={design} side="B" end={m?.ends.b} eps={c.to} onChange={(to) => set({ to })} />
+      <EndList lib={lib} design={design} side="A" end={m?.ends.a} eps={c.from}
+        onChange={(from) => set({ from, ...(from.some((e) => e.portRef) && c.quantity > 1 ? { quantity: 1 } : {}) })} />
+      <EndList lib={lib} design={design} side="B" end={m?.ends.b} eps={c.to}
+        onChange={(to) => set({ to, ...(to.some((e) => e.portRef) && c.quantity > 1 ? { quantity: 1 } : {}) })} />
       <div className="row2">
         <SelectField<CableRoute> label="Route" value={c.route} options={routeOptions} onChange={(route) => set({ route })} />
-        <NumberField label="Quantity" value={c.quantity} min={1} onChange={(quantity) => set({ quantity })} />
+        <NumberField label="Quantity" value={c.quantity} min={1} max={hasBoundPort ? 1 : undefined}
+          disabled={hasBoundPort && c.quantity <= 1}
+          onChange={(quantity) => set({ quantity: hasBoundPort ? 1 : Math.max(1, Math.round(quantity)) })} />
       </div>
       <div className="row2">
         <SelectField label="Length" value={c.lengthM === undefined ? 'auto' : 'manual'}
           options={[{ value: 'auto', label: `auto (${estimate ?? '?'} m)` }, { value: 'manual', label: 'manual' }]}
           onChange={(v) => set({ lengthM: v === 'auto' ? undefined : estimate ?? 2 })} />
-        <NumberField label="Length m" value={c.lengthM ?? estimate ?? 0} min={0} step={0.5}
+        <NumberField label="Length m" value={c.lengthM ?? estimate ?? 0} min={0.5} step={0.5}
           disabled={c.lengthM === undefined} onChange={(lengthM) => set({ lengthM })} />
       </div>
       {issues.map((x) => <p key={x} className="warn">{x}</p>)}

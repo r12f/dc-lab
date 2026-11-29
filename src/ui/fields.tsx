@@ -34,17 +34,19 @@ interface NumberFieldProps {
   value: number;
   onChange(value: number): void;
   min?: number;
+  max?: number;
   step?: number;
   disabled?: boolean;
 }
 
-export function NumberField({ label, value, onChange, min, step, disabled }: NumberFieldProps) {
+export function NumberField({ label, value, onChange, min, max, step, disabled }: NumberFieldProps) {
   return (
     <Field label={label}>
       <input
         type="number"
         value={Number.isFinite(value) ? value : 0}
         min={min}
+        max={max}
         step={step}
         disabled={disabled}
         onChange={(e) => onChange(Number(e.target.value))}
