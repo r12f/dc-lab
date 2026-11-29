@@ -6,7 +6,7 @@ import { allPortRefs, parsePortRef } from '../device/ports';
 import { findProfile } from '../device/breakout';
 import { resolvePort, type ResolvedPort } from '../device/port-settings';
 import type { Placement, RackDesign } from './types';
-import { placedDevice } from './sizing';
+import { placedDevice, repeatCount } from './sizing';
 import { cablesPerPort } from '../ports/optic-match';
 
 /** Effective setting of one port of a placed device (instance > profile). */
@@ -37,9 +37,9 @@ function wiredLegsByPort(design: RackDesign | undefined, placementId: string): M
 }
 
 /**
- * Optic module and port-attached cable counts over every port of the placement.
- * When `design` is supplied, legs already wired by `design.cables` are excluded from port-attached `cables`
- * so cabled runs are not double-counted in the BOM or rack power metrics.
+ * Optic module and port-attached cable counts over every port of the placement (scaled by `repeatCount` when a
+ * repeatable device stacks `n` copies). When `design` is supplied, legs already wired by `design.cables` are
+ * excluded from port-attached `cables` so cabled runs are not double-counted in the BOM or rack power metrics.
  */
 export function portItemCounts(
   lib: Library,
@@ -49,12 +49,13 @@ export function portItemCounts(
 ): PortItemCounts {
   const optics = new Map<string, number>();
   const cables = new Map<string, number>();
+  const copies = repeatCount(device, placement.repeat);
   const wired = wiredLegsByPort(design, placement.id);
   for (const ref of allPortRefs(device)) {
     const r = resolvePlacedPort(lib, device, placement, ref);
-    if (r?.optic) optics.set(r.optic.id, (optics.get(r.optic.id) ?? 0) + 1);
+    if (r?.optic) optics.set(r.optic.id, (optics.get(r.optic.id) ?? 0) + copies);
     if (r?.cableId) {
-      const unwired = Math.max(0, cablesPerPort(r.group, r.optic) - (wired.get(ref) ?? 0));
+      const unwired = Math.max(0, copies * cablesPerPort(r.group, r.optic) - (wired.get(ref) ?? 0));
       if (unwired > 0) cables.set(r.cableId, (cables.get(r.cableId) ?? 0) + unwired);
     }
   }
@@ -87,7 +88,8 @@ export function unwiredPortCableLegs(
   if (!p || !dev) return undefined;
   const resolved = resolvePlacedPort(lib, dev, p, portRef);
   if (!resolved?.cableId) return undefined;
+  const copies = repeatCount(dev, p.repeat);
   const wired = wiredLegsByPort(design, p.id).get(portRef) ?? 0;
-  const unwired = Math.max(0, cablesPerPort(resolved.group, resolved.optic) - wired);
+  const unwired = Math.max(0, copies * cablesPerPort(resolved.group, resolved.optic) - wired);
   return unwired > 0 ? { cableId: resolved.cableId, unwired } : undefined;
 }
