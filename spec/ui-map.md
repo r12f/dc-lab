@@ -20,12 +20,12 @@ Every canonical path matches:
 - **Depth cap (`≤ 3` segments)**: `<scope>.<zone>` or `<scope>.<zone>.<target>`. Individual form inputs (`Name`, `Width mm`, etc.) are addressed by mentioning their field label alongside the 3-segment section path (never as a 4th path segment).
 - **Closed Level-1 `<scope>` set (`7` scopes)**:
   - `shell` — Global application chrome (`TopBar`)
-  - `devices` — Devices (L10) module (`DevicesModule`)
-  - `optics` — Optics & Cables module (`OpticsModule`)
-  - `racks` — Racks template module (`RacksModule`)
-  - `designer` — Rack Designer (L11) module (`DesignerModule`)
-  - `layout` — DC Layout (L12) module (`LayoutModule`)
-  - `topo` — Topo Builder module (`TopoModule`)
+  - `devices` — Devices (`L10`) module (`DevicesModule`)
+  - `optics` — Optics & Cables (`L10`) module (`OpticsModule`)
+  - `racks` — Racks (`L11`) template module (`RacksModule`)
+  - `designer` — Rack Designer (`L11`) module (`DesignerModule`)
+  - `layout` — DC Layout (`L12`) module (`LayoutModule`)
+  - `topo` — Topo Builder (`L12`) module (`TopoModule`)
 - **Closed Level-2 `<zone>` set per scope**:
   - `shell`: `topbar`
   - 3-pane modules (`devices`, `optics`, `racks`, `designer`, `layout`): `left` | `canvas` | `right`
@@ -43,7 +43,7 @@ Every canonical path matches:
 ```text
 +--------------------------------------------------------------------------------------------------+
 | shell.topbar (顶栏)                                                                              |
-| [brand 品牌]  [tabs 板块栏: Devices | Optics & Cables | Racks | Designer | Layout | Topo]        |
+| [brand 品牌]  [tabs 板块栏: L10[Devices|Optics & Cables] L11[Racks|Rack Designer] L12[Layout|Topo]]|
 |                                                      [project 文件栏: New/Open/Save] [theme 主题] |
 +----------------------+----------------------------------------------------+----------------------+
 | <mod>.left (左栏)    | <mod>.canvas (画布)                                | <mod>.right (右栏)   |
@@ -101,12 +101,12 @@ Human chat inputs follow the forgiving `.`-separated pattern:
 | Chat Token (中文 / EN) | Canonical Prefix (`标准前缀`) | UI Tab Label |
 |---|---|---|
 | `顶栏`, `全局顶栏`, `topbar`, `header` | `shell.topbar` | `DC Lab` top header |
-| `devices`, `device`, `设备`, `l10` | `devices` | `Devices (L10)` |
-| `optics`, `optic`, `cables`, `cable`, `光模块`, `线缆`, `光模块与线缆` | `optics` | `Optics & Cables` |
-| `racks`, `rack`, `机柜模板`, `机柜` | `racks` | `Racks` |
-| `designer`, `rack-designer`, `配柜`, `机柜设计`, `l11` | `designer` | `Rack Designer (L11)` |
-| `layout`, `dc-layout`, `机房`, `机房布局`, `l12` | `layout` | `DC Layout (L12)` |
-| `topo`, `topology`, `拓扑`, `拓扑构建` | `topo` | `Topo Builder` |
+| `devices`, `device`, `设备`, `l10` | `devices` | `L10` › `Devices` |
+| `optics`, `optic`, `cables`, `cable`, `光模块`, `线缆`, `光模块与线缆` | `optics` | `L10` › `Optics & Cables` |
+| `racks`, `rack`, `机柜模板`, `机柜` | `racks` | `L11` › `Racks` |
+| `designer`, `rack-designer`, `配柜`, `机柜设计`, `l11` | `designer` | `L11` › `Rack Designer` |
+| `layout`, `dc-layout`, `机房`, `机房布局`, `l12` | `layout` | `L12` › `DC Layout` |
+| `topo`, `topology`, `拓扑`, `拓扑构建` | `topo` | `L12` › `Topo Builder` |
 
 - **`optics` sub-kind disambiguation (`光模块` vs `线缆`)**: `optics`, `optic`, and `光模块` default shared inspector headings (`general`) to `optics.right.optic-*` (`optics.right.optic-general`), whereas `线缆`, `cables`, and `cable` select `optics.right.cable-*` (`optics.right.cable-general`) whenever a heading exists on both `optic-*` and `cable-*` inspectors.
 

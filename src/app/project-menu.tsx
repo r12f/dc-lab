@@ -30,11 +30,16 @@ export function ProjectMenu() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  const fileTitle = pf.file
+    ? `${pf.file.name}${pf.dirty ? ' (unsaved changes)' : ''} — Save writes to this file`
+    : `Not saved to a file yet${pf.dirty ? ' (unsaved changes)' : ''}`;
+
   return (
     <div className="project-menu">
       <input className="project-name" value={name} onChange={(e) => renameProject(e.target.value)} title="Project name" />
-      <span className="file-name" title={pf.file ? 'Save writes to this file' : 'Not saved to a file yet'}>
-        {`${pf.file?.name ?? 'unsaved'}${pf.dirty ? ' •' : ''}`}
+      <span className="file-status" title={fileTitle}>
+        <span className="file-name">{pf.file?.name ?? 'unsaved'}</span>
+        {pf.dirty && <span className="file-dirty" aria-label="Unsaved changes">•</span>}
       </span>
       <Button onClick={pf.newProject}>New</Button>
       <span className="split-btn">
