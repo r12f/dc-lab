@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { formatGbps } from '../../domain/units';
 import type { DeviceDefinition, OpticalEngine, Phase, PortFace, PortGroup, PortRole } from '../../domain/device/types';
 import { FORM_FACTORS, formFactorSpec, HEAT_SINKS, heatSinkOf, type HeatSink } from '../../domain/ports/form-factors';
@@ -7,11 +8,72 @@ import { uniqueId } from '../../domain/ids';
 import { groupConnector } from '../../domain/device/port-label';
 import type { ConnectorGender } from '../../domain/optics/types';
 import { Button } from '../../ui/button';
-import { NumberField, Section, SelectField, TextField } from '../../ui/fields';
+import { Field, NumberField, Section, SelectField, TextField } from '../../ui/fields';
 
 interface Props {
   device: DeviceDefinition;
   onChange(device: DeviceDefinition): void;
+}
+
+/** Parse a comma-separated string list (`Supported reaches`, `Breakout modes`), trimming each entry and dropping blanks. */
+export function parseCommaStrings(raw: string): string[] {
+  return raw.split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+/** Parse comma-separated non-negative decimal integers (`Empty cells`), ignoring blank or non-integer segments. */
+export function parseNonNegativeInts(raw: string): number[] {
+  const out: number[] = [];
+  for (const part of raw.split(',')) {
+    const s = part.trim();
+    if (!/^\d+$/.test(s)) continue;
+    const n = Number(s);
+    if (Number.isSafeInteger(n)) out.push(n);
+  }
+  return out;
+}
+
+/** Parse comma-separated positive decimal integers (`Port numbers in fill order`), ignoring blank, zero, or non-integer segments. */
+export function parsePositiveInts(raw: string): number[] {
+  const out: number[] = [];
+  for (const part of raw.split(',')) {
+    const s = part.trim();
+    if (!/^\d+$/.test(s)) continue;
+    const n = Number(s);
+    if (Number.isSafeInteger(n) && n > 0) out.push(n);
+  }
+  return out;
+}
+
+function sameList<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+interface CommaListFieldProps<T extends string | number> {
+  label: string;
+  items: readonly T[];
+  parse(raw: string): T[];
+  onChange(items: T[]): void;
+  disabled?: boolean;
+}
+
+function CommaListField<T extends string | number>({ label, items, parse, onChange, disabled }: CommaListFieldProps<T>) {
+  const [draft, setDraft] = useState<{ raw: string; parsed: readonly T[] }>();
+  const value = draft && sameList(draft.parsed, items) ? draft.raw : items.join(', ');
+  return (
+    <Field label={label}>
+      <input
+        value={value}
+        disabled={disabled}
+        onChange={(e) => {
+          const raw = e.target.value;
+          const parsed = parse(raw);
+          setDraft({ raw, parsed });
+          if (!sameList(parsed, items)) onChange(parsed);
+        }}
+        onBlur={() => setDraft(undefined)}
+      />
+    </Field>
+  );
 }
 
 const genderOptions: { value: '' | ConnectorGender; label: string }[] = [
@@ -42,8 +104,8 @@ function EngineFields({ group, set }: { group: PortGroup; set(p: Partial<PortGro
     <div className="row2">
       <SelectField<OpticalEngine> label="Optical engine" value={group.opticalEngine ?? 'cpo'} options={engineOptions}
         onChange={(opticalEngine) => set({ opticalEngine })} />
-      <TextField label="Supported reaches" value={(group.reaches ?? []).join(', ')}
-        onChange={(v) => set({ reaches: v.split(',').map((s) => s.trim()).filter(Boolean) })} />
+      <CommaListField label="Supported reaches" items={group.reaches ?? []} parse={parseCommaStrings}
+        onChange={(reaches) => set({ reaches: reaches.length ? reaches : undefined })} />
     </div>
   );
 }
@@ -80,11 +142,9 @@ function PortGroupForm({ group, onChange, onRemove }: { group: PortGroup; onChan
         <NumberField label="Rows" value={group.rows} min={1} onChange={(rows) => set({ rows })} />
         <NumberField label="Lanes" value={group.lanes} min={1} onChange={(lanes) => set({ lanes })} />
       </div>
-      <TextField label="Empty cells (column-major grid indices, e.g. 2, 3, 4, 5)" value={(group.holes ?? []).join(', ')}
-        onChange={(v) => {
-          const holes = v.split(',').map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n >= 0);
-          set({ holes: holes.length ? holes : undefined });
-        }} />
+      <CommaListField label="Empty cells (column-major grid indices, e.g. 2, 3, 4, 5)" items={group.holes ?? []}
+        parse={parseNonNegativeInts}
+        onChange={(holes) => set({ holes: holes.length ? holes : undefined })} />
       <div className="row3">
         <SelectField<string> label="Port order" value={`${group.fill ?? 'column-major'}${group.bottomUp ? ':up' : ''}`}
           options={orderOptions} onChange={(v) => {
@@ -120,19 +180,18 @@ function PortGroupForm({ group, onChange, onRemove }: { group: PortGroup; onChan
         <input type="checkbox" checked={!!group.rightToLeft} onChange={(e) => set({ rightToLeft: e.target.checked || undefined })} />
         Mirrored left to right (a pass-through group's other face is mirrored automatically)
       </label>
-      <TextField label="Port numbers in fill order (blank = 1, 2, 3…; e.g. 1, 2, 3, 4, 5, 6, 10, 7, 8, 9)"
-        value={(group.portNumbers ?? []).join(', ')} onChange={(v) => {
-          const nums = v.split(',').map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n > 0);
-          set({ portNumbers: nums.length ? nums : undefined });
-        }} />
+      <CommaListField label="Port numbers in fill order (blank = 1, 2, 3…; e.g. 1, 2, 3, 4, 5, 6, 10, 7, 8, 9)"
+        items={group.portNumbers ?? []} parse={parsePositiveInts}
+        onChange={(nums) => set({ portNumbers: nums.length ? nums : undefined })} />
       {pluggable && formFactorSpec(group.formFactor).kind === 'cage' && (
         <SelectField<HeatSink> label="Heat sink (module must match)" value={heatSinkOf(group)}
           options={HEAT_SINKS.map((h) => ({ value: h, label: h === 'IHS' ? 'IHS (integrated)' : 'RHS (riding / cold plate)' }))}
           onChange={(heatSink) => set({ heatSink })} />
       )}
       {pluggable && (
-        <TextField label="Breakout modes (e.g. 2x400G, 4x200G)" value={group.breakoutModes.join(', ')}
-          onChange={(v) => set({ breakoutModes: v.split(',').map((s) => s.trim()).filter(Boolean) })} />
+        <CommaListField label="Breakout modes (e.g. 2x400G, 4x200G)" items={group.breakoutModes}
+          parse={parseCommaStrings}
+          onChange={(breakoutModes) => set({ breakoutModes })} />
       )}
       {formFactorSpec(group.formFactor).kind === 'fiber' && (
         <SelectField<'' | ConnectorGender> label="Takes cable connector" value={group.cableGender ?? ''}
@@ -162,7 +221,7 @@ export function PortGroupsEditor({ device, onChange }: Props) {
   return (
     <Section title="Port groups" actions={<Button onClick={add}>+ Group</Button>}>
       {own.map((g) => (
-        <PortGroupForm key={g.id} group={g}
+        <PortGroupForm key={`${device.id}:${g.id}`} group={g}
           onChange={(ng) => setPorts(own.map((x) => (x.id === g.id ? ng : x)))}
           onRemove={() => setPorts(own.filter((x) => x.id !== g.id))} />
       ))}
