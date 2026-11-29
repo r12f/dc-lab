@@ -11,7 +11,10 @@ import { newLayout } from '../layout/factory';
 import { addRowAfter } from '../layout/insert';
 import { changeDesigns } from '../layout/move';
 import { applicableCrossCables, crossEndKey, planCrossCables, pruneCrossCables, usedCrossEnds } from '../layout/cross-cables';
-import { bypassPassThrough, cablePairs, defaultCollapsed, moveBlocks, rackPortLayout, topBlockOf, traceDrawing, traceTopology, tracePortKey } from '../layout/topo-trace';
+import { buildDcBom } from '../layout/metrics';
+import { bypassPassThrough, cablePairs, defaultCollapsed, moveBlocks, portConnectorCount, rackPortLayout, topBlockOf, traceDrawing, traceTopology, tracePortKey } from '../layout/topo-trace';
+import { planCable } from '../design/cable-assign';
+import { toggleCrossRack } from '../design/cross-rack';
 import { CrossCablingPanel, type CrossSides } from '../../features/layout/cross-cabling-panel';
 import { LayoutCanvas } from '../../features/layout/layout-canvas';
 import type { LayoutEditor } from '../../features/layout/use-layout-editor';
@@ -528,6 +531,166 @@ describe('topo tracing', () => {
       expect(useAppStore.getState().project.layouts[0].crossCables).toEqual([]);
     } finally {
       useAppStore.getState().setProject(prevProject);
+    }
+  });
+
+  it('keeps dual-receptacle transceiver legs (2xDR4+, 2xFR4, 2xSR4, 2xLR4) distinct in TracePanel and traces all cabled links', () => {
+    const spine = newDesign('spine-rack', 'Spine Rack', 'network-42ru-600');
+    spine.placements.push(
+      {
+        ...newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 40, face: 'front' }),
+        groupSettings: { osfp: { mode: '2x400G', reach: '2xDR4' } },
+      },
+      {
+        ...newPlacement('sw2', 'switch-64x800g-osfp', 'SW2', { kind: 'rack', position: 38, face: 'front' }),
+        groupSettings: { osfp: { mode: '2x400G', reach: '2xDR4' } },
+      },
+    );
+
+    // Assign 2 in-rack MPO-8 SMF cables on SW1 1A, 1B <-> SW2 1A, 1B using the real planner.
+    const inRackPlan = planCable(
+      lib,
+      spine,
+      [
+        { placementId: 'sw1', portRef: 'osfp/1', connector: 1 },
+        { placementId: 'sw1', portRef: 'osfp/1', connector: 2 },
+      ],
+      [
+        { placementId: 'sw2', portRef: 'osfp/1', connector: 1 },
+        { placementId: 'sw2', portRef: 'osfp/1', connector: 2 },
+      ],
+      'mpo8-smf',
+      'left',
+    );
+    expect(inRackPlan.error).toBeUndefined();
+    expect(inRackPlan.runs).toHaveLength(2);
+    inRackPlan.runs.forEach((r, idx) => spine.cables.push({ id: `ir-${idx + 1}`, ...r }));
+
+    // Mark SW1 2A and 2B cross-rack.
+    const crossMark = toggleCrossRack(
+      spine,
+      [
+        { placementId: 'sw1', portRef: 'osfp/2', connector: 1 },
+        { placementId: 'sw1', portRef: 'osfp/2', connector: 2 },
+      ],
+      lib,
+    );
+    expect(crossMark.error).toBeUndefined();
+    spine.crossRack = crossMark.crossRack;
+
+    const row = addRowAfter(newLayout('dc-spine', 'New DC layout'));
+    const baseSpineLayout: DcLayout = {
+      ...row.layout,
+      assignments: [
+        { id: 'r1', rowId: row.id!, startTile: 0, designId: 'spine-rack', label: 'Row1-01' },
+        { id: 'r2', rowId: row.id!, startTile: 1, designId: 'spine-rack', label: 'Row1-02' },
+      ],
+    };
+    const spineLookup = (id: string) => (id === 'spine-rack' ? spine : undefined);
+
+    // Assign 2 cross-rack MPO-8 SMF cables on Row1-01 SW1 2A, 2B <-> Row1-02 SW1 2A, 2B.
+    const xPlan = planCrossCables(
+      lib,
+      spineLookup,
+      baseSpineLayout,
+      [
+        { assignmentId: 'r1', placementId: 'sw1', portRef: 'osfp/2', connector: 1 },
+        { assignmentId: 'r1', placementId: 'sw1', portRef: 'osfp/2', connector: 2 },
+      ],
+      [
+        { assignmentId: 'r2', placementId: 'sw1', portRef: 'osfp/2', connector: 1 },
+        { assignmentId: 'r2', placementId: 'sw1', portRef: 'osfp/2', connector: 2 },
+      ],
+      'mpo8-smf',
+    );
+    expect(xPlan.error).toBeUndefined();
+    expect(xPlan.cables).toHaveLength(2);
+    const spineLayout: DcLayout = {
+      ...baseSpineLayout,
+      crossCables: xPlan.cables.map((c, idx) => ({ id: `xc-${idx + 1}`, ...c })),
+    };
+
+    // DC BOM has 4 in-rack MPO-8 cables + 2 cross-rack MPO-8 cables = 6 physical cables.
+    const bom = buildDcBom(lib, spineLookup, spineLayout);
+    const mpo8Qty = bom.filter((l) => l.itemTypeId === 'mpo8-smf').reduce((s, l) => s + l.qty, 0);
+    expect(mpo8Qty).toBe(6);
+
+    // 1. TracePanel renders distinct A/B sub-port buttons (`1A`, `1B`, `2A`, `2B`) and highlights only the picked leg (`1A`).
+    const panelHtml = renderToStaticMarkup(
+      <TracePanel
+        lib={lib}
+        designs={spineLookup}
+        layout={spineLayout}
+        sides={{
+          a: {
+            assignmentId: 'r1',
+            ports: [{ placementId: 'sw1', portRef: 'osfp/1', connector: 1 }],
+          },
+        }}
+        onSides={() => {}}
+      />,
+    );
+    expect(panelHtml).toContain('title="SW1 OSFP 1A"');
+    expect(panelHtml).toContain('title="SW1 OSFP 1B"');
+    expect(panelHtml).toContain('title="SW1 OSFP 2A"');
+    expect(panelHtml).toContain('title="SW1 OSFP 2B"');
+    expect(panelHtml).toContain('>1A<');
+    expect(panelHtml).toContain('>1B<');
+    expect(panelHtml.match(/class="cross-port selected"/g)).toHaveLength(1);
+    expect(panelHtml).toContain('1 picked');
+
+    // 2. Whole-rack trace from Row1-01 walks all 6 physical cables (`4` in-rack + `2` cross-rack), matching DC BOM.
+    const full = traceTopology(lib, spineLookup, spineLayout, { assignmentId: 'r1' });
+    expect(full.links).toHaveLength(6);
+    expect(full.links.filter((l) => l.kind === 'cable')).toHaveLength(4);
+    expect(full.links.filter((l) => l.kind === 'cross')).toHaveLength(2);
+
+    const traceObj = {
+      id: 'trace-spine',
+      name: 'Row1-01 → all',
+      layoutId: spineLayout.id,
+      a: { assignmentId: 'r1' },
+      ...full,
+    };
+    const drawing = traceDrawing(lib, spineLookup, spineLayout, traceObj, new Set());
+    expect(drawing.edges).toHaveLength(3);
+    for (const e of drawing.edges) {
+      expect(e).toMatchObject({ cables: 2, count: 2 });
+    }
+    const svg = renderToStaticMarkup(
+      <TraceView lib={lib} designs={spineLookup} layout={spineLayout} trace={traceObj} initialCollapsed={new Set()} />,
+    );
+    expect(svg).toContain('Row1-01 → all · 4 devices · 6 cables · 6 ports');
+    expect(svg).toContain('2 × MPO-8F to MPO-8F SMF patch (8F, Type B) · 2 ports · cross-rack');
+    expect(svg).toContain('2 × MPO-8F to MPO-8F SMF patch (8F, Type B) · 2 ports<');
+
+    // 3. Individual leg selection: picking only SW2 `1A` (`connector: 1`) on Row1-01 to SW2 `1B` (`connector: 2`) on Row1-02
+    //    walks only the picked 1A/1B outer legs (1 + 2 + 1 = 4 links), and picking an uncabled leg (`3B`) walks 0 links.
+    const singleLegAB = traceTopology(
+      lib,
+      spineLookup,
+      spineLayout,
+      { assignmentId: 'r1', ports: [{ placementId: 'sw2', portRef: 'osfp/1', connector: 1 }] },
+      { assignmentId: 'r2', ports: [{ placementId: 'sw2', portRef: 'osfp/1', connector: 2 }] },
+    );
+    expect(singleLegAB.links).toHaveLength(4);
+    expect(
+      traceTopology(lib, spineLookup, spineLayout, {
+        assignmentId: 'r1',
+        ports: [{ placementId: 'sw1', portRef: 'osfp/3', connector: 2 }],
+      }).links,
+    ).toEqual([]);
+
+    // 4. Other dual-receptacle transceiver classes (`2xFR4`, `2xSR4`, `2xLR4`) also resolve 2 independent legs per port.
+    for (const reach of ['2xFR4', '2xSR4', '2xLR4'] as const) {
+      const variantRack: RackDesign = {
+        ...spine,
+        placements: spine.placements.map((p) => ({
+          ...p,
+          groupSettings: { osfp: { mode: '2x400G', reach } },
+        })),
+      };
+      expect(portConnectorCount(lib, variantRack, 'sw1', 'osfp/1')).toBe(2);
     }
   });
 });

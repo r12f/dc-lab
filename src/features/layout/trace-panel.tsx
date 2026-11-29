@@ -3,7 +3,7 @@ import type { Library } from '../../domain/library/library';
 import type { DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { faceRows, formatPortRef, groupCols, portCell, portName } from '../../domain/device/ports';
-import { rackPortLayout, sidePorts, traceTopology, type TraceSide } from '../../domain/layout/topo-trace';
+import { normalizeTracePicks, portConnectorCount, rackPortLayout, sidePorts, traceTopology, type TracePortPick, type TraceSide } from '../../domain/layout/topo-trace';
 import { uniqueId } from '../../domain/ids';
 import { useTraces } from '../../state/traces';
 import { Button } from '../../ui/button';
@@ -11,8 +11,7 @@ import { Section } from '../../ui/fields';
 
 export interface TraceSides { a?: TraceSide; b?: TraceSide }
 
-type PortPick = { placementId: string; portRef: string };
-const pickKey = (p: PortPick) => `${p.placementId}#${p.portRef}`;
+const pickKey = (p: TracePortPick) => `${p.placementId}#${p.portRef}${p.connector ? `~${p.connector}` : ''}`;
 
 interface Props {
   lib: Library;
@@ -43,7 +42,7 @@ export function TracePanel({ lib, designs, layout, selectedRackId, sides, onSide
   const label = (s: TraceSide) => {
     const a = layout.assignments.find((x) => x.id === s.assignmentId);
     const d = a && designs(a.designId);
-    const validPorts = (s.ports ?? []).filter((x) => d?.placements.some((p) => p.id === x.placementId));
+    const validPorts = normalizeTracePicks(lib, d, s.ports);
     const devs = [...new Set(validPorts.map((x) => x.placementId))].map((id) => d?.placements.find((p) => p.id === id)?.label ?? id);
     const n = validPorts.length;
     return [a?.label ?? '?', devs.length ? `${devs.slice(0, 2).join(', ')}${devs.length > 2 ? '…' : ''}` : '', n ? `${n}p` : ''].filter(Boolean).join(' · ');
@@ -96,22 +95,27 @@ function SideColumn({ lib, designs, layout, name, side, onChange }: {
   const rack = side && layout.assignments.find((a) => a.id === side.assignmentId);
   const design = rack && designs(rack.designId);
   const devices = useMemo(() => (design ? rackPortLayout(lib, design) : []), [lib, design]);
-  const validPlacements = useMemo(() => new Set(devices.map((d) => d.placement.id)), [devices]);
-  const picked = (side?.ports ?? []).filter((p) => validPlacements.has(p.placementId));
+  const picked = useMemo(() => normalizeTracePicks(lib, design, side?.ports), [lib, design, side?.ports]);
   const sel = new Set(picked.map(pickKey));
   const total = side ? sidePorts(lib, designs, layout, side).length : 0;
   // Functional update via the latest side: sweeping fires many marks before a re-render.
   const latest = useRef(side);
   latest.current = side;
-  const mark = (ps: PortPick[], on: boolean) => {
+  const mark = (ps: TracePortPick[], on: boolean) => {
     const s = latest.current;
     if (!s) return;
-    const cur = s.ports ?? [];
+    const cur = normalizeTracePicks(lib, design, s.ports);
     const have = new Set(cur.map(pickKey));
     const next = on ? [...cur, ...ps.filter((x) => !have.has(pickKey(x)))] : cur.filter((x) => !ps.some((y) => pickKey(y) === pickKey(x)));
     const ns = { ...s, ports: next.length ? next : undefined };
     latest.current = ns;
     onChange(ns);
+  };
+  const portPicksFor = (placementId: string, portRef: string): TracePortPick[] => {
+    const n = design ? portConnectorCount(lib, design, placementId, portRef) : 1;
+    return n > 1
+      ? Array.from({ length: n }, (_, k) => ({ placementId, portRef, connector: k + 1 }))
+      : [{ placementId, portRef }];
   };
   return (
     <div className="cross-side">
@@ -129,7 +133,11 @@ function SideColumn({ lib, designs, layout, name, side, onChange }: {
         <span className="muted">{rack ? `${rack.label} · ${design?.name ?? '?'} · ${picked.length ? `${total} picked` : `whole rack (${total})`}` : 'not set'}</span>
       </div>
       {rack && devices.map((d) => {
-        const all = d.faces.flatMap((f) => f.groups.flatMap((g) => Array.from({ length: g.count }, (_, i) => ({ placementId: d.placement.id, portRef: formatPortRef({ groupId: g.id, index: i + 1 }) }))));
+        const all = d.faces.flatMap((f) =>
+          f.groups.flatMap((g) =>
+            Array.from({ length: g.count }, (_, i) => portPicksFor(d.placement.id, formatPortRef({ groupId: g.id, index: i + 1 }))).flat(),
+          ),
+        );
         const allOn = all.length > 0 && all.every((x) => sel.has(pickKey(x)));
         return (
           <div key={d.placement.id} className="cross-device">
@@ -149,22 +157,30 @@ function SideColumn({ lib, designs, layout, name, side, onChange }: {
                           <div className="muted">{group.label}</div>
                           <div className="cross-grid" style={{ gridTemplateColumns: `repeat(${cols}, auto)`, gridTemplateRows: `repeat(${rows}, auto)` }}>
                             {Array.from({ length: group.count }, (_, i) => {
+                              const index = i + 1;
                               const { col, row } = portCell(group, i, rows);
-                              const pk = { placementId: d.placement.id, portRef: formatPortRef({ groupId: group.id, index: i + 1 }) };
-                              const k = pickKey(pk);
-                              const label = portName(group, i + 1);
+                              const portRef = formatPortRef({ groupId: group.id, index });
+                              const pks = portPicksFor(d.placement.id, portRef);
+                              const baseName = portName(group, index);
+                              const stacked = group.connectorLayout === 'stacked' && pks.length > 1;
                               return (
-                                <div key={k} className="cross-cell" style={{ gridColumn: col + 1, gridRow: row + 1 }}>
-                                  <button type="button" title={`${d.placement.label} ${group.label} ${label}`}
-                                    className={`cross-port${sel.has(k) ? ' selected' : ''}`}
-                                    onPointerDown={(ev) => {
-                                      if (ev.button !== 0) return;
-                                      ev.preventDefault();
-                                      (ev.currentTarget as Element).releasePointerCapture?.(ev.pointerId);
-                                      sweep.current = !sel.has(k);
-                                      mark([pk], sweep.current);
-                                    }}
-                                    onPointerEnter={() => { if (sweep.current !== undefined) mark([pk], sweep.current); }}>{label}</button>
+                                <div key={portRef} className={`cross-cell${stacked ? ' stacked' : ''}`} style={{ gridColumn: col + 1, gridRow: row + 1 }}>
+                                  {pks.map((pk) => {
+                                    const k = pickKey(pk);
+                                    const legLabel = pk.connector && pks.length > 1 ? `${baseName}${String.fromCharCode(64 + pk.connector)}` : baseName;
+                                    return (
+                                      <button key={k} type="button" title={`${d.placement.label} ${group.label} ${legLabel}`}
+                                        className={`cross-port${sel.has(k) ? ' selected' : ''}`}
+                                        onPointerDown={(ev) => {
+                                          if (ev.button !== 0) return;
+                                          ev.preventDefault();
+                                          (ev.currentTarget as Element).releasePointerCapture?.(ev.pointerId);
+                                          sweep.current = !sel.has(k);
+                                          mark([pk], sweep.current);
+                                        }}
+                                        onPointerEnter={() => { if (sweep.current !== undefined) mark([pk], sweep.current); }}>{legLabel}</button>
+                                    );
+                                  })}
                                 </div>
                               );
                             })}
