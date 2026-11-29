@@ -9,11 +9,11 @@ import { CanvasFrame, EmptyCanvas } from '../../ui/canvas-frame';
 import { Splitter } from '../../ui/splitter';
 import { TOPOLOGY_SCHEMA, parseVirtual, type Topology } from '../../domain/topo/virtual';
 import { DEFAULT_OPTIONS, layoutDiagram, renamePartitionInOptions, type DiagramOptions, type DiagramView } from '../../domain/topo/diagram';
-import type { TopoBomSettings } from '../../domain/topo/bom';
+import { linkPickKey, type TopoBomSettings } from '../../domain/topo/bom';
 import { hardwareProblems, topoHardware } from '../../domain/topo/hardware';
 import { deviceIdProblems } from '../../domain/topo/devices';
-import { addGroup, addLink, newGroupName, newLinkName, setDcId, topoDoc } from '../../domain/topo/edit';
-import type { YamlValue } from '../../domain/topo/yaml';
+import { addGroup, addLink, newGroupName, newLinkName, setDcId, setLinkField } from '../../domain/topo/edit';
+import { parseYaml, type YamlValue } from '../../domain/topo/yaml';
 import { DiagramMenu } from './diagram-menu';
 import { SAMPLE_TOPOLOGY } from '../../domain/topo/sample';
 import { TopoEditor } from './topo-editor';
@@ -74,7 +74,14 @@ export function TopoModule() {
     [virtual, lib, hardware],
   );
   // The file as a map, for adding blocks and links (undefined while it does not parse).
-  const doc = useMemo(() => { try { return topoDoc(topo?.source ?? ''); } catch { return undefined; } }, [topo?.source]);
+  const doc = useMemo(() => {
+    try {
+      const d = parseYaml(topo?.source ?? '');
+      return d === undefined || d === null ? {} : isObj(d) ? d : undefined;
+    } catch {
+      return undefined;
+    }
+  }, [topo?.source]);
   const groups = doc && isObj(doc.device_set_groups) ? doc.device_set_groups : {};
   const view = topo?.view;
   // Each box names its device type as the Devices module does (an id it lacks: as written, flagged in the problems).
@@ -83,9 +90,26 @@ export function TopoModule() {
   const diagram = useMemo(() => layoutDiagram(virtual, options, view, devices), [virtual, options, view, devices]);
 
   /** A new file text; a renamed group carries its moved / collapsed state, split choice and selection along. */
-  const setSource = (next: string, renamed?: { from: string; to: string }) => {
+  const setSource = (next: string, renamed?: { from: string; to: string }, renamedLink?: { from: string; to: string }) => {
     if (!topo) return;
-    update('topologies', topo.id, (t) => ({ ...t, source: next, ...(renamed ? { view: renameInView(t.view, renamed.from, renamed.to) } : {}) }));
+    update('topologies', topo.id, (t) => {
+      let nextBom = t.bom;
+      if (renamedLink && renamedLink.from !== renamedLink.to && nextBom?.items) {
+        const oldKey = linkPickKey(renamedLink.from);
+        const newKey = linkPickKey(renamedLink.to);
+        if (Object.hasOwn(nextBom.items, oldKey)) {
+          const items = { ...nextBom.items, [newKey]: nextBom.items[oldKey] };
+          delete items[oldKey];
+          nextBom = { ...nextBom, items };
+        }
+      }
+      return {
+        ...t,
+        source: next,
+        ...(renamed ? { view: renameInView(t.view, renamed.from, renamed.to) } : {}),
+        ...(nextBom !== t.bom ? { bom: nextBom } : {}),
+      };
+    });
     if (!renamed) return;
     setSelection({ kind: 'group', name: renamed.to });
     setOptions((o) => (renamed.from in o.partition
@@ -183,8 +207,19 @@ export function TopoModule() {
             </CanvasFrame>
             <Splitter orientation="horizontal" label="BOM height" width={bomH} direction={-1}
               onResize={(px) => setBomH(Math.max(60, Math.min(1200, px)))} onReset={() => setBomH(BOM_H)} />
-            <TopoBomPane lib={lib} topo={virtual} hardware={hardware} settings={topo.bom ?? NO_BOM} filename={topo.id} height={bomH}
-              onChange={(b) => update('topologies', topo.id, (t) => ({ ...t, bom: b.items ? b : undefined }))} />
+            <TopoBomPane
+              lib={lib}
+              topo={virtual}
+              hardware={hardware}
+              yamlValid={!!doc}
+              onLinkCable={(index, cableId) => {
+                if (doc) setSource(setLinkField(topo.source, index, ['cable'], cableId));
+              }}
+              settings={topo.bom ?? NO_BOM}
+              filename={topo.id}
+              height={bomH}
+              onChange={(b) => update('topologies', topo.id, (t) => ({ ...t, bom: b.items ? b : undefined }))}
+            />
           </div>
         </div>
       ) : <EmptyCanvas text="Select or create a topology." />}

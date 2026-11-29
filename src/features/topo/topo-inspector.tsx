@@ -93,8 +93,8 @@ interface Props {
   hardware: Map<string, GroupHardware>;
   selection?: TopoSelection;
   onSelect(sel: TopoSelection | undefined): void;
-  /** The edited file; `renamed` when a group got a new name (the view and selection follow it). */
-  onSource(source: string, renamed?: { from: string; to: string }): void;
+  /** The edited file; `renamed` when a group got a new name (the view and selection follow it); `renamedLink` when a link got a new name. */
+  onSource(source: string, renamed?: { from: string; to: string }, renamedLink?: { from: string; to: string }): void;
   /** Optional notification when one of `group`'s partition keys is renamed (`from` -> `to`). */
   onPartitionRename?(group: string, from: string, to: string): void;
 }
@@ -409,7 +409,18 @@ function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, in
   return (
     <div className="topo-insp">
       <Head title="Link" what={`link ${name}`} onDelete={remove} />
-      <Field label="Name"><Draft value={text(t.name)} label="Link name" accept={(v) => !!v.trim()} onCommit={(v) => set(['name'], v.trim())} /></Field>
+      <Field label="Name">
+        <Draft
+          value={text(t.name)}
+          label="Link name"
+          accept={(v) => !!v.trim()}
+          onCommit={(v) => {
+            const nextName = v.trim();
+            const prevName = text(t.name) || (vl?.name ?? `link ${index + 1}`);
+            onSource(setLinkField(source, index, ['name'], nextName), undefined, { from: prevName, to: nextName });
+          }}
+        />
+      </Field>
       {vl?.links !== undefined && <p className="muted topo-insp-note">{`${vl.links.toLocaleString('en-US')} links`}</p>}
       {end('from')}
       {end('to')}
