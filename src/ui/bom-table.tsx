@@ -1,4 +1,4 @@
-import type { BomLine } from '../domain/bom/types';
+import { lineTotalW, type BomLine } from '../domain/bom/types';
 import { bomColumns, type BomColumn } from '../domain/bom/columns';
 import { bomToCsv } from '../domain/bom/csv';
 import type { PropertyDef } from '../domain/properties/types';
@@ -10,13 +10,34 @@ import type { ItemVariant } from '../domain/items/types';
 import { GENERIC_SUFFIX } from '../domain/items/types';
 import { variantLabel } from '../domain/items/variants';
 
+function escapeCsvCell(v: string | number): string {
+  const s = String(v);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+export function bomColumnsToCsv(lines: readonly BomLine[], cols: readonly BomColumn[]): string {
+  const rows: (string | number)[][] = [
+    cols.map((c) => c.header),
+    ...lines.map((l) =>
+      cols.map((c) => {
+        if (c.header === 'Qty') return l.qty;
+        if (c.power) return c.header === 'Total W' ? lineTotalW(l) : l.unitW;
+        return c.cell(l);
+      }),
+    ),
+  ];
+  return rows.map((r) => r.map(escapeCsvCell).join(',')).join('\n');
+}
+
 export function exportBomTableCsv(
   filename: string,
   lines: readonly BomLine[],
   defs: readonly PropertyDef[],
   download: (filename: string, text: string, mime?: string) => void = downloadText,
+  columns?: readonly BomColumn[],
 ): void {
-  download(`${filename}-bom.csv`, bomToCsv([...lines], defs), 'text/csv');
+  const csv = columns ? bomColumnsToCsv(lines, columns) : bomToCsv([...lines], defs);
+  download(`${filename}-bom.csv`, csv, 'text/csv');
 }
 
 export function BomTable({ lines, filename, itemsOf, onPick, columns, download = downloadText }: {
@@ -59,7 +80,7 @@ export function BomTable({ lines, filename, itemsOf, onPick, columns, download =
           ))}
         </tbody>
       </table>
-      <Button onClick={() => exportBomTableCsv(filename, lines, defs, download)}>Export CSV</Button>
+      <Button onClick={() => exportBomTableCsv(filename, lines, defs, download, columns)}>Export CSV</Button>
     </div>
   );
 }

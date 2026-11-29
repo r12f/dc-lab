@@ -8,7 +8,7 @@ import type { ItemVariant } from '../items/types';
 import { TOPOLOGY_SCHEMA, parseVirtual } from '../topo/virtual';
 import { topoHardware } from '../topo/hardware';
 import { setDcId, setGroupField, setLinkField } from '../topo/edit';
-import { estimateTopoBom, linkPickKey, withTopoBomPick, type TopoBomSettings } from '../topo/bom';
+import { estimateTopoBom, linkPickKey, topoBomColumns, withTopoBomPick, type TopoBomSettings } from '../topo/bom';
 import { lineTotalW } from '../bom/types';
 import { formatPower } from '../units';
 import * as connectionsMod from '../topo/connections';
@@ -597,11 +597,16 @@ topo:
 
       // 6. Export CSVs: `<filename>-device-bom.csv`, `<filename>-link-bom.csv`, and `<filename>-connections.csv`.
       const downloads: { filename: string; text: string; mime?: string }[] = [];
-      exportBomTableCsv(deviceBomStem('cluster-su'), bom2.lines, [], (fn, text, mime) =>
-        downloads.push({ filename: fn, text, mime }),
+      exportBomTableCsv(
+        deviceBomStem('cluster-su'),
+        bom2.lines,
+        [],
+        (fn, text, mime) => downloads.push({ filename: fn, text, mime }),
+        topoBomColumns([]),
       );
       expect(downloads).toHaveLength(1);
       expect(downloads[0].filename).toBe('cluster-su-device-bom.csv');
+      expect(downloads[0].text.split('\n')[0]).toBe('Item,Category,Vendor / Model (PN),Qty,Derivation,Power/pcs,Total W');
       expect(downloads[0].text).not.toContain(',Cable,');
 
       const connTree2 = TopoConnectionsSection({

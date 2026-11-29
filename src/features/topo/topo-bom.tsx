@@ -185,6 +185,7 @@ export function TopoBomPane({
           totalLinks={bom.links}
           cableBom={bom.cableBom}
           filename={filename}
+          defs={defs}
           yamlValid={isYamlValid}
           onLinkCable={handleLinkCable}
           onPick={onPick}

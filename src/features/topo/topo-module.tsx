@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppStore } from '../../state/store';
 import { useLibrary } from '../../state/use-library';
 import { usePreferences } from '../../state/preferences';
@@ -9,7 +9,7 @@ import { CanvasFrame, EmptyCanvas } from '../../ui/canvas-frame';
 import { Splitter } from '../../ui/splitter';
 import { TOPOLOGY_SCHEMA, parseVirtual, type Topology } from '../../domain/topo/virtual';
 import { DEFAULT_OPTIONS, layoutDiagram, renamePartitionInOptions, type DiagramOptions, type DiagramView } from '../../domain/topo/diagram';
-import { linkPickKey, type TopoBomSettings } from '../../domain/topo/bom';
+import { parseTopoLinkNames, reconcileTopoBomItems, type TopoBomSettings } from '../../domain/topo/bom';
 import { hardwareProblems, topoHardware } from '../../domain/topo/hardware';
 import { deviceIdProblems } from '../../domain/topo/devices';
 import { addGroup, addLink, newGroupName, newLinkName, setDcId, setLinkField } from '../../domain/topo/edit';
@@ -62,8 +62,12 @@ export function TopoModule() {
   const [bomH, setBomH] = useState(BOM_H);
   const [options, setOptions] = useState<DiagramOptions>(DEFAULT_OPTIONS);
   const [selection, setSelection] = useState<TopoSelection>();
+  const lastValidSourceByTopoRef = useRef<Map<string, string>>(new Map());
   useEffect(() => setSelection(undefined), [selectedId]);
   const topo = topologies.find((t) => t.id === selectedId);
+  if (topo && parseTopoLinkNames(topo.source) !== undefined) {
+    lastValidSourceByTopoRef.current.set(topo.id, topo.source);
+  }
   // Parse off the typing path: the diagram follows the source a frame later on big files.
   const source = useDeferredValue(topo?.source ?? '');
   const virtual = useMemo(() => parseVirtual(source), [source]);
@@ -93,21 +97,21 @@ export function TopoModule() {
   const setSource = (next: string, renamed?: { from: string; to: string }, renamedLink?: { from: string; to: string }) => {
     if (!topo) return;
     update('topologies', topo.id, (t) => {
-      let nextBom = t.bom;
-      if (renamedLink && renamedLink.from !== renamedLink.to && nextBom?.items) {
-        const oldKey = linkPickKey(renamedLink.from);
-        const newKey = linkPickKey(renamedLink.to);
-        if (Object.hasOwn(nextBom.items, oldKey)) {
-          const items = { ...nextBom.items, [newKey]: nextBom.items[oldKey] };
-          delete items[oldKey];
-          nextBom = { ...nextBom, items };
-        }
+      const baselineSource =
+        parseTopoLinkNames(t.source) !== undefined
+          ? t.source
+          : (lastValidSourceByTopoRef.current.get(t.id) ?? t.source);
+      const nextItems = reconcileTopoBomItems(baselineSource, next, t.bom?.items, renamedLink);
+      if (parseTopoLinkNames(next) !== undefined) {
+        lastValidSourceByTopoRef.current.set(t.id, next);
       }
+      const nextBom: TopoBomSettings | undefined = nextItems ? { ...t.bom, items: nextItems } : undefined;
+      const { bom: _prevBom, ...rest } = t;
       return {
-        ...t,
+        ...rest,
         source: next,
         ...(renamed ? { view: renameInView(t.view, renamed.from, renamed.to) } : {}),
-        ...(nextBom !== t.bom ? { bom: nextBom } : {}),
+        ...(nextBom ? { bom: nextBom } : {}),
       };
     });
     if (!renamed) return;
