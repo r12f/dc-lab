@@ -2,6 +2,7 @@ import type { Library } from '../library/library';
 import type { PortFace } from '../device/types';
 import { cableGroupsOnFace, findGroup, formatPortRef } from '../device/ports';
 import { endpointLegs } from './connectors';
+import { canonicalEndpoint, crossRackKeys, endpointKey } from './cross-rack';
 import { estimateLengthM } from './cabling';
 import type { CableEndpoint, CableRoute, CableRun, Placement, RackDesign } from './types';
 import type { CableMedia } from '../optics/types';
@@ -12,10 +13,7 @@ import { portLegs, type PortLeg } from '../ports/legs';
 import { parsePortRef } from '../device/ports';
 import { resolvePlacedPort } from './optics';
 
-/** Stable key of a connector endpoint ("p1|osfp/3|2"). */
-export function endpointKey(ep: CableEndpoint): string {
-  return `${ep.placementId}|${ep.portRef}|${ep.connector ?? ''}`;
-}
+export { endpointKey };
 
 /** Device face whose ports are seen from rack face `face`: a rear-mounted device shows its rear ports at the front. */
 export function deviceFaceSeenFrom(placement: Placement, face: PortFace): PortFace {
@@ -40,9 +38,13 @@ export function placementConnectors(lib: Library, design: RackDesign, placement:
 }
 
 /** endpointKey -> run id for every connector already used by a run. */
-export function usedConnectors(design: RackDesign): Map<string, string> {
+export function usedConnectors(design: RackDesign, lib?: Library): Map<string, string> {
   const used = new Map<string, string>();
-  for (const c of design.cables) for (const ep of [...c.from, ...c.to]) if (ep.portRef) used.set(endpointKey(ep), c.id);
+  for (const c of design.cables) {
+    for (const ep of [...c.from, ...c.to]) {
+      if (ep.portRef) used.set(endpointKey(lib ? canonicalEndpoint(lib, design, ep) : ep), c.id);
+    }
+  }
   return used;
 }
 
@@ -82,16 +84,18 @@ export function planAssignments(
   if (a.length / na !== b.length / nb) {
     return { runs: [], error: `${a.length / na} cable(s) on A but ${b.length / nb} on B` };
   }
-  const used = usedConnectors(design);
-  const taken = [...a, ...b].find((e) => used.has(endpointKey(e)));
+  const normA = a.map((e) => canonicalEndpoint(lib, design, e));
+  const normB = b.map((e) => canonicalEndpoint(lib, design, e));
+  const used = usedConnectors(design, lib);
+  const taken = [...normA, ...normB].find((e) => used.has(endpointKey(e)));
   if (taken) return { runs: [], error: `${taken.portRef}${taken.connector ? `.${taken.connector}` : ''} is already connected` };
-  const cross = new Set((design.crossRack ?? []).map(endpointKey));
-  const out = [...a, ...b].find((e) => cross.has(endpointKey(e)));
+  const cross = crossRackKeys(design, lib);
+  const out = [...normA, ...normB].find((e) => cross.has(endpointKey(e)));
   if (out) return { runs: [], error: `${out.portRef}${out.connector ? `.${out.connector}` : ''} is a cross-rack port` };
   const runs: Omit<CableRun, 'id'>[] = [];
-  for (let i = 0; i < a.length / na; i++) {
-    const from = a.slice(i * na, i * na + na);
-    const to = b.slice(i * nb, i * nb + nb);
+  for (let i = 0; i < normA.length / na; i++) {
+    const from = normA.slice(i * na, i * na + na);
+    const to = normB.slice(i * nb, i * nb + nb);
     const side = route === 'auto' ? shorterRoute(lib, design, from, to) : route;
     runs.push({ from, to, route: side, mediaId, quantity: 1 });
   }

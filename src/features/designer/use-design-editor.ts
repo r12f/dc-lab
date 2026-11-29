@@ -2,6 +2,7 @@ import { traitsOf } from '../../domain/device/categories';
 import type { Library } from '../../domain/library/library';
 import type { CableRun, Mount, Placement, RackDesign, CableEndpoint } from '../../domain/design/types';
 import { defaultMount, duplicatePlacement, nextLabel, newPlacement, placementProblem } from '../../domain/design/placement';
+import { reconcileDesignPorts } from '../../domain/design/cross-rack';
 import { uniqueId } from '../../domain/ids';
 import { cleanAbbr } from '../../domain/design/abbr';
 import { useAppStore } from '../../state/store';
@@ -9,7 +10,8 @@ import { useAppStore } from '../../state/store';
 /** Commands on one rack design (command-style API over the store). */
 export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
   const update = useAppStore((s) => s.update);
-  const mutate = (fn: (d: RackDesign) => RackDesign) => design && update('rackDesigns', design.id, fn);
+  const mutate = (fn: (d: RackDesign) => RackDesign) =>
+    design && update('rackDesigns', design.id, (d) => reconcileDesignPorts(lib, fn(d)));
 
   /** Places a device; returns an error message or the new placement id. */
   const addDevice = (deviceId: string, mount?: Mount): { error?: string; id?: string } => {

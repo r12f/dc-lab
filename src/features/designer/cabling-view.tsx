@@ -192,8 +192,8 @@ const cablingLayout = (lib: Library, design: RackDesign, faces: readonly PortFac
 export function computeCablingLayout(lib: Library, design: RackDesign, faces: readonly PortFace[]): CablingLayout {
   const showFront = faces.includes('front');
   const showRear = faces.includes('rear');
-  const used = usedConnectors(design);
-  const cross = crossRackKeys(design);
+  const used = usedConnectors(design, lib);
+  const cross = crossRackKeys(design, lib);
   const runColor = new Map(design.cables.map((c) => [c.id, lib.cableMedia.get(c.mediaId)?.color ?? paint.inkMuted]));
   // FRONT | REAR with the PDU bays (rear side): left side PDUs | rear devices | right side PDUs.
   // Rack devices line up across front and rear (same row); each box shrinks to its own ports.
@@ -381,18 +381,19 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
   const L = cablingLayout(lib, shown, faces);
   const light = useTheme().scheme === 'light';
   const { used, cross, devices, legOrder, epByKey, leftSide, rightSide, leftX, frontX, rearX, rightX, width, height, channels } = L;
-  const selected = new Set(selection.map(endpointKey));
+  const activeSelection = selection.filter((e) => epByKey.has(endpointKey(e)));
+  const selected = new Set(activeSelection.map(endpointKey));
   const focus = focusedRuns(design.cables, used, selected, selectedCableId);
 
   // A/B split by device, each side in faceplate order so repeats pair 1↔1, 2↔2…
   const byFaceplate = (eps: CableEndpoint[]) => [...eps].sort((x, z) =>
     x.placementId === z.placementId ? (legOrder.get(endpointKey(x)) ?? 0) - (legOrder.get(endpointKey(z)) ?? 0) : 0);
-  const split = splitSelection(selection);
+  const split = splitSelection(activeSelection);
   const a = byFaceplate(split.a);
   const b = byFaceplate(split.b);
   const cables = applicableCables(lib, design, a, b);
   const media = cables.find((c) => c.id === mediaId) ?? cables[0];
-  const plan = selection.length && media ? planCable(lib, design, a, b, media.id, route) : undefined;
+  const plan = activeSelection.length && media ? planCable(lib, design, a, b, media.id, route) : undefined;
   const aIds = new Set(a.map((e) => e.placementId));
   const bIds = new Set(b.map((e) => e.placementId));
   const sideOf = (id: string) => (aIds.has(id) ? 'A' : bIds.has(id) ? 'B' : undefined);
@@ -443,12 +444,12 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
   };
 
   // Cross-rack: toggles the mark on the selection (all marked -> unmark, else mark all).
-  const allCross = selection.length > 0 && selection.every((e) => cross.has(endpointKey(e)));
+  const allCross = activeSelection.length > 0 && activeSelection.every((e) => cross.has(endpointKey(e)));
   const markCrossRack = () => {
-    const r = toggleCrossRack(design, selection);
+    const r = toggleCrossRack(design, activeSelection, lib);
     if (r.error) { setMessage(r.error); return; }
     editor.setCrossRack(r.crossRack);
-    setMessage(`${selection.length} connector${selection.length > 1 ? 's' : ''} ${allCross ? 'unmarked' : 'marked cross-rack'}`);
+    setMessage(`${activeSelection.length} connector${activeSelection.length > 1 ? 's' : ''} ${allCross ? 'unmarked' : 'marked cross-rack'}`);
     setSelection([]);
   };
 
@@ -473,11 +474,11 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
         <Button variant="primary" disabled={!plan || !!plan.error} onClick={assign}>
           {plan && !plan.error ? `Assign ${plan.runs.length} cable${plan.runs.length > 1 ? 's' : ''}` : 'Assign'}
         </Button>
-        <Button disabled={!selection.length} onClick={markCrossRack}
+        <Button disabled={!activeSelection.length} onClick={markCrossRack}
           title="Cross-rack ports leave the rack: no in-rack cable; DC Layout assigns trunk cables to them">
           {allCross ? 'Unmark cross-rack' : 'Mark cross-rack'}
         </Button>
-        <Button disabled={!selection.length} onClick={() => setSelection([])}>Clear</Button>
+        <Button disabled={!activeSelection.length} onClick={() => setSelection([])}>Clear</Button>
         {plan?.error && <span className="warn">{plan.error}</span>}
         {message && <span className="muted">{message}</span>}
         <span className="muted">{`${cross.size} cross-rack`}</span>

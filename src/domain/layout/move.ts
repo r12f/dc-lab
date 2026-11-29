@@ -58,6 +58,6 @@ export function changeDesigns(
     next = { ...next, assignments: next.assignments.map((x) => (x.id === id ? { ...x, designId, serves: undefined } : x)) };
     changed++;
   }
-  if (changed) next = pruneCrossCables(designs, next);
+  if (changed) next = pruneCrossCables(designs, next, lib);
   return { layout: next, changed, skipped };
 }
