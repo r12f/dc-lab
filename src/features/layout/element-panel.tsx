@@ -53,7 +53,7 @@ export function ElementPanel({ lib, designs, layout, editor, selection, onSelect
       {kind === 'tray' && <TrayForm trays={pick(layout.trays)} layout={layout} editor={editor} />}
       {kind === 'facility' && <FacilityForm lib={lib} facilities={pick(layout.facilities)} editor={editor} />}
       {kind === 'door' && <DoorForm doors={pick(layout.doors)} layout={layout} editor={editor} />}
-      {kind === 'facility' && n === 1 && (
+      {kind === 'facility' && n === 1 && pick(layout.facilities)[0]?.kind !== 'other' && (
         <FacilityLinksForm lib={lib} designs={designs} layout={layout} facility={pick(layout.facilities)[0]} editor={editor} />
       )}
       {kind === 'row' && n === 1 && <RowFeedsSummary lib={lib} designs={designs} layout={layout} row={pick(layout.rows)[0]} />}

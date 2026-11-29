@@ -10,6 +10,7 @@ const toggle = (xs: string[] | undefined, id: string) => (xs?.includes(id) ? xs.
 export function FacilityLinksForm({ lib, designs, layout, facility: f, editor }: {
   lib: Library; designs: DesignLookup; layout: DcLayout; facility: Facility; editor: LayoutEditor;
 }) {
+  if (f.kind === 'other') return null;
   const load = computeFacilityLoads(lib, designs, layout).facility.get(f.id);
   const kw = (id: string) => load?.shares.find((s) => s.id === id)?.kw;
   const over = load?.capacityKw !== undefined && load.loadKw > load.capacityKw;
