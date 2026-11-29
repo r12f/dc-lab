@@ -11,14 +11,19 @@ import {
   type TopoBom,
   type TopoBomSettings,
 } from '../../domain/topo/bom';
-import { connectionsToCsv, expandTopoConnections } from '../../domain/topo/connections';
+import {
+  MAX_EXPORT_CONNECTIONS_LINKS,
+  connectionsToCsv,
+  connectionsToCsvChunks,
+  expandTopoConnections,
+} from '../../domain/topo/connections';
 import { topoDeviceIdMap } from '../../domain/topo/devices';
 import { setLinkField } from '../../domain/topo/edit';
 import { topoHardware, type GroupHardware } from '../../domain/topo/hardware';
 import { parseYaml } from '../../domain/topo/yaml';
 import { lineTotalW } from '../../domain/bom/types';
 import { formatGbps, formatPower } from '../../domain/units';
-import { downloadText } from '../../io/download';
+import { downloadChunks, downloadText } from '../../io/download';
 import { useAppStore } from '../../state/store';
 import { BomTable } from '../../ui/bom-table';
 import { Button } from '../../ui/button';
@@ -76,6 +81,18 @@ export interface TopoBomActionsProps {
   download?(filename: string, text: string, mime?: string): void;
 }
 
+/** Human-readable reason `Export Connections CSV` is unavailable, or `undefined` when enabled. */
+export function connectionsExportDisabledReason(
+  totalLinks: number,
+  maxLinks = MAX_EXPORT_CONNECTIONS_LINKS,
+): string | undefined {
+  if (totalLinks <= 0) return 'Define at least one link in topo to export connections.';
+  if (totalLinks > maxLinks) {
+    return `Per-port Connections CSV is capped at ${fmt(maxLinks)} links (current topology has ${fmt(totalLinks)}); use Export BOM CSV for full-scale totals.`;
+  }
+  return undefined;
+}
+
 /** Hook-free header action buttons for `Estimated BOM From Virtual Topo` (`Export BOM CSV` & `Export Connections CSV`). */
 export function TopoBomActions({
   lib,
@@ -84,28 +101,47 @@ export function TopoBomActions({
   bom,
   defs = [],
   filename,
-  download = downloadText,
+  download,
 }: TopoBomActionsProps) {
+  const overLimit = bom.links > MAX_EXPORT_CONNECTIONS_LINKS;
+  const disabledReason = connectionsExportDisabledReason(bom.links);
+
   const handleExportBom = () => {
-    download(`${filename}-bom.csv`, unifiedTopoBomToCsv(lib, bom, defs), 'text/csv');
+    (download ?? downloadText)(`${filename}-bom.csv`, unifiedTopoBomToCsv(lib, bom, defs), 'text/csv');
   };
 
   const handleExportConnections = () => {
-    if (bom.links === 0) return;
+    if (bom.links <= 0 || overLimit) return;
     const resolvedHw = hardware ?? topoHardware(lib, topo);
     const rows = expandTopoConnections(lib, topo, resolvedHw, topoDeviceIdMap(topo));
     const cablePnByLink = new Map(
       bom.cableBom.map((row) => [row.linkIndex, row.perCable !== undefined ? row.vendorModel : '']),
     );
-    download(`${filename}-connections.csv`, connectionsToCsv(rows, cablePnByLink), 'text/csv');
+    const outName = `${filename}-connections.csv`;
+    if (download) {
+      download(outName, connectionsToCsv(rows, cablePnByLink), 'text/csv');
+    } else {
+      downloadChunks(outName, connectionsToCsvChunks(rows, cablePnByLink), 'text/csv');
+    }
   };
 
   return (
     <div className="topo-bom-actions">
       <Button onClick={handleExportBom}>Export BOM CSV</Button>
-      <Button disabled={bom.links === 0} onClick={handleExportConnections}>
-        Export Connections CSV
-      </Button>
+      <span className="topo-export-btn-wrap" title={disabledReason}>
+        <Button
+          disabled={bom.links <= 0 || overLimit}
+          title={disabledReason}
+          onClick={handleExportConnections}
+        >
+          Export Connections CSV
+        </Button>
+      </span>
+      {overLimit && (
+        <span className="topo-export-limit-note" title={disabledReason}>
+          {`≤ ${fmt(MAX_EXPORT_CONNECTIONS_LINKS)} links max`}
+        </span>
+      )}
     </div>
   );
 }
