@@ -176,9 +176,11 @@ function replacement(v: YamlValue, old: string, inFlow: boolean): string {
   return plainOk(v, inFlow) ? v : quote(v);
 }
 
-/** A map key: plain when it is a simple name, else quoted (`"1": 54`). */
+/** A map key: plain when it is a simple (or dotted, e.g. `plane.index`) name, else quoted (`"1": 54`). */
 function keyText(k: string): string {
-  return /^[A-Za-z_][\w-]*$/.test(k) && !LOOKS_TYPED.test(k) ? k : `"${k.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+  return /^[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)*$/.test(k) && !LOOKS_TYPED.test(k)
+    ? k
+    : `"${k.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
 /** A value written inline: a scalar, or a flow collection (`{ a: 1, b: [x, y] }`). */

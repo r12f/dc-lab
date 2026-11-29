@@ -70,14 +70,38 @@ export class VariantIndex {
   }
 }
 
-/** The device as this item: the item's power / weight where set, the item type's otherwise. */
-export function withItemSpecs<T extends { power: { typicalW: number; maxW: number }; weightKg: number }>(device: T, item: ItemVariant | undefined): T {
+/** Effective 1x typical power (W) of a device: `item.specs.typicalW` when set, else `device.power.typicalW + pumpW`. */
+export function deviceTypicalW(
+  device: { power: { typicalW: number }; cooling?: { pumpW: number } },
+  item?: ItemVariant,
+): number {
+  return item?.specs?.typicalW ?? (device.power.typicalW + (device.cooling?.pumpW ?? 0));
+}
+
+/** Effective 1x max power (W) of a device: `item.specs.maxW` when set, else `device.power.maxW + pumpW`. */
+export function deviceMaxW(
+  device: { power: { maxW: number }; cooling?: { pumpW: number } },
+  item?: ItemVariant,
+): number {
+  return item?.specs?.maxW ?? (device.power.maxW + (device.cooling?.pumpW ?? 0));
+}
+
+/** The device as this item: the item's power / weight where set, else the item type's (including any CDU/chiller pump draw). */
+export function withItemSpecs<
+  T extends { power: { typicalW: number; maxW: number }; weightKg: number; cooling?: { capacityKw: number; pumpW: number } },
+>(device: T, item: ItemVariant | undefined): T {
   const s = item?.specs;
-  if (!s) return device;
+  const pumpW = device.cooling?.pumpW ?? 0;
+  if (!s && !pumpW) return device;
   return {
     ...device,
-    power: { ...device.power, typicalW: s.typicalW ?? device.power.typicalW, maxW: s.maxW ?? device.power.maxW },
-    weightKg: s.weightKg ?? device.weightKg,
+    power: {
+      ...device.power,
+      typicalW: deviceTypicalW(device, item),
+      maxW: deviceMaxW(device, item),
+    },
+    weightKg: s?.weightKg ?? device.weightKg,
+    ...(device.cooling ? { cooling: { ...device.cooling, pumpW: 0 } } : {}),
   };
 }
 

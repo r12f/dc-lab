@@ -11,6 +11,7 @@ import type { DesignEditor } from './use-design-editor';
 import { isRepeatable } from '../../domain/device/categories';
 import { findProfile } from '../../domain/device/breakout';
 import { repeatCount, sizedDevice } from '../../domain/design/sizing';
+import { deviceTypicalW } from '../../domain/items/variants';
 import { GroupOpticsEditor } from './group-optics-editor';
 import { PortConfigEditor } from './port-config-editor';
 
@@ -39,7 +40,7 @@ export function PlacementPanel({ lib, placement: p, templateId, editor, onRemove
     <>
       <Section title="Instance">
         <TextField label="Label" value={p.label} onChange={(label) => update((x) => ({ ...x, label }))} />
-        <p className="muted">{`${placed.name}${n > 1 ? ` ×${n}` : ''} · ${formatHeight(placed.height)} · ${formatPower(placed.power.typicalW)}`}</p>
+        <p className="muted">{`${placed.name}${n > 1 ? ` ×${n}` : ''} · ${formatHeight(placed.height)} · ${formatPower(deviceTypicalW(placed))}`}</p>
         {isRepeatable(device) && mount.kind === 'rack' && (
           <NumberField label={`Repeat (× ${formatHeight(sizedDevice(device, lib.racks.get(templateId)).height)} each)`} value={n} min={1}
             onChange={(r) => onError(editor.setRepeat(p.id, Math.max(1, Math.round(r))))} />

@@ -2,8 +2,9 @@ import type { Library } from '../library/library';
 import { computeRackMetrics, type RackMetrics } from '../design/metrics';
 import { buildRackBom } from '../bom/rack-bom';
 import { BomBuilder } from '../bom/bom-builder';
+import { categoryPickerLabel } from '../device/categories';
 import { crossCableItem, crossCablePowerByAssignment, crossPairKey, crossPairLengths, crossWiredPortCablesByAssignment, pruneCrossCables } from './cross-cables';
-import { cableAssemblyPowerW, variantLabel } from '../items/variants';
+import { cableAssemblyPowerW, deviceTypicalW, variantLabel, withItemSpecs } from '../items/variants';
 import type { BomLine } from '../bom/types';
 import type { DcLayout } from './types';
 import { tileWidthOf, type DesignLookup } from './tiles';
@@ -62,6 +63,14 @@ export function computeDcMetrics(lib: Library, designs: DesignLookup, layout: Dc
     m.typicalW += r.typicalW;
     if (r.typicalW > r.budgetW) m.warnings.push(`${row.name}: ${(r.typicalW / 1000).toFixed(1)} kW exceeds ${row.powerBudgetKw} kW budget`);
     m.rows.push(r);
+  }
+  for (const f of layout.facilities) {
+    const d = f.deviceId ? lib.devices.get(f.deviceId) : undefined;
+    if (!d) continue;
+    const specd = withItemSpecs(d, dcItem(lib, layout, d.id));
+    m.typicalW += specd.power.typicalW;
+    m.maxW += specd.power.maxW;
+    m.weightKg += specd.weightKg;
   }
   m.warnings.push(...loads.warnings);
   m.warnings.push(...infraWarnings(lib, designs, layout));
@@ -123,8 +132,8 @@ export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout
     const d = f.deviceId ? lib.devices.get(f.deviceId) : undefined;
     if (!d) continue;
     const v = dcItem(lib, layout, d.id);
-    bom.add({ key: `dcfloor:${d.id}`, kind: 'device', item: d.name, category: d.category,
-      itemTypeId: d.id, pickKey: d.id, itemId: v?.id, vendorModel: variantLabel(v), qty: 1, unitW: 0,
+    bom.add({ key: `dcfloor:${d.id}`, kind: 'device', item: d.name, category: categoryPickerLabel(d.category),
+      itemTypeId: d.id, pickKey: d.id, itemId: v?.id, vendorModel: variantLabel(v), qty: 1, unitW: deviceTypicalW(d, v),
       notes: ['dc-floor', f.name], properties: v?.properties });
   }
   // Cables between racks (cross-rack cabling), one line per cable type and estimated length.

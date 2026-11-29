@@ -105,6 +105,14 @@ export function nestingChoices(g: VGroup): string[] {
   return [...keys, ...keys.flatMap((a) => keys.filter((b) => b !== a).map((b) => `${a}>${b}`))];
 }
 
+/** Updates a group's chosen partition split (`su`, `su>plane`) when one of its partition keys is renamed. */
+export function renamePartitionInOptions(o: DiagramOptions, group: string, from: string, to: string): DiagramOptions {
+  const cur = o.partition[group];
+  if (!cur) return o;
+  const next = cur.split('>').map((k) => (k === from ? to : k)).join('>');
+  return next === cur ? o : { ...o, partition: { ...o.partition, [group]: next } };
+}
+
 /**
  * The nesting shown for a group: the option when valid; else at most two keys, in this order: the key a mapped
  * link uses on the group (the planes that pair up), the key it is reached by from below, the key it reaches up with.
