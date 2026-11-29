@@ -10,7 +10,7 @@ import type { CableMedia } from '../domain/optics/types';
 import { emptyProject, type BuiltinProfiles, type Project } from '../domain/project/types';
 import { mergeProjects } from '../domain/project/serializer';
 import type { PropertyDef, PropertyValue } from '../domain/properties/types';
-import { withValue } from '../domain/properties/properties';
+import { isValidPropertyValue, normalizePropertyDef, withValue } from '../domain/properties/properties';
 import { useTraces } from './traces';
 import type { UiSlice } from './ui-slice';
 
@@ -78,6 +78,48 @@ function syncLayoutCrossCables(project: Project, deletedCableMediaId?: string, b
 function nextLayoutEpoch(epochs: Record<string, number>, id: string): Record<string, number> {
   const prev = Object.hasOwn(epochs, id) ? epochs[id] : 0;
   return { ...epochs, [id]: prev + 1 };
+}
+
+/** Strips stored values of property `id` across `variants`, `racks`, and `builtinProperties` unless `keep(val)` returns true. */
+function pruneStoredPropertyValues(project: Project, id: string, keep?: (v: PropertyValue) => boolean): Project {
+  let variantsChanged = false;
+  const variants = project.variants.map((v) => {
+    if (!v.properties || !(id in v.properties) || (keep && keep(v.properties[id]))) return v;
+    variantsChanged = true;
+    const { [id]: _removed, ...rest } = v.properties;
+    void _removed;
+    return { ...v, properties: rest };
+  });
+
+  let racksChanged = false;
+  const racks = project.racks.map((r) => {
+    if (!r.properties || !(id in r.properties) || (keep && keep(r.properties[id]))) return r;
+    racksChanged = true;
+    const { [id]: _removed, ...rest } = r.properties;
+    void _removed;
+    return { ...r, properties: Object.keys(rest).length ? rest : undefined };
+  });
+
+  let builtinChanged = false;
+  const builtinProperties: Project['builtinProperties'] = {};
+  for (const [itemId, props] of Object.entries(project.builtinProperties)) {
+    if (!(id in props) || (keep && keep(props[id]))) {
+      builtinProperties[itemId] = props;
+      continue;
+    }
+    builtinChanged = true;
+    const { [id]: _removed, ...rest } = props;
+    void _removed;
+    if (Object.keys(rest).length > 0) builtinProperties[itemId] = rest;
+  }
+
+  if (!variantsChanged && !racksChanged && !builtinChanged) return project;
+  return {
+    ...project,
+    ...(variantsChanged ? { variants } : {}),
+    ...(racksChanged ? { racks } : {}),
+    ...(builtinChanged ? { builtinProperties } : {}),
+  };
 }
 
 /** Removes an item from `project[key]` and cascades cleanup of child vendor Items and dependent design/layout references. */
@@ -327,14 +369,25 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
       return { project: nextProject };
     });
   },
-  upsertPropertyDef: (def) =>
+  upsertPropertyDef: (rawDef) =>
     set((s) => {
+      const def = normalizePropertyDef(rawDef);
       const defs = s.project.propertyDefs;
-      const next = defs.some((d) => d.id === def.id) ? defs.map((d) => (d.id === def.id ? def : d)) : [...defs, def];
-      return { project: { ...s.project, propertyDefs: next } };
+      const nextDefs = defs.some((d) => d.id === def.id) ? defs.map((d) => (d.id === def.id ? def : d)) : [...defs, def];
+      const nextProject = pruneStoredPropertyValues(
+        { ...s.project, propertyDefs: nextDefs },
+        def.id,
+        (v) => isValidPropertyValue(def, v),
+      );
+      return { project: nextProject };
     }),
   removePropertyDef: (id) =>
-    set((s) => ({ project: { ...s.project, propertyDefs: s.project.propertyDefs.filter((d) => d.id !== id) } })),
+    set((s) => ({
+      project: pruneStoredPropertyValues(
+        { ...s.project, propertyDefs: s.project.propertyDefs.filter((d) => d.id !== id) },
+        id,
+      ),
+    })),
   setBuiltinProperty: (itemId, propertyId, value) =>
     set((s) => ({
       project: {
