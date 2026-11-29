@@ -29,16 +29,16 @@ export function LayoutModule() {
   const lib = useLibrary();
   const designs = useDesignLookup();
   const layouts = useAppStore((s) => s.project.layouts);
+  const projectEpoch = useAppStore((s) => s.projectEpoch);
+  const layoutEpochs = useAppStore((s) => s.layoutEpochs);
   const selectedId = useAppStore((s) => s.selected.layout);
   const select = useAppStore((s) => s.select);
   const upsert = useAppStore((s) => s.upsert);
   const remove = useAppStore((s) => s.remove);
-  const [sel, setSel] = useState<LayoutSelection>();
   /** Canvas mode: the plan, cross-rack cabling, or topo tracing. */
   const [mode, setMode] = useState<'plan' | 'cabling' | 'tracing'>('plan');
   const cabling = mode === 'cabling';
   const tracing = mode === 'tracing';
-  const [traceSides, setTraceSides] = useState<TraceSides>({});
   const traceId = useTraces((s) => s.openId);
   const openTrace = useTraces((s) => s.open);
   const allTraces = useTraces((s) => s.traces);
@@ -46,12 +46,38 @@ export function LayoutModule() {
   const resetOffsets = useTraces((s) => s.resetOffsets);
   const hidePass = useTraces((s) => s.hidePass);
   const setHidePass = useTraces((s) => s.setHidePass);
-  const [sides, setSides] = useState<CrossSides>({});
   const [hiddenView, setHiddenView] = useState<Set<string>>(new Set());
   const [picked, setPicked] = useState<string>();
   const rackDesigns = useAppStore((s) => s.project.rackDesigns);
 
   const layout = layouts.find((l) => l.id === selectedId);
+  const layoutGen = layout && Object.hasOwn(layoutEpochs, layout.id) ? layoutEpochs[layout.id] : 0;
+  const layoutSessionKey = layout ? `${projectEpoch}:${layout.id}:${layoutGen}` : `${projectEpoch}:`;
+
+  const [scoped, setScoped] = useState<{
+    key: string;
+    sel?: LayoutSelection;
+    traceSides: TraceSides;
+    sides: CrossSides;
+  }>({ key: layoutSessionKey, traceSides: {}, sides: {} });
+  const active = scoped.key === layoutSessionKey ? scoped : { key: layoutSessionKey, traceSides: {}, sides: {} };
+  const validRackIds = layout ? new Set(layout.assignments.map((a) => a.id)) : undefined;
+  const sel = active.sel;
+  const traceSides: TraceSides = {
+    a: active.traceSides.a && validRackIds?.has(active.traceSides.a.assignmentId) ? active.traceSides.a : undefined,
+    b: active.traceSides.b && validRackIds?.has(active.traceSides.b.assignmentId) ? active.traceSides.b : undefined,
+  };
+  const sides: CrossSides = {
+    a: active.sides.a && validRackIds?.has(active.sides.a) ? active.sides.a : undefined,
+    b: active.sides.b && validRackIds?.has(active.sides.b) ? active.sides.b : undefined,
+  };
+  const setSel = (next: LayoutSelection | undefined) =>
+    setScoped((cur) => ({ ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, traceSides: {}, sides: {} }), sel: next }));
+  const setTraceSides = (next: TraceSides) =>
+    setScoped((cur) => ({ ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, traceSides: {}, sides: {} }), traceSides: next }));
+  const setSides = (next: CrossSides) =>
+    setScoped((cur) => ({ ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, traceSides: {}, sides: {} }), sides: next }));
+
   const shownTrace = tracing ? allTraces.find((t) => t.id === traceId && t.layoutId === layout?.id) : undefined;
   const editor = useLayoutEditor(lib, designs, layout);
   useLayoutShortcuts(editor, sel, setSel, !!layout);
@@ -60,6 +86,7 @@ export function LayoutModule() {
     const l = newLayout(uniqueId(slugify('dc layout'), layouts.map((x) => x.id)), 'New DC layout');
     upsert('layouts', l);
     select('layout', l.id);
+    openTrace(undefined);
   };
   const selTiles: TileRef[] = sel?.kind === 'tile' ? sel.tiles : [];
   const freeTiles = layout ? selTiles.filter((t) => !assignmentAt(lib, designs, layout, t.rowId, t.tile)).length : 0;
@@ -76,6 +103,7 @@ export function LayoutModule() {
     const copy = { ...structuredClone(src), id: uniqueId(`${src.id}-copy`, layouts.map((x) => x.id)), name: `${src.name} (copy)` };
     upsert('layouts', copy);
     select('layout', copy.id);
+    openTrace(undefined);
   };
 
   return (
@@ -89,10 +117,10 @@ export function LayoutModule() {
           }))}
           filterable
           selectedId={selectedId}
-          onSelect={(id) => { select('layout', id); setSel(undefined); }}
+          onSelect={(id) => { select('layout', id); openTrace(undefined); }}
           onNew={create}
           onDuplicate={duplicate}
-          onDelete={(id) => { remove('layouts', id); select('layout', undefined); }}
+          onDelete={(id) => { remove('layouts', id); if (selectedId === id) select('layout', undefined); }}
           emptyText="Create a DC layout."
           lower={layout && tracing ? <TraceList layoutId={layout.id} /> : layout && <RackPalette lib={lib} designs={rackDesigns} picked={picked} onPick={setPicked}
             freeTiles={freeTiles} onAssign={(id) => assignTo(selTiles, id)} />}
@@ -134,14 +162,14 @@ export function LayoutModule() {
         )
       }
       inspector={layout && (tracing
-        ? <TracePanel lib={lib} designs={designs} layout={layout}
+        ? <TracePanel key={layoutSessionKey} lib={lib} designs={designs} layout={layout}
             selectedRackId={sel?.kind === 'assignment' && sel.ids.length === 1 ? sel.ids[0] : undefined}
             sides={traceSides} onSides={setTraceSides} />
         : cabling
-        ? <CrossCablingPanel lib={lib} designs={designs} layout={layout}
+        ? <CrossCablingPanel key={layoutSessionKey} lib={lib} designs={designs} layout={layout}
             selectedRackId={sel?.kind === 'assignment' && sel.ids.length === 1 ? sel.ids[0] : undefined}
             sides={sides} onSides={setSides} onChange={editor.setCrossCables} />
-        : <LayoutInspector lib={lib} designs={designs} layout={layout} editor={editor}
+        : <LayoutInspector key={layoutSessionKey} lib={lib} designs={designs} layout={layout} editor={editor}
             selection={sel} onSelect={setSel} />)}
     />
   );
