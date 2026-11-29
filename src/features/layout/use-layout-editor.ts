@@ -9,11 +9,11 @@ import { clampToRoom, snap } from '../../domain/layout/geometry';
 import { reorderTo } from '../../domain/layout/floor-plan';
 import { duplicateElements, type DuplicableKind } from '../../domain/layout/duplicate';
 import { changeDesigns, moveAssignments } from '../../domain/layout/move';
+import { removeAssignments, removeLayoutElements, type LayoutListName } from '../../domain/layout/remove';
 import { uniqueId } from '../../domain/ids';
-import { pruneFacilityLinks } from '../../domain/layout/facility-load';
 import { useAppStore } from '../../state/store';
 
-type ListName = 'rows' | 'aisles' | 'trays' | 'facilities' | 'doors';
+type ListName = LayoutListName;
 type Element = Row | Aisle | CableTray | Facility | Door;
 
 /** Commands on one DC layout. */
@@ -59,14 +59,7 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
   };
   const removeElement = (list: ListName, id: string) => removeElements(list, [id]);
   const removeElements = (list: ListName, ids: string[]) =>
-    mutate((l) => pruneFacilityLinks({
-      ...l,
-      [list]: (l[list] as Element[]).filter((e) => !ids.includes(e.id)),
-      sequence: l.sequence.filter((x) => !ids.includes(x)),
-      // Trays over / spanning a deleted band go with it.
-      trays: l.trays.filter((t) => !ids.includes(t.id) && ![t.overId, t.fromId, t.toId].some((x) => x && ids.includes(x))),
-      assignments: list === 'rows' ? l.assignments.filter((a) => !ids.includes(a.rowId)) : l.assignments,
-    }));
+    mutate((l) => removeLayoutElements(l, list, ids));
   /** Rows a PDU feeds / hot aisles a cooling unit serves. */
   const setFacilityLinks = (id: string, patch: Pick<Facility, 'rowIds'> | Pick<Facility, 'aisleIds'>) =>
     mutate((l) => ({ ...l, facilities: l.facilities.map((f) => (f.id === id ? { ...f, ...patch } : f)) }));
@@ -117,13 +110,8 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
     return r;
   };
   const unassign = (id: string) => unassignAll([id]);
-  /** Removes racks (and drops them from power / CDU racks' serve lists). */
-  const unassignAll = (ids: string[]) => mutate((l) => ({
-    ...l,
-    assignments: l.assignments.filter((a) => !ids.includes(a.id))
-      .map((a) => (a.serves?.some((x) => ids.includes(x)) ? { ...a, serves: a.serves.filter((x) => !ids.includes(x)) } : a)),
-    crossCables: l.crossCables?.filter((c) => ![...c.from, ...c.to].some((e) => ids.includes(e.assignmentId))),
-  }));
+  /** Removes racks (and drops them from power / CDU racks' serve lists and cross-rack cables). */
+  const unassignAll = (ids: string[]) => mutate((l) => removeAssignments(l, ids));
   /** Moves racks together by rows (in row order) and tiles; all or none. Returns the problem when they do not fit. */
   const moveRacks = (ids: string[], dRow: number, dTile: number): string | undefined => {
     if (!layout) return 'No layout';
