@@ -69,6 +69,18 @@ export const CONNECTION_CSV_HEADERS = [
   'Cable',
 ] as const;
 
+/**
+ * Interactive UI cap for synchronous per-port `Export Connections CSV` expansion.
+ * Above 100,000 links (~25 MB CSV), hyperscale virtual fabrics (millions of links) use `Export BOM CSV` instead
+ * of materializing millions of per-port rows on the browser main thread.
+ */
+export const MAX_EXPORT_CONNECTIONS_LINKS = 100_000;
+
+/** Safe ceiling below V8's `0x1ffffff8` (536,870,888 UTF-16 code units) maximum single-string length. */
+export const MAX_SINGLE_CSV_STRING_CHARS = 500_000_000;
+
+const DEFAULT_CSV_CHUNK_ROWS = 16_384;
+
 function formatPhysicalPort(poolPort: string, dp: DevicePort | undefined): string {
   if (!dp) return '';
   if (dp.fanout <= 1) return dp.cage;
@@ -205,44 +217,89 @@ export function filterConnections(rows: readonly PortConnection[], query: string
   });
 }
 
-function escapeCsvCell(value: string | number): string {
-  const s = String(value);
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+function escapeCsvStr(s: string): string {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 44 || c === 34 || c === 10 || c === 13) {
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+  }
+  return s;
+}
+
+/**
+ * Serialize connections into bounded RFC-4180 CSV string chunks (`BlobPart[]` whose concatenation `chunks.join('')`
+ * equals the full CSV text) so multi-hundred-thousand-row exports never allocate a single string near V8's 512 MB limit.
+ */
+export function connectionsToCsvChunks(
+  rows: readonly PortConnection[],
+  cablePnByLink?: ReadonlyMap<number, string>,
+  rowsPerChunk = DEFAULT_CSV_CHUNK_ROWS,
+): string[] {
+  const step = Math.max(1, Math.trunc(rowsPerChunk));
+  const headerLine = cablePnByLink
+    ? `${CONNECTION_CSV_HEADERS.join(',')},Cable PN`
+    : CONNECTION_CSV_HEADERS.join(',');
+  const chunks: string[] = [headerLine];
+  if (rows.length === 0) return chunks;
+
+  const speedCache = new Map<number, string>();
+  const pnCache = cablePnByLink ? new Map<number, string>() : undefined;
+  const formatSpeed = (gbps: number | undefined): string => {
+    if (gbps === undefined) return '';
+    let s = speedCache.get(gbps);
+    if (s === undefined) {
+      s = escapeCsvStr(formatGbps(gbps));
+      speedCache.set(gbps, s);
+    }
+    return s;
+  };
+  const formatPn = (linkIndex: number, cableName: string): string => {
+    if (!cablePnByLink || !cableName) return '';
+    let s = pnCache!.get(linkIndex);
+    if (s === undefined) {
+      s = escapeCsvStr(cablePnByLink.get(linkIndex) ?? '');
+      pnCache!.set(linkIndex, s);
+    }
+    return s;
+  };
+
+  let batch: string[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const base =
+      `${r.index},${escapeCsvStr(r.linkName)},${escapeCsvStr(r.fromDeviceId)},${escapeCsvStr(r.fromGroup)},` +
+      `${escapeCsvStr(r.fromRole)},${escapeCsvStr(r.fromPool)},${escapeCsvStr(r.fromPoolPort)},` +
+      `${escapeCsvStr(r.fromDevicePort)},${escapeCsvStr(r.fromMode)},${escapeCsvStr(r.fromOpticName)},` +
+      `${escapeCsvStr(r.toDeviceId)},${escapeCsvStr(r.toGroup)},${escapeCsvStr(r.toRole)},` +
+      `${escapeCsvStr(r.toPool)},${escapeCsvStr(r.toPoolPort)},${escapeCsvStr(r.toDevicePort)},` +
+      `${escapeCsvStr(r.toMode)},${escapeCsvStr(r.toOpticName)},${formatSpeed(r.speedGbps)},` +
+      `${escapeCsvStr(r.cableInstanceId)},${escapeCsvStr(r.cableName)}`;
+    batch.push(cablePnByLink ? `${base},${formatPn(r.linkIndex, r.cableName)}` : base);
+    if (batch.length === step) {
+      chunks.push(`\n${batch.join('\n')}`);
+      batch = [];
+    }
+  }
+  if (batch.length > 0) {
+    chunks.push(`\n${batch.join('\n')}`);
+  }
+  return chunks;
 }
 
 /** Serialize connections to RFC-4180 CSV; appends a `Cable PN` column when `cablePnByLink` is provided (blank when `cableName` is empty). */
 export function connectionsToCsv(
   rows: readonly PortConnection[],
   cablePnByLink?: ReadonlyMap<number, string>,
+  maxChars = MAX_SINGLE_CSV_STRING_CHARS,
 ): string {
-  const headers = cablePnByLink ? [...CONNECTION_CSV_HEADERS, 'Cable PN'] : CONNECTION_CSV_HEADERS;
-  const lines: string[] = [headers.map(escapeCsvCell).join(',')];
-  for (const r of rows) {
-    const cells: (string | number)[] = [
-      r.index,
-      r.linkName,
-      r.fromDeviceId,
-      r.fromGroup,
-      r.fromRole,
-      r.fromPool,
-      r.fromPoolPort,
-      r.fromDevicePort,
-      r.fromMode,
-      r.fromOpticName,
-      r.toDeviceId,
-      r.toGroup,
-      r.toRole,
-      r.toPool,
-      r.toPoolPort,
-      r.toDevicePort,
-      r.toMode,
-      r.toOpticName,
-      r.speedGbps !== undefined ? formatGbps(r.speedGbps) : '',
-      r.cableInstanceId,
-      r.cableName,
-    ];
-    if (cablePnByLink) cells.push(r.cableName ? (cablePnByLink.get(r.linkIndex) ?? '') : '');
-    lines.push(cells.map(escapeCsvCell).join(','));
+  const chunks = connectionsToCsvChunks(rows, cablePnByLink);
+  let totalChars = 0;
+  for (let i = 0; i < chunks.length; i++) totalChars += chunks[i].length;
+  if (totalChars > maxChars) {
+    throw new RangeError(
+      `Connections CSV (${rows.length.toLocaleString('en-US')} rows) exceeds single-string limit; use connectionsToCsvChunks instead.`,
+    );
   }
-  return lines.join('\n');
+  return chunks.join('');
 }
