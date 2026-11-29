@@ -291,10 +291,10 @@ function dacEndProblem(linkName: string, c: CableMedia, cableEnd: CableEnd, side
   return undefined;
 }
 
-function enginePortFiberType(dp: Pick<DevicePort, 'group' | 'reach'>): CableMedia['type'] | undefined {
+function enginePortFiberType(dp: Pick<DevicePort, 'group' | 'reach'>): 'fiber-sm' | 'fiber-mm' | undefined {
   if (dp.reach) return fiberTypeFor(dp.reach);
   if (!dp.group.opticalEngine || !dp.group.reaches?.length) return undefined;
-  const types = [...new Set(dp.group.reaches.map(fiberTypeFor).filter((t): t is CableMedia['type'] => !!t))];
+  const types = [...new Set(dp.group.reaches.map(fiberTypeFor).filter((t): t is 'fiber-sm' | 'fiber-mm' => !!t))];
   return types.length === 1 ? types[0] : undefined;
 }
 
