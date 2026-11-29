@@ -15,11 +15,12 @@ export interface BomColumn {
   cell(line: BomLine): string | number;
 }
 
-/** Custom properties marked `showInBom`; each line shows values for its own kind. */
+/** Custom properties marked `showInBom`; each line shows values for its own kind (untyped topology placeholders stay blank). */
 function propertyColumns(defs: readonly PropertyDef[]): BomColumn[] {
   return defs.filter((d) => d.showInBom).map((def) => ({
     header: def.name,
     cell: (l: BomLine) => {
+      if (!l.itemTypeId && !l.properties && (l.key.startsWith('group:') || l.key.startsWith('link:'))) return '';
       return def.appliesTo.includes(l.kind) ? formatValue(def, valueOf(l, def)) : '';
     },
   }));

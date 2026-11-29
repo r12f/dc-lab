@@ -427,6 +427,9 @@ export function cablePlugComponent(cable: CableMedia): { a: number; b: number } 
 export interface ReceptacleComponent {
   readonly uSize: number;
   readonly vSize: number;
+  readonly uPhys?: number;
+  readonly vPhys?: number;
+  readonly links?: number;
   readonly multiPairs: readonly {
     readonly lanes: number;
     readonly fromLanesPerReceptacle?: number;
@@ -434,18 +437,62 @@ export interface ReceptacleComponent {
   }[];
 }
 
+export interface ComponentRun {
+  readonly uPhys: number;
+  readonly vPhys: number;
+  readonly links: number;
+  readonly repeat: number;
+}
+
+export interface LinkCableRunPlan {
+  readonly sliceCount: number;
+  readonly sliceRuns: readonly ComponentRun[];
+}
+
 /** Physical receptacle bipartite multigraph of an expanded `VLink`. */
 export interface LinkReceptacleGraph {
   readonly usedFromReceptacles: number;
   readonly usedToReceptacles: number;
   readonly components: readonly ReceptacleComponent[];
+  readonly runPlan?: LinkCableRunPlan;
 }
 
 const EMPTY_RECEPTACLE_GRAPH: LinkReceptacleGraph = {
   usedFromReceptacles: 0,
   usedToReceptacles: 0,
   components: [],
+  runPlan: { sliceCount: 0, sliceRuns: [] },
 };
+
+function appendComponentRun(
+  runs: ComponentRun[],
+  uPhys: number,
+  vPhys: number,
+  links: number,
+  repeat = 1,
+): void {
+  if (repeat <= 0) return;
+  const last = runs[runs.length - 1];
+  if (last && last.uPhys === uPhys && last.vPhys === vPhys && last.links === links) {
+    runs[runs.length - 1] = { uPhys, vPhys, links, repeat: last.repeat + repeat };
+  } else {
+    runs.push({ uPhys, vPhys, links, repeat });
+  }
+}
+
+function compressComponentRuns(comps: readonly ReceptacleComponent[]): ComponentRun[] {
+  if (comps.length === 0) return [];
+  if (comps.length === 1) {
+    const c = comps[0];
+    return [{ uPhys: c.uPhys ?? c.uSize, vPhys: c.vPhys ?? c.vSize, links: c.links ?? Math.max(c.uSize, c.vSize), repeat: 1 }];
+  }
+  const runs: ComponentRun[] = [];
+  for (let i = 0; i < comps.length; i++) {
+    const c = comps[i];
+    appendComponentRun(runs, c.uPhys ?? c.uSize, c.vPhys ?? c.vSize, c.links ?? Math.max(c.uSize, c.vSize), 1);
+  }
+  return runs;
+}
 
 interface PoolReceptacleTable {
   readonly slotCount: number;
@@ -530,6 +577,8 @@ function buildComponentsFromIntPairs(
   const vKeyToDense = new Map<number, number>();
   const uDenseLpr: (number | undefined)[] = [];
   const vDenseLpr: (number | undefined)[] = [];
+  const uDensePhys: number[] = [];
+  const vDensePhys: number[] = [];
   const uAdjTargets: number[][] = [];
   const uAdjLanes: number[][] = [];
   const uAdjIndexMaps: (Map<number, number> | undefined)[] = [];
@@ -547,7 +596,9 @@ function buildComponentsFromIntPairs(
       u = uDenseLpr.length;
       uKeyToDense.set(uKey, u);
       uDenseLpr.push(uLprOf(uKey));
-      usedFromReceptacles += uPhysOf(uKey);
+      const pU = uPhysOf(uKey);
+      uDensePhys.push(pU);
+      usedFromReceptacles += pU;
       uAdjTargets.push([]);
       uAdjLanes.push([]);
       uAdjIndexMaps.push(undefined);
@@ -558,7 +609,9 @@ function buildComponentsFromIntPairs(
       v = vDenseLpr.length;
       vKeyToDense.set(vKey, v);
       vDenseLpr.push(vLprOf(vKey));
-      usedToReceptacles += vPhysOf(vKey);
+      const pV = vPhysOf(vKey);
+      vDensePhys.push(pV);
+      usedToReceptacles += pV;
       vAdjTargets.push([]);
     }
 
@@ -635,13 +688,21 @@ function buildComponentsFromIntPairs(
       fromLanesPerReceptacle?: number;
       toLanesPerReceptacle?: number;
     }[] = [];
+    let uPhys = 0;
+    let vPhys = 0;
+    let links = 0;
+    for (let idx = 0; idx < vTail; idx++) {
+      vPhys += vDensePhys[qV[idx]];
+    }
     for (let idx = 0; idx < uTail; idx++) {
       const u = qU[idx];
+      uPhys += uDensePhys[u];
       const fromLpr = uDenseLpr[u];
       const targets = uAdjTargets[u];
       const lanes = uAdjLanes[u];
       for (let k = 0; k < targets.length; k++) {
         const ln = lanes[k];
+        links += ln;
         if (ln > 1) {
           multiPairs.push({
             lanes: ln,
@@ -651,10 +712,15 @@ function buildComponentsFromIntPairs(
         }
       }
     }
-    components.push({ uSize: uTail, vSize: vTail, multiPairs });
+    components.push({ uSize: uTail, vSize: vTail, uPhys, vPhys, links, multiPairs });
   }
 
-  return { usedFromReceptacles, usedToReceptacles, components };
+  return {
+    usedFromReceptacles,
+    usedToReceptacles,
+    components,
+    runPlan: { sliceCount: components.length > 0 ? 1 : 0, sliceRuns: compressComponentRuns(components) },
+  };
 }
 
 function componentShapeKey(c: ReceptacleComponent): string {
@@ -991,33 +1057,58 @@ function uniqueBlockRepresentatives(
   perPair: number,
   startCursor: number,
   table: PoolReceptacleTable,
-): number[][] {
+): { reps: number[][]; repOfBlock: number[] } {
   const reps: number[][] = [];
-  const seenSigs = new Set<string>();
-  for (const blk of blocks) {
-    const relabel = new Map<number, number>();
-    const parts: string[] = [];
-    for (let idx = 0; idx < blk.length; idx++) {
-      const m = blk[idx];
-      const base = startCursor + m * perPair;
-      for (let k = 0; k < perPair; k++) {
-        const r = table.slotToLocal[base + k];
-        let norm = relabel.get(r);
-        if (norm === undefined) {
-          norm = relabel.size;
-          relabel.set(r, norm);
+  const sigToRep = new Map<string, number>();
+  const repOfBlock: number[] = new Array(blocks.length);
+  for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+    const blk = blocks[bIdx];
+    let sig: string;
+    if (blk.length === 1 && perPair === 1) {
+      const r = table.slotToLocal[startCursor + blk[0]];
+      sig = `0:${table.localLpr[r] ?? ''}:${table.localPhys[r]}`;
+    } else {
+      const relabel = new Map<number, number>();
+      const parts: string[] = [];
+      for (let idx = 0; idx < blk.length; idx++) {
+        const m = blk[idx];
+        const base = startCursor + m * perPair;
+        for (let k = 0; k < perPair; k++) {
+          const r = table.slotToLocal[base + k];
+          let norm = relabel.get(r);
+          if (norm === undefined) {
+            norm = relabel.size;
+            relabel.set(r, norm);
+          }
+          parts.push(`${norm}:${table.localLpr[r] ?? ''}:${table.localPhys[r]}`);
         }
-        parts.push(`${norm}:${table.localLpr[r] ?? ''}`);
+        parts.push('|');
       }
-      parts.push('|');
+      sig = parts.join(',');
     }
-    const sig = parts.join(',');
-    if (!seenSigs.has(sig)) {
-      seenSigs.add(sig);
+    let repIdx = sigToRep.get(sig);
+    if (repIdx === undefined) {
+      repIdx = reps.length;
+      sigToRep.set(sig, repIdx);
       reps.push(blk);
     }
+    repOfBlock[bIdx] = repIdx;
   }
-  return reps;
+  return { reps, repOfBlock };
+}
+
+function collapseIndexRuns(indices: readonly number[]): { rep: number; count: number }[] {
+  const out: { rep: number; count: number }[] = [];
+  for (let i = 0; i < indices.length; i++) {
+    const rep = indices[i];
+    const last = out[out.length - 1];
+    if (last && last.rep === rep) {
+      out[out.length - 1] = { rep, count: last.count + 1 };
+    } else {
+      out.push({ rep, count: 1 });
+    }
+  }
+  return out;
 }
 
 function evalRoundRobinStar(
@@ -1112,6 +1203,7 @@ function evaluateUniformLinkPlan(
       usedFromReceptacles: sliceCount * single.usedFromReceptacles,
       usedToReceptacles: sliceCount * single.usedToReceptacles,
       components: single.components,
+      runPlan: { sliceCount, sliceRuns: single.runPlan?.sliceRuns ?? [] },
     };
   }
 
@@ -1127,14 +1219,26 @@ function evaluateUniformLinkPlan(
       rem * (starHi?.usedFromReceptacles ?? 0) + (sTo - rem) * (starLo?.usedFromReceptacles ?? 0);
     const usedToPerSlice =
       rem * (starHi?.usedToReceptacles ?? 0) + (sTo - rem) * (starLo?.usedToReceptacles ?? 0);
-    const components = dedupComponentShapes([
-      ...(starHi?.components ?? []),
-      ...(starLo?.components ?? []),
-    ]);
+    const hiComps = starHi?.components ?? [];
+    const loComps = starLo?.components ?? [];
+    const maxComps = Math.max(hiComps.length, loComps.length);
+    const sliceRuns: ComponentRun[] = [];
+    for (let idx = 0; idx < maxComps; idx++) {
+      if (idx < hiComps.length) {
+        const c = hiComps[idx];
+        appendComponentRun(sliceRuns, c.uPhys ?? c.uSize, c.vPhys ?? c.vSize, c.links ?? 1, rem);
+      }
+      if (idx < loComps.length) {
+        const c = loComps[idx];
+        appendComponentRun(sliceRuns, c.uPhys ?? c.uSize, c.vPhys ?? c.vSize, c.links ?? 1, sTo - rem);
+      }
+    }
+    const components = dedupComponentShapes([...hiComps, ...loComps]);
     return {
       usedFromReceptacles: sliceCount * usedFromPerSlice,
       usedToReceptacles: sliceCount * usedToPerSlice,
       components,
+      runPlan: { sliceCount, sliceRuns },
     };
   }
 
@@ -1163,15 +1267,18 @@ function evaluateUniformLinkPlan(
 
   const iBlocks = partitionIndicesBySharedReceptacles(sFrom, perPair, curB, tableB);
   const jBlocks = partitionIndicesBySharedReceptacles(sTo, perPair, curA, tableA);
-  const iReps = uniqueBlockRepresentatives(iBlocks, perPair, curB, tableB);
-  const jReps = uniqueBlockRepresentatives(jBlocks, perPair, curA, tableA);
+  const { reps: iReps, repOfBlock: repOfI } = uniqueBlockRepresentatives(iBlocks, perPair, curB, tableB);
+  const { reps: jReps, repOfBlock: repOfJ } = uniqueBlockRepresentatives(jBlocks, perPair, curA, tableA);
 
   const rCountA = Math.max(1, tableA.localCount);
   const rCountB = Math.max(1, tableB.localCount);
   const allComps: ReceptacleComponent[] = [];
+  const cellRuns: ComponentRun[][][] = Array.from({ length: iReps.length }, () => new Array(jReps.length));
 
-  for (const iBlk of iReps) {
-    for (const jBlk of jReps) {
+  for (let ri = 0; ri < iReps.length; ri++) {
+    const iBlk = iReps[ri];
+    for (let rj = 0; rj < jReps.length; rj++) {
+      const jBlk = jReps[rj];
       const edgeCount = iBlk.length * jBlk.length * perPair;
       const pairsU = new Int32Array(edgeCount);
       const pairsV = new Int32Array(edgeCount);
@@ -1198,7 +1305,39 @@ function evaluateUniformLinkPlan(
         (vKey) => tableB.localLpr[vKey % rCountB],
         (vKey) => tableB.localPhys[vKey % rCountB],
       );
+      cellRuns[ri][rj] = [...(cellGraph.runPlan?.sliceRuns ?? [])];
       for (const c of cellGraph.components) allComps.push(c);
+    }
+  }
+
+  const iRepRuns = collapseIndexRuns(repOfI);
+  const jRepRuns = collapseIndexRuns(repOfJ);
+  const sliceRuns: ComponentRun[] = [];
+  for (let irIdx = 0; irIdx < iRepRuns.length; irIdx++) {
+    const ir = iRepRuns[irIdx];
+    const rowSingleRun = jRepRuns.length === 1 && cellRuns[ir.rep][jRepRuns[0].rep].length === 1;
+    if (rowSingleRun) {
+      const jr = jRepRuns[0];
+      const cr = cellRuns[ir.rep][jr.rep][0];
+      appendComponentRun(sliceRuns, cr.uPhys, cr.vPhys, cr.links, ir.count * jr.count * cr.repeat);
+    } else {
+      for (let rep = 0; rep < ir.count; rep++) {
+        for (let jrIdx = 0; jrIdx < jRepRuns.length; jrIdx++) {
+          const jr = jRepRuns[jrIdx];
+          const crs = cellRuns[ir.rep][jr.rep];
+          if (crs.length === 1) {
+            const cr = crs[0];
+            appendComponentRun(sliceRuns, cr.uPhys, cr.vPhys, cr.links, jr.count * cr.repeat);
+          } else {
+            for (let jRep = 0; jRep < jr.count; jRep++) {
+              for (let cIdx = 0; cIdx < crs.length; cIdx++) {
+                const cr = crs[cIdx];
+                appendComponentRun(sliceRuns, cr.uPhys, cr.vPhys, cr.links, cr.repeat);
+              }
+            }
+          }
+        }
+      }
     }
   }
 
@@ -1206,13 +1345,22 @@ function evaluateUniformLinkPlan(
     usedFromReceptacles: sliceCount * sFrom * physOneA,
     usedToReceptacles: sliceCount * sTo * physOneB,
     components: dedupComponentShapes(allComps),
+    runPlan: { sliceCount, sliceRuns },
   };
 }
 
-function buildRawPairsReceptacleGraph(
+interface EncodedRawPairs {
+  readonly pairsU: readonly number[];
+  readonly pairsV: readonly number[];
+  readonly uLprOf: (uKey: number) => number | undefined;
+  readonly uPhysOf: (uKey: number) => number;
+  readonly vLprOf: (vKey: number) => number | undefined;
+  readonly vPhysOf: (vKey: number) => number;
+}
+
+function encodeRawPairsReceptacles(
   ga: VGroup,
   gb: VGroup,
-  link: VLink,
   tableA: PoolReceptacleTable,
   tableB: PoolReceptacleTable,
   opticA: OpticDefinition | undefined,
@@ -1221,9 +1369,7 @@ function buildRawPairsReceptacleGraph(
   ghwB: GroupHardware | undefined,
   directAttach: boolean,
   pairs: readonly RawPortPair[],
-): LinkReceptacleGraph {
-  if (!pairs.length) return EMPTY_RECEPTACLE_GRAPH;
-
+): EncodedRawPairs {
   const extraLprA: (number | undefined)[] = [];
   const extraPhysA: number[] = [];
   const extraPortMapA = new Map<string, number>();
@@ -1311,31 +1457,56 @@ function buildRawPairsReceptacleGraph(
     }
   }
 
-  void link;
-  return buildComponentsFromIntPairs(
+  return {
     pairsU,
     pairsV,
-    pairs.length,
-    (uKey) => {
+    uLprOf: (uKey) => {
       if (uKey >= overflowBaseA) return undefined;
       const loc = uKey % strideA;
       return loc < tableA.localCount ? tableA.localLpr[loc] : extraLprA[loc - tableA.localCount];
     },
-    (uKey) => {
+    uPhysOf: (uKey) => {
       if (uKey >= overflowBaseA) return 1;
       const loc = uKey % strideA;
       return loc < tableA.localCount ? tableA.localPhys[loc] : extraPhysA[loc - tableA.localCount];
     },
-    (vKey) => {
+    vLprOf: (vKey) => {
       if (vKey >= overflowBaseB) return undefined;
       const loc = vKey % strideB;
       return loc < tableB.localCount ? tableB.localLpr[loc] : extraLprB[loc - tableB.localCount];
     },
-    (vKey) => {
+    vPhysOf: (vKey) => {
       if (vKey >= overflowBaseB) return 1;
       const loc = vKey % strideB;
       return loc < tableB.localCount ? tableB.localPhys[loc] : extraPhysB[loc - tableB.localCount];
     },
+  };
+}
+
+function buildRawPairsReceptacleGraph(
+  ga: VGroup,
+  gb: VGroup,
+  link: VLink,
+  tableA: PoolReceptacleTable,
+  tableB: PoolReceptacleTable,
+  opticA: OpticDefinition | undefined,
+  opticB: OpticDefinition | undefined,
+  ghwA: GroupHardware | undefined,
+  ghwB: GroupHardware | undefined,
+  directAttach: boolean,
+  pairs: readonly RawPortPair[],
+): LinkReceptacleGraph {
+  void link;
+  if (!pairs.length) return EMPTY_RECEPTACLE_GRAPH;
+  const enc = encodeRawPairsReceptacles(ga, gb, tableA, tableB, opticA, opticB, ghwA, ghwB, directAttach, pairs);
+  return buildComponentsFromIntPairs(
+    enc.pairsU,
+    enc.pairsV,
+    pairs.length,
+    enc.uLprOf,
+    enc.uPhysOf,
+    enc.vLprOf,
+    enc.vPhysOf,
   );
 }
 
@@ -1894,4 +2065,548 @@ export function hardwareProblems(lib: Library, v: VirtualTopo, hw = topoHardware
   }
   problems.push(...mediaProblems(lib, v, hw));
   return problems;
+}
+
+interface PackState {
+  open: boolean;
+  curU: number;
+  curV: number;
+  curL: number;
+  assemblies: number;
+}
+
+function applyComponentRunToPackState(
+  st: PackState,
+  run: ComponentRun,
+  maxU: number,
+  maxV: number,
+  maxL: number,
+): void {
+  const { uPhys, vPhys, links, repeat } = run;
+  if (repeat <= 0) return;
+
+  const singleAssemblies = Math.max(
+    1,
+    uPhys > 0 ? Math.ceil(uPhys / maxU) : 1,
+    vPhys > 0 ? Math.ceil(vPhys / maxV) : 1,
+    links > 0 ? Math.ceil(links / maxL) : 1,
+  );
+  if (singleAssemblies > 1) {
+    st.open = false;
+    st.curU = 0;
+    st.curV = 0;
+    st.curL = 0;
+    st.assemblies += repeat * singleAssemblies;
+    return;
+  }
+
+  let rem = repeat;
+  if (st.open) {
+    const fitU = uPhys > 0 ? Math.floor((maxU - st.curU) / uPhys) : rem;
+    const fitV = vPhys > 0 ? Math.floor((maxV - st.curV) / vPhys) : rem;
+    const fitL = links > 0 ? Math.floor((maxL - st.curL) / links) : rem;
+    const fitInOpen = Math.max(0, Math.min(rem, fitU, fitV, fitL));
+    if (fitInOpen > 0) {
+      st.curU += fitInOpen * uPhys;
+      st.curV += fitInOpen * vPhys;
+      st.curL += fitInOpen * links;
+      rem -= fitInOpen;
+    }
+    if (rem === 0) return;
+    st.open = false;
+    st.curU = 0;
+    st.curV = 0;
+    st.curL = 0;
+  }
+
+  const perCableComps = Math.max(
+    1,
+    Math.min(
+      uPhys > 0 ? Math.floor(maxU / uPhys) : rem,
+      vPhys > 0 ? Math.floor(maxV / vPhys) : rem,
+      links > 0 ? Math.floor(maxL / links) : rem,
+    ),
+  );
+  const fullCables = Math.floor((rem - 1) / perCableComps);
+  const lastCount = rem - fullCables * perCableComps;
+  st.assemblies += fullCables + 1;
+  st.open = true;
+  st.curU = lastCount * uPhys;
+  st.curV = lastCount * vPhys;
+  st.curL = lastCount * links;
+}
+
+function countPackedSliceRuns(
+  plan: LinkCableRunPlan,
+  maxU: number,
+  maxV: number,
+  maxL: number,
+): number {
+  const { sliceCount, sliceRuns } = plan;
+  if (sliceCount <= 0 || sliceRuns.length === 0) return 0;
+
+  const st: PackState = { open: false, curU: 0, curV: 0, curL: 0, assemblies: 0 };
+  if (sliceRuns.length === 1) {
+    const r = sliceRuns[0];
+    applyComponentRunToPackState(st, { ...r, repeat: r.repeat * sliceCount }, maxU, maxV, maxL);
+    return st.assemblies;
+  }
+
+  const seen = new Map<string, { slice: number; assemblies: number }>();
+  let s = 0;
+  while (s < sliceCount) {
+    const stateKey = st.open ? `${st.curU},${st.curV},${st.curL}` : 'closed';
+    const prev = seen.get(stateKey);
+    if (prev !== undefined) {
+      const cycleLen = s - prev.slice;
+      const cycleAssemblies = st.assemblies - prev.assemblies;
+      const cycles = Math.floor((sliceCount - s) / cycleLen);
+      if (cycles > 0) {
+        st.assemblies += cycles * cycleAssemblies;
+        s += cycles * cycleLen;
+        seen.clear();
+        continue;
+      }
+    } else {
+      seen.set(stateKey, { slice: s, assemblies: st.assemblies });
+    }
+    for (let i = 0; i < sliceRuns.length; i++) {
+      applyComponentRunToPackState(st, sliceRuns[i], maxU, maxV, maxL);
+    }
+    s += 1;
+  }
+  return st.assemblies;
+}
+
+function linksPerOrientedLinkEnd(
+  lib: Library,
+  g: VGroup | undefined,
+  ghw: GroupHardware | undefined,
+  pool: string,
+  cableEnd: CableEnd,
+  directAttach: boolean,
+): number | undefined {
+  const port = g ? (g.poolNames[pool] ?? []).map((n) => ghw?.ports.get(n)).find((p) => !!p) : undefined;
+  if (!port || !g) return undefined;
+  const optic = lib.optics.get(g.poolOptics[pool]);
+  const r = directAttach ? 1 : cablesPerPort(port.group, optic);
+  return (cableEnd.count * port.fanout) / r;
+}
+
+function computeLinkPerCable(
+  lib: Library,
+  ga: VGroup | undefined,
+  gb: VGroup | undefined,
+  link: VLink,
+  hw: ReadonlyMap<string, GroupHardware>,
+  fromEnd: CableEnd,
+  toEnd: CableEnd,
+  directAttach: boolean,
+): number {
+  const fromPer = linksPerOrientedLinkEnd(lib, ga, hw.get(link.from.group), link.from.ports, fromEnd, directAttach);
+  const toPer = linksPerOrientedLinkEnd(lib, gb, hw.get(link.to.group), link.to.ports, toEnd, directAttach);
+  return fromPer !== undefined && toPer !== undefined
+    ? Math.min(fromPer, toPer)
+    : (fromPer ?? toPer ?? Math.max(1, Math.min(fromEnd.count, toEnd.count)));
+}
+
+export interface PlannedLinkCables {
+  readonly fromEnd: CableEnd;
+  readonly toEnd: CableEnd;
+  readonly perCable: number;
+  readonly qty: number;
+  readonly receptacleBound?: { count: number; endCount: number };
+}
+
+/**
+ * Orient `cable` on `link` and compute its exact physical assembly count (`qty`) and `perCable` capacity.
+ * Returns `undefined` when `link.links === undefined` or `orientLinkCable` fails.
+ */
+export function planLinkCables(
+  lib: Library,
+  v: VirtualTopo,
+  link: VLink,
+  cable: CableMedia,
+  hw: ReadonlyMap<string, GroupHardware>,
+  groupByName?: ReadonlyMap<string, VGroup>,
+): PlannedLinkCables | undefined {
+  if (link.links === undefined) return undefined;
+  const direct = isDirectAttach(cable.type);
+  const graph = buildLinkReceptacleGraph(lib, v, link, direct, hw);
+  const { fromEnd, toEnd, problem } = orientLinkCable(lib, v, link, cable, hw, undefined, graph);
+  if (problem) return undefined;
+
+  const byName = groupByName ?? new Map(v.groups.map((g) => [g.name, g]));
+  const ga = byName.get(link.from.group);
+  const gb = byName.get(link.to.group);
+  const perCable = computeLinkPerCable(lib, ga, gb, link, hw, fromEnd, toEnd, direct);
+
+  if (link.links <= 0) {
+    return { fromEnd, toEnd, perCable, qty: 0 };
+  }
+
+  const fromEndCount = Math.max(1, fromEnd.count);
+  const toEndCount = Math.max(1, toEnd.count);
+  const byLinks =
+    perCable < 1 ? link.links * Math.max(1, Math.round(1 / perCable)) : Math.ceil(link.links / perCable);
+  const byFrom = Math.ceil(graph.usedFromReceptacles / fromEndCount);
+  const byTo = Math.ceil(graph.usedToReceptacles / toEndCount);
+  const packedQty = graph.runPlan
+    ? countPackedSliceRuns(graph.runPlan, fromEndCount, toEndCount, perCable)
+    : Math.max(byFrom, byTo);
+  const qty = perCable < 1 ? byLinks : Math.max(byLinks, packedQty);
+
+  const receptacleBound =
+    qty > byLinks
+      ? byFrom >= byTo
+        ? { count: graph.usedFromReceptacles, endCount: fromEndCount }
+        : { count: graph.usedToReceptacles, endCount: toEndCount }
+      : undefined;
+
+  return {
+    fromEnd,
+    toEnd,
+    perCable,
+    qty,
+    ...(receptacleBound ? { receptacleBound } : {}),
+  };
+}
+
+/**
+ * Resolve collision-free `<linkPrefix>` stems across `links` so `<linkPrefix>-<paddedDigits>` is globally unique:
+ * keeps `link.name` untouched whenever it is unique across `links`, and appends `-<n>` only on duplicate names.
+ */
+export function resolveLinkCablePrefixes(links: readonly VLink[]): string[] {
+  const bases = links.map((l) => l.name.trim() || `link-${l.index + 1}`);
+  const counts = new Map<string, number>();
+  for (const b of bases) {
+    counts.set(b, (counts.get(b) ?? 0) + 1);
+  }
+  const taken = new Set<string>();
+  for (const [b, c] of counts) {
+    if (c === 1) taken.add(b);
+  }
+  return bases.map((b) => {
+    if (!taken.has(b)) {
+      taken.add(b);
+      return b;
+    }
+    if ((counts.get(b) ?? 0) === 1) {
+      return b;
+    }
+    let suffix = 2;
+    let candidate = `${b}-${suffix}`;
+    while (taken.has(candidate)) {
+      suffix += 1;
+      candidate = `${b}-${suffix}`;
+    }
+    taken.add(candidate);
+    return candidate;
+  });
+}
+
+function formatCableSeqId(prefix: string, seq: number, padWidth: number): string {
+  return `${prefix}-${String(seq).padStart(padWidth, '0')}`;
+}
+
+/**
+ * Validate `cable` on expanded `pairs` and assign physical `Cable ID`s (`<linkPrefix>-<paddedSeq>`) in `O(pairs)` time:
+ * - `valid: false` -> empty `""` IDs;
+ * - `perCable < 1` -> `k = Math.round(1 / perCable)` consecutive IDs per connection joined with `"; "`;
+ * - `perCable >= 1` -> connected components of physical receptacles packed up to `(fromEnd.count, toEnd.count, perCable)`
+ *   so co-bundled connections share the exact same `Cable ID` and total distinct IDs strictly equals `Link BOM` `qty`.
+ */
+export function assignLinkCableInstanceIds(
+  lib: Library,
+  v: VirtualTopo,
+  link: VLink,
+  cable: CableMedia,
+  hw: ReadonlyMap<string, GroupHardware>,
+  pairs: readonly RawPortPair[],
+  linkPrefix: string,
+): { valid: boolean; ids: string[]; qty: number } {
+  const edgeCount = pairs.length;
+  if (edgeCount === 0) return { valid: false, ids: [], qty: 0 };
+
+  const byName = new Map(v.groups.map((g) => [g.name, g]));
+  const ga = byName.get(link.from.group);
+  const gb = byName.get(link.to.group);
+  if (!ga || !gb) {
+    return { valid: false, ids: new Array<string>(edgeCount).fill(''), qty: 0 };
+  }
+
+  const direct = isDirectAttach(cable.type);
+  const ghwA = hw.get(ga.name);
+  const ghwB = hw.get(gb.name);
+  const opticA = ga.poolOptics[link.from.ports] ? lib.optics.get(ga.poolOptics[link.from.ports]) : undefined;
+  const opticB = gb.poolOptics[link.to.ports] ? lib.optics.get(gb.poolOptics[link.to.ports]) : undefined;
+  const tableA = buildPoolReceptacleTable(ga, link.from.ports, opticA, ghwA, direct);
+  const tableB = buildPoolReceptacleTable(gb, link.to.ports, opticB, ghwB, direct);
+  const enc = encodeRawPairsReceptacles(ga, gb, tableA, tableB, opticA, opticB, ghwA, ghwB, direct, pairs);
+
+  // Build bipartite connected components and track each component's edge list in O(pairs) time.
+  const uKeyToDense = new Map<number, number>();
+  const vKeyToDense = new Map<number, number>();
+  const uDenseLpr: (number | undefined)[] = [];
+  const vDenseLpr: (number | undefined)[] = [];
+  const uDensePhys: number[] = [];
+  const vDensePhys: number[] = [];
+  const uAdjTargets: number[][] = [];
+  const uAdjLanes: number[][] = [];
+  const uAdjIndexMaps: (Map<number, number> | undefined)[] = [];
+  const vAdjTargets: number[][] = [];
+  const uHeadEdge: number[] = [];
+  const uTailEdge: number[] = [];
+  const nextEdge = new Int32Array(edgeCount).fill(-1);
+
+  let usedFromReceptacles = 0;
+  let usedToReceptacles = 0;
+
+  for (let e = 0; e < edgeCount; e++) {
+    const uKey = enc.pairsU[e];
+    const vKey = enc.pairsV[e];
+
+    let u = uKeyToDense.get(uKey);
+    if (u === undefined) {
+      u = uDenseLpr.length;
+      uKeyToDense.set(uKey, u);
+      uDenseLpr.push(enc.uLprOf(uKey));
+      const pU = enc.uPhysOf(uKey);
+      uDensePhys.push(pU);
+      usedFromReceptacles += pU;
+      uAdjTargets.push([]);
+      uAdjLanes.push([]);
+      uAdjIndexMaps.push(undefined);
+      uHeadEdge.push(e);
+      uTailEdge.push(e);
+    } else {
+      nextEdge[uTailEdge[u]] = e;
+      uTailEdge[u] = e;
+    }
+
+    let v = vKeyToDense.get(vKey);
+    if (v === undefined) {
+      v = vDenseLpr.length;
+      vKeyToDense.set(vKey, v);
+      vDenseLpr.push(enc.vLprOf(vKey));
+      const pV = enc.vPhysOf(vKey);
+      vDensePhys.push(pV);
+      usedToReceptacles += pV;
+      vAdjTargets.push([]);
+    }
+
+    const targets = uAdjTargets[u];
+    const lanes = uAdjLanes[u];
+    let idxMap = uAdjIndexMaps[u];
+    let pos = -1;
+    if (idxMap) {
+      pos = idxMap.get(v) ?? -1;
+    } else {
+      pos = targets.indexOf(v);
+    }
+    if (pos === -1) {
+      const nextPos = targets.length;
+      targets.push(v);
+      lanes.push(1);
+      vAdjTargets[v].push(u);
+      if (idxMap) {
+        idxMap.set(v, nextPos);
+      } else if (targets.length === 16) {
+        idxMap = new Map();
+        for (let k = 0; k < targets.length; k++) idxMap.set(targets[k], k);
+        uAdjIndexMaps[u] = idxMap;
+      }
+    } else {
+      lanes[pos] += 1;
+    }
+  }
+
+  const uTotal = uDenseLpr.length;
+  const vTotal = vDenseLpr.length;
+  const visitedU = new Uint8Array(uTotal);
+  const visitedV = new Uint8Array(vTotal);
+  const qU = new Int32Array(uTotal);
+  const qV = new Int32Array(vTotal);
+  const components: ReceptacleComponent[] = [];
+  const compEdgeLists: number[][] = [];
+
+  for (let uStart = 0; uStart < uTotal; uStart++) {
+    if (visitedU[uStart]) continue;
+    visitedU[uStart] = 1;
+    let uHead = 0;
+    let uTail = 0;
+    let vHead = 0;
+    let vTail = 0;
+    qU[uTail++] = uStart;
+
+    while (uHead < uTail || vHead < vTail) {
+      while (uHead < uTail) {
+        const u = qU[uHead++];
+        const targets = uAdjTargets[u];
+        for (let k = 0; k < targets.length; k++) {
+          const v = targets[k];
+          if (!visitedV[v]) {
+            visitedV[v] = 1;
+            qV[vTail++] = v;
+          }
+        }
+      }
+      while (vHead < vTail) {
+        const v = qV[vHead++];
+        const rev = vAdjTargets[v];
+        for (let k = 0; k < rev.length; k++) {
+          const u = rev[k];
+          if (!visitedU[u]) {
+            visitedU[u] = 1;
+            qU[uTail++] = u;
+          }
+        }
+      }
+    }
+
+    const multiPairs: {
+      lanes: number;
+      fromLanesPerReceptacle?: number;
+      toLanesPerReceptacle?: number;
+    }[] = [];
+    let uPhys = 0;
+    let vPhys = 0;
+    const compEdges: number[] = [];
+
+    for (let idx = 0; idx < vTail; idx++) {
+      vPhys += vDensePhys[qV[idx]];
+    }
+    for (let idx = 0; idx < uTail; idx++) {
+      const u = qU[idx];
+      uPhys += uDensePhys[u];
+      for (let e = uHeadEdge[u]; e !== -1; e = nextEdge[e]) {
+        compEdges.push(e);
+      }
+      const fromLpr = uDenseLpr[u];
+      const targets = uAdjTargets[u];
+      const lanes = uAdjLanes[u];
+      for (let k = 0; k < targets.length; k++) {
+        const ln = lanes[k];
+        if (ln > 1) {
+          multiPairs.push({
+            lanes: ln,
+            fromLanesPerReceptacle: fromLpr,
+            toLanesPerReceptacle: vDenseLpr[targets[k]],
+          });
+        }
+      }
+    }
+
+    components.push({
+      uSize: uTail,
+      vSize: vTail,
+      uPhys,
+      vPhys,
+      links: compEdges.length,
+      multiPairs,
+    });
+    compEdgeLists.push(compEdges);
+  }
+
+  const graph: LinkReceptacleGraph = {
+    usedFromReceptacles,
+    usedToReceptacles,
+    components,
+    runPlan: { sliceCount: components.length > 0 ? 1 : 0, sliceRuns: compressComponentRuns(components) },
+  };
+
+  const { fromEnd, toEnd, problem } = orientLinkCable(lib, v, link, cable, hw, pairs, graph);
+  if (problem) {
+    return { valid: false, ids: new Array<string>(edgeCount).fill(''), qty: 0 };
+  }
+
+  const perCable = computeLinkPerCable(lib, ga, gb, link, hw, fromEnd, toEnd, direct);
+
+  if (perCable < 1) {
+    const k = Math.max(1, Math.round(1 / perCable));
+    const totalQty = edgeCount * k;
+    const padWidth = Math.max(2, String(totalQty).length);
+    const ids: string[] = new Array(edgeCount);
+    let seq = 0;
+    for (let e = 0; e < edgeCount; e++) {
+      if (k === 1) {
+        seq += 1;
+        ids[e] = formatCableSeqId(linkPrefix, seq, padWidth);
+      } else {
+        const parts: string[] = new Array(k);
+        for (let m = 0; m < k; m++) {
+          seq += 1;
+          parts[m] = formatCableSeqId(linkPrefix, seq, padWidth);
+        }
+        ids[e] = parts.join('; ');
+      }
+    }
+    return { valid: true, ids, qty: totalQty };
+  }
+
+  const maxU = Math.max(1, fromEnd.count);
+  const maxV = Math.max(1, toEnd.count);
+  const maxL = perCable;
+  const edgeAssembly = new Int32Array(edgeCount);
+  let open = false;
+  let curU = 0;
+  let curV = 0;
+  let curL = 0;
+  let assemblies = 0;
+
+    for (let cIdx = 0; cIdx < components.length; cIdx++) {
+    const comp = components[cIdx];
+    const compEdges = compEdgeLists[cIdx];
+    const cUPhys = comp.uPhys ?? comp.uSize;
+    const cVPhys = comp.vPhys ?? comp.vSize;
+    const cLinks = comp.links ?? compEdges.length;
+    const singleAssemblies = Math.max(
+      1,
+      cUPhys > 0 ? Math.ceil(cUPhys / maxU) : 1,
+      cVPhys > 0 ? Math.ceil(cVPhys / maxV) : 1,
+      cLinks > 0 ? Math.ceil(cLinks / maxL) : 1,
+    );
+
+    if (singleAssemblies > 1) {
+      open = false;
+      curU = 0;
+      curV = 0;
+      curL = 0;
+      if (comp.uSize > 1) compEdges.sort((a, b) => a - b);
+      const baseAssembly = assemblies + 1;
+      assemblies += singleAssemblies;
+      for (let idx = 0; idx < compEdges.length; idx++) {
+        const bucket = Math.min(singleAssemblies - 1, Math.floor((idx * singleAssemblies) / compEdges.length));
+        edgeAssembly[compEdges[idx]] = baseAssembly + bucket;
+      }
+      continue;
+    }
+
+    if (!open || curU + cUPhys > maxU || curV + cVPhys > maxV || curL + cLinks > maxL) {
+      assemblies += 1;
+      open = true;
+      curU = cUPhys;
+      curV = cVPhys;
+      curL = cLinks;
+    } else {
+      curU += cUPhys;
+      curV += cVPhys;
+      curL += cLinks;
+    }
+
+    for (let idx = 0; idx < compEdges.length; idx++) {
+      edgeAssembly[compEdges[idx]] = assemblies;
+    }
+  }
+
+  const padWidth = Math.max(2, String(assemblies).length);
+  const idTable: string[] = new Array(assemblies + 1);
+  for (let a = 1; a <= assemblies; a++) {
+    idTable[a] = formatCableSeqId(linkPrefix, a, padWidth);
+  }
+  const ids: string[] = new Array(edgeCount);
+  for (let e = 0; e < edgeCount; e++) {
+    ids[e] = idTable[edgeAssembly[e]];
+  }
+  return { valid: true, ids, qty: assemblies };
 }

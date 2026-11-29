@@ -260,8 +260,9 @@ button.link { width: auto; background: none; border: none; padding: 0; color: va
 .topo-right { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .topo-right > .canvas-frame { flex: 1; min-height: 0; }
 .topo-bom { height: var(--topo-bom-h, 300px); flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-top: 1px solid var(--border); }
-.topo-bom-head { flex: none; display: flex; align-items: center; padding: 0 12px; border-bottom: 1px solid var(--border); }
-.topo-bom-head h2 { font-size: 14px; margin: 0; padding: 8px 0; }
+.topo-bom-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 12px; border-bottom: 1px solid var(--border); }
+.topo-bom-head h2 { font-size: 14px; margin: 0; padding: 4px 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topo-bom-actions { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .topo-bom-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
 .topo-bom .stats { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .topo-bom-hw td { vertical-align: middle; }
