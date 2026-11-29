@@ -27,6 +27,27 @@ export function resolvedPortLegs(
 }
 
 /**
+ * True when `ep` references an existing placement and (when `ep.portRef` is specified) a port that still exists on the
+ * device definition (or when `deviceId` itself is unknown in `lib`, preserving raw loaded endpoints until resolved).
+ */
+export function isEndpointPortPresent(lib: Library, design: RackDesign, ep: CableEndpoint): boolean {
+  const p = design.placements.find((x) => x.id === ep.placementId);
+  if (!p) return false;
+  if (!ep.portRef) return true;
+  const d = placedDevice(lib, design, p);
+  if (!d) return true;
+  const legs = resolvedPortLegs(lib, design, ep.placementId, ep.portRef);
+  return !!legs && legs.length > 0;
+}
+
+/** True when neither side of `run` had all of its specified endpoints removed by a device/placement edit. */
+export function hasLiveRunEndpoints(lib: Library, design: RackDesign, run: CableRun): boolean {
+  if (run.from.length > 0 && !run.from.some((ep) => isEndpointPortPresent(lib, design, ep))) return false;
+  if (run.to.length > 0 && !run.to.some((ep) => isEndpointPortPresent(lib, design, ep))) return false;
+  return true;
+}
+
+/**
  * Adapts an endpoint's `connector` index to the port's current leg structure on single-leg transitions
  * (`undefined` empty cage <-> `1` single-connector transceiver / fiber port; `undefined` -> `1` on multi-leg ports).
  * Explicit `connector > 1` values are kept as-is on in-rack runs so `cableIssues` can flag `port has 1 connector(s)`.
@@ -51,8 +72,10 @@ export function canonicalEndpoint(lib: Library, design: RackDesign, ep: CableEnd
 function inRackConnectorKeys(lib: Library | undefined, design: RackDesign): Set<string> {
   const keys = new Set<string>();
   for (const c of design.cables) {
+    if (lib && !hasLiveRunEndpoints(lib, design, c)) continue;
     for (const ep of [...c.from, ...c.to]) {
       if (!ep.portRef) continue;
+      if (lib && !isEndpointPortPresent(lib, design, ep)) continue;
       keys.add(endpointKey(lib ? canonicalEndpoint(lib, design, ep) : ep));
     }
   }
@@ -114,24 +137,37 @@ export function reconcileCrossRack(lib: Library, design: RackDesign): CableEndpo
   return out;
 }
 
-/** Reconciles both in-rack `cables` endpoint leg indices and `crossRack` marks after device/port/cable edits. */
+/**
+ * Reconciles in-rack `cables` (pruning endpoints on removed ports/PSUs and dropping runs that lost an entire end)
+ * and `crossRack` marks after device, port, optic, or cable edits.
+ */
 export function reconcileDesignPorts(lib: Library, design: RackDesign): RackDesign {
   let cablesChanged = false;
   const mapEnds = (eps: CableEndpoint[]): CableEndpoint[] => {
     let endChanged = false;
-    const next = eps.map((ep) => {
+    const next: CableEndpoint[] = [];
+    for (const ep of eps) {
+      if (!isEndpointPortPresent(lib, design, ep)) {
+        endChanged = true;
+        continue;
+      }
       const c = canonicalEndpoint(lib, design, ep);
       if (c !== ep) endChanged = true;
-      return c;
-    });
+      next.push(c);
+    }
     if (endChanged) cablesChanged = true;
     return endChanged ? next : eps;
   };
-  const nextCables: CableRun[] = design.cables.map((run) => {
+  const nextCables: CableRun[] = [];
+  for (const run of design.cables) {
     const from = mapEnds(run.from);
     const to = mapEnds(run.to);
-    return from === run.from && to === run.to ? run : { ...run, from, to };
-  });
+    if ((run.from.length > 0 && from.length === 0) || (run.to.length > 0 && to.length === 0)) {
+      cablesChanged = true;
+      continue;
+    }
+    nextCables.push(from === run.from && to === run.to ? run : { ...run, from, to });
+  }
   const withCables = cablesChanged ? { ...design, cables: nextCables } : design;
   const nextCross = reconcileCrossRack(lib, withCables);
   if (nextCross === (withCables.crossRack ?? [])) return withCables;

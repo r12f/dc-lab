@@ -60,8 +60,9 @@ function computeBuildRackBom(lib: Library, design: RackDesign): BomLine[] {
     }
   }
   for (const c of design.cables) {
-    const media = lib.cableMedia.get(c.mediaId);
     const len = effectiveLengthM(lib, design, c);
+    if (len <= 0) continue;
+    const media = lib.cableMedia.get(c.mediaId);
     const { item: cv, fixed } = cableRunItem(lib, design, c, len);
     const lenKey = cableLengthPickKey(c.mediaId, len);
     // Runs with an item fixed in the cabling view are their own line (no BOM pick).
