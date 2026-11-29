@@ -1,13 +1,43 @@
 import type { StateCreator } from 'zustand';
+import { BUILTIN_CATALOG } from '../catalog';
+import { genericVariantId, type ItemTarget } from '../domain/items/types';
 import { pruneCrossCables } from '../domain/layout/cross-cables';
 import type { DesignLookup } from '../domain/layout/tiles';
+import type { CatalogSet } from '../domain/library/library';
 import { emptyProject, type BuiltinProfiles, type Project } from '../domain/project/types';
 import { mergeProjects } from '../domain/project/serializer';
 import type { PropertyDef, PropertyValue } from '../domain/properties/types';
 import { withValue } from '../domain/properties/properties';
 
 export type ListKey = 'devices' | 'racks' | 'optics' | 'cableMedia' | 'variants' | 'rackDesigns' | 'layouts' | 'topologies';
+type CatalogKey = 'devices' | 'racks' | 'optics' | 'cableMedia';
 type ItemOf<K extends ListKey> = Project[K][number];
+
+const CATALOG_TARGET: Partial<Record<ListKey, ItemTarget>> = {
+  devices: 'device',
+  racks: 'rack',
+  optics: 'optic',
+  cableMedia: 'cable',
+};
+
+function cleanBomPicks(
+  picks: Record<string, string> | undefined,
+  deletedTypeId: string,
+  removedVariantIds: ReadonlySet<string>,
+): Record<string, string> | undefined {
+  if (!picks) return undefined;
+  const next: Record<string, string> = {};
+  let changed = false;
+  for (const [k, v] of Object.entries(picks)) {
+    if (k === deletedTypeId || k.startsWith(`${deletedTypeId}@`) || removedVariantIds.has(v)) {
+      changed = true;
+    } else {
+      next[k] = v;
+    }
+  }
+  if (!changed) return picks;
+  return Object.keys(next).length ? next : undefined;
+}
 
 /** Prunes invalidated `crossCables` across all DC layouts whenever rack designs (or deleted custom cables) change. */
 function syncLayoutCrossCables(project: Project, deletedCableMediaId?: string): Project {
@@ -24,6 +54,150 @@ function syncLayoutCrossCables(project: Project, deletedCableMediaId?: string): 
     return next;
   });
   return changed ? { ...project, layouts } : project;
+}
+
+/** Removes an item from `project[key]` and cascades cleanup of child vendor Items and dependent design/layout references. */
+export function cascadeCatalogRemoval(
+  project: Project,
+  key: ListKey,
+  id: string,
+  builtin: CatalogSet = BUILTIN_CATALOG,
+): Project {
+  let nextProject: Project = {
+    ...project,
+    [key]: (project[key] as { id: string }[]).filter((i) => i.id !== id),
+  };
+  if (key === 'rackDesigns') return syncLayoutCrossCables(nextProject);
+
+  const target = CATALOG_TARGET[key];
+  if (!target) return nextProject;
+
+  const catalogKey = key as CatalogKey;
+  if (builtin[catalogKey].some((b) => b.id === id)) return nextProject;
+
+  const removedVariantIds = new Set<string>([genericVariantId(id)]);
+  for (const v of nextProject.variants) {
+    if (v.target === target && v.itemId === id) removedVariantIds.add(v.id);
+  }
+  const variants = nextProject.variants.filter((v) => !(v.target === target && v.itemId === id));
+  if (variants.length !== nextProject.variants.length) {
+    nextProject = { ...nextProject, variants };
+  }
+
+  const rackDesigns = nextProject.rackDesigns.map((d) => {
+    let next = d;
+    if (key === 'devices') {
+      const removedPlacements = new Set(d.placements.filter((p) => p.deviceId === id).map((p) => p.id));
+      if (removedPlacements.size > 0) {
+        const crossRack = d.crossRack?.filter((e) => !removedPlacements.has(e.placementId));
+        next = {
+          ...next,
+          placements: d.placements.filter((p) => !removedPlacements.has(p.id)),
+          crossRack,
+          cables: d.cables.filter((c) => [...c.from, ...c.to].every((t) => !removedPlacements.has(t.placementId))),
+        };
+      }
+    } else if (key === 'cableMedia') {
+      const cables = d.cables.filter((c) => c.mediaId !== id);
+      const placements = d.placements.map((p) => {
+        let portChanged = false;
+        const portSettings = Object.fromEntries(
+          Object.entries(p.portSettings).map(([k, s]) => {
+            if (s.cableId !== id) return [k, s];
+            portChanged = true;
+            const { cableId: _c, ...rest } = s;
+            void _c;
+            return [k, rest];
+          }),
+        );
+        let groupChanged = false;
+        const groupSettings = p.groupSettings
+          ? Object.fromEntries(
+              Object.entries(p.groupSettings).map(([k, s]) => {
+                if (s.cableId !== id) return [k, s];
+                groupChanged = true;
+                const { cableId: _c, ...rest } = s;
+                void _c;
+                return [k, rest];
+              }),
+            )
+          : p.groupSettings;
+        return portChanged || groupChanged ? { ...p, portSettings, groupSettings } : p;
+      });
+      if (cables.length !== d.cables.length || placements.some((p, i) => p !== d.placements[i])) {
+        next = {
+          ...next,
+          cables,
+          placements,
+          ...(cables.some((c) => c.itemId && removedVariantIds.has(c.itemId))
+            ? { cables: cables.map((c) => (c.itemId && removedVariantIds.has(c.itemId) ? { ...c, itemId: undefined } : c)) }
+            : {}),
+        };
+      }
+    } else if (key === 'optics') {
+      const placements = d.placements.map((p) => {
+        let portChanged = false;
+        const portSettings = Object.fromEntries(
+          Object.entries(p.portSettings).map(([k, s]) => {
+            if (s.opticId !== id) return [k, s];
+            portChanged = true;
+            const { opticId: _o, ...rest } = s;
+            void _o;
+            return [k, rest];
+          }),
+        );
+        let groupChanged = false;
+        const groupSettings = p.groupSettings
+          ? Object.fromEntries(
+              Object.entries(p.groupSettings).map(([k, s]) => {
+                if (s.opticId !== id) return [k, s];
+                groupChanged = true;
+                const { opticId: _o, ...rest } = s;
+                void _o;
+                return [k, rest];
+              }),
+            )
+          : p.groupSettings;
+        return portChanged || groupChanged ? { ...p, portSettings, groupSettings } : p;
+      });
+      if (placements.some((p, i) => p !== d.placements[i])) next = { ...next, placements };
+    }
+    const bomItems = cleanBomPicks(next.bomItems, id, removedVariantIds);
+    if (bomItems !== next.bomItems) next = { ...next, bomItems };
+    return next;
+  });
+  if (rackDesigns.some((d, i) => d !== nextProject.rackDesigns[i])) {
+    nextProject = { ...nextProject, rackDesigns };
+  }
+
+  const layouts = nextProject.layouts.map((l) => {
+    let next = l;
+    if (key === 'devices' && l.facilities.some((f) => f.deviceId === id)) {
+      next = {
+        ...next,
+        facilities: l.facilities.map((f) => (f.deviceId === id ? { ...f, deviceId: undefined } : f)),
+      };
+    }
+    const bomItems = cleanBomPicks(next.bomItems, id, removedVariantIds);
+    if (bomItems !== next.bomItems) next = { ...next, bomItems };
+    return next;
+  });
+  if (layouts.some((l, i) => l !== nextProject.layouts[i])) {
+    nextProject = { ...nextProject, layouts };
+  }
+
+  const topologies = nextProject.topologies.map((t) => {
+    if (!t.bom?.items) return t;
+    const items = cleanBomPicks(t.bom.items, id, removedVariantIds);
+    return items !== t.bom.items ? { ...t, bom: { ...t.bom, items } } : t;
+  });
+  if (topologies.some((t, i) => t !== nextProject.topologies[i])) {
+    nextProject = { ...nextProject, topologies };
+  }
+
+  if (key === 'devices') return syncLayoutCrossCables(nextProject);
+  if (key === 'cableMedia') return syncLayoutCrossCables(nextProject, id);
+  return nextProject;
 }
 
 export interface ProjectSlice {
@@ -52,7 +226,19 @@ export const createProjectSlice: StateCreator<ProjectSlice, [], [], ProjectSlice
       const list = s.project[key] as { id: string }[];
       const exists = list.some((i) => i.id === item.id);
       const nextList = exists ? list.map((i) => (i.id === item.id ? item : i)) : [...list, item];
-      const nextProject = { ...s.project, [key]: nextList };
+      const target = CATALOG_TARGET[key];
+      const clearOrphans =
+        !exists &&
+        target !== undefined &&
+        !BUILTIN_CATALOG[key as CatalogKey].some((b) => b.id === item.id) &&
+        s.project.variants.some((v) => v.target === target && v.itemId === item.id);
+      const nextProject: Project = {
+        ...s.project,
+        [key]: nextList,
+        ...(clearOrphans
+          ? { variants: s.project.variants.filter((v) => !(v.target === target && v.itemId === item.id)) }
+          : {}),
+      };
       return { project: key === 'rackDesigns' ? syncLayoutCrossCables(nextProject) : nextProject };
     }),
   update: (key, id, fn) =>
@@ -63,12 +249,9 @@ export const createProjectSlice: StateCreator<ProjectSlice, [], [], ProjectSlice
       return { project: key === 'rackDesigns' ? syncLayoutCrossCables(nextProject) : nextProject };
     }),
   remove: (key, id) =>
-    set((s) => {
-      const nextProject = { ...s.project, [key]: (s.project[key] as { id: string }[]).filter((i) => i.id !== id) };
-      if (key === 'rackDesigns') return { project: syncLayoutCrossCables(nextProject) };
-      if (key === 'cableMedia') return { project: syncLayoutCrossCables(nextProject, id) };
-      return { project: nextProject };
-    }),
+    set((s) => ({
+      project: cascadeCatalogRemoval(s.project, key, id),
+    })),
   upsertPropertyDef: (def) =>
     set((s) => {
       const defs = s.project.propertyDefs;

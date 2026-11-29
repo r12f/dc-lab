@@ -17,8 +17,8 @@ import { tileWidthOf, type DesignLookup } from './tiles';
 export const crossEndKey = (e: CrossRackEnd) => `${e.assignmentId}#${endpointKey(e)}`;
 
 /** Ends of every valid cross-rack cable in the layout (`pruneCrossCables` applied when `designs` is given), by key -> cable id. */
-export function usedCrossEnds(layout: DcLayout, designs?: DesignLookup): Map<string, string> {
-  const src = designs ? pruneCrossCables(designs, layout) : layout;
+export function usedCrossEnds(layout: DcLayout, designs?: DesignLookup, lib?: Library): Map<string, string> {
+  const src = designs ? pruneCrossCables(designs, layout, lib) : layout;
   const m = new Map<string, string>();
   for (const c of src.crossCables ?? []) for (const e of [...c.from, ...c.to]) m.set(crossEndKey(e), c.id);
   return m;
@@ -111,7 +111,7 @@ export function planCrossCables(
   }
   const media = lib.cableMedia.get(mediaId);
   if (!media) return { cables: [], error: 'Pick a cable' };
-  const used = usedCrossEnds(layout, designs);
+  const used = usedCrossEnds(layout, designs, lib);
   const taken = [...a, ...b].find((e) => used.has(crossEndKey(e)));
   if (taken) return { cables: [], error: `${taken.portRef}${taken.connector ? `.${taken.connector}` : ''} already has a cable` };
   const fit = (side: 'a' | 'b', ends: CrossRackEnd[]) => ends.every((e) => endFitsCross(lib, designs, layout, media, side, e));
@@ -316,8 +316,8 @@ export interface CrossTrace {
 /** One trace per rack pair with cross-rack cables between them (all cables of the pair aggregated). */
 export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayout, plan = computeFloorPlan(layout)): CrossTrace[] {
   const byPair = new Map<string, CrossTrace>();
-  // Cables whose ends lost their cross-rack mark (or rack) are not drawn.
-  for (const c of pruneCrossCables(designs, layout).crossCables ?? []) {
+  // Cables whose ends lost their cross-rack mark (or rack / device) are not drawn.
+  for (const c of pruneCrossCables(designs, layout, lib).crossCables ?? []) {
     const ia = c.from[0]?.assignmentId;
     const ib = c.to[0]?.assignmentId;
     if (!ia || !ib || ia === ib) continue;
@@ -348,16 +348,19 @@ export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayou
  * Drops cross-rack cables whose racks or placed devices are gone, whose ends are no longer marked cross-rack,
  * or whose ends do not span two distinct racks without duplicate endpoints.
  */
-export function pruneCrossCables(designs: DesignLookup, layout: DcLayout): DcLayout {
+export function pruneCrossCables(designs: DesignLookup, layout: DcLayout, lib?: Library): DcLayout {
   if (!layout.crossCables?.length) return layout;
   const ok = (e: CrossRackEnd) => {
     const a = layout.assignments.find((x) => x.id === e.assignmentId);
     const d = a && designs(a.designId);
-    if (!d || !d.placements.some((p) => p.id === e.placementId)) return false;
+    if (!d) return false;
+    const p = d.placements.find((x) => x.id === e.placementId);
+    if (!p || (lib && !lib.devices.get(p.deviceId))) return false;
     return (d.crossRack ?? []).some((m) => endpointKey(m) === endpointKey(e));
   };
   const validCable = (c: CrossRackCable) => {
     if (!c.from.length || !c.to.length) return false;
+    if (lib && !lib.cableMedia.get(c.mediaId)) return false;
     const ia = c.from[0].assignmentId;
     const ib = c.to[0].assignmentId;
     if (!ia || !ib || ia === ib) return false;
@@ -393,7 +396,7 @@ function crossWiredPortUsage(
   designs: DesignLookup,
   layout: DcLayout,
 ): { cables: Map<string, Map<string, number>>; plugs: Map<string, Map<string, number>> } {
-  const pruned = pruneCrossCables(designs, layout);
+  const pruned = pruneCrossCables(designs, layout, lib);
   const cross = pruned.crossCables ?? [];
   const cablesOut = new Map<string, Map<string, number>>();
   const plugsOut = new Map<string, Map<string, number>>();
@@ -454,7 +457,7 @@ export function crossCablePowerByAssignment(
   designs: DesignLookup,
   layout: DcLayout,
 ): Map<string, number> {
-  const pruned = pruneCrossCables(designs, layout);
+  const pruned = pruneCrossCables(designs, layout, lib);
   const cables = pruned.crossCables ?? [];
   const out = new Map<string, number>();
   if (!cables.length) return out;

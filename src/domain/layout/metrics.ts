@@ -161,7 +161,7 @@ export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout
   }
   // Cables between racks (cross-rack cabling), one line per cable type and estimated length.
   const lengths = crossPairLengths(lib, designs, layout);
-  for (const c of pruneCrossCables(designs, layout).crossCables ?? []) {
+  for (const c of pruneCrossCables(designs, layout, lib).crossCables ?? []) {
     const len = lengths.get(crossPairKey(c));
     if (len === undefined) continue;
     const media = lib.cableMedia.get(c.mediaId);
