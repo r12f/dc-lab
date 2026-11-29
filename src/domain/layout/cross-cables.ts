@@ -16,10 +16,11 @@ import { tileWidthOf, type DesignLookup } from './tiles';
 /** Key of a cross-rack end, unique in the layout. */
 export const crossEndKey = (e: CrossRackEnd) => `${e.assignmentId}#${endpointKey(e)}`;
 
-/** Ends of every cross-rack cable in the layout, by key -> cable id. */
-export function usedCrossEnds(layout: DcLayout): Map<string, string> {
+/** Ends of every valid cross-rack cable in the layout (`pruneCrossCables` applied when `designs` is given), by key -> cable id. */
+export function usedCrossEnds(layout: DcLayout, designs?: DesignLookup): Map<string, string> {
+  const src = designs ? pruneCrossCables(designs, layout) : layout;
   const m = new Map<string, string>();
-  for (const c of layout.crossCables ?? []) for (const e of [...c.from, ...c.to]) m.set(crossEndKey(e), c.id);
+  for (const c of src.crossCables ?? []) for (const e of [...c.from, ...c.to]) m.set(crossEndKey(e), c.id);
   return m;
 }
 
@@ -95,10 +96,22 @@ export interface CrossPlan {
 export function planCrossCables(
   lib: Library, designs: DesignLookup, layout: DcLayout, a: CrossRackEnd[], b: CrossRackEnd[], mediaId: string,
 ): CrossPlan {
+  if (!a.length || !b.length) return { cables: [], error: 'Select connectors on both sides' };
+  const aRacks = new Set(a.map((e) => e.assignmentId));
+  const bRacks = new Set(b.map((e) => e.assignmentId));
+  if (aRacks.size > 1 || bRacks.size > 1) return { cables: [], error: 'Each side must belong to a single rack' };
+  if ([...aRacks][0] === [...bRacks][0]) {
+    return { cables: [], error: 'Cross-rack cables must connect two different racks' };
+  }
+  const seenKeys = new Set<string>();
+  for (const e of [...a, ...b]) {
+    const k = crossEndKey(e);
+    if (seenKeys.has(k)) return { cables: [], error: 'Duplicate connector in selection' };
+    seenKeys.add(k);
+  }
   const media = lib.cableMedia.get(mediaId);
   if (!media) return { cables: [], error: 'Pick a cable' };
-  if (!a.length || !b.length) return { cables: [], error: 'Select connectors on both sides' };
-  const used = usedCrossEnds(layout);
+  const used = usedCrossEnds(layout, designs);
   const taken = [...a, ...b].find((e) => used.has(crossEndKey(e)));
   if (taken) return { cables: [], error: `${taken.portRef}${taken.connector ? `.${taken.connector}` : ''} already has a cable` };
   const fit = (side: 'a' | 'b', ends: CrossRackEnd[]) => ends.every((e) => endFitsCross(lib, designs, layout, media, side, e));
@@ -331,15 +344,33 @@ export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayou
   return [...byPair.values()];
 }
 
-/** Drops cross-rack cables whose racks are gone or whose ends are no longer marked cross-rack. */
+/**
+ * Drops cross-rack cables whose racks or placed devices are gone, whose ends are no longer marked cross-rack,
+ * or whose ends do not span two distinct racks without duplicate endpoints.
+ */
 export function pruneCrossCables(designs: DesignLookup, layout: DcLayout): DcLayout {
   if (!layout.crossCables?.length) return layout;
   const ok = (e: CrossRackEnd) => {
     const a = layout.assignments.find((x) => x.id === e.assignmentId);
     const d = a && designs(a.designId);
-    return !!d && (d.crossRack ?? []).some((m) => endpointKey(m) === endpointKey(e));
+    if (!d || !d.placements.some((p) => p.id === e.placementId)) return false;
+    return (d.crossRack ?? []).some((m) => endpointKey(m) === endpointKey(e));
   };
-  const kept = layout.crossCables.filter((c) => [...c.from, ...c.to].every(ok));
+  const validCable = (c: CrossRackCable) => {
+    if (!c.from.length || !c.to.length) return false;
+    const ia = c.from[0].assignmentId;
+    const ib = c.to[0].assignmentId;
+    if (!ia || !ib || ia === ib) return false;
+    if (!c.from.every((e) => e.assignmentId === ia) || !c.to.every((e) => e.assignmentId === ib)) return false;
+    const keys = new Set<string>();
+    for (const e of [...c.from, ...c.to]) {
+      const k = crossEndKey(e);
+      if (keys.has(k) || !ok(e)) return false;
+      keys.add(k);
+    }
+    return true;
+  };
+  const kept = layout.crossCables.filter(validCable);
   return kept.length === layout.crossCables.length ? layout : { ...layout, crossCables: kept };
 }
 

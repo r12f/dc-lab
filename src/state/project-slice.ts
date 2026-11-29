@@ -1,4 +1,6 @@
 import type { StateCreator } from 'zustand';
+import { pruneCrossCables } from '../domain/layout/cross-cables';
+import type { DesignLookup } from '../domain/layout/tiles';
 import { emptyProject, type BuiltinProfiles, type Project } from '../domain/project/types';
 import { mergeProjects } from '../domain/project/serializer';
 import type { PropertyDef, PropertyValue } from '../domain/properties/types';
@@ -6,6 +8,23 @@ import { withValue } from '../domain/properties/properties';
 
 export type ListKey = 'devices' | 'racks' | 'optics' | 'cableMedia' | 'variants' | 'rackDesigns' | 'layouts' | 'topologies';
 type ItemOf<K extends ListKey> = Project[K][number];
+
+/** Prunes invalidated `crossCables` across all DC layouts whenever rack designs (or deleted custom cables) change. */
+function syncLayoutCrossCables(project: Project, deletedCableMediaId?: string): Project {
+  if (!project.layouts.length) return project;
+  const designById = new Map(project.rackDesigns.map((d) => [d.id, d]));
+  const designs: DesignLookup = (id) => designById.get(id);
+  let changed = false;
+  const layouts = project.layouts.map((l) => {
+    let next = pruneCrossCables(designs, l);
+    if (deletedCableMediaId && next.crossCables?.some((c) => c.mediaId === deletedCableMediaId)) {
+      next = { ...next, crossCables: next.crossCables.filter((c) => c.mediaId !== deletedCableMediaId) };
+    }
+    if (next !== l) changed = true;
+    return next;
+  });
+  return changed ? { ...project, layouts } : project;
+}
 
 export interface ProjectSlice {
   project: Project;
@@ -32,19 +51,24 @@ export const createProjectSlice: StateCreator<ProjectSlice, [], [], ProjectSlice
     set((s) => {
       const list = s.project[key] as { id: string }[];
       const exists = list.some((i) => i.id === item.id);
-      const next = exists ? list.map((i) => (i.id === item.id ? item : i)) : [...list, item];
-      return { project: { ...s.project, [key]: next } };
+      const nextList = exists ? list.map((i) => (i.id === item.id ? item : i)) : [...list, item];
+      const nextProject = { ...s.project, [key]: nextList };
+      return { project: key === 'rackDesigns' ? syncLayoutCrossCables(nextProject) : nextProject };
     }),
   update: (key, id, fn) =>
     set((s) => {
       const list = s.project[key] as { id: string }[];
-      const next = list.map((i) => (i.id === id ? (fn as (x: unknown) => { id: string })(i) : i));
-      return { project: { ...s.project, [key]: next } };
+      const nextList = list.map((i) => (i.id === id ? (fn as (x: unknown) => { id: string })(i) : i));
+      const nextProject = { ...s.project, [key]: nextList };
+      return { project: key === 'rackDesigns' ? syncLayoutCrossCables(nextProject) : nextProject };
     }),
   remove: (key, id) =>
-    set((s) => ({
-      project: { ...s.project, [key]: (s.project[key] as { id: string }[]).filter((i) => i.id !== id) },
-    })),
+    set((s) => {
+      const nextProject = { ...s.project, [key]: (s.project[key] as { id: string }[]).filter((i) => i.id !== id) };
+      if (key === 'rackDesigns') return { project: syncLayoutCrossCables(nextProject) };
+      if (key === 'cableMedia') return { project: syncLayoutCrossCables(nextProject, id) };
+      return { project: nextProject };
+    }),
   upsertPropertyDef: (def) =>
     set((s) => {
       const defs = s.project.propertyDefs;

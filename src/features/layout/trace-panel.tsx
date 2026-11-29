@@ -38,8 +38,9 @@ export function TracePanel({ lib, designs, layout, selectedRackId, sides, onSide
   const label = (s: TraceSide) => {
     const a = layout.assignments.find((x) => x.id === s.assignmentId);
     const d = a && designs(a.designId);
-    const devs = [...new Set((s.ports ?? []).map((x) => x.placementId))].map((id) => d?.placements.find((p) => p.id === id)?.label ?? id);
-    const n = s.ports?.length ?? 0;
+    const validPorts = (s.ports ?? []).filter((x) => d?.placements.some((p) => p.id === x.placementId));
+    const devs = [...new Set(validPorts.map((x) => x.placementId))].map((id) => d?.placements.find((p) => p.id === id)?.label ?? id);
+    const n = validPorts.length;
     return [a?.label ?? '?', devs.length ? `${devs.slice(0, 2).join(', ')}${devs.length > 2 ? '…' : ''}` : '', n ? `${n}p` : ''].filter(Boolean).join(' · ');
   };
   const run = () => {
@@ -90,7 +91,8 @@ function SideColumn({ lib, designs, layout, name, side, onChange }: {
   const rack = side && layout.assignments.find((a) => a.id === side.assignmentId);
   const design = rack && designs(rack.designId);
   const devices = useMemo(() => (design ? rackPortLayout(lib, design) : []), [lib, design]);
-  const picked = side?.ports ?? [];
+  const validPlacements = useMemo(() => new Set(devices.map((d) => d.placement.id)), [devices]);
+  const picked = (side?.ports ?? []).filter((p) => validPlacements.has(p.placementId));
   const sel = new Set(picked.map(pickKey));
   const total = side ? sidePorts(lib, designs, layout, side).length : 0;
   // Functional update via the latest side: sweeping fires many marks before a re-render.

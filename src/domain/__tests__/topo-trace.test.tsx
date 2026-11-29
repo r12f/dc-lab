@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
@@ -7,9 +7,17 @@ import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import type { RackDesign } from '../design/types';
 import type { DcLayout } from '../layout/types';
+import { newLayout } from '../layout/factory';
+import { addRowAfter } from '../layout/insert';
+import { changeDesigns } from '../layout/move';
+import { applicableCrossCables, crossEndKey, planCrossCables, pruneCrossCables, usedCrossEnds } from '../layout/cross-cables';
 import { bypassPassThrough, cablePairs, defaultCollapsed, moveBlocks, rackPortLayout, topBlockOf, traceDrawing, traceTopology, tracePortKey } from '../layout/topo-trace';
+import { CrossCablingPanel, type CrossSides } from '../../features/layout/cross-cabling-panel';
+import { LayoutCanvas } from '../../features/layout/layout-canvas';
+import type { LayoutEditor } from '../../features/layout/use-layout-editor';
 import { TraceView } from '../../features/layout/trace-view';
 import { TracePanel } from '../../features/layout/trace-panel';
+import { useAppStore } from '../../state/store';
 
 const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 const SW = 'switch-32x400g-qsfpdd';
@@ -21,6 +29,10 @@ function rack(id: string, withPeer: boolean): RackDesign {
   const d = newDesign(id, id, 'network-42ru-600');
   d.placements.push(newPlacement('sw', SW, 'SW1', { kind: 'rack', position: 1, face: 'front' }));
   d.placements.push(newPlacement('fh', FH, 'FH1', { kind: 'rack', position: 40, face: 'front' }));
+  d.crossRack = [
+    { placementId: 'fh', portRef: 'rm1/1', connector: 1 },
+    { placementId: 'fh', portRef: 'rm1/2', connector: 1 },
+  ];
   d.cables.push({ id: 'c1', from: [{ placementId: 'sw', portRef: 'qsfpdd/1' }], to: [{ placementId: 'fh', portRef: 'fm1/1', connector: 1 }], route: 'left', mediaId: 'mpo12-smf', quantity: 1 });
   if (withPeer) {
     d.placements.push(newPlacement('sw2', SW, 'SW2', { kind: 'rack', position: 3, face: 'front' }));
@@ -247,10 +259,12 @@ describe('topo tracing', () => {
       const leaf = newDesign('lfrk', 'Leaf Rack', 'network-48ru-600');
       leaf.placements.push(newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 20, face: 'front' }));
       leaf.placements.push(newPlacement('pp1', 'fiber-housing-2ru-144xmpo8', 'PP1', { kind: 'rack', position: 45, face: 'front' }));
+      leaf.crossRack = trunkPorts.map((portRef) => ({ placementId: 'pp1', portRef, connector: 1 }));
 
       const gpu = newDesign('gpur', 'GPU Rack', 'network-48ru-600');
       gpu.placements.push(newPlacement('srv1', 'gpu-server-8ru-4x800g', 'SRV1', { kind: 'rack', position: 1, face: 'front' }));
       gpu.placements.push(newPlacement('pp1', 'fiber-housing-2ru-144xmpo8', 'PP1', { kind: 'rack', position: 45, face: 'front' }));
+      gpu.crossRack = trunkPorts.map((portRef) => ({ placementId: 'pp1', portRef, connector: 1 }));
 
       if (withPatchCords) {
         for (let i = 1; i <= 4; i++) {
@@ -359,5 +373,161 @@ describe('topo tracing', () => {
     ]);
     expect(dPatchedHidden.edges).toHaveLength(1);
     expect(dPatchedHidden.edges[0]).toMatchObject({ count: 4, cables: 4 });
+  });
+
+  it('prevents same-rack self-cabling / duplicate-key canvas errors and cleans stale crossCables on device delete, cross-rack unmark, or design change', () => {
+    const torRack = newDesign('tor-rack', 'Tor Rack', 'network-42ru-600');
+    torRack.placements.push(newPlacement('p-1', SW, 'SW1', { kind: 'rack', position: 1, face: 'front' }));
+    torRack.crossRack = [
+      { placementId: 'p-1', portRef: 'qsfpdd/1' },
+      { placementId: 'p-1', portRef: 'qsfpdd/2' },
+    ];
+
+    const leafRack = newDesign('leaf-rack', 'Leaf Rack', 'network-42ru-600');
+    leafRack.placements.push(newPlacement('p-1', SW, 'SW1', { kind: 'rack', position: 1, face: 'front' }));
+    leafRack.placements.push(newPlacement('p-2', SW, 'SW2', { kind: 'rack', position: 3, face: 'front' }));
+    leafRack.crossRack = [
+      { placementId: 'p-1', portRef: 'qsfpdd/1' },
+      { placementId: 'p-1', portRef: 'qsfpdd/2' },
+      { placementId: 'p-2', portRef: 'qsfpdd/1' },
+      { placementId: 'p-2', portRef: 'qsfpdd/2' },
+    ];
+
+    const emptyRack = newDesign('empty-rack', 'Empty Rack', 'network-42ru-600');
+
+    const baseRow = addRowAfter(newLayout('dc-1', 'DC 1'));
+    const rowId = baseRow.id!;
+    const dcLayout: DcLayout = {
+      ...baseRow.layout,
+      assignments: [
+        { id: 'r', rowId, startTile: 0, designId: 'tor-rack', label: 'Row1-01' },
+        { id: 'r2', rowId, startTile: 1, designId: 'leaf-rack', label: 'Row1-02' },
+      ],
+    };
+    const lookup = (id: string) => ({ 'tor-rack': torRack, 'leaf-rack': leafRack, 'empty-rack': emptyRack } as Record<string, RackDesign>)[id];
+
+    // 1. Same-rack / self-loop cabling is rejected in domain helpers and never logs React duplicate-key warnings on LayoutCanvas.
+    const selfEnd1 = { assignmentId: 'r', placementId: 'p-1', portRef: 'qsfpdd/1' };
+    const selfEnd2 = { assignmentId: 'r', placementId: 'p-1', portRef: 'qsfpdd/2' };
+    expect(planCrossCables(lib, lookup, dcLayout, [selfEnd2], [selfEnd2], 'aec-400g-qsfpdd').error)
+      .toBe('Cross-rack cables must connect two different racks');
+    expect(planCrossCables(lib, lookup, dcLayout, [selfEnd1], [selfEnd2], 'aec-400g-qsfpdd').error)
+      .toBe('Cross-rack cables must connect two different racks');
+    expect(applicableCrossCables(lib, lookup, dcLayout, [selfEnd1], [selfEnd2])).toEqual([]);
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const noopEditor = {} as LayoutEditor;
+      const sameRackSvg = renderToStaticMarkup(
+        <LayoutCanvas lib={lib} designs={lookup} layout={dcLayout} editor={noopEditor} onSelect={() => {}} crossSides={['r', 'r']} />,
+      );
+      expect(errSpy).not.toHaveBeenCalled();
+      expect(sameRackSvg).toContain('>A/B<');
+
+      const bOnlySvg = renderToStaticMarkup(
+        <LayoutCanvas lib={lib} designs={lookup} layout={dcLayout} editor={noopEditor} onSelect={() => {}} crossSides={[undefined, 'r2']} />,
+      );
+      expect(errSpy).not.toHaveBeenCalled();
+      expect(bOnlySvg).toContain('>B<');
+      expect(bOnlySvg).not.toContain('>A<');
+    } finally {
+      errSpy.mockRestore();
+    }
+
+    // CrossCablingPanel renders a clear warning and disables Assign if passed identical A/B rack sides.
+    const sameSideHtml = renderToStaticMarkup(
+      <CrossCablingPanel
+        lib={lib}
+        designs={lookup}
+        layout={dcLayout}
+        selectedRackId="r"
+        sides={{ a: 'r', b: 'r' } as CrossSides}
+        onSides={() => {}}
+        onChange={() => {}}
+      />,
+    );
+    expect(sameSideHtml).toContain('Cross-rack cables must connect two different racks');
+    expect(sameSideHtml).toMatch(/<button[^>]*disabled=""[^>]*>Assign<\/button>/);
+
+    // 2. Wire `Row1-01 SW1 1` <-> `Row1-02 SW2 1`, then delete `SW2` (`p-2`) in `Leaf Rack`:
+    const endA = { assignmentId: 'r', placementId: 'p-1', portRef: 'qsfpdd/1' };
+    const endBSw2 = { assignmentId: 'r2', placementId: 'p-2', portRef: 'qsfpdd/1' };
+    const endBSw1 = { assignmentId: 'r2', placementId: 'p-1', portRef: 'qsfpdd/1' };
+    const wiredPlan = planCrossCables(lib, lookup, dcLayout, [endA], [endBSw2], 'dac-400g-qsfpdd');
+    expect(wiredPlan.error).toBeUndefined();
+
+    const wiredLayout: DcLayout = {
+      ...dcLayout,
+      crossCables: [{ id: 'xc-1', ...wiredPlan.cables[0] }],
+    };
+    const traceBeforeDelete = {
+      id: 'trace-before',
+      name: 'Row1-01 → all',
+      layoutId: wiredLayout.id,
+      a: { assignmentId: 'r' },
+      ...traceTopology(lib, lookup, wiredLayout, { assignmentId: 'r' }),
+    };
+    expect(traceBeforeDelete.links).toHaveLength(1);
+
+    // Delete `SW2` (`p-2`) from `Leaf Rack` (even before store-level pruning runs on raw `wiredLayout`):
+    const leafWithoutSw2: RackDesign = {
+      ...leafRack,
+      placements: leafRack.placements.filter((p) => p.id !== 'p-2'),
+      crossRack: leafRack.crossRack?.filter((e) => e.placementId !== 'p-2'),
+    };
+    const lookupAfterDelete = (id: string) =>
+      ({ 'tor-rack': torRack, 'leaf-rack': leafWithoutSw2, 'empty-rack': emptyRack } as Record<string, RackDesign>)[id];
+
+    // Surviving `Row1-01 SW1 1` is immediately free (not `— cabled`) and can be re-wired to `Row1-02 SW1 1`!
+    expect(usedCrossEnds(wiredLayout, lookupAfterDelete).has(crossEndKey(endA))).toBe(false);
+    const panelAfterDeleteHtml = renderToStaticMarkup(
+      <CrossCablingPanel
+        lib={lib}
+        designs={lookupAfterDelete}
+        layout={wiredLayout}
+        sides={{ a: 'r', b: 'r2' }}
+        onSides={() => {}}
+        onChange={() => {}}
+      />,
+    );
+    expect(panelAfterDeleteHtml).not.toContain('— cabled');
+    expect(applicableCrossCables(lib, lookupAfterDelete, wiredLayout, [endA], [endBSw1]).length).toBeGreaterThan(0);
+    expect(planCrossCables(lib, lookupAfterDelete, wiredLayout, [endA], [endBSw1], 'dac-400g-qsfpdd').error).toBeUndefined();
+
+    // `traceTopology` walks 0 links after `SW2` is deleted, and `traceDrawing` on `traceBeforeDelete` drops ghost `p-2`!
+    expect(traceTopology(lib, lookupAfterDelete, wiredLayout, { assignmentId: 'r' }).links).toEqual([]);
+    const drawingOfOldTrace = traceDrawing(lib, lookupAfterDelete, wiredLayout, traceBeforeDelete);
+    expect(drawingOfOldTrace.nodes).toEqual([]);
+    expect(drawingOfOldTrace.edges).toEqual([]);
+
+    // Even if a corrupt design omitted removing `p-2` from `crossRack`, `pruneCrossCables` still drops it because `p-2` is absent from `placements`.
+    const corruptLeaf: RackDesign = { ...leafRack, placements: leafRack.placements.filter((p) => p.id !== 'p-2') };
+    expect(
+      pruneCrossCables((id) => (id === 'tor-rack' ? torRack : id === 'leaf-rack' ? corruptLeaf : undefined), wiredLayout).crossCables,
+    ).toEqual([]);
+
+    // 3. `changeDesigns` in DC Layout and `update('rackDesigns', ...)` in Zustand store both prune stale `crossCables` in state.
+    const changed = changeDesigns(lib, lookup, wiredLayout, ['r2'], 'empty-rack');
+    expect(changed.changed).toBe(1);
+    expect(changed.layout.crossCables).toEqual([]);
+
+    const prevProject = useAppStore.getState().project;
+    try {
+      useAppStore.getState().setProject({
+        ...emptyProject(),
+        rackDesigns: [torRack, leafRack],
+        layouts: [wiredLayout],
+      });
+      expect(useAppStore.getState().project.layouts[0].crossCables).toHaveLength(1);
+
+      // Unmarking `qsfpdd/1` on `p-2` via `update('rackDesigns', ...)` immediately prunes `xc-1` from `project.layouts[0]`.
+      useAppStore.getState().update('rackDesigns', 'leaf-rack', (d) => ({
+        ...d,
+        crossRack: d.crossRack?.filter((e) => !(e.placementId === 'p-2' && e.portRef === 'qsfpdd/1')),
+      }));
+      expect(useAppStore.getState().project.layouts[0].crossCables).toEqual([]);
+    } finally {
+      useAppStore.getState().setProject(prevProject);
+    }
   });
 });
