@@ -16,6 +16,7 @@ import {
 import { formFactorSpec, heatSinkOf, moduleFits } from '../ports/form-factors';
 import { isDirectAttach } from '../optics/cable-types';
 import { connectorsMate, genderFits, isMultiFiber, matingGender, MODULE_FACE_GENDER } from '../optics/connectors';
+import { pigtailFiberMismatch } from '../optics/factory';
 import { fiberMap } from '../optics/fiber-map';
 import { formatGbps } from '../units';
 import { expandVirtualLink, expandVirtualLinks, type RawPortPair } from './expand';
@@ -165,6 +166,8 @@ function poolOpticProblems(lib: Library, g: VGroup, device: DeviceDefinition | u
   for (const [pool, id] of Object.entries(g.poolOptics)) {
     const o = lib.optics.get(id);
     if (!o) { say(`${pool} optic "${id}" is not in Optics & Cables`); continue; }
+    const fiberErr = pigtailFiberMismatch(o);
+    if (fiberErr) say(`${pool}: ${o.name}: ${fiberErr.replace(/\.$/, '')}`);
     for (const cg of cages(pool)) {
       if (!moduleFits(cg.formFactor, o.formFactor)) say(`${pool}: ${o.name} does not fit the ${cg.formFactor} cages`);
       else if (!opticFitsCage(cg, o)) say(`${pool}: ${o.name} is ${heatSinkOf(o)}, the ${cg.formFactor} cages ${heatSinkOf(cg)}`);
@@ -288,8 +291,12 @@ function patchEndProblem(
     if (!genderFits(cableEnd.gender, expGender)) {
       return `${linkName}: ${c.name} does not fit ${side.optic.name} on ${side.group.name} ${side.end.ports}`;
     }
-    const fiber = fiberTypeFor(side.optic.reach);
-    if (fiber && c.type.startsWith('fiber') && c.type !== fiber) {
+    const reachFiber = fiberTypeFor(side.optic.reach);
+    const pigtailFiber = side.optic.packaging === 'pigtail' ? side.optic.pigtail?.fiberType : undefined;
+    if (
+      c.type.startsWith('fiber') &&
+      ((reachFiber && c.type !== reachFiber) || (pigtailFiber && c.type !== pigtailFiber))
+    ) {
       return `${linkName}: ${c.name} does not fit ${side.optic.name} on ${side.group.name} ${side.end.ports}`;
     }
     for (const cg of side.cages) {
