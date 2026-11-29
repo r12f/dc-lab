@@ -58,7 +58,7 @@ export function TopoConnectionsSection({
   const handleExportConnections = () => {
     if (linkCount === 0) return;
     const rows = expandTopoConnections(lib, topo, resolvedHw, topoDeviceIdMap(topo));
-    const cablePnByLink = new Map(cableBom.map((row) => [row.linkIndex, row.vendorModel]));
+    const cablePnByLink = new Map(cableBom.map((row) => [row.linkIndex, row.perCable !== undefined ? row.vendorModel : '']));
     download(`${filename}-connections.csv`, connectionsToCsv(rows, cablePnByLink), 'text/csv');
   };
 

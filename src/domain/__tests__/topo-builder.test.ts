@@ -7,12 +7,14 @@ import { portLayout, portUse } from '../topo/ports';
 import { ruleText } from '../topo/rule';
 import { CABLE_BOM_CSV_HEADERS, cableBomToCsv, estimateTopoBom, linkPickKey, topoBomColumns, withTopoBomPick } from '../topo/bom';
 import { compatibleLinkCables, hardwareProblems, orientLinkCable, topoHardware } from '../topo/hardware';
+import { connectionsToCsv, expandTopoConnections } from '../topo/connections';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
 import { normalizeProject, serializeProject } from '../project/serializer';
 import { emptyProject } from '../project/types';
 import { Library } from '../library/library';
 import type { ItemVariant } from '../items/types';
 import type { BreakoutProfile, PortSetting } from '../device/types';
+import type { CableMedia } from '../optics/types';
 import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 
 describe('topology YAML reader', () => {
@@ -296,15 +298,15 @@ describe('device type, pool optics and cables: the breakout profile is matched t
     device_type: switch-64x800g-osfp
     ports: { down: { ports: etp{1-8}a, optic: ${O} } }
 topo:
-  - { name: s-t, from: { group: s, key: "\${pod}", ports: nic }, to: { group: t, key: "\${pod}", ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo12-smf }
-  - { name: t-u, from: { group: t, ports: up }, to: { group: u, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-smf }
+  - { name: s-t, from: { group: s, key: "\${pod}", ports: nic }, to: { group: t, key: "\${pod}", ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-2x2-shuffle-smf }
+  - { name: t-u, from: { group: t, ports: up }, to: { group: u, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-2x2-shuffle-smf }
 `);
 
   it('parses dc.id, id_format, pool optics, and link cables; rejects pool cable and unknown keys', () => {
     expect(v.problems).toEqual([]);
     const [s, t] = v.groups;
     expect([s.poolNames.nic, s.poolOptics, t.poolOptics, v.links.map((l) => l.cable)])
-      .toEqual([['fe1a', 'fe1b', 'fe2a', 'fe2b'], { nic: Q }, { down: O, up: O }, ['mpo12-smf', 'mpo8-smf']]);
+      .toEqual([['fe1a', 'fe1b', 'fe2a', 'fe2b'], { nic: Q }, { down: O, up: O }, ['mpo8-2x2-shuffle-smf', 'mpo8-2x2-shuffle-smf']]);
 
     const withDc = parseVirtual(`topology: cluster-a
 dc: { id: us-east-1 }
@@ -629,12 +631,12 @@ topo:
     });
     expect(bom.groups.map((g) => g.profileName)).toEqual(['All 4x100G', 'All 8x100G', 'All 8x100G']);
   });
-  it('counts the cables of each link spec over the links one cable carries, builds CableBomRow entries, and exports CSV', () => {
-    // s-t: MPO-12 patch on 4x100G QSFP112 DR4 -> 4 lanes per MPO (16 ÷ 4 = 4).
-    // t-u: MPO-8 patch on 8x100G 2xDR4 -> 4 lanes per MPO (8 ÷ 4 = 2).
+  it('counts the cables of each link spec over the links one cable carries (bounded by active receptacles), builds CableBomRow entries, and exports CSV', () => {
+    // s-t: 2x2 MPO-8 shuffle across 8 server receptacles and 8 TOR receptacles (2 lanes used per 4-lane MPO -> 8 ÷ 2 = 4 assemblies).
+    // t-u: 2x2 MPO-8 shuffle from 4 TOR receptacles to 8 spine receptacles (8 ÷ 2 = 4 assemblies).
     expect(bom.cables.map((c) => [c.link.name, c.cableId, c.perCable, c.qty])).toEqual([
-      ['s-t', 'mpo12-smf', 4, 4],
-      ['t-u', 'mpo8-smf', 4, 2],
+      ['s-t', 'mpo8-2x2-shuffle-smf', 8, 4],
+      ['t-u', 'mpo8-2x2-shuffle-smf', 8, 4],
     ]);
     expect(bom.cableBom).toHaveLength(2);
     expect(bom.cableBom[0]).toMatchObject({
@@ -652,18 +654,18 @@ topo:
       toMode: '8x100G',
       toOpticId: O,
       links: 16,
-      cableId: 'mpo12-smf',
+      cableId: 'mpo8-2x2-shuffle-smf',
       pickKey: 'link:s-t',
-      perCable: 4,
+      perCable: 8,
       qty: 4,
-      derivation: 's-t 16 ÷ 4',
+      derivation: 's-t 8 receptacles ÷ 2',
       unitW: 0,
       totalW: 0,
     });
     const csv = cableBomToCsv(lib, bom.cableBom);
     expect(csv.split('\n')[0]).toBe(CABLE_BOM_CSV_HEADERS.join(','));
     expect(csv).toContain('s-t,s,server,');
-    expect(csv).toContain(',4,s-t 16 ÷ 4,0,0');
+    expect(csv).toContain(',4,s-t 8 receptacles ÷ 2,0,0');
   });
   it('merges Device BOM lines by device/optic type (excluding cables) and supports independent per-link cable SKU picks', () => {
     expect(bom.lines.map((l) => [l.key, l.qty, l.notes[0]])).toEqual([
@@ -760,6 +762,402 @@ topo:
     // Power of one piece (the picked item's typical W), then Qty x that; both shown as power in the table.
     expect(topoBomColumns([]).slice(-2).map((c) => [c.cell(bom.lines[1]), c.power])).toEqual([[100, true], [600, true]]);
     expect(topoBomColumns([]).find((c) => c.header === 'Qty')!.cell({ ...bom.lines[0], qty: 16384 })).toBe('16,384');
+  });
+
+  it('validates physical receptacle fanout and shuffle topology (4x4, 2x2, 1x1, 2xDR4+ dual-receptacle, 1x4 LC breakout, DAC breakout, partial pods, and CSV export)', () => {
+    // Include a female-to-female 20x MPO-8 straight trunk so we verify straight trunks decompose into 1x1 fiberMap components too.
+    const femaleStraightTrunk: CableMedia = {
+      schema: 'dc-lab/cable@1',
+      id: 'mpo8f-20x20-trunk-smf',
+      name: '20x MPO-8F to 20x MPO-8F SMF straight trunk (160F, Type B)',
+      type: 'fiber-sm',
+      fiberCount: 160,
+      mapping: 'straight',
+      polarity: 'B',
+      color: '#3b82f6',
+      ends: {
+        a: { count: 20, connector: 'MPO-8', fibers: 8, gender: 'female' },
+        b: { count: 20, connector: 'MPO-8', fibers: 8, gender: 'female' },
+      },
+    };
+    const mpoPatchSku: ItemVariant = {
+      id: 'mpo8-patch-sku',
+      name: 'MPO-8 Patch SKU',
+      target: 'cable',
+      itemId: 'mpo8-smf',
+      vendor: 'Generic Fiber',
+      model: 'PATCH-MPO8-SMF',
+      properties: {},
+    };
+    const fanoutLib = new Library(
+      BUILTIN_CATALOG_FOR_TESTS,
+      { ...emptyProject(), cableMedia: [femaleStraightTrunk], variants: [mpoPatchSku] },
+      [],
+      {},
+      {
+        'switch-64x800g-osfp': {
+          defaultProfileId: 'default',
+          breakoutProfiles: [
+            profile('default', 'Default', {}),
+            profile('w2', 'All 2x400G', { osfp: { mode: '2x400G', opticId: O } }),
+            profile('w8', 'All 8x100G', { osfp: { mode: '8x100G', opticId: O } }),
+          ],
+        },
+        'server-gpu-8u': {
+          defaultProfileId: 'default',
+          breakoutProfiles: [
+            profile('default', 'Default', {}),
+            profile('s4', 'All 4x100G', { fe: { mode: '4x100G', opticId: Q } }),
+            profile('s200', 'All 1x200G', { fe: { mode: '1x200G' } }),
+          ],
+        },
+        'switch-32x400g-qsfpdd': {
+          defaultProfileId: 'default',
+          breakoutProfiles: [
+            profile('default', 'Default', {}),
+            profile('q2', 'All 2x200G', { qsfpdd: { mode: '2x200G' } }),
+          ],
+        },
+      },
+    );
+
+    // 1. 4x100G QSFP112 DR4 (`server` `nic`) <-> 4 x 8x100G OSFP 2xDR4+ IHS (`t0` `down`) (`4x4` cross-fanout):
+    //    `compatibleLinkCables` offers ONLY `mpo8-4x4-shuffle-smf` (excluding `mpo8-smf`, `mpo12-smf`, straight trunks,
+    //    `mpo12-4xlc-smf-breakout`, `mpo8-2x2-shuffle-smf`, and `mpo8-4x2-shuffle-smf`).
+    const mesh4x4Src = (cableLine = '') => `device_set_groups:
+  server:
+    role: server
+    count: 4
+    device_type: server-gpu-8u
+    ports:
+      nic: { ports: "fe1{a-d}", optic: ${Q} }
+  t0:
+    role: tor
+    count: 4
+    device_type: switch-64x800g-osfp
+    ports:
+      down: { ports: "etp1{a-d}", optic: ${O} }
+topo:
+  - name: server-t0
+    from: { group: server, ports: nic }
+    to:   { group: t0, ports: down }
+    pattern: { type: mesh, per_pair: 1 }${cableLine ? `\n    cable: ${cableLine}` : ''}
+`;
+    const v4x4 = parseVirtual(mesh4x4Src());
+    expect(v4x4.problems).toEqual([]);
+    expect(hardwareProblems(fanoutLib, v4x4)).toEqual([]);
+    expect(compatibleLinkCables(fanoutLib, v4x4, v4x4.links[0]).map((c) => c.id)).toEqual(['mpo8-4x4-shuffle-smf']);
+
+    // Setting `cable: mpo8-smf` on the 4x4 mesh reports a `hardwareProblems` error, sets `Link BOM` `qty = 0`,
+    // and leaves `Cable` / `Cable PN` blank in `expandTopoConnections` / `connectionsToCsv`.
+    const v4x4Bad = parseVirtual(mesh4x4Src('mpo8-smf'));
+    expect(hardwareProblems(fanoutLib, v4x4Bad).map((p) => p.message)).toEqual([
+      `server-t0: ${fanoutLib.cableMedia.get('mpo8-smf')!.name} connects 1×1 receptacles per assembly, server nic → t0 down fans out 4×4`,
+    ]);
+    const bad4x4Bom = estimateTopoBom(fanoutLib, v4x4Bad, { items: { [linkPickKey('server-t0')]: 'mpo8-patch-sku' } });
+    expect(bad4x4Bom.cableBom[0]).toMatchObject({
+      link: 'server-t0',
+      cableId: 'mpo8-smf',
+      qty: 0,
+      derivation: '',
+      totalW: 0,
+    });
+    const bad4x4Rows = expandTopoConnections(fanoutLib, v4x4Bad);
+    expect(bad4x4Rows).toHaveLength(16);
+    expect(bad4x4Rows.every((r) => r.cableId === '' && r.cableName === '')).toBe(true);
+    const bad4x4Csv = connectionsToCsv(
+      bad4x4Rows,
+      new Map(bad4x4Bom.cableBom.map((r) => [r.linkIndex, r.vendorModel])),
+    );
+    const bad4x4DataLines = bad4x4Csv.split('\n').slice(1);
+    expect(bad4x4DataLines).toHaveLength(16);
+    expect(bad4x4DataLines.every((line) => line.endsWith(',,'))).toBe(true);
+
+    // Valid `mpo8-4x4-shuffle-smf` passes with 0 problems and `qty = 1` (`16 ÷ 16`).
+    const v4x4Good = parseVirtual(mesh4x4Src('mpo8-4x4-shuffle-smf'));
+    expect(hardwareProblems(fanoutLib, v4x4Good)).toEqual([]);
+    expect(estimateTopoBom(fanoutLib, v4x4Good, {}).cableBom[0]).toMatchObject({
+      cableId: 'mpo8-4x4-shuffle-smf',
+      perCable: 16,
+      qty: 1,
+    });
+
+    // 2. 2x2 (`per_pair: 2` -> `mpo8-2x2-shuffle-smf` ONLY; rejects `4x4`, `4x2`, and `1x1` patches).
+    const v2x2 = parseVirtual(`device_set_groups:
+  server:
+    role: server
+    count: 2
+    device_type: server-gpu-8u
+    ports:
+      nic: { ports: "fe1{a-d}", optic: ${Q} }
+  t0:
+    role: tor
+    count: 2
+    device_type: switch-64x800g-osfp
+    ports:
+      down: { ports: "etp1{a-d}", optic: ${O} }
+topo:
+  - { name: server-t0, from: { group: server, ports: nic }, to: { group: t0, ports: down }, pattern: { type: mesh, per_pair: 2 } }
+`);
+    expect(compatibleLinkCables(fanoutLib, v2x2, v2x2.links[0]).map((c) => c.id)).toEqual(['mpo8-2x2-shuffle-smf']);
+    expect(orientLinkCable(fanoutLib, v2x2, v2x2.links[0], fanoutLib.cableMedia.get('mpo8-4x4-shuffle-smf')!).problem)
+      .toContain('carries at most 1 lane per receptacle pair, server nic → t0 down runs 2 parallel links per pair');
+
+    // 3. 1x1 (`per_pair: 4` -> `mpo8-smf` / `mpo12-smf` / female straight trunk `1x1`, rejecting all shuffles).
+    const v1x1 = parseVirtual(`device_set_groups:
+  server:
+    role: server
+    count: 1
+    device_type: server-gpu-8u
+    ports:
+      nic: { ports: "fe1{a-d}", optic: ${Q} }
+  t0:
+    role: tor
+    count: 1
+    device_type: switch-64x800g-osfp
+    ports:
+      down: { ports: "etp1{a-d}", optic: ${O} }
+topo:
+  - { name: server-t0, from: { group: server, ports: nic }, to: { group: t0, ports: down }, pattern: { type: mesh, per_pair: 4 } }
+`);
+    expect(compatibleLinkCables(fanoutLib, v1x1, v1x1.links[0]).map((c) => c.id)).toEqual([
+      'mpo8f-20x20-trunk-smf',
+      'mpo12-smf',
+      'mpo8-smf',
+    ]);
+    expect(compatibleLinkCables(lib, v1x1, v1x1.links[0]).map((c) => c.id)).toEqual(['mpo12-smf', 'mpo8-smf']);
+    expect(orientLinkCable(fanoutLib, v1x1, v1x1.links[0], fanoutLib.cableMedia.get('mpo8-2x2-shuffle-smf')!).problem)
+      .toContain('carries at most 2 lanes per receptacle pair, server nic → t0 down runs 4 parallel links per pair');
+
+    // 4. `2xDR4+` dual-receptacle:
+    //    - `2x400G` (`1` lane per MPO receptacle -> `etp1a` and `etp1b` sit on separate receptacles `#0` and `#1`, so `mpo12-smf` is valid);
+    //    - `8x100G` (`4` lanes per MPO receptacle -> `etp1{a-d}` -> t0-1 and `etp1{e-h}` -> t0-2 sit on `#0` and `#1`, so `mpo12-smf` is valid).
+    const shippedLib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
+    const dual2x400 = parseVirtual(`device_set_groups:
+  t0:
+    role: tor
+    count: 2
+    device_type: switch-64x800g-osfp
+    ports:
+      up: { ports: "etp1{a,b}", optic: ${O} }
+  spine:
+    role: spine
+    count: 2
+    device_type: switch-64x800g-osfp
+    ports:
+      down: { ports: "etp1{a,b}", optic: ${O} }
+topo:
+  - { name: t0-spine, from: { group: t0, ports: up }, to: { group: spine, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo12-smf }
+`);
+    expect(hardwareProblems(shippedLib, dual2x400)).toEqual([]);
+    expect(compatibleLinkCables(shippedLib, dual2x400, dual2x400.links[0]).map((c) => c.id)).toContain('mpo12-smf');
+
+    const dual8x100 = parseVirtual(`device_set_groups:
+  t0:
+    role: tor
+    count: 1
+    device_type: switch-64x800g-osfp
+    ports:
+      up: { ports: "etp1{a-h}", optic: ${O} }
+  spine:
+    role: spine
+    count: 2
+    device_type: switch-64x800g-osfp
+    ports:
+      down: { ports: "etp1{a-d}", optic: ${O} }
+topo:
+  - { name: t0-spine, from: { group: t0, ports: up }, to: { group: spine, ports: down }, pattern: { type: mesh, per_pair: 4 }, cable: mpo12-smf }
+`);
+    expect(hardwareProblems(shippedLib, dual8x100)).toEqual([]);
+    expect(compatibleLinkCables(shippedLib, dual8x100, dual8x100.links[0]).map((c) => c.id)).toEqual(['mpo12-smf', 'mpo8-smf']);
+
+    // 5. `1x4` LC breakout (`mpo12-4xlc-smf-breakout`): valid on `1x4`, rejected on `2x2` cross-fanout (`|U_c| > 1 && |V_c| > 1`).
+    const dualLc200g = {
+      schema: 'dc-lab/optic@1' as const,
+      id: 'qsfpdd-400g-4xlr-test',
+      name: '400G QSFP-DD 4x100G-LR (LC)',
+      packaging: 'module' as const,
+      formFactor: 'QSFP-DD',
+      speedGbps: 400,
+      reach: '4xLR',
+      fiberConnector: 'LC',
+      reachM: 2000,
+      powerW: 5,
+    };
+    const boLib = new Library(
+      BUILTIN_CATALOG_FOR_TESTS,
+      { ...emptyProject(), optics: [dualLc200g] },
+      [],
+      {},
+      {
+        'server-gpu-8u': {
+          defaultProfileId: 'default',
+          breakoutProfiles: [
+            profile('default', 'Default', {}),
+            profile('s4', 'All 4x100G', { fe: { mode: '4x100G', opticId: Q } }),
+          ],
+        },
+        'switch-32x400g-qsfpdd': {
+          defaultProfileId: 'default',
+          breakoutProfiles: [
+            profile('default', 'Default', {}),
+            profile('lc2', 'All 4x100G', { qsfpdd: { mode: '4x100G' } }),
+          ],
+        },
+      },
+    );
+    const boValid = parseVirtual(`device_set_groups:
+  server:
+    role: server
+    count: 2
+    device_type: server-gpu-8u
+    ports:
+      nic: { ports: "fe1{a-d}", optic: ${Q} }
+  t0:
+    role: tor
+    count: 4
+    device_type: switch-64x100g-qsfp28
+    ports:
+      down: { ports: "etp{1-2}", optic: qsfp28-100g-dr }
+topo:
+  - { name: server-t0, from: { group: server, ports: nic }, to: { group: t0, ports: down }, pattern: { type: mesh, per_pair: 1 } }
+`);
+    // Each `t0` uses `etp1` (for `server-1`) and `etp2` (for `server-2`) -> two independent `1x4` components, so `mpo12-4xlc-smf-breakout` is valid.
+    expect(compatibleLinkCables(boLib, boValid, boValid.links[0]).map((c) => c.id)).toEqual(['mpo12-4xlc-smf-breakout']);
+
+    const boCrossRejected = parseVirtual(`device_set_groups:
+  server:
+    role: server
+    count: 2
+    device_type: server-gpu-8u
+    ports:
+      nic: { ports: "fe1{a,b}", optic: ${Q} }
+  t0:
+    role: tor
+    count: 2
+    device_type: switch-32x400g-qsfpdd
+    ports:
+      down: { ports: "qsfpdd1{a,b}", optic: qsfpdd-400g-4xlr-test }
+topo:
+  - { name: server-t0, from: { group: server, ports: nic }, to: { group: t0, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo12-4xlc-smf-breakout }
+`);
+    expect(compatibleLinkCables(boLib, boCrossRejected, boCrossRejected.links[0])).toEqual([]);
+    expect(hardwareProblems(boLib, boCrossRejected).map((p) => p.message)).toEqual([
+      `server-t0: ${boLib.cableMedia.get('mpo12-4xlc-smf-breakout')!.name} connects 1×4 receptacles per assembly, server nic → t0 down fans out 2×2`,
+    ]);
+
+    // 6. `1x1` vs breakout DAC on broken-out cages:
+    //    - `2x200G` QSFP-DD -> 2 x `1x200G` servers: `dac-400g-qsfpdd-2x200g` valid;
+    //    - 2 x `2x200G` QSFP-DD switches cross-meshed (`2x2`): `dac-400g-qsfpdd` (`1x1`) rejected, whereas `1x1` (`per_pair: 2`) accepts `dac-400g-qsfpdd`.
+    const dacBreakout = parseVirtual(`device_set_groups:
+  t0:
+    role: tor
+    count: 1
+    device_type: switch-32x400g-qsfpdd
+    ports:
+      down: "qsfpdd1{a,b}"
+  server:
+    role: server
+    count: 2
+    device_type: server-gpu-8u
+    ports:
+      nic: fe1
+topo:
+  - { name: server-t0, from: { group: t0, ports: down }, to: { group: server, ports: nic }, pattern: { type: mesh, per_pair: 1 }, cable: dac-400g-qsfpdd-2x200g }
+`);
+    expect(hardwareProblems(fanoutLib, dacBreakout)).toEqual([]);
+    expect(compatibleLinkCables(fanoutLib, dacBreakout, dacBreakout.links[0]).map((c) => c.id)).toEqual(['dac-400g-qsfpdd-2x200g']);
+
+    const dacCross2x2 = parseVirtual(`device_set_groups:
+  t0:
+    role: tor
+    count: 2
+    device_type: switch-32x400g-qsfpdd
+    ports:
+      up: "qsfpdd1{a,b}"
+  spine:
+    role: spine
+    count: 2
+    device_type: switch-32x400g-qsfpdd
+    ports:
+      down: "qsfpdd1{a,b}"
+topo:
+  - { name: t0-spine, from: { group: t0, ports: up }, to: { group: spine, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: dac-400g-qsfpdd }
+`);
+    expect(compatibleLinkCables(fanoutLib, dacCross2x2, dacCross2x2.links[0])).toEqual([]);
+    expect(hardwareProblems(fanoutLib, dacCross2x2).map((p) => p.message)).toEqual([
+      `t0-spine: ${fanoutLib.cableMedia.get('dac-400g-qsfpdd')!.name} connects 1×1 receptacles per assembly, t0 up → spine down fans out 2×2`,
+    ]);
+
+    const dacPair1x1 = parseVirtual(`device_set_groups:
+  t0:
+    role: tor
+    count: 1
+    device_type: switch-32x400g-qsfpdd
+    ports:
+      up: "qsfpdd1{a,b}"
+  spine:
+    role: spine
+    count: 1
+    device_type: switch-32x400g-qsfpdd
+    ports:
+      down: "qsfpdd1{a,b}"
+topo:
+  - { name: t0-spine, from: { group: t0, ports: up }, to: { group: spine, ports: down }, pattern: { type: mesh, per_pair: 2 }, cable: dac-400g-qsfpdd }
+`);
+    expect(hardwareProblems(fanoutLib, dacPair1x1)).toEqual([]);
+    expect(compatibleLinkCables(fanoutLib, dacPair1x1, dacPair1x1.links[0]).map((c) => c.id)).toContain('dac-400g-qsfpdd');
+
+    // 7. Partially populated shuffle pods (`2` su pods x [2 servers x 4 t0] = 16 links, `usedToReceptacles = 8`):
+    //    `estimateCables` counts `Math.ceil(8 / 4) = 2` `mpo8-4x4-shuffle-smf` assemblies rather than `Math.ceil(16 / 16) = 1`.
+    const partialShufflePods = parseVirtual(`device_set_groups:
+  server:
+    role: server
+    count: 4
+    partitions: [ { key: su, count: 2 } ]
+    device_type: server-gpu-8u
+    ports:
+      nic: { ports: "fe1{a-d}", optic: ${Q} }
+  t0:
+    role: tor
+    count: 8
+    partitions: [ { key: su, count: 2 } ]
+    device_type: switch-64x800g-osfp
+    ports:
+      down: { ports: "etp1{a,b}", optic: ${O} }
+topo:
+  - { name: server-t0, from: { group: server, key: "\${su}", ports: nic }, to: { group: t0, key: "\${su}", ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-4x4-shuffle-smf }
+`);
+    expect(hardwareProblems(fanoutLib, partialShufflePods)).toEqual([]);
+    const partialBom = estimateTopoBom(fanoutLib, partialShufflePods, {});
+    expect(partialBom.cableBom[0]).toMatchObject({
+      link: 'server-t0',
+      cableId: 'mpo8-4x4-shuffle-smf',
+      perCable: 16,
+      qty: 2,
+      derivation: 'server-t0 8 receptacles ÷ 4',
+    });
+
+    // 8. Unresolved peer group (`no device_type` yet on `t0` with `optic` set):
+    //    `server`'s resolved `4x100G` DR4 receptacle fanning out to 4 peer endpoints still rejects `mpo8-smf` (`1x4`).
+    const unresolvedPeer = parseVirtual(`device_set_groups:
+  server:
+    role: server
+    count: 1
+    device_type: server-gpu-8u
+    ports:
+      nic: { ports: "fe1{a-d}", optic: ${Q} }
+  t0:
+    role: tor
+    count: 4
+    ports:
+      down: { ports: p1, optic: qsfp28-100g-psm4 }
+topo:
+  - { name: server-t0, from: { group: server, ports: nic }, to: { group: t0, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-smf }
+`);
+    expect(hardwareProblems(fanoutLib, unresolvedPeer).map((p) => p.message)).toEqual([
+      `server-t0: ${fanoutLib.cableMedia.get('mpo8-smf')!.name} connects 1×1 receptacles per assembly, server nic → t0 down fans out 1×4`,
+    ]);
   });
 });
 

@@ -6,8 +6,10 @@ import type { ItemVariant } from '../items/types';
 import type { CableEnd } from '../optics/types';
 import { traitsOf } from '../device/categories';
 import { cableAssemblyPowerW, opticPowerW, variantLabel, withItemSpecs } from '../items/variants';
+import { isDirectAttach } from '../optics/cable-types';
 import { cablesPerPort } from '../ports/optic-match';
-import { orientLinkCable, poolSpeeds, topoHardware, type GroupHardware } from './hardware';
+import { expandVirtualLinks } from './expand';
+import { buildLinkReceptacleGraph, orientLinkCable, poolSpeeds, topoHardware, type GroupHardware } from './hardware';
 import { portUse } from './ports';
 import { portNumber, type VGroup, type VLink, type VirtualTopo } from './virtual';
 
@@ -88,6 +90,8 @@ export interface CableEstimate {
   /** Links one cable carries (oriented end connectors x lanes each holds); < 1 = a link takes several cables. */
   perCable: number;
   qty: number;
+  /** Set when active receptacle count (`usedReceptacles / endCount`) exceeds `Math.ceil(links / perCable)`. */
+  receptacleBound?: { count: number; endCount: number };
 }
 
 /** One link spec's row in the per-link `Link BOM` (one entry per `VLink` in `virtual.links` order). */
@@ -251,16 +255,20 @@ function linksPerOrientedEnd(
 }
 
 /**
- * Cables per link spec: computed directly from `link.cable` using the oriented end connector count and `fanout / cablesPerPort`.
+ * Cables per link spec: computed from `link.cable` using oriented end connector counts, `fanout / cablesPerPort`,
+ * and active physical receptacle counts on both ends (`usedFromReceptacles / fromEnd.count`, `usedToReceptacles / toEnd.count`).
  */
 function estimateCables(lib: Library, v: VirtualTopo, hw: Map<string, GroupHardware>): CableEstimate[] {
   const byName = new Map(v.groups.map((g) => [g.name, g]));
+  const expandedByLink = expandVirtualLinks(v.groups, v.links);
   const out: CableEstimate[] = [];
   for (const l of v.links) {
     if (l.links === undefined || !l.cable) continue;
     const cable = lib.cableMedia.get(l.cable);
     if (!cable) continue;
-    const { fromEnd, toEnd, problem } = orientLinkCable(lib, v, l, cable, hw);
+    const rawPairs = expandedByLink.get(l);
+    const graph = buildLinkReceptacleGraph(lib, v, l, isDirectAttach(cable.type), hw, rawPairs);
+    const { fromEnd, toEnd, problem } = orientLinkCable(lib, v, l, cable, hw, rawPairs, graph);
     if (problem) continue;
     const ga = byName.get(l.from.group);
     const gb = byName.get(l.to.group);
@@ -270,13 +278,29 @@ function estimateCables(lib: Library, v: VirtualTopo, hw: Map<string, GroupHardw
       fromPer !== undefined && toPer !== undefined
         ? Math.min(fromPer, toPer)
         : (fromPer ?? toPer ?? Math.max(1, Math.min(fromEnd.count, toEnd.count)));
-    out.push({ link: l, cableId: cable.id, perCable, qty: Math.ceil(l.links / perCable) });
+    const byLinks = Math.ceil(l.links / perCable);
+    const fromEndCount = Math.max(1, fromEnd.count);
+    const toEndCount = Math.max(1, toEnd.count);
+    const byFrom = Math.ceil(graph.usedFromReceptacles / fromEndCount);
+    const byTo = Math.ceil(graph.usedToReceptacles / toEndCount);
+    const qty = Math.max(byLinks, byFrom, byTo);
+    const receptacleBound =
+      qty > byLinks
+        ? byFrom >= byTo
+          ? { count: graph.usedFromReceptacles, endCount: fromEndCount }
+          : { count: graph.usedToReceptacles, endCount: toEndCount }
+        : undefined;
+    out.push({ link: l, cableId: cable.id, perCable, qty, ...(receptacleBound ? { receptacleBound } : {}) });
   }
   return out;
 }
 
-/** How a cable quantity follows from the links: `compute-t0 720`, `t0-t1 32,768 ÷ 4`, `x 64 × 2`. */
+/** How a cable quantity follows from the links (or active receptacles on partially populated pods). */
 function cableDerivation(c: CableEstimate): string {
+  if (c.receptacleBound) {
+    const { count, endCount } = c.receptacleBound;
+    return `${c.link.name} ${fmt(count)} receptacles${endCount > 1 ? ` ÷ ${fmt(endCount)}` : ''}`;
+  }
   const per = c.perCable === 1 ? '' : c.perCable > 1 ? ` ÷ ${fmt(c.perCable)}` : ` × ${fmt(1 / c.perCable)}`;
   return `${c.link.name} ${fmt(c.link.links ?? 0)}${per}`;
 }
