@@ -4,7 +4,7 @@ import { variantLabel } from '../../domain/items/variants';
 import { cableBomToCsv, type CableBomRow } from '../../domain/topo/bom';
 import { connectionsToCsv, expandTopoConnections } from '../../domain/topo/connections';
 import { topoDeviceIdMap } from '../../domain/topo/devices';
-import { topoHardware, type GroupHardware } from '../../domain/topo/hardware';
+import { compatibleLinkCables, topoHardware, type GroupHardware } from '../../domain/topo/hardware';
 import type { VirtualTopo } from '../../domain/topo/virtual';
 import { formatPower } from '../../domain/units';
 import { downloadText } from '../../io/download';
@@ -25,7 +25,11 @@ export interface TopoConnectionsProps {
   totalLinks?: number;
   cableBom: readonly CableBomRow[];
   filename: string;
-  onPick(pickKey: string, itemId: string | undefined): void;
+  /** Whether the current YAML text parses cleanly (`false` disables the inline `Cable` `<select>`). */
+  yamlValid?: boolean;
+  /** Callback when the user changes a link spec's `Cable` (`CableMedia` id, or `undefined` for `no cable`). */
+  onLinkCable?(linkIndex: number, cableId: string | undefined): void;
+  onPick(pickKey: string, itemId: string | undefined, cableId?: string): void;
   /** Optional download handler (defaults to browser `downloadText`). */
   download?(filename: string, text: string, mime?: string): void;
 }
@@ -37,27 +41,29 @@ export function TopoConnectionsSection({
   totalLinks,
   cableBom,
   filename,
+  yamlValid = true,
+  onLinkCable,
   onPick,
   download = downloadText,
 }: TopoConnectionsProps) {
+  const resolvedHw = hardware ?? topoHardware(lib, topo);
+  const linkByIndex = new Map(topo.links.map((l) => [l.index, l]));
   const linkCount = totalLinks ?? topo.links.reduce((n, l) => n + (l.links ?? 0), 0);
   const opticLabel = (id?: string) => (id ? (lib.optics.get(id)?.name ?? `${id} (unknown)`) : 'not set');
-  const cableLabel = (id?: string) => (id ? (lib.cableMedia.get(id)?.name ?? `${id} (unknown)`) : 'not set');
 
-  const handleExportCableBom = () => {
-    download(`${filename}-cable-bom.csv`, cableBomToCsv(lib, cableBom), 'text/csv');
+  const handleExportLinkBom = () => {
+    download(`${filename}-link-bom.csv`, cableBomToCsv(lib, cableBom), 'text/csv');
   };
 
   const handleExportConnections = () => {
     if (linkCount === 0) return;
-    const resolvedHw = hardware ?? topoHardware(lib, topo);
     const rows = expandTopoConnections(lib, topo, resolvedHw, topoDeviceIdMap(topo));
-    const cablePnByLink = new Map(cableBom.map((row, idx) => [topo.links[idx]?.index ?? idx, row.vendorModel]));
+    const cablePnByLink = new Map(cableBom.map((row) => [row.linkIndex, row.vendorModel]));
     download(`${filename}-connections.csv`, connectionsToCsv(rows, cablePnByLink), 'text/csv');
   };
 
   return (
-    <Section title="Connection summary (Cable BOM)">
+    <Section title="Link BOM">
       <div className="table-scroll">
         <table className="table topo-bom-hw topo-cable-bom">
           <thead>
@@ -78,55 +84,90 @@ export function TopoConnectionsSection({
             </tr>
           </thead>
           <tbody>
-            {cableBom.length > 0 ? cableBom.map((r, idx) => (
-              <tr key={`${idx}\u0000${r.link}`} title={r.derivation || undefined}>
-                <td>{r.link}</td>
-                <td>{endpointSummary(lib, r.fromGroup, r.fromDeviceType, r.fromPool)}</td>
-                <td>{r.fromMode}</td>
-                <td className={r.fromOpticId ? undefined : 'muted'}>{opticLabel(r.fromOpticId)}</td>
-                <td>{endpointSummary(lib, r.toGroup, r.toDeviceType, r.toPool)}</td>
-                <td>{r.toMode}</td>
-                <td className={r.toOpticId ? undefined : 'muted'}>{opticLabel(r.toOpticId)}</td>
-                <td className="num">{r.links !== undefined ? fmt(r.links) : ''}</td>
-                <td className={r.cableId ? undefined : 'muted'}>{cableLabel(r.cableId)}</td>
-                <td>
-                  {r.pickKey ? (
+            {cableBom.length > 0 ? cableBom.map((r) => {
+              const vl = linkByIndex.get(r.linkIndex);
+              const cableId = r.cableId ?? '';
+              const compatible = vl ? compatibleLinkCables(lib, topo, vl, resolvedHw) : [];
+              const invalidCableLabel = cableId && !compatible.some((c) => c.id === cableId)
+                ? (lib.cableMedia.get(cableId) ? `${lib.cableMedia.get(cableId)!.name} (incompatible)` : `${cableId} (unknown)`)
+                : undefined;
+              const cableTitle = !yamlValid
+                ? 'Fix the YAML problems first'
+                : (lib.cableMedia.get(cableId || undefined)?.name ?? 'Cable joining both ends of this link');
+
+              return (
+                <tr key={`${r.linkIndex}\u0000${r.link}`} title={r.derivation || undefined}>
+                  <td>{r.link}</td>
+                  <td>{endpointSummary(lib, r.fromGroup, r.fromDeviceType, r.fromPool)}</td>
+                  <td>{r.fromMode}</td>
+                  <td className={r.fromOpticId ? undefined : 'muted'}>{opticLabel(r.fromOpticId)}</td>
+                  <td>{endpointSummary(lib, r.toGroup, r.toDeviceType, r.toPool)}</td>
+                  <td>{r.toMode}</td>
+                  <td className={r.toOpticId ? undefined : 'muted'}>{opticLabel(r.toOpticId)}</td>
+                  <td className="num">{r.links !== undefined ? fmt(r.links) : ''}</td>
+                  <td>
                     <select
                       className="bom-pick"
-                      aria-label={`Cable PN for ${r.link}`}
-                      title="Item (vendor / PN) bought for this cable"
-                      value={r.itemId ?? ''}
-                      onChange={(e) => onPick(r.pickKey!, e.target.value.endsWith(GENERIC_SUFFIX) ? undefined : e.target.value)}
+                      aria-label={`Cable for ${r.link}`}
+                      title={cableTitle}
+                      value={cableId}
+                      disabled={!yamlValid}
+                      onChange={(e) => onLinkCable?.(r.linkIndex, e.target.value || undefined)}
                     >
-                      {lib.variants.of(r.pickKey).map((x) => (
-                        <option key={x.id} value={x.id}>
-                          {x.id.endsWith(GENERIC_SUFFIX) ? 'Generic' : variantLabel(x) || x.id}
+                      <option value="">no cable</option>
+                      {invalidCableLabel && <option value={cableId}>{invalidCableLabel}</option>}
+                      {compatible.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
                         </option>
                       ))}
                     </select>
-                  ) : (
-                    <span className="muted">{r.vendorModel}</span>
-                  )}
-                </td>
-                <td className="num">
-                  {r.cableId ? (
-                    <div className="topo-cable-qty">
-                      <span>{fmt(r.qty)}</span>
-                      {r.derivation && <small>{r.derivation}</small>}
-                    </div>
-                  ) : ''}
-                </td>
-                <td className="num">{r.unitW ? formatPower(r.unitW) : ''}</td>
-                <td className="num">{r.totalW ? formatPower(r.totalW) : ''}</td>
-              </tr>
-            )) : (
+                  </td>
+                  <td>
+                    {r.pickKey && r.cableId ? (
+                      <select
+                        className="bom-pick"
+                        aria-label={`Cable PN for ${r.link}`}
+                        title="Item (vendor / PN) bought for this cable"
+                        value={r.itemId ?? ''}
+                        onChange={(e) =>
+                          onPick(
+                            r.pickKey!,
+                            e.target.value.endsWith(GENERIC_SUFFIX) ? undefined : e.target.value,
+                            r.cableId,
+                          )
+                        }
+                      >
+                        {lib.variants.of(r.cableId).map((x) => (
+                          <option key={x.id} value={x.id}>
+                            {x.id.endsWith(GENERIC_SUFFIX) ? 'Generic' : variantLabel(x) || x.id}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className="muted">{r.vendorModel}</span>
+                    )}
+                  </td>
+                  <td className="num">
+                    {r.cableId ? (
+                      <div className="topo-cable-qty">
+                        <span>{fmt(r.qty)}</span>
+                        {r.derivation && <small>{r.derivation}</small>}
+                      </div>
+                    ) : ''}
+                  </td>
+                  <td className="num">{r.unitW ? formatPower(r.unitW) : ''}</td>
+                  <td className="num">{r.totalW ? formatPower(r.totalW) : ''}</td>
+                </tr>
+              );
+            }) : (
               <tr><td colSpan={13} className="muted">No links defined.</td></tr>
             )}
           </tbody>
         </table>
         <div className="topo-conn-actions">
-          <Button onClick={handleExportCableBom}>
-            Export Cable BOM CSV
+          <Button onClick={handleExportLinkBom}>
+            Export Link BOM CSV
           </Button>
           <Button disabled={linkCount === 0} onClick={handleExportConnections}>
             Export Connections CSV

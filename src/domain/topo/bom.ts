@@ -16,8 +16,45 @@ import { portNumber, type VGroup, type VLink, type VirtualTopo } from './virtual
  * (device types, pool optics and link cables) is in the YAML.
  */
 export interface TopoBomSettings {
-  /** Item type id -> item (vendor product) bought for it; absent = its Generic item. */
+  /**
+   * Procurement SKU picks:
+   * - `<itemTypeId>` -> `ItemVariant.id` for devices and optics in `Device BOM` (and legacy fallback for cables);
+   * - `link:<linkName>` -> `ItemVariant.id` for per-link cable picks in `Link BOM`.
+   * Absent = Generic item.
+   */
   items?: Record<string, string>;
+}
+
+/** Key in `TopoBomSettings.items` for a per-link cable SKU pick (`link:<linkName>`). */
+export function linkPickKey(linkName: string): string {
+  return `link:${linkName}`;
+}
+
+/**
+ * Updates one pick in `TopoBomSettings.items`, migrating any legacy shared `items[cableId]` pick onto sibling links
+ * when a per-link `link:<name>` cable pick is edited (returning `undefined` when all picks are Generic).
+ */
+export function withTopoBomPick(
+  topo: VirtualTopo,
+  items: Record<string, string> | undefined,
+  key: string,
+  itemId: string | undefined,
+  cableId?: string,
+): Record<string, string> | undefined {
+  const next: Record<string, string> = { ...items };
+  if (cableId && key.startsWith('link:') && Object.hasOwn(next, cableId)) {
+    const legacyId = next[cableId];
+    for (const l of topo.links) {
+      const lk = linkPickKey(l.name);
+      if (l.cable === cableId && lk !== key && !Object.hasOwn(next, lk)) {
+        next[lk] = legacyId;
+      }
+    }
+    delete next[cableId];
+  }
+  if (itemId) next[key] = itemId;
+  else delete next[key];
+  return Object.keys(next).length ? next : undefined;
 }
 
 /** One pool of a group as the estimate counts it: per device (the port grid's fill), then over the group. */
@@ -53,8 +90,10 @@ export interface CableEstimate {
   qty: number;
 }
 
-/** One link spec's row in the per-link Cable BOM (one entry per `VLink` in `virtual.links` order). */
+/** One link spec's row in the per-link `Link BOM` (one entry per `VLink` in `virtual.links` order). */
 export interface CableBomRow {
+  /** Position of the link spec in the YAML `topo` list (`VLink.index`). */
+  linkIndex: number;
   link: string;
   fromGroup: string;
   fromRole: string;
@@ -84,7 +123,7 @@ export interface TopoBom {
   groups: GroupEstimate[];
   cables: CableEstimate[];
   cableBom: CableBomRow[];
-  /** One line per device type, optic type and cable type (groups without a device type: one line each). */
+  /** `Device BOM` lines: one line per device type and optic type (groups without a device type: one line each). */
   lines: BomLine[];
   /** Links over every link spec whose count is known. */
   links: number;
@@ -115,10 +154,31 @@ export const CABLE_BOM_CSV_HEADERS = [
 
 const fmt = (n: number) => n.toLocaleString('en-US');
 
+function getPickedId(items: Record<string, string> | undefined, key: string): string | undefined {
+  return items && Object.hasOwn(items, key) ? items[key] : undefined;
+}
+
 /** The item bought for an item type: the topology's pick when it is of that type, else the type's Generic item. */
 function itemFor(lib: Library, s: TopoBomSettings, typeId: string): ItemVariant | undefined {
-  const picked = lib.variants.get(s.items?.[typeId]);
+  const picked = lib.variants.get(getPickedId(s.items, typeId));
   return picked && picked.itemId === typeId ? picked : lib.variants.defaultOf(typeId);
+}
+
+/**
+ * The cable item bought for one link spec: resolves `s.items['link:<linkName>']` first (ignoring stale picks whose
+ * `itemId !== cableId`), falling back to `s.items[cableId]` and finally `cableId`'s Generic item.
+ */
+function linkCableItemFor(
+  lib: Library,
+  s: TopoBomSettings,
+  linkName: string,
+  cableId: string,
+): ItemVariant | undefined {
+  const perLink = lib.variants.get(getPickedId(s.items, linkPickKey(linkName)));
+  if (perLink && perLink.itemId === cableId) return perLink;
+  const legacy = lib.variants.get(getPickedId(s.items, cableId));
+  if (legacy && legacy.itemId === cableId) return legacy;
+  return lib.variants.defaultOf(cableId);
 }
 
 /**
@@ -238,11 +298,12 @@ function buildCableBom(
     const toOpticId = gb?.poolOptics[l.to.ports];
     const est = estByLinkIdx.get(l.index);
     const media = l.cable ? lib.cableMedia.get(l.cable) : undefined;
-    const it = media ? itemFor(lib, s, media.id) : undefined;
+    const it = media ? linkCableItemFor(lib, s, l.name, media.id) : undefined;
     const unitW = cableAssemblyPowerW(it, media);
     const qty = est?.qty ?? 0;
 
     return {
+      linkIndex: l.index,
       link: l.name,
       fromGroup: l.from.group,
       fromRole: ga?.role ?? '',
@@ -258,7 +319,7 @@ function buildCableBom(
       ...(toOpticId ? { toOpticId } : {}),
       ...(l.links !== undefined ? { links: l.links } : {}),
       ...(l.cable ? { cableId: l.cable } : {}),
-      ...(media ? { pickKey: media.id } : {}),
+      ...(media ? { pickKey: linkPickKey(l.name) } : {}),
       ...(it ? { itemId: it.id } : {}),
       vendorModel: media ? variantLabel(it) : '',
       ...(est ? { perCable: est.perCable } : {}),
@@ -271,10 +332,12 @@ function buildCableBom(
 }
 
 /**
- * Estimated BOM of a virtual topology: each group's devices as its `device_type`; per pool, its optic in every cage
- * its used ports sit in (cage = the port's number); per link spec, the cable the link sets. Lines merge by item
- * type; the line's note is its derivation (`t0 512 + t1 256`). Housings, trunks, racks and power need the physical
- * layout and are not estimated.
+ * Estimated BOM of a virtual topology:
+ * - `lines` (`Device BOM`): each group's devices as its `device_type` and each pool's optic in every cage its used
+ *   ports sit in, merged by item type with derivation notes (`t0 512 + t1 256`);
+ * - `cableBom` (`Link BOM`): one row per `topo:` link spec in `virtual.links` order, with per-link `Vendor / Model (PN)`
+ *   (`link:<linkName>`, falling back to `items[cableId]`).
+ * Housings, trunks, racks and power distribution need the physical layout and are not estimated.
  */
 export function estimateTopoBom(lib: Library, v: VirtualTopo, s: TopoBomSettings): TopoBom {
   const hw = topoHardware(lib, v);
@@ -311,14 +374,6 @@ export function estimateTopoBom(lib: Library, v: VirtualTopo, s: TopoBomSettings
         total, `${g.name} ${p.pool} ${fmt(g.count)} × ${p.exact ? '' : '≤'}${fmt(perDevice)}`);
       }
     }
-  }
-  for (const c of cables) {
-    const m = lib.cableMedia.get(c.cableId)!;
-    const it = itemFor(lib, s, m.id);
-    // Active cables (AEC / AOC) draw power at every plug.
-    add({ key: `cable:${m.id}`, kind: 'cable', item: m.name, category: 'Cable', itemTypeId: m.id, pickKey: m.id, itemId: it?.id,
-      vendorModel: variantLabel(it), qty: 0, unitW: cableAssemblyPowerW(it, m), notes: [], properties: it?.properties },
-    c.qty, cableDerivation(c));
   }
   for (const { line, parts } of merged.values()) line.notes = [parts.join(' + ')];
   return { groups, cables, cableBom, lines, links: v.links.reduce((n, l) => n + (l.links ?? 0), 0) };

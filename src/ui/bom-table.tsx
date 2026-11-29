@@ -1,6 +1,7 @@
 import type { BomLine } from '../domain/bom/types';
 import { bomColumns, type BomColumn } from '../domain/bom/columns';
 import { bomToCsv } from '../domain/bom/csv';
+import type { PropertyDef } from '../domain/properties/types';
 import { formatPower } from '../domain/units';
 import { downloadText } from '../io/download';
 import { useAppStore } from '../state/store';
@@ -9,13 +10,24 @@ import type { ItemVariant } from '../domain/items/types';
 import { GENERIC_SUFFIX } from '../domain/items/types';
 import { variantLabel } from '../domain/items/variants';
 
-export function BomTable({ lines, filename, itemsOf, onPick, columns }: {
+export function exportBomTableCsv(
+  filename: string,
+  lines: readonly BomLine[],
+  defs: readonly PropertyDef[],
+  download: (filename: string, text: string, mime?: string) => void = downloadText,
+): void {
+  download(`${filename}-bom.csv`, bomToCsv([...lines], defs), 'text/csv');
+}
+
+export function BomTable({ lines, filename, itemsOf, onPick, columns, download = downloadText }: {
   lines: BomLine[]; filename: string;
   /** Items of an item type; with `onPick`, lines carrying a pick key get a Vendor / Model (PN) picker. */
   itemsOf?(itemTypeId: string): ItemVariant[];
   onPick?(pickKey: string, itemId: string | undefined): void;
   /** Columns shown (default: the rack BOM's); the CSV keeps the full column set. */
   columns?: BomColumn[];
+  /** Optional download handler (defaults to browser `downloadText`). */
+  download?(filename: string, text: string, mime?: string): void;
 }) {
   const defs = useAppStore((s) => s.project.propertyDefs);
   const cols = columns ?? bomColumns(defs);
@@ -47,7 +59,7 @@ export function BomTable({ lines, filename, itemsOf, onPick, columns }: {
           ))}
         </tbody>
       </table>
-      <Button onClick={() => downloadText(`${filename}-bom.csv`, bomToCsv(lines, defs), 'text/csv')}>Export CSV</Button>
+      <Button onClick={() => exportBomTableCsv(filename, lines, defs, download)}>Export CSV</Button>
     </div>
   );
 }

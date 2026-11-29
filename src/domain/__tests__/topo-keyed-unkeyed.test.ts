@@ -110,9 +110,10 @@ topo:
       qty: 128,
       notes: ['leaf up 16 × 4 + spine down 4 × 16'],
     });
-    expect(bom.lines.find((l) => l.key === 'cable:mpo12-smf')).toMatchObject({
+    expect(bom.cableBom.find((r) => r.link === 'leaf-spine')).toMatchObject({
+      cableId: 'mpo12-smf',
       qty: 128,
-      notes: ['leaf-spine 64 × 2'],
+      derivation: 'leaf-spine 64 × 2',
     });
 
     const rows = expandTopoConnections(lib, sized);
@@ -188,9 +189,10 @@ topo:
       qty: 128,
       notes: ['leaf up 16 × 4 + spine down 4 × 16'],
     });
-    expect(bom.lines.find((l) => l.key === 'cable:mpo12-smf')).toMatchObject({
+    expect(bom.cableBom.find((r) => r.link === 'spine-leaf')).toMatchObject({
+      cableId: 'mpo12-smf',
       qty: 128,
-      notes: ['spine-leaf 64 × 2'],
+      derivation: 'spine-leaf 64 × 2',
     });
 
     const rows = expandTopoConnections(lib, sized);
