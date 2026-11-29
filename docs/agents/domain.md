@@ -2,6 +2,11 @@
 
 How the engineering skills should consume this repo's domain documentation when exploring the codebase.
 
+## Frontend UI addressing (`spec/ui-map.md`)
+
+- Read **`spec/ui-map.md`** whenever a task, bug report, or user message references any part of the frontend UI (including Chinese or mixed-language chat shorthands such as `topo.左下.port pools`, `optics.左栏`, or `顶栏.文件栏`).
+- Always translate informal chat hints into the single **Canonical UI Path** defined in `spec/ui-map.md` (e.g. `topo.left-bottom.port-pools`, `optics.left.tree`, `shell.topbar.project`) when writing specs, issues, pull request descriptions, review comments, and UI test descriptions. Never invent ad-hoc path synonyms or 4-segment paths.
+
 ## Before exploring, read these
 
 - **`GLOSSARY.md`** at the repo root, or
