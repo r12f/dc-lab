@@ -32,10 +32,11 @@ function connectorUses(lib: Library, design: RackDesign): Map<string, number> {
   if (!m) {
     m = new Map();
     for (const c of design.cables) {
+      const qty = Math.max(1, c.quantity);
       for (const e of [...c.from, ...c.to]) {
         if (!e.portRef) continue;
         const k = endpointKey(canonicalEndpoint(lib, design, e));
-        m.set(k, (m.get(k) ?? 0) + 1);
+        m.set(k, (m.get(k) ?? 0) + qty);
       }
     }
     byDesign.set(design, m);
@@ -125,7 +126,9 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
   run.to.forEach((ep) => check(ep, 'B'));
   if (run.from.length > media.ends.a.count) issues.push(`${run.from.length} A ends but cable has ${media.ends.a.count} A connector(s)`);
   if (run.to.length > media.ends.b.count) issues.push(`${run.to.length} B ends but cable has ${media.ends.b.count} B connector(s)`);
-  if (!hasUnmountedEndpoint && run.lengthM === undefined && (run.from.length > 0 || run.to.length > 0) && estimateLengthM(lib, design, run) === undefined) {
+  if (run.lengthM !== undefined && run.lengthM <= 0) {
+    issues.push(`${media.name}: cable length must be greater than 0 m`);
+  } else if (!hasUnmountedEndpoint && run.lengthM === undefined && (run.from.length > 0 || run.to.length > 0) && estimateLengthM(lib, design, run) === undefined) {
     issues.push(`${media.name}: cannot estimate cable length`);
   }
   const len = effectiveLengthM(lib, design, run);
