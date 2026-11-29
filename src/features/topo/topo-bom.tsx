@@ -207,11 +207,16 @@ export const TopoBomPane = memo(function TopoBomPane({
                 </tr>
               </thead>
               <tbody>
-                {bom.groups.map(({ group: g, deviceId, profileName, pools }) => {
-                  const rows = pools.length ? pools : [undefined];
+                {bom.groups.map(({ group: g, deviceId, profileName, pools, lasers }) => {
+                  type HwRow = { kind: 'pool'; p: PoolEstimate } | { kind: 'laser'; groupId: string; opticId: string; perDevice: number; total: number } | undefined;
+                  const subRows: HwRow[] = [
+                    ...pools.map((p): HwRow => ({ kind: 'pool', p })),
+                    ...(lasers ?? []).map((l): HwRow => ({ kind: 'laser', ...l })),
+                  ];
+                  const rows: HwRow[] = subRows.length ? subRows : [undefined];
                   const device = lib.devices.get(deviceId);
-                  return rows.map((p, i) => (
-                    <tr key={`${g.name}\u0000${p?.pool ?? ''}`}>
+                  return rows.map((row, i) => (
+                    <tr key={`${g.name}\u0000${row?.kind === 'pool' ? `p:${row.p.pool}` : row?.kind === 'laser' ? `l:${row.groupId}:${row.opticId}` : ''}`}>
                       {i === 0 && (
                         <>
                           <td rowSpan={rows.length}>{g.name}</td>
@@ -223,14 +228,23 @@ export const TopoBomPane = memo(function TopoBomPane({
                           <td rowSpan={rows.length} className={profileName ? undefined : 'muted'}>{profileName ?? (device && Object.keys(g.poolNames).length ? 'none fits' : '')}</td>
                         </>
                       )}
-                      {p ? (
+                      {row?.kind === 'pool' ? (
                         <>
-                          <td>{p.pool}</td>
-                          <td className="num">{p.speedGbps ? formatGbps(p.speedGbps) : ''}</td>
-                          <td className="num">{bound(p, p.ports)}</td>
-                          <td className="num">{bound(p, p.cages)}</td>
-                          <td className={g.poolOptics[p.pool] ? undefined : 'muted'}>{g.poolOptics[p.pool] ? opticName(g.poolOptics[p.pool]) : 'not set'}</td>
-                          <td className="num">{p.optics.length ? p.optics.map((o) => `${p.exact ? '' : '≤ '}${fmt(o.total)}`).join(', ') : ''}</td>
+                          <td>{row.p.pool}</td>
+                          <td className="num">{row.p.speedGbps ? formatGbps(row.p.speedGbps) : ''}</td>
+                          <td className="num">{bound(row.p, row.p.ports)}</td>
+                          <td className="num">{bound(row.p, row.p.cages)}</td>
+                          <td className={g.poolOptics[row.p.pool] ? undefined : 'muted'}>{g.poolOptics[row.p.pool] ? opticName(g.poolOptics[row.p.pool]) : 'not set'}</td>
+                          <td className="num">{row.p.optics.length ? row.p.optics.map((o) => `${row.p.exact ? '' : '≤ '}${fmt(o.total)}`).join(', ') : ''}</td>
+                        </>
+                      ) : row?.kind === 'laser' ? (
+                        <>
+                          <td>{row.groupId}</td>
+                          <td className="num" />
+                          <td className="num">{fmt(row.perDevice)}</td>
+                          <td className="num">{fmt(row.perDevice)}</td>
+                          <td>{opticName(row.opticId)}</td>
+                          <td className="num">{fmt(row.total)}</td>
                         </>
                       ) : <td colSpan={6} className="muted">no port pools</td>}
                     </tr>

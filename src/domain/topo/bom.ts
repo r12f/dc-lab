@@ -4,7 +4,9 @@ import { bomColumns, SI_HEADER, type BomColumn } from '../bom/columns';
 import { formatValue, valueOf } from '../properties/properties';
 import type { PropertyDef, PropertyValue } from '../properties/types';
 import type { ItemVariant } from '../items/types';
+import { findProfile } from '../device/breakout';
 import { traitsOf } from '../device/categories';
+import { resolvePort } from '../device/port-settings';
 import { cableAssemblyPowerW, opticPowerW, variantLabel, withItemSpecs } from '../items/variants';
 import { planLinkCables, poolSpeeds, topoHardware, type GroupHardware } from './hardware';
 import { portUse } from './ports';
@@ -172,6 +174,13 @@ export interface PoolEstimate {
   optics: { opticId: string; perDevice: number; total: number }[];
 }
 
+export interface LaserEstimate {
+  groupId: string;
+  opticId: string;
+  perDevice: number;
+  total: number;
+}
+
 export interface GroupEstimate {
   group: VGroup;
   /** Device type of the members, when set and in the library. */
@@ -179,6 +188,8 @@ export interface GroupEstimate {
   /** Name of the breakout profile matched to the group's ports (none fits: undefined). */
   profileName?: string;
   pools: PoolEstimate[];
+  /** External laser source (`role: 'laser'`, e.g. ELSFP) modules populated by the matched breakout profile. */
+  lasers?: LaserEstimate[];
 }
 
 /** Cables of one link spec: one cable type joining both ends. */
@@ -327,7 +338,32 @@ function estimateGroup(lib: Library, v: VirtualTopo, g: VGroup, hw: GroupHardwar
       optics: opticId && lib.optics.get(opticId) && cages ? [{ opticId, perDevice: cages, total: cages * g.count }] : [],
     };
   });
-  return { group: g, deviceId: hw.device?.id, profileName: hw.profile?.name, pools };
+  const lasers: LaserEstimate[] = [];
+  const device = hw.device;
+  if (device && g.count > 0 && device.ports.some((p) => p.role === 'laser')) {
+    const activeProfile =
+      hw.profile ?? (Object.keys(g.poolNames).length === 0 ? findProfile(device, device.defaultProfileId) : undefined);
+    if (activeProfile) {
+      for (const lg of device.ports) {
+        if (lg.role !== 'laser') continue;
+        const perOptic = new Map<string, number>();
+        for (let i = 1; i <= lg.count; i++) {
+          const r = resolvePort(lib, device, `${lg.id}/${i}`, activeProfile);
+          if (r?.optic) perOptic.set(r.optic.id, (perOptic.get(r.optic.id) ?? 0) + 1);
+        }
+        for (const [opticId, perDevice] of perOptic) {
+          lasers.push({ groupId: lg.id, opticId, perDevice, total: perDevice * g.count });
+        }
+      }
+    }
+  }
+  return {
+    group: g,
+    deviceId: hw.device?.id,
+    profileName: hw.profile?.name,
+    pools,
+    ...(lasers.length ? { lasers } : {}),
+  };
 }
 
 function poolMode(g: VGroup | undefined, ghw: GroupHardware | undefined, pool: string): string {
@@ -458,7 +494,7 @@ export function estimateTopoBom(
       itemId: it?.id, vendorModel: variantLabel(it), qty: 0, unitW: withItemSpecs(d, it).power.typicalW, notes: [], properties: it?.properties },
     g.count, `${g.name} ${fmt(g.count)}`);
   }
-  for (const { group: g, pools } of groups) {
+  for (const { group: g, pools, lasers } of groups) {
     for (const p of pools) {
       for (const { opticId, perDevice, total } of p.optics) {
         const o = lib.optics.get(opticId)!;
@@ -467,6 +503,14 @@ export function estimateTopoBom(
           vendorModel: variantLabel(it), qty: 0, unitW: opticPowerW(it, o), notes: [], properties: it?.properties },
         total, `${g.name} ${p.pool} ${fmt(g.count)} × ${p.exact ? '' : '≤'}${fmt(perDevice)}`);
       }
+    }
+    for (const { groupId, opticId, perDevice, total } of lasers ?? []) {
+      const o = lib.optics.get(opticId);
+      if (!o || total <= 0) continue;
+      const it = itemFor(lib, s, o.id);
+      add({ key: `optic:${o.id}`, kind: 'optic', item: o.name, category: 'Optic', itemTypeId: o.id, pickKey: o.id, itemId: it?.id,
+        vendorModel: variantLabel(it), qty: 0, unitW: opticPowerW(it, o), notes: [], properties: it?.properties },
+      total, `${g.name} ${groupId} ${fmt(g.count)} × ${fmt(perDevice)}`);
     }
   }
   for (const { line, parts } of merged.values()) line.notes = [parts.join(' + ')];
