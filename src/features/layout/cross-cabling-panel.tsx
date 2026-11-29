@@ -2,13 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { CrossRackCable, CrossRackEnd, DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
-import { applicableCrossCables, crossEndKey, crossRackLayout, planCrossCables, pruneCrossCables, usedCrossEnds } from '../../domain/layout/cross-cables';
+import { applicableCrossCables, crossCableWarnings, crossEndKey, crossRackLayout, estimateRackPairLengthM, planCrossCables, pruneCrossCables, usedCrossEnds } from '../../domain/layout/cross-cables';
 import { endpointKey } from '../../domain/design/cable-assign';
 import { canonicalEndpoint, crossRackKeys } from '../../domain/design/cross-rack';
 import { faceRows, groupCols, portCell, portName } from '../../domain/device/ports';
 import { uniqueId } from '../../domain/ids';
 import { Button } from '../../ui/button';
 import { Section, SelectField } from '../../ui/fields';
+import { WarningList } from '../../ui/stat-grid';
 
 export interface CrossSides { a?: string; b?: string }
 
@@ -59,8 +60,18 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
   const selA = filterValidEnds(sideA, sel.a);
   const selB = filterValidEnds(sideB, sel.b);
   const sameRack = Boolean(sideA && sideA === sideB);
+  const pairLengthM = useMemo(
+    () => (sideA && sideB && !sameRack ? estimateRackPairLengthM(lib, designs, prunedLayout, sideA, sideB) : undefined),
+    [lib, designs, prunedLayout, sideA, sideB, sameRack],
+  );
+  const layoutWarnings = useMemo(() => crossCableWarnings(lib, designs, prunedLayout), [lib, designs, prunedLayout]);
   const cables = sameRack ? [] : applicableCrossCables(lib, designs, prunedLayout, selA, selB);
   const media = cables.some((m) => m.id === mediaId) ? mediaId : cables[0]?.id ?? '';
+  const selectedMedia = media ? lib.cableMedia.get(media) : undefined;
+  const overLengthPreview =
+    selectedMedia?.maxLengthM && pairLengthM !== undefined && pairLengthM > selectedMedia.maxLengthM
+      ? `${selectedMedia.name} length ${pairLengthM} m exceeds max ${selectedMedia.maxLengthM} m`
+      : undefined;
   const plan = selA.length && selB.length
     ? (sameRack
         ? { cables: [], error: 'Cross-rack cables must connect two different racks' }
@@ -130,10 +141,18 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
             {`Set B${selected ? ` = ${selected.label}` : ''}`}
           </Button>
         </div>
-        <SelectField<string> label={`Cable (${cables.length} fit)`} value={media}
-          options={cables.length ? cables.map((m) => ({ value: m.id, label: m.name })) : [{ value: '', label: 'No cable fits' }]}
+        <SelectField<string> label={`Cable (${cables.length} fit${pairLengthM !== undefined ? ` · ${pairLengthM} m route` : ''})`} value={media}
+          options={cables.length
+            ? cables.map((m) => ({
+                value: m.id,
+                label: m.maxLengthM && pairLengthM !== undefined && pairLengthM > m.maxLengthM
+                  ? `${m.name} (max ${m.maxLengthM} m < ${pairLengthM} m)`
+                  : m.name,
+              }))
+            : [{ value: '', label: 'No cable fits' }]}
           onChange={setMediaId} />
         {plan?.error && <p className="warn">{plan.error}</p>}
+        {!plan?.error && overLengthPreview && <p className="warn">{overLengthPreview}</p>}
         <div className="row2">
           <Button variant="primary" disabled={!plan || !!plan.error} onClick={assign}>
             {`Assign${plan && !plan.error ? ` ${plan.cables.length} cable${plan.cables.length === 1 ? '' : 's'}` : ''}`}
@@ -142,6 +161,7 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
             Remove cables
           </Button>
         </div>
+        <WarningList warnings={layoutWarnings} />
       </Section>
       <div className="cross-sides">
         {(['a', 'b'] as const).map((side) => (

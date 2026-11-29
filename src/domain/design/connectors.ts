@@ -4,6 +4,7 @@ import { formFactorSpec, moduleFits } from '../ports/form-factors';
 import { isDirectAttach } from '../optics/cable-types';
 import { connectorsMate, genderFits } from '../optics/connectors';
 import { formatGbps } from '../units';
+import { effectiveLengthM } from './cabling';
 import { resolvePlacedPort } from './optics';
 import { canonicalEndpoint, crossRackKeys, endpointKey, resolvedPortLegs } from './cross-rack';
 import type { CableEndpoint, CableRun, RackDesign } from './types';
@@ -49,7 +50,7 @@ export function endpointLabel(design: RackDesign, ep: CableEndpoint): string {
 
 /**
  * Problems with a run: connector/cage mismatch, direct-attach speed mismatch, SMF/MMF fiber mismatch,
- * too many endpoints, pinned-to-pinned gender, cross-rack port collision, or ports/legs used twice.
+ * max cable length exceeded, too many endpoints, pinned-to-pinned gender, cross-rack port collision, or ports/legs used twice.
  */
 export function cableIssues(lib: Library, design: RackDesign, run: CableRun): string[] {
   const media = lib.cableMedia.get(run.mediaId);
@@ -98,6 +99,12 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
   run.to.forEach((ep) => check(ep, 'B'));
   if (run.from.length > media.ends.a.count) issues.push(`${run.from.length} A ends but cable has ${media.ends.a.count} A connector(s)`);
   if (run.to.length > media.ends.b.count) issues.push(`${run.to.length} B ends but cable has ${media.ends.b.count} B connector(s)`);
+  if (media.maxLengthM) {
+    const len = effectiveLengthM(lib, design, run);
+    if (len > media.maxLengthM) {
+      issues.push(`${media.name} length ${len} m exceeds max ${media.maxLengthM} m`);
+    }
+  }
   const uses = connectorUses(lib, design);
   const cross = crossRackKeys(design, lib);
   for (const ep of [...run.from, ...run.to]) {

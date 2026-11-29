@@ -311,12 +311,55 @@ export interface CrossTrace {
   points: Pt[];
   cables: number;
   fibers: number;
+  /** True when at least one cable on this pair exceeds its `maxLengthM`. */
+  hasOverLength?: boolean;
 }
 
+/** Slack added to every cross-rack cable (service loop, both ends) and the length step (m). */
+const CROSS_SLACK_M = 1;
+const CROSS_ROUND_M = 0.5;
+
+function clippedRackPairPoints(lib: Library, designs: DesignLookup, layout: DcLayout, plan: FloorPlan, a: RackAssignment, b: RackAssignment): Pt[] | undefined {
+  const ra = rackRect(lib, designs, layout, plan, a);
+  const rb = rackRect(lib, designs, layout, plan, b);
+  if (!ra || !rb) return undefined;
+  const mid = (r: Box) => ({ x: r.x + r.widthMm / 2, y: r.y + r.depthMm / 2 });
+  // Routed centre to centre, then cut at each rack's edge: the first / last leg is straight from the centre, so
+  // the cut lands on the midpoint of the edge facing the route and the line never covers the rack label.
+  const full = crossRoute(layout, plan, mid(ra), mid(rb));
+  return clipStart(clipStart(full, ra).reverse(), rb).reverse();
+}
+
+function pairPointsLengthM(lib: Library, designs: DesignLookup, a: RackAssignment, b: RackAssignment, points: Pt[]): number {
+  let mm = 0;
+  for (let i = 1; i < points.length; i++) mm += Math.abs(points[i].x - points[i - 1].x) + Math.abs(points[i].y - points[i - 1].y);
+  const h = (r: RackAssignment) => { const d = designs(r.designId); return (d && lib.racks.get(d.templateId)?.heightMm) ?? 0; };
+  mm += h(a) + h(b);
+  return Math.ceil((mm / 1000 + CROSS_SLACK_M) / CROSS_ROUND_M) * CROSS_ROUND_M;
+}
+
+/** Estimated routed cable length (m) between two rack assignments on the floor plan, or undefined when either rack is missing. */
+export function estimateRackPairLengthM(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  rackIdA: string,
+  rackIdB: string,
+  plan = computeFloorPlan(layout),
+): number | undefined {
+  if (!rackIdA || !rackIdB || rackIdA === rackIdB) return undefined;
+  const [x, y] = [rackIdA, rackIdB].sort();
+  const a = layout.assignments.find((r) => r.id === x);
+  const b = layout.assignments.find((r) => r.id === y);
+  if (!a || !b) return undefined;
+  const points = clippedRackPairPoints(lib, designs, layout, plan, a, b);
+  return points ? pairPointsLengthM(lib, designs, a, b, points) : undefined;
+}
 
 /** One trace per rack pair with cross-rack cables between them (all cables of the pair aggregated). */
 export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayout, plan = computeFloorPlan(layout)): CrossTrace[] {
   const byPair = new Map<string, CrossTrace>();
+  const pairLens = new Map<string, number>();
   // Cables whose ends lost their cross-rack mark (or rack / device) or no longer fit the port are not drawn.
   for (const c of pruneCrossCables(designs, layout, lib).crossCables ?? []) {
     const ia = c.from[0]?.assignmentId;
@@ -328,19 +371,17 @@ export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayou
     if (!t) {
       const a = layout.assignments.find((r) => r.id === x);
       const b = layout.assignments.find((r) => r.id === y);
-      const ra = a && rackRect(lib, designs, layout, plan, a);
-      const rb = b && rackRect(lib, designs, layout, plan, b);
-      if (!a || !b || !ra || !rb) continue;
-      const mid = (r: Box) => ({ x: r.x + r.widthMm / 2, y: r.y + r.depthMm / 2 });
-      // Routed centre to centre, then cut at each rack's edge: the first / last leg is straight from the centre, so
-      // the cut lands on the midpoint of the edge facing the route and the line never covers the rack label.
-      const full = crossRoute(layout, plan, mid(ra), mid(rb));
-      const points = clipStart(clipStart(full, ra).reverse(), rb).reverse();
+      const points = a && b ? clippedRackPairPoints(lib, designs, layout, plan, a, b) : undefined;
+      if (!a || !b || !points) continue;
       t = { key, a, b, points, cables: 0, fibers: 0 };
       byPair.set(key, t);
+      pairLens.set(key, pairPointsLengthM(lib, designs, a, b, points));
     }
+    const media = lib.cableMedia.get(c.mediaId);
+    const len = pairLens.get(key) ?? 0;
+    if (media?.maxLengthM && len > media.maxLengthM) t.hasOverLength = true;
     t.cables += 1;
-    t.fibers += cableFibers(lib.cableMedia.get(c.mediaId));
+    t.fibers += cableFibers(media);
   }
   return [...byPair.values()];
 }
@@ -595,10 +636,6 @@ export function traceBundles(traces: { key: string; points: Pt[] }[]): TraceBund
   return out;
 }
 
-/** Slack added to every cross-rack cable (service loop, both ends) and the length step (m). */
-const CROSS_SLACK_M = 1;
-const CROSS_ROUND_M = 0.5;
-
 /**
  * Estimated length (m) of every cable between a rack pair: up from each rack top into the trays (rack height at both
  * ends), along the trace's tray route on the plan, plus slack, rounded up to 0.5 m. Keyed by trace key.
@@ -606,11 +643,37 @@ const CROSS_ROUND_M = 0.5;
 export function crossPairLengths(lib: Library, designs: DesignLookup, layout: DcLayout, plan = computeFloorPlan(layout)): Map<string, number> {
   const out = new Map<string, number>();
   for (const t of crossTraces(lib, designs, layout, plan)) {
-    let mm = 0;
-    for (let i = 1; i < t.points.length; i++) mm += Math.abs(t.points[i].x - t.points[i - 1].x) + Math.abs(t.points[i].y - t.points[i - 1].y);
-    const h = (a: RackAssignment) => { const d = designs(a.designId); return (d && lib.racks.get(d.templateId)?.heightMm) ?? 0; };
-    mm += h(t.a) + h(t.b);
-    out.set(t.key, Math.ceil((mm / 1000 + CROSS_SLACK_M) / CROSS_ROUND_M) * CROSS_ROUND_M);
+    out.set(t.key, pairPointsLengthM(lib, designs, t.a, t.b, t.points));
+  }
+  return out;
+}
+
+/** Warnings for cross-rack cables whose routed length exceeds the cable media's `maxLengthM`. */
+export function crossCableWarnings(lib: Library, designs: DesignLookup, layout: DcLayout, plan = computeFloorPlan(layout)): string[] {
+  const pruned = pruneCrossCables(designs, layout, lib);
+  const cables = pruned.crossCables ?? [];
+  if (!cables.length) return [];
+  const lengths = crossPairLengths(lib, designs, pruned, plan);
+  const byGroup = new Map<string, { aLabel: string; bLabel: string; mediaName: string; len: number; maxLen: number; count: number }>();
+  for (const c of cables) {
+    const media = lib.cableMedia.get(c.mediaId);
+    if (!media?.maxLengthM) continue;
+    const pairKey = crossPairKey(c);
+    const len = lengths.get(pairKey);
+    if (len === undefined || len <= media.maxLengthM) continue;
+    const [ia, ib] = pairKey.split('|');
+    const rawA = pruned.assignments.find((x) => x.id === ia)?.label ?? ia;
+    const rawB = pruned.assignments.find((x) => x.id === ib)?.label ?? ib;
+    const [aLabel, bLabel] = rawA.localeCompare(rawB, undefined, { numeric: true }) <= 0 ? [rawA, rawB] : [rawB, rawA];
+    const gk = `${pairKey}\0${media.id}`;
+    const existing = byGroup.get(gk);
+    if (existing) existing.count += 1;
+    else byGroup.set(gk, { aLabel, bLabel, mediaName: media.name, len, maxLen: media.maxLengthM, count: 1 });
+  }
+  const out: string[] = [];
+  for (const g of byGroup.values()) {
+    const prefix = g.count > 1 ? `${g.count}× ${g.mediaName}` : g.mediaName;
+    out.push(`${g.aLabel} ↔ ${g.bLabel}: ${prefix} length ${g.len} m exceeds max ${g.maxLen} m`);
   }
   return out;
 }
