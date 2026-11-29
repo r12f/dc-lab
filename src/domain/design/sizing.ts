@@ -28,6 +28,7 @@ export function sizedDevice(device: DeviceDefinition, rack: RackTemplate | undef
     weightKg: device.weightKg * n,
     power: { ...device.power, typicalW: device.power.typicalW * n, maxW: device.power.maxW * n,
       ...(device.power.capacityW !== undefined ? { capacityW: device.power.capacityW * n } : {}) },
+    ...(device.cooling ? { cooling: { capacityKw: device.cooling.capacityKw * n, pumpW: device.cooling.pumpW * n } } : {}),
   };
 }
 
