@@ -188,9 +188,16 @@ topo:
       { id: 'mmf', name: 'MMF SR8', groupDefaults: { data: { mode: '1x800G', reach: 'SR8' } }, overrides: {} },
     ];
 
+    const cpoDefaultSmf = DEVICE_TEMPLATES.find((t) => t.id === 'switch-cpo')!.build('cpo-default-smf');
+    cpoDefaultSmf.breakoutProfiles = [{ id: 'default', name: 'Default', groupDefaults: {}, overrides: {} }];
+
+    const cpoMixedUnset = structuredClone(cpoDefaultSmf);
+    cpoMixedUnset.id = 'cpo-mixed-unset';
+    cpoMixedUnset.ports[0].reaches = ['DR8', 'SR8'];
+
     const lib = new Library(SHIPPED_CATALOG, {
       ...emptyProject(),
-      devices: [cpoSmf, cpoMmf],
+      devices: [cpoSmf, cpoMmf, cpoDefaultSmf, cpoMixedUnset],
       cableMedia: [mmcYOm4, mmcPatchMaleSmf, mmcPatchMaleOm4],
     });
 
@@ -217,5 +224,29 @@ topo:
     expect(hardwareProblems(lib, mmfTopo, mmfHw)).toHaveLength(1);
     expect(compatibleLinkCables(lib, mmfTopo, mmfTopo.links[0], mmfHw).map((c) => c.id)).toContain('mmc16m-om4');
     expect(compatibleLinkCables(lib, mmfTopo, mmfTopo.links[0], mmfHw).map((c) => c.id)).not.toContain('mmc16m-smf');
+
+    // 3. Unset profile reach falls back to uniform `group.reaches` fiber type (all SMF -> SMF only; mixed SMF+MMF -> either)
+    const defaultSmfTopo = parseVirtual(`device_set_groups:
+  a: { role: tor, count: 1, device_type: cpo-default-smf, ports: { up: p1 } }
+  b: { role: leaf, count: 1, device_type: cpo-default-smf, ports: { down: p1 } }
+topo:
+  - { name: a-b, from: { group: a, ports: up }, to: { group: b, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mmc16m-om4 }
+`);
+    const defaultSmfHw = topoHardware(lib, defaultSmfTopo);
+    expect(hardwareProblems(lib, defaultSmfTopo, defaultSmfHw)).toHaveLength(1);
+    expect(compatibleLinkCables(lib, defaultSmfTopo, defaultSmfTopo.links[0], defaultSmfHw).map((c) => c.id)).toContain('mmc16m-smf');
+    expect(compatibleLinkCables(lib, defaultSmfTopo, defaultSmfTopo.links[0], defaultSmfHw).map((c) => c.id)).not.toContain('mmc16m-om4');
+
+    const mixedUnsetTopo = parseVirtual(`device_set_groups:
+  a: { role: tor, count: 1, device_type: cpo-mixed-unset, ports: { up: p1 } }
+  b: { role: leaf, count: 1, device_type: cpo-mixed-unset, ports: { down: p1 } }
+topo:
+  - { name: a-b, from: { group: a, ports: up }, to: { group: b, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mmc16m-om4 }
+`);
+    const mixedUnsetHw = topoHardware(lib, mixedUnsetTopo);
+    expect(hardwareProblems(lib, mixedUnsetTopo, mixedUnsetHw)).toEqual([]);
+    expect(compatibleLinkCables(lib, mixedUnsetTopo, mixedUnsetTopo.links[0], mixedUnsetHw).map((c) => c.id)).toEqual(
+      expect.arrayContaining(['mmc16m-smf', 'mmc16m-om4']),
+    );
   });
 });
