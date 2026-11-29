@@ -144,6 +144,18 @@ mapping:
     expect(leafSelf.from.key).toBe('${scale-unit}');
     expect(leafSelf.to.key).toBe('${scale-unit}');
 
+    // Physical connection expansion resolves hyphenated `${scale-unit}` and `${scale-unit}.${rail}` instance keys:
+    // leaf-spine: scale-unit=1 & scale-unit.index=1-4 selects 4 leaves across rails 1..2 (4 connections); leaf-self: 2 * C(8, 2) = 56 connections.
+    const complexConns = expandTopoConnections(lib, v);
+    expect(complexConns.filter((c) => c.linkName === 'leaf-spine')).toHaveLength(4);
+    expect(complexConns.filter((c) => c.linkName === 'leaf-self')).toHaveLength(56);
+    expect(complexConns).toHaveLength(60);
+
+    // Starter topology with hyphenated `scale-unit` on t0 also preserves all 672 expanded connections
+    const hyphenStarter = parseVirtual(renamePartition(SAMPLE_TOPOLOGY, 't0', 0, 'scale-unit'));
+    expect(hyphenStarter.problems).toEqual([]);
+    expect(expandTopoConnections(lib, hyphenStarter)).toHaveLength(672);
+
     const doc = parseYaml(renamed) as {
       mapping: { group: string; members: { select: Record<string, string>; set_keys: Record<string, string> }[] }[];
     };
@@ -210,5 +222,85 @@ mapping:
       />,
     );
     expect(bomHtml).toContain('Port Connections (672)');
+  });
+
+  it('populates missing or empty partition keys and rewrites numeric or boolean scalar partition keys', () => {
+    for (const partLine of ['- { count: 4 }', '- { key: "", count: 4 }', '- key:\n        count: 4']) {
+      const missingKeyYaml = `topology: missing-key
+version: 1
+device_set_groups:
+  t0:
+    role: tor
+    count: 8
+    id_format: "{group.id}-{device.index}"
+    partitions:
+      ${partLine}
+    ports:
+      down: p{1-4}
+topo: []
+`;
+      expect(parseVirtual(missingKeyYaml).problems.map((p) => p.message)).toContain('group t0: partition needs a key');
+      const populated = renamePartition(missingKeyYaml, 't0', 0, 'pod');
+      expect(populated).not.toBe(missingKeyYaml);
+      const parsed = parseVirtual(populated);
+      expect(parsed.problems).toEqual([]);
+      expect(parsed.groups[0].partitions[0]).toMatchObject({ key: 'pod', count: 4, size: 2 });
+      expect(parsed.groups[0].idFormat).toBe('{group.id}-{device.index}');
+    }
+
+    const numericKeyYaml = `topology: scalar-keys
+version: 1
+device_set_groups:
+  leaf:
+    role: leaf
+    count: 8
+    id_format: "{group.id}-{1}-{1.index:2}"
+    partitions:
+      - { key: 1, count: 2 }
+      - { key: true, count: 2, per: [1] }
+    ports:
+      up: p{1-8}
+  spine:
+    role: spine
+    count: 2
+    partitions:
+      - { key: pod, count: 2 }
+    ports:
+      down: p{1-8}
+topo:
+  - name: leaf-spine
+    from: { group: leaf, key: "\${1}", filters: { "1": "1", "1.index": 1-4, "true": "1" }, ports: up }
+    to:   { group: spine, key: "\${pod}", filters: { pod: "1" }, ports: down }
+    pattern: { type: mesh, per_pair: 1 }
+mapping:
+  - group: leaf
+    members:
+      - { select: { rack: "*" }, set_keys: { "1": "\${label.rack}", "true": "\${set.1.index}" } }
+`;
+    const afterNumeric = renamePartition(numericKeyYaml, 'leaf', 0, 'pod');
+    const afterBoth = renamePartition(afterNumeric, 'leaf', 1, 'plane');
+    const v = parseVirtual(afterBoth);
+    expect(v.problems).toEqual([]);
+
+    const leaf = v.groups.find((g) => g.name === 'leaf')!;
+    expect(leaf.partitions.map((p) => ({ key: p.key, per: p.per }))).toEqual([
+      { key: 'pod', per: undefined },
+      { key: 'plane', per: ['pod'] },
+    ]);
+    expect(leaf.idFormat).toBe('{group.id}-{pod}-{pod.index:2}');
+    expect(v.links[0].from).toMatchObject({
+      group: 'leaf',
+      key: '${pod}',
+      filters: { pod: '1', 'pod.index': '1-4', plane: '1' },
+    });
+    expect(expandTopoConnections(lib, v)).toHaveLength(2);
+
+    const doc = parseYaml(afterBoth) as {
+      mapping: { group: string; members: { set_keys: Record<string, string> }[] }[];
+    };
+    expect(doc.mapping[0].members[0].set_keys).toEqual({
+      pod: '${label.rack}',
+      plane: '${set.pod.index}',
+    });
   });
 });

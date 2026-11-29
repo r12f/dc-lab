@@ -293,7 +293,9 @@ function GroupPanel({ lib, source, virtual, hardware, onSource, onPartitionRenam
                     label={`Partition ${i + 1} key`}
                     accept={(v) => canAcceptPartitionKey(partitions, i, v)}
                     onCommit={(v) => {
-                      onSource(renamePartition(source, name, i, v));
+                      const next = renamePartition(source, name, i, v);
+                      if (next === source) return;
+                      onSource(next);
                       if (curKey && curKey !== v) onPartitionRename?.(name, curKey, v);
                     }}
                   />

@@ -1,7 +1,7 @@
 import { uniqueId } from '../ids';
 import { parseYaml, type YamlValue } from './yaml';
 import { renameYamlKey, setYamlIn, type EditOptions, type YamlPath } from './yaml-edit';
-import { GROUP_KEYS, LINK_KEYS, POOL_KEYS } from './virtual';
+import { GROUP_KEYS, LINK_KEYS, PARTITION_KEYS, POOL_KEYS } from './virtual';
 
 export { LINK_KEYS };
 
@@ -12,6 +12,8 @@ export { LINK_KEYS };
 
 type Obj = { [k: string]: YamlValue };
 const isObj = (v: YamlValue | undefined): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+const scalarStr = (v: YamlValue | undefined): string =>
+  v === undefined || v === null || typeof v === 'object' ? '' : String(v);
 
 /** Top-level keys of a topology file, in the order it writes them. */
 export const TOP_KEYS = ['topology', 'version', 'dc', 'device_set_groups', 'topo', 'device_labels', 'mapping'];
@@ -136,15 +138,18 @@ function renameSetIndexVar(val: string, from: string, to: string): string {
  * sibling `per` lists, the group's `id_format` template, link ends (`key` and `filters`), and `mapping` `set_keys`.
  */
 export function renamePartition(src: string, group: string, index: number, to: string): string {
+  if (!to) return src;
   const d0 = topoDoc(src);
   const g0 = groupsOf(d0)[group];
   const parts0 = isObj(g0) && Array.isArray(g0.partitions) ? g0.partitions : [];
   const target = parts0[index];
-  const from = isObj(target) && typeof target.key === 'string' ? target.key : undefined;
-  if (!from || from === to) return src;
-  if (parts0.some((p, j) => j !== index && isObj(p) && p.key === to)) return src;
+  if (!isObj(target)) return src;
+  const from = scalarStr(target.key);
+  if (from === to) return src;
+  if (parts0.some((p, j) => j !== index && isObj(p) && scalarStr(p.key) === to)) return src;
 
-  let out = setYamlIn(src, ['device_set_groups', group, 'partitions', index, 'key'], to);
+  let out = setYamlIn(src, ['device_set_groups', group, 'partitions', index, 'key'], to, { order: PARTITION_KEYS });
+  if (!from) return out;
 
   // Sibling `per` dependencies and `id_format` on the same group.
   const g1 = groupsOf(topoDoc(out))[group];
@@ -153,14 +158,17 @@ export function renamePartition(src: string, group: string, index: number, to: s
       g1.partitions.forEach((p, j) => {
         if (j !== index && isObj(p) && Array.isArray(p.per)) {
           p.per.forEach((dep, m) => {
-            if (dep === from) out = setYamlIn(out, ['device_set_groups', group, 'partitions', j, 'per', m], to);
+            if (scalarStr(dep) === from) {
+              out = setYamlIn(out, ['device_set_groups', group, 'partitions', j, 'per', m], to);
+            }
           });
         }
       });
     }
-    if (typeof g1.id_format === 'string') {
-      const nextFmt = renameIdFormatVar(g1.id_format, from, to);
-      if (nextFmt !== g1.id_format) out = setGroupField(out, group, ['id_format'], nextFmt);
+    const rawFmt = scalarStr(g1.id_format);
+    if (rawFmt) {
+      const nextFmt = renameIdFormatVar(rawFmt, from, to);
+      if (nextFmt !== rawFmt) out = setGroupField(out, group, ['id_format'], nextFmt);
     }
   }
 
@@ -168,10 +176,11 @@ export function renamePartition(src: string, group: string, index: number, to: s
   linksOf(topoDoc(out)).forEach((t, i) => {
     for (const side of SIDES) {
       const end = isObj(t) ? t[side] : undefined;
-      if (!isObj(end) || end.group !== group) continue;
-      if (typeof end.key === 'string') {
-        const nextKey = renameKeyTemplateVar(end.key, from, to);
-        if (nextKey !== end.key) out = setYamlIn(out, ['topo', i, side, 'key'], nextKey);
+      if (!isObj(end) || scalarStr(end.group) !== group) continue;
+      const rawKey = scalarStr(end.key);
+      if (rawKey) {
+        const nextKey = renameKeyTemplateVar(rawKey, from, to);
+        if (nextKey !== rawKey) out = setYamlIn(out, ['topo', i, side, 'key'], nextKey);
       }
       if (isObj(end.filters)) {
         for (const fk of Object.keys(end.filters)) {
@@ -187,13 +196,14 @@ export function renamePartition(src: string, group: string, index: number, to: s
 
   // Mapping entries targeting `group`: `set_keys` map keys and `${set.<key>.index}` value references.
   mappingOf(topoDoc(out)).forEach((m, mi) => {
-    if (!isObj(m) || m.group !== group || !Array.isArray(m.members)) return;
+    if (!isObj(m) || scalarStr(m.group) !== group || !Array.isArray(m.members)) return;
     m.members.forEach((batch, bi) => {
       if (!isObj(batch) || !isObj(batch.set_keys)) return;
       for (const [sk, sv] of Object.entries(batch.set_keys)) {
-        if (typeof sv === 'string') {
-          const nextSv = renameSetIndexVar(sv, from, to);
-          if (nextSv !== sv) out = setYamlIn(out, ['mapping', mi, 'members', bi, 'set_keys', sk], nextSv);
+        const rawSv = scalarStr(sv);
+        if (rawSv) {
+          const nextSv = renameSetIndexVar(rawSv, from, to);
+          if (nextSv !== rawSv) out = setYamlIn(out, ['mapping', mi, 'members', bi, 'set_keys', sk], nextSv);
         }
       }
       const refreshed = mappingOf(topoDoc(out))[mi];
