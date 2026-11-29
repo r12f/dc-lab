@@ -33,8 +33,8 @@ interface Props {
   editor: LayoutEditor;
   selection?: LayoutSelection;
   onSelect(sel: LayoutSelection | undefined): void;
-  /** Cross-rack cabling mode: racks set as A / B sides (drawn highlighted). */
-  crossSides?: string[];
+  /** Cross-rack cabling / tracing mode: `[A rack id, B rack id]` (drawn highlighted with unique per-rack badges). */
+  crossSides?: readonly (string | undefined)[];
   /** Layers hidden from the View menu (drawing only). */
   hidden?: ReadonlySet<LayoutViewItem>;
   /** A rack design dragged from the rack palette and dropped on a row tile. */
@@ -88,7 +88,19 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
   };
   const ghost = (id: string) => (drag.dragging?.id === id ? 0.6 : 1);
   const rackProblem = drag.rackProblem();
-  // Cabling mode: no rack tooltip (it hides the racks being picked as A / B sides).
+  const highlightIds = crossSides?.filter((x): x is string => !!x);
+  const sideBadges = (() => {
+    if (!crossSides) return [];
+    const byId = new Map<string, ('A' | 'B')[]>();
+    crossSides.forEach((id, i) => {
+      if (!id) return;
+      const lbl = i === 0 ? 'A' : 'B';
+      const prev = byId.get(id) ?? [];
+      if (!prev.includes(lbl)) prev.push(lbl);
+      byId.set(id, prev);
+    });
+    return [...byId.entries()].map(([id, labels]) => ({ id, label: labels.join('/') }));
+  })();
   const hovered = hover && !drag.dragging && !crossSides && layout.assignments.find((a) => a.id === hover.id);
 
   return (
@@ -168,22 +180,24 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
             </g>
           );
         })}
-        {!hidden.has('cables') && <CrossTraces lib={lib} designs={designs} layout={layout} plan={plan} highlight={crossSides}
+        {!hidden.has('cables') && <CrossTraces lib={lib} designs={designs} layout={layout} plan={plan} highlight={highlightIds}
           onHover={(text, e) => setTraceTip(text && e ? { text, x: e.clientX, y: e.clientY } : undefined)} />}
-        {crossSides?.map((id, i) => {
+        {sideBadges.map(({ id, label }) => {
           const a = layout.assignments.find((x) => x.id === id);
           const row = a && layout.rows.find((r) => r.id === a.rowId);
           const rr = a && row && plan.rects.get(row.id);
           if (!a || !row || !rr) return null;
           const t = tileRect(rr, row, a.startTile, tileWidthOf(lib, designs(a.designId)));
+          const fontSize = label.length > 1 ? 260 : 420;
+          const textY = t.y + t.depthMm / 2 + (label.length > 1 ? 95 : 150);
           return (
             <g key={id} pointerEvents="none">
               <rect x={t.x} y={t.y} width={t.widthMm} height={t.depthMm} fill="none" stroke={paint.ink} strokeWidth={90} />
               {/* Badge in ink with paper text: reads on any rack fill (racks are drawn in the accent colour). */}
               <circle cx={t.x + t.widthMm / 2} cy={t.y + t.depthMm / 2} r={360} fill={paint.ink} stroke={paint.paper} strokeWidth={60} />
-              <text x={t.x + t.widthMm / 2} y={t.y + t.depthMm / 2 + 150} fontSize={420} fontWeight={800} textAnchor="middle"
-                fill={paint.paper} transform={labelTransform(rotation, t.x + t.widthMm / 2, t.y + t.depthMm / 2 + 150, 'upright')}>
-                {i === 0 ? 'A' : 'B'}
+              <text x={t.x + t.widthMm / 2} y={textY} fontSize={fontSize} fontWeight={800} textAnchor="middle"
+                fill={paint.paper} transform={labelTransform(rotation, t.x + t.widthMm / 2, textY, 'upright')}>
+                {label}
               </text>
             </g>
           );

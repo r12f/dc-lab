@@ -125,8 +125,8 @@ export function LayoutModule() {
             </>}>
             {(ref) => shownTrace ? <TraceView ref={ref} lib={lib} designs={designs} layout={layout} trace={shownTrace} /> : <LayoutCanvas ref={ref} lib={lib} designs={designs} layout={layout} editor={editor} selection={sel} onSelect={setSel}
               onDropRack={(designId, tile) => { const r = assignTo([tile], designId); if (r.error) alert(r.lines.join('\n')); }}
-              crossSides={cabling ? [sides.a, sides.b].filter((x): x is string => !!x)
-                : tracing ? [traceSides.a?.assignmentId, traceSides.b?.assignmentId].filter((x): x is string => !!x) : undefined}
+              crossSides={cabling ? [sides.a, sides.b]
+                : tracing ? [traceSides.a?.assignmentId, traceSides.b?.assignmentId] : undefined}
               hidden={hiddenView as ReadonlySet<LayoutViewItem>} />}
           </CanvasFrame>
         ) : (

@@ -3,6 +3,7 @@ import type { DcLayout, RackAssignment } from './types';
 import { rowOrder } from './floor-plan';
 import { assignmentProblem, type DesignLookup } from './tiles';
 import { rackLabel } from './assign';
+import { pruneCrossCables } from './cross-cables';
 
 export interface MoveResult {
   layout: DcLayout;
@@ -57,5 +58,6 @@ export function changeDesigns(
     next = { ...next, assignments: next.assignments.map((x) => (x.id === id ? { ...x, designId, serves: undefined } : x)) };
     changed++;
   }
+  if (changed) next = pruneCrossCables(designs, next);
   return { layout: next, changed, skipped };
 }

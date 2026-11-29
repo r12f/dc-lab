@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { CrossRackCable, CrossRackEnd, DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
-import { applicableCrossCables, crossEndKey, crossRackLayout, planCrossCables, usedCrossEnds } from '../../domain/layout/cross-cables';
+import { applicableCrossCables, crossEndKey, crossRackLayout, planCrossCables, pruneCrossCables, usedCrossEnds } from '../../domain/layout/cross-cables';
+import { endpointKey } from '../../domain/design/cable-assign';
 import { faceRows, groupCols, portCell, portName } from '../../domain/device/ports';
 import { uniqueId } from '../../domain/ids';
 import { Button } from '../../ui/button';
@@ -30,25 +31,53 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
   const [sel, setSel] = useState<{ a: CrossRackEnd[]; b: CrossRackEnd[] }>({ a: [], b: [] });
   const [mediaId, setMediaId] = useState('');
   const selected = layout.assignments.find((a) => a.id === selectedRackId);
-  const used = useMemo(() => usedCrossEnds(layout), [layout]);
-  const cables = applicableCrossCables(lib, designs, layout, sel.a, sel.b);
+  const prunedLayout = useMemo(() => pruneCrossCables(designs, layout), [designs, layout]);
+  const used = useMemo(() => usedCrossEnds(prunedLayout), [prunedLayout]);
+
+  const filterValidEnds = (rackId: string | undefined, ends: CrossRackEnd[]): CrossRackEnd[] => {
+    if (!rackId || !ends.length) return [];
+    const rack = prunedLayout.assignments.find((a) => a.id === rackId);
+    const design = rack && designs(rack.designId);
+    if (!rack || !design) return [];
+    const validPlacements = new Set(design.placements.map((p) => p.id));
+    const validMarks = new Set((design.crossRack ?? []).map(endpointKey));
+    return ends.filter((e) => e.assignmentId === rack.id && validPlacements.has(e.placementId) && validMarks.has(endpointKey(e)));
+  };
+
+  const selA = filterValidEnds(sides.a, sel.a);
+  const selB = filterValidEnds(sides.b, sel.b);
+  const sameRack = Boolean(sides.a && sides.a === sides.b);
+  const cables = sameRack ? [] : applicableCrossCables(lib, designs, prunedLayout, selA, selB);
   const media = cables.some((m) => m.id === mediaId) ? mediaId : cables[0]?.id ?? '';
-  const plan = sel.a.length && sel.b.length && media ? planCrossCables(lib, designs, layout, sel.a, sel.b, media) : undefined;
+  const plan = selA.length && selB.length
+    ? (sameRack
+        ? { cables: [], error: 'Cross-rack cables must connect two different racks' }
+        : media
+          ? planCrossCables(lib, designs, prunedLayout, selA, selB, media)
+          : undefined)
+    : (sameRack ? { cables: [], error: 'Cross-rack cables must connect two different racks' } : undefined);
   const setSide = (side: 'a' | 'b') => {
     if (!selected) return;
+    const other = side === 'a' ? 'b' : 'a';
+    if (sides[other] === selected.id) {
+      onSides({ [side]: selected.id, [other]: sides[side] });
+      setSel({ [side]: [], [other]: side === 'a' ? selA : selB } as { a: CrossRackEnd[]; b: CrossRackEnd[] });
+      return;
+    }
     onSides({ ...sides, [side]: selected.id });
-    setSel({ ...sel, [side]: [] });
+    setSel({ a: side === 'a' ? [] : selA, b: side === 'b' ? [] : selB });
   };
   /** Selects (on) or deselects a connector; selection order is kept (it pairs A and B ends in order). */
   const mark = (side: 'a' | 'b', e: CrossRackEnd, on: boolean) => setSel((cur) => {
+    const base = { a: filterValidEnds(sides.a, cur.a), b: filterValidEnds(sides.b, cur.b) };
     const k = crossEndKey(e);
-    const has = cur[side].some((x) => crossEndKey(x) === k);
-    if (has === on) return cur;
-    return { ...cur, [side]: on ? [...cur[side], e] : cur[side].filter((x) => crossEndKey(x) !== k) };
+    const has = base[side].some((x) => crossEndKey(x) === k);
+    if (has === on) return base;
+    return { ...base, [side]: on ? [...base[side], e] : base[side].filter((x) => crossEndKey(x) !== k) };
   });
   const assign = () => {
     if (!plan || plan.error) return;
-    const existing = layout.crossCables ?? [];
+    const existing = prunedLayout.crossCables ?? [];
     const ids = existing.map((c) => c.id);
     const added = plan.cables.map((c) => {
       const id = uniqueId('xc', ids);
@@ -60,21 +89,21 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
   };
   const remove = (ends: CrossRackEnd[]) => {
     const ids = new Set(ends.map((e) => used.get(crossEndKey(e))).filter(Boolean));
-    onChange((layout.crossCables ?? []).filter((c) => !ids.has(c.id)));
+    onChange((prunedLayout.crossCables ?? []).filter((c) => !ids.has(c.id)));
     setSel({ a: [], b: [] });
   };
-  const usedSel = [...sel.a, ...sel.b].filter((e) => used.has(crossEndKey(e)));
+  const usedSel = [...selA, ...selB].filter((e) => used.has(crossEndKey(e)));
   // Far ends of the cables on the selected connectors: highlighted on the other side.
   const peers = useMemo(() => {
-    const ids = new Set([...sel.a, ...sel.b].map((e) => used.get(crossEndKey(e))).filter(Boolean));
-    const picked = new Set([...sel.a, ...sel.b].map(crossEndKey));
+    const ids = new Set([...selA, ...selB].map((e) => used.get(crossEndKey(e))).filter(Boolean));
+    const picked = new Set([...selA, ...selB].map(crossEndKey));
     const out = new Set<string>();
-    for (const c of layout.crossCables ?? []) {
+    for (const c of prunedLayout.crossCables ?? []) {
       if (!ids.has(c.id)) continue;
       for (const e of [...c.from, ...c.to]) if (!picked.has(crossEndKey(e))) out.add(crossEndKey(e));
     }
     return out;
-  }, [sel, used, layout]);
+  }, [selA, selB, used, prunedLayout]);
   return (
     <div className="inspector-inner">
       <Section title="Cross-rack cabling">
@@ -84,7 +113,7 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
             {`Set A${selected ? ` = ${selected.label}` : ''}`}
           </Button>
           <Button disabled={!sides.a && !sides.b} title="Swap A and B sides (selected connectors swap with them)"
-            onClick={() => { onSides({ a: sides.b, b: sides.a }); setSel({ a: sel.b, b: sel.a }); }}>⇄</Button>
+            onClick={() => { onSides({ a: sides.b, b: sides.a }); setSel({ a: selB, b: selA }); }}>⇄</Button>
           <Button disabled={!selected} title={selected ? `Set ${selected.label} as B side` : 'Select a rack on the plan'} onClick={() => setSide('b')}>
             {`Set B${selected ? ` = ${selected.label}` : ''}`}
           </Button>
@@ -104,9 +133,9 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
       </Section>
       <div className="cross-sides">
         {(['a', 'b'] as const).map((side) => (
-          <SideColumn key={side} lib={lib} designs={designs} layout={layout} side={side} rackId={sides[side]}
-            selected={sel[side]} used={used} peers={peers} onMark={(e, on) => mark(side, e, on)}
-            onClear={() => setSel({ ...sel, [side]: [] })} />
+          <SideColumn key={side} lib={lib} designs={designs} layout={prunedLayout} side={side} rackId={sides[side]}
+            selected={side === 'a' ? selA : selB} used={used} peers={peers} onMark={(e, on) => mark(side, e, on)}
+            onClear={() => setSel({ a: side === 'a' ? [] : selA, b: side === 'b' ? [] : selB })} />
         ))}
       </div>
     </div>

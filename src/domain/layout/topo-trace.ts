@@ -1,6 +1,6 @@
 import type { Library } from '../library/library';
 import type { CableEndpoint, RackDesign } from '../design/types';
-import { cableGroupsOnFace, drawOrder, formatPortRef } from '../device/ports';
+import { cableGroupsOnFace, drawOrder, formatPortRef, parsePortRef } from '../device/ports';
 import type { DeviceDefinition, PortGroup } from '../device/types';
 import type { DcLayout } from './types';
 import type { DesignLookup } from './tiles';
@@ -8,6 +8,7 @@ import type { Placement } from '../design/types';
 import { placedDevice } from '../design/sizing';
 import { unitsIn } from '../units';
 import { CATEGORY_TRAITS } from '../device/categories';
+import { pruneCrossCables } from './cross-cables';
 
 /** A port of a device in a rack of the layout. */
 export interface TracePort { assignmentId: string; placementId: string; portRef: string }
@@ -73,10 +74,12 @@ export function sidePorts(lib: Library, designs: DesignLookup, layout: DcLayout,
   const a = layout.assignments.find((x) => x.id === side.assignmentId);
   const design = a && designs(a.designId);
   if (!a || !design) return [];
-  // One key per connector of a multi-connector port.
+  // One key per connector of a multi-connector port; skip deleted placements or out-of-range ports.
   const keys = (placementId: string, portRef: string) => {
     const pl = design.placements.find((x) => x.id === placementId);
     const g = pl && lib.devices.get(pl.deviceId)?.ports.find((x) => x.id === groupOfRef(portRef));
+    const parsed = parsePortRef(portRef);
+    if (!pl || !g || !parsed || parsed.index < 1 || parsed.index > g.count) return [];
     const n = legsOf(g);
     const base = { assignmentId: a.id, placementId, portRef };
     return n ? Array.from({ length: n }, (_, i) => tracePortKey(base, i + 1)) : [tracePortKey(base)];
@@ -162,6 +165,15 @@ export function traceGraph(
       for (const g of lib.devices.get(p.deviceId)?.ports ?? []) if (legsOf(g)) legs.set(`${a.id}#${p.id}#${g.id}`, legsOf(g));
     }
   }
+  const endpointExists = (aid: string, e: CableEndpoint): boolean => {
+    const a = layout.assignments.find((x) => x.id === aid);
+    const d = a && designs(a.designId);
+    const pl = d?.placements.find((p) => p.id === e.placementId);
+    const dev = pl && lib.devices.get(pl.deviceId);
+    const parsed = parsePortRef(e.portRef);
+    const g = dev && parsed ? dev.ports.find((x) => x.id === parsed.groupId) : undefined;
+    return !!g && parsed!.index >= 1 && parsed!.index <= g.count;
+  };
   const endKey = (aid: string, e: CableEndpoint) => {
     const multi = legs.has(`${aid}#${e.placementId}#${groupOfRef(e.portRef)}`);
     return tracePortKey({ assignmentId: aid, placementId: e.placementId, portRef: e.portRef }, multi ? e.connector ?? 1 : undefined);
@@ -172,6 +184,7 @@ export function traceGraph(
       const x = from[i];
       const y = to[j];
       if (!x?.portRef || !y?.portRef) continue;
+      if (!endpointExists(aid, x) || !endpointExists(bid, y)) continue;
       add({ kind, mediaId, cable: cableId, a: endKey(aid, x), b: endKey(bid, y) });
     }
   };
@@ -180,10 +193,10 @@ export function traceGraph(
     if (!design) continue;
     for (const run of design.cables) cable(a.id, run.from, run.to, run.mediaId, 'cable', a.id, `${a.id}/${run.id}`);
   }
-  for (const c of layout.crossCables ?? []) {
+  for (const c of pruneCrossCables(designs, layout).crossCables ?? []) {
     const ia = c.from[0]?.assignmentId;
     const ib = c.to[0]?.assignmentId;
-    if (ia && ib) cable(ia, c.from, c.to, c.mediaId, 'cross', ib, `x/${c.id}`);
+    if (ia && ib && ia !== ib) cable(ia, c.from, c.to, c.mediaId, 'cross', ib, `x/${c.id}`);
   }
   const cabled = new Set(adj.keys());
   for (const a of layout.assignments) {
@@ -501,19 +514,31 @@ function summary(nodes: TraceNode[]): string {
  */
 export function traceDrawing(lib: Library, designs: DesignLookup, layout: DcLayout, trace0: TopoTrace, collapsed: ReadonlySet<string> = new Set(), hidePass = false): TraceDrawing {
   const G = TRACE_GEOM;
+  // Drop links in previously saved session traces whose rack assignment or placed device was subsequently deleted.
+  const validPortKey = (portKey: string): boolean => {
+    const { assignmentId, placementId } = parseTracePortKey(portKey);
+    const a = layout.assignments.find((x) => x.id === assignmentId);
+    const d = a && designs(a.designId);
+    return !!d?.placements.some((p) => p.id === placementId);
+  };
+  const liveTrace: TopoTrace = {
+    ...trace0,
+    start: trace0.start.filter(validPortKey),
+    links: trace0.links.filter((l) => validPortKey(l.a) && validPortKey(l.b)),
+  };
   // Hiding pass-through devices: their chains become direct links; their ports are not drawn (nor start / end there).
   const isModelPass = passGroupLookup(lib, designs, layout);
   const explicitPass = hidePass
-    ? new Set(trace0.links.filter((l) => l.kind === 'pass').flatMap((l) => [l.a, l.b]))
+    ? new Set(liveTrace.links.filter((l) => l.kind === 'pass').flatMap((l) => [l.a, l.b]))
     : new Set<string>();
   const isPassPort = (k: string) => explicitPass.has(k) || isModelPass(k);
   const trace = hidePass
     ? {
-        ...trace0,
-        links: bypassPassThrough(lib, trace0.links, designs, layout),
-        start: trace0.start.filter((k) => !isPassPort(k)),
+        ...liveTrace,
+        links: bypassPassThrough(lib, liveTrace.links, designs, layout),
+        start: liveTrace.start.filter((k) => !isPassPort(k)),
       }
-    : trace0;
+    : liveTrace;
   const ports = new Map<string, Set<string>>();
   const touch = (k: string) => { const d = deviceKey(k); const s = ports.get(d) ?? new Set(); s.add(k); ports.set(d, s); };
   for (const l of trace.links) { touch(l.a); touch(l.b); }
