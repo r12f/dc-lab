@@ -216,10 +216,20 @@ function pairInstances(
   }
 
   const allFrom = fromInstances.get('');
-  const allTo = link.to.key
-    ? [...toInstances.values()].flat().sort((a, b) => a.memberIdx - b.memberIdx)
-    : toInstances.get('');
-  if (allFrom?.length && allTo?.length) pairs.push([allFrom, allTo]);
+  if (!allFrom?.length) return pairs;
+  if (link.to.key) {
+    if (link.pattern === 'round-robin') {
+      for (const [, toDevs] of toInstances) {
+        if (toDevs.length) pairs.push([allFrom, toDevs]);
+      }
+      return pairs;
+    }
+    const allTo = [...toInstances.values()].flat().sort((a, b) => a.memberIdx - b.memberIdx);
+    if (allTo.length) pairs.push([allFrom, allTo]);
+    return pairs;
+  }
+  const allTo = toInstances.get('');
+  if (allTo?.length) pairs.push([allFrom, allTo]);
   return pairs;
 }
 
@@ -330,6 +340,7 @@ export function expandTopoConnections(
       }
     };
 
+    const rrCursor = new Map<GroupMember[], number>();
     for (const [fromDevs, toDevs] of instancePairs) {
       if (!toDevs.length) continue;
       switch (link.pattern) {
@@ -343,9 +354,11 @@ export function expandTopoConnections(
           break;
         }
         case 'round-robin': {
-          for (let i = 0; i < fromDevs.length; i++) {
-            emitPair(fromDevs[i], toDevs[i % toDevs.length]);
+          let rrAt = rrCursor.get(toDevs) ?? 0;
+          for (let i = 0; i < fromDevs.length; i++, rrAt++) {
+            emitPair(fromDevs[i], toDevs[rrAt % toDevs.length]);
           }
+          rrCursor.set(toDevs, rrAt);
           break;
         }
         default: {
