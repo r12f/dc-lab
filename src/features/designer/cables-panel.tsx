@@ -26,7 +26,7 @@ function runTitle(design: RackDesign, c: CableRun): string {
 export function CablesPanel({ lib, design, editor, selectedId, onSelect, startPlacementId }: Props) {
   const placements = design.placements;
   const issues = designIssues(lib, design).cables;
-  const media = lib.cableMedia.items().filter((m) => m.type !== 'power');
+  const media = lib.cableMedia.items();
   const add = () => {
     const from = placements.find((p) => p.id === startPlacementId) ?? placements[0];
     const to = placements.find((p) => p.id !== from?.id) ?? from;

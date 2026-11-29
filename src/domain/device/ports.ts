@@ -104,6 +104,14 @@ export function allPortRefs(device: DeviceDefinition): string[] {
   );
 }
 
+/** Every cable-connectable port reference of a device: its port groups plus its PSU inlets (`psu/1..n`). */
+export function cablePortRefs(device: DeviceDefinition): string[] {
+  const inlets = powerInletGroup(device);
+  return [...device.ports, ...(inlets ? [inlets] : [])].flatMap((g) =>
+    Array.from({ length: g.count }, (_, i) => formatPortRef({ groupId: g.id, index: i + 1 })),
+  );
+}
+
 export function groupsOnFace(device: DeviceDefinition, face: PortFace): PortGroup[] {
   return device.ports.filter((g) => g.face === face);
 }

@@ -71,7 +71,7 @@ interface LegBox { ep: CableEndpoint; leg: PortLeg; x: number; y: number; w: num
 interface PortBox { group: PortGroup; index: number; mode: string; x: number; y: number; w: number; h: number }
 interface DeviceLayout {
   p: Placement; device: DeviceDefinition; face: PortFace; x: number; y: number; h: number; w: number;
-  ports: PortBox[]; legs: LegBox[]; titles: { text: string; x: number; y: number }[];
+  ports: PortBox[]; legs: LegBox[]; titles: { key: string; text: string; x: number; y: number }[];
 }
 
 /** Rack-mounted devices top to bottom (highest top unit first). */
@@ -142,7 +142,7 @@ function layoutDevice(lib: Library, design: RackDesign, p: Placement, face: Port
     const rows = vertical ? Math.ceil(g.count / SIDE_COLS) : Math.max(1, g.rows);
     const cols = vertical ? Math.ceil(g.count / rows) : groupCols(g, rows);
     const top = gy + PAD + TITLE_H;
-    titles.push({ text: groupTitle(g), x, y: gy + PAD + 9 });
+    titles.push({ key: `${g.face}:${g.id}`, text: groupTitle(g), x, y: gy + PAD + 9 });
     for (let i = 0; i < g.count; i++) {
       const cell = portCell(g, i, rows);
       const [col, row] = vertical ? [i % SIDE_COLS, Math.floor(i / SIDE_COLS)] : [cell.col, cell.row];
@@ -189,7 +189,7 @@ const cablingLayouts = Object.fromEntries(Object.entries(FACE_SETS).map(([k, f])
 const cablingLayout = (lib: Library, design: RackDesign, faces: readonly PortFace[]) =>
   cablingLayouts[faces.length === 1 ? faces[0] : 'both'](lib, design);
 
-function computeCablingLayout(lib: Library, design: RackDesign, faces: readonly PortFace[]): CablingLayout {
+export function computeCablingLayout(lib: Library, design: RackDesign, faces: readonly PortFace[]): CablingLayout {
   const showFront = faces.includes('front');
   const showRear = faces.includes('rear');
   const used = usedConnectors(design);
@@ -320,7 +320,7 @@ const CablingBase = memo(function CablingBase({ L, light }: { L: CablingLayout; 
               {d.device.name.length > 24 ? `${d.device.name.slice(0, 23)}…` : d.device.name}
             </text>
             {d.legs.length === 0 && <text x={d.x + 8} y={d.y + d.h - 4} fontSize={8} fill={light ? cs.text : '#94a3b8'} opacity={light ? 0.6 : undefined}>{`no ${d.face} ports`}</text>}
-            {d.titles.map((t) => <text key={`${t.x}`} x={t.x} y={t.y} fontSize={9} fontWeight={600} fill={light ? cs.text : '#e2e8f0'}>{t.text}</text>)}
+            {d.titles.map((t) => <text key={t.key} x={t.x} y={t.y} fontSize={9} fontWeight={600} fill={light ? cs.text : '#e2e8f0'}>{t.text}</text>)}
             {d.ports.map((pt) => (
               <g key={`${pt.group.id}/${pt.index}`}>
                 {/* Port colors as in the rack elevation: tinted by breakout fan-out (pluggable) or role, dark text. */}
