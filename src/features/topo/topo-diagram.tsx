@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
 import { paint, LAYOUT_PAINT } from '../../theme/paint';
-import { M, type DiagramView, type GroupBox, type PortGrid, type SetBox, type TopoDiagram } from '../../domain/topo/diagram';
+import { M, type DiagramView, type GroupBox, type LinkLine, type PortGrid, type SetBox, type TopoDiagram } from '../../domain/topo/diagram';
 import { ruleDetail, ruleText } from '../../domain/topo/rule';
 import type { VirtualTopo } from '../../domain/topo/virtual';
 import type { TopoSelection } from './topo-inspector';
@@ -26,6 +26,7 @@ interface Props {
 const EDGE = 32;
 
 const linkColor = (i: number) => LAYOUT_PAINT.traces[i % LAYOUT_PAINT.traces.length];
+const arcPath = (p: LinkLine) => `M ${p.from[0]} ${p.from[1]} C ${p.from[0]} ${p.arcY} ${p.to[0]} ${p.arcY} ${p.to[0]} ${p.to[1]}`;
 
 /**
  * Virtual topology diagram as a slice: group boxes split by partition with their port grids, device-to-device
@@ -118,7 +119,9 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
       {/* Click targets of the lines (a wider invisible stroke) sit under the boxes: inside a box, the box gets the click. */}
       <g style={{ cursor: 'pointer' }}>
         {diagram.lines.map((p, i) => (
-          <line key={i} x1={p.from[0]} y1={p.from[1]} x2={p.to[0]} y2={p.to[1]} stroke="transparent" strokeWidth={8} onClick={pickLink(p.link)} />
+          p.arcY !== undefined
+            ? <path key={i} d={arcPath(p)} fill="none" stroke="transparent" strokeWidth={8} onClick={pickLink(p.link)} />
+            : <line key={i} x1={p.from[0]} y1={p.from[1]} x2={p.to[0]} y2={p.to[1]} stroke="transparent" strokeWidth={8} onClick={pickLink(p.link)} />
         ))}
       </g>
       {diagram.boxes.map((b, i) => (
@@ -129,10 +132,13 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
       <g pointerEvents="none">
         {diagram.lines.map((p, i) => {
           const sel = isSel(p.link);
-          return (
-            <line key={i} x1={p.from[0]} y1={p.from[1]} x2={p.to[0]} y2={p.to[1]} stroke={selLink !== undefined && !sel ? paint.inkMuted : linkColor(p.link)}
-              strokeWidth={sel ? (p.bundle ? 5 : 2.4) : p.bundle ? 3 : 0.9}
-              opacity={drag ? 0.25 : sel ? 1 : selLink !== undefined ? 0.12 : p.bundle ? 0.85 : 0.7} />
+          const stroke = selLink !== undefined && !sel ? paint.inkMuted : linkColor(p.link);
+          const strokeWidth = sel ? (p.bundle ? 5 : 2.4) : p.bundle ? 3 : 0.9;
+          const opacity = drag ? 0.25 : sel ? 1 : selLink !== undefined ? 0.12 : p.bundle ? 0.85 : 0.7;
+          return p.arcY !== undefined ? (
+            <path key={i} d={arcPath(p)} fill="none" stroke={stroke} strokeWidth={strokeWidth} opacity={opacity} />
+          ) : (
+            <line key={i} x1={p.from[0]} y1={p.from[1]} x2={p.to[0]} y2={p.to[1]} stroke={stroke} strokeWidth={strokeWidth} opacity={opacity} />
           );
         })}
       </g>
