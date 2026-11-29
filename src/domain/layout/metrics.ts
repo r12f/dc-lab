@@ -113,8 +113,9 @@ export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout
       designMap.set(cableId, (designMap.get(cableId) ?? 0) + legs);
     }
   }
-  const bom = new BomBuilder();
-  for (const [id, n] of counts) {
+  const inRackRaw = new BomBuilder();
+  const baseKeyOf = new Map<string, string>();
+  for (const [id, n] of [...counts.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     const d = designs(id);
     if (!d) continue;
     const deducted = replacedByDesign.get(id);
@@ -124,8 +125,30 @@ export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout
         ? scaledQty - (deducted?.get(l.itemTypeId) ?? 0)
         : scaledQty;
       if (qty <= 0) continue;
-      bom.add({ ...l, qty, lengthM: l.lengthM === undefined ? undefined : l.lengthM * n });
+      const mergeKey = `${l.key}\0${l.itemId ?? ''}\0${l.siAdjustable ? '1' : '0'}`;
+      baseKeyOf.set(mergeKey, l.key);
+      inRackRaw.add({ ...l, key: mergeKey, qty, lengthM: l.lengthM === undefined ? undefined : l.lengthM * n });
     }
+  }
+  const mergedInRack = inRackRaw.build().sort(
+    (a, b) =>
+      a.item.localeCompare(b.item) ||
+      a.vendorModel.localeCompare(b.vendorModel) ||
+      Number(!!b.siAdjustable) - Number(!!a.siAdjustable) ||
+      a.key.localeCompare(b.key),
+  );
+  const perBaseKey = new Map<string, number>();
+  for (const l of mergedInRack) {
+    const baseKey = baseKeyOf.get(l.key) ?? l.key;
+    perBaseKey.set(baseKey, (perBaseKey.get(baseKey) ?? 0) + 1);
+  }
+  const bom = new BomBuilder();
+  for (const l of mergedInRack) {
+    const baseKey = baseKeyOf.get(l.key) ?? l.key;
+    const key = (perBaseKey.get(baseKey) ?? 0) > 1
+      ? `${baseKey}#${l.itemId ?? 'generic'}${l.siAdjustable ? ':si' : ''}`
+      : baseKey;
+    bom.add({ ...l, key });
   }
   // Equipment on the DC floor: facilities that are an item (floor PDU, cooling unit…), one line per item type.
   for (const f of layout.facilities) {
