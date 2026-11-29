@@ -9,6 +9,7 @@ import { clampToRoom, snap } from '../../domain/layout/geometry';
 import { reorderTo } from '../../domain/layout/floor-plan';
 import { duplicateElements, type DuplicableKind } from '../../domain/layout/duplicate';
 import { changeDesigns, moveAssignments } from '../../domain/layout/move';
+import { normalizeFacilityForKind } from '../../domain/layout/facility-load';
 import { removeAssignments, removeLayoutElements, type LayoutListName } from '../../domain/layout/remove';
 import { uniqueId } from '../../domain/ids';
 import { useAppStore } from '../../state/store';
@@ -48,7 +49,14 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
   }
   /** Applies the same patch to several elements (batch edit). */
   function updateElements<T extends Element>(list: ListName, ids: string[], patch: Partial<T>) {
-    mutate((l) => ({ ...l, [list]: (l[list] as Element[]).map((e) => (ids.includes(e.id) ? { ...e, ...patch } : e)) }));
+    mutate((l) => ({
+      ...l,
+      [list]: (l[list] as Element[]).map((e) => {
+        if (!ids.includes(e.id)) return e;
+        const merged = { ...e, ...patch };
+        return list === 'facilities' ? normalizeFacilityForKind(lib, merged as Facility) : merged;
+      }),
+    }));
   }
   /** Copies elements; returns the copies' ids (selected afterwards). */
   const duplicate = (kind: DuplicableKind, ids: string[]): string[] => {

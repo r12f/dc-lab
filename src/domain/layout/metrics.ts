@@ -8,7 +8,7 @@ import { cableAssemblyPowerW, deviceTypicalW, variantLabel, withItemSpecs } from
 import type { BomLine } from '../bom/types';
 import type { DcLayout } from './types';
 import { tileWidthOf, type DesignLookup } from './tiles';
-import { computeFacilityLoads } from './facility-load';
+import { computeFacilityLoads, facilityDevice } from './facility-load';
 import { infraWarnings } from './infra';
 
 export { crossCableItem } from './cross-cables';
@@ -65,7 +65,7 @@ export function computeDcMetrics(lib: Library, designs: DesignLookup, layout: Dc
     m.rows.push(r);
   }
   for (const f of layout.facilities) {
-    const d = f.deviceId ? lib.devices.get(f.deviceId) : undefined;
+    const d = facilityDevice(lib, f);
     if (!d) continue;
     const specd = withItemSpecs(d, dcItem(lib, layout, d.id));
     m.typicalW += specd.power.typicalW;
@@ -152,7 +152,7 @@ export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout
   }
   // Equipment on the DC floor: facilities that are an item (floor PDU, cooling unit…), one line per item type.
   for (const f of layout.facilities) {
-    const d = f.deviceId ? lib.devices.get(f.deviceId) : undefined;
+    const d = facilityDevice(lib, f);
     if (!d) continue;
     const v = dcItem(lib, layout, d.id);
     bom.add({ key: `dcfloor:${d.id}`, kind: 'device', item: d.name, category: categoryPickerLabel(d.category),

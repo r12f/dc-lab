@@ -2,7 +2,7 @@ import type { Aisle, CableTray, DcLayout, Facility, FacilityKind, Rect } from '.
 import { NumberField } from '../../ui/fields';
 import type { LayoutEditor } from './use-layout-editor';
 import type { Library } from '../../domain/library/library';
-import { facilityCapacityKw } from '../../domain/layout/facility-load';
+import { FACILITY_ITEM_CATEGORIES, facilityCapacityKw } from '../../domain/layout/facility-load';
 import { BatchNumber, BatchSelect, BatchText, common } from './batch-fields';
 
 export function RectFields({ rect, onChange }: { rect: Rect; onChange(patch: Partial<Rect>): void }) {
@@ -96,15 +96,14 @@ const facilityKinds: { value: FacilityKind; label: string }[] = [
   { value: 'pdu', label: 'PDU / power' }, { value: 'cooling', label: 'Cooling (CRAH/CDU)' }, { value: 'other', label: 'Other' },
 ];
 
-/** Device categories a facility kind can pick its item from. */
-const ITEM_CATEGORIES: Partial<Record<FacilityKind, string[]>> = { pdu: ['dc-pdu'], cooling: ['chiller', 'cdu'] };
-
 export function FacilityForm({ lib, facilities, editor }: { lib: Library; facilities: Facility[]; editor: LayoutEditor }) {
   const set = (patch: Partial<Facility>) => editor.updateElements<Facility>('facilities', ids(facilities), patch);
   const one = facilities.length === 1 ? facilities[0] : undefined;
   const kind = common(facilities, 'kind');
-  const cats = kind ? ITEM_CATEGORIES[kind] : undefined;
+  const cats = kind ? FACILITY_ITEM_CATEGORIES[kind] : undefined;
   const items = cats ? lib.devices.items().filter((d) => cats.includes(d.category)) : [];
+  const commonDeviceId = common(facilities, 'deviceId');
+  const validDeviceId = commonDeviceId && items.some((d) => d.id === commonDeviceId) ? commonDeviceId : '';
   const itemMax = one ? facilityCapacityKw(lib, { ...one, capacityKw: undefined }) : undefined;
   return (
     <>
@@ -125,7 +124,7 @@ export function FacilityForm({ lib, facilities, editor }: { lib: Library; facili
           onChange={(capacityKw) => set({ capacityKw: capacityKw || undefined })} />
       </div>
       {cats && (
-        <BatchSelect label={kind === 'pdu' ? 'DC PDU item' : 'Cooling item'} value={common(facilities, 'deviceId') ?? ''}
+        <BatchSelect label={kind === 'pdu' ? 'DC PDU item' : 'Cooling item'} value={validDeviceId}
           options={[{ value: '', label: '(none)' }, ...items.map((d) => ({ value: d.id, label: d.name }))]}
           onChange={(deviceId) => set({ deviceId: deviceId || undefined })} />
       )}

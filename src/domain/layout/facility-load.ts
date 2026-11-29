@@ -1,9 +1,41 @@
+import type { DeviceCategory, DeviceDefinition } from '../device/types';
 import type { Library } from '../library/library';
 import { computeRackMetrics, type RackMetrics } from '../design/metrics';
-import type { DcLayout, Facility } from './types';
+import type { DcLayout, Facility, FacilityKind } from './types';
 import type { DesignLookup } from './tiles';
 import { crossCablePowerByAssignment } from './cross-cables';
 import { assignmentRole } from './infra';
+
+/** Device categories valid as the item (`deviceId`) of each facility kind (`other` takes no device item). */
+export const FACILITY_ITEM_CATEGORIES: Partial<Record<FacilityKind, readonly DeviceCategory[]>> = {
+  pdu: ['dc-pdu'],
+  cooling: ['chiller', 'cdu'],
+};
+
+/** Resolves a facility's valid device item when its category matches `f.kind`; otherwise `undefined`. */
+export function facilityDevice(lib: Library, f: Facility): DeviceDefinition | undefined {
+  if (!f.deviceId) return undefined;
+  const cats = FACILITY_ITEM_CATEGORIES[f.kind];
+  if (!cats) return undefined;
+  const d = lib.devices.get(f.deviceId);
+  return d && cats.includes(d.category) ? d : undefined;
+}
+
+/** Normalizes a facility for its `kind`: clears incompatible `deviceId` and inapplicable `rowIds` / `aisleIds`. */
+export function normalizeFacilityForKind(lib: Library | undefined, f: Facility): Facility {
+  const cats = FACILITY_ITEM_CATEGORIES[f.kind];
+  const validDevice = f.deviceId ? (!cats ? false : lib ? !!facilityDevice(lib, f) : true) : true;
+  const nextDeviceId = validDevice ? f.deviceId : undefined;
+  const nextRowIds = f.kind === 'pdu' ? f.rowIds : undefined;
+  const nextAisleIds = f.kind === 'cooling' ? f.aisleIds : undefined;
+  if (nextDeviceId === f.deviceId && nextRowIds === f.rowIds && nextAisleIds === f.aisleIds) return f;
+  return {
+    ...f,
+    deviceId: nextDeviceId,
+    rowIds: nextRowIds,
+    aisleIds: nextAisleIds,
+  };
+}
 
 /**
  * Facility loads, computed from the racks — never typed in:
@@ -27,9 +59,9 @@ export interface FacilityLoads {
 /** Max power of a facility (kW): its own setting, else its device item's supply capacity. */
 export function facilityCapacityKw(lib: Library, f: Facility): number | undefined {
   if (f.capacityKw !== undefined) return f.capacityKw;
-  const d = f.deviceId ? lib.devices.get(f.deviceId) : undefined;
+  const d = facilityDevice(lib, f);
   if (!d) return undefined;
-  const kw = (d.power.capacityW ?? 0) / 1000 || (d.cooling?.capacityKw ?? 0);
+  const kw = f.kind === 'pdu' ? (d.power.capacityW ?? 0) / 1000 : (d.cooling?.capacityKw ?? 0);
   return kw || undefined;
 }
 
