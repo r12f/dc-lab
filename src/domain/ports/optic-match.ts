@@ -39,13 +39,48 @@ export function directAttachType(reach: string | undefined): CableMedia['type'] 
   return reach ? DIRECT_REACH[reach.toUpperCase()] : undefined;
 }
 
-/** DAC / AEC / AOC cables whose plug fits the cage and whose speed matches the mode. */
+/** Per-plug speed (Gbps) on `side` of a direct-attach cable (`400G -> 2x 200G` has `400` on `a`, `200` on `b`). */
+export function directAttachPlugGbps(media: CableMedia, side: 'a' | 'b'): number {
+  const count = Math.max(1, media.ends[side].count);
+  return media.speedGbps ? media.speedGbps / count : 0;
+}
+
+/** True when `side` of a direct-attach cable plugs into `cageFormFactor` (backward-compatible cages allowed) at `portGbps`. */
+export function directAttachEndFits(
+  media: CableMedia,
+  side: 'a' | 'b',
+  cageFormFactor: string,
+  portGbps: number,
+): boolean {
+  if (!isDirectAttach(media.type)) return false;
+  if (formFactorSpec(cageFormFactor).kind !== 'cage') return false;
+  if (!moduleFits(cageFormFactor, media.ends[side].connector)) return false;
+  const plugGbps = directAttachPlugGbps(media, side);
+  return !plugGbps || !portGbps || plugGbps === portGbps;
+}
+
+/** Number of plugs on the end of `media` that plugs into `group` at `mode` (e.g. `2` on the `2x 200G` breakout side). */
+export function directAttachEndCount(media: CableMedia, group: PortGroup, mode: string): number {
+  const portGbps = modeTotalGbps(mode);
+  const aFits = directAttachEndFits(media, 'a', group.formFactor, portGbps);
+  const bFits = directAttachEndFits(media, 'b', group.formFactor, portGbps);
+  if (aFits && bFits) return Math.max(1, Math.min(media.ends.a.count, media.ends.b.count));
+  if (aFits) return Math.max(1, media.ends.a.count);
+  if (bFits) return Math.max(1, media.ends.b.count);
+  return 1;
+}
+
+/** DAC / AEC / AOC cables with an end whose plug fits the cage and whose per-plug speed matches the mode. */
 export function directAttachCables(lib: Library, group: PortGroup, mode: string, reach?: string): CableMedia[] {
   if (isEnginePort(group) || group.role === 'laser') return [];
   const total = modeTotalGbps(mode);
   const type = directAttachType(reach);
-  return lib.cableMedia.items().filter((c) => isDirectAttach(c.type) && (!type || c.type === type)
-    && c.speedGbps === total && moduleFits(group.formFactor, c.ends.a.connector));
+  return lib.cableMedia.items().filter(
+    (c) =>
+      isDirectAttach(c.type) &&
+      (!type || c.type === type) &&
+      (directAttachEndFits(c, 'a', group.formFactor, total) || directAttachEndFits(c, 'b', group.formFactor, total)),
+  );
 }
 
 /**

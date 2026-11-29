@@ -30,6 +30,7 @@ function computeBuildRackBom(lib: Library, design: RackDesign): BomLine[] {
     bom.add({ key: `rack:${rack.id}`, kind: 'rack', item: rack.name, category: RACK_KINDS[rack.kind],
       ...pick(rack.id, rv), vendorModel: variantLabel(rv), qty: 1, unitW: 0, notes: [], properties: { ...rack.properties, ...rv?.properties } });
   }
+  const portCablePlugs = new Map<string, number>();
   for (const p of design.placements) {
     const d = placedDevice(lib, design, p);
     if (!d) continue;
@@ -44,6 +45,7 @@ function computeBuildRackBom(lib: Library, design: RackDesign): BomLine[] {
     for (const [cableId, n] of counts.cables) {
       const media = lib.cableMedia.get(cableId);
       const cv = item(cableId);
+      portCablePlugs.set(cableId, (portCablePlugs.get(cableId) ?? 0) + (counts.cablePlugs.get(cableId) ?? n));
       bom.add({ key: `portcable:${cableId}`, kind: 'cable', item: media?.name ?? cableId, category: 'Cable', ...pick(cableId, cv),
         vendorModel: variantLabel(cv), qty: n, unitW: cablePowerWPerEnd(cv, media), notes: ['port-attached'], properties: cv?.properties });
     }
@@ -68,5 +70,11 @@ function computeBuildRackBom(lib: Library, design: RackDesign): BomLine[] {
       category: 'Cable', ...pick(c.mediaId, cv, fixed ? undefined : lenKey, lineKey), itemFixed: fixed || undefined, ...(fixed ? { pickKey: undefined } : {}), vendorModel: variantLabel(cv), qty: c.quantity, unitW: cableAssemblyPowerW(cv, media),
       lengthM: len * c.quantity, notes: [], properties: cv?.properties });
   }
-  return bom.build();
+  return bom.build().map((l) => {
+    if (!l.key.startsWith('portcable:')) return l;
+    const qty = Math.ceil(l.qty - 1e-9);
+    const plugs = l.itemTypeId ? (portCablePlugs.get(l.itemTypeId) ?? qty) : qty;
+    const unitW = l.unitW && qty > 0 ? (plugs * l.unitW) / qty : l.unitW;
+    return { ...l, qty, unitW };
+  });
 }
