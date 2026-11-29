@@ -8,7 +8,7 @@ import { Sidebar } from '../../ui/sidebar';
 import { CanvasFrame, EmptyCanvas } from '../../ui/canvas-frame';
 import { Splitter } from '../../ui/splitter';
 import { TOPOLOGY_SCHEMA, parseVirtual, type Topology } from '../../domain/topo/virtual';
-import { DEFAULT_OPTIONS, layoutDiagram, type DiagramOptions, type DiagramView } from '../../domain/topo/diagram';
+import { DEFAULT_OPTIONS, layoutDiagram, renamePartitionInOptions, type DiagramOptions, type DiagramView } from '../../domain/topo/diagram';
 import type { TopoBomSettings } from '../../domain/topo/bom';
 import { hardwareProblems, topoHardware } from '../../domain/topo/hardware';
 import { deviceIdProblems } from '../../domain/topo/devices';
@@ -148,7 +148,8 @@ export function TopoModule() {
         )}
         lower={topo && (
           <TopoInspector lib={lib} source={topo.source} virtual={virtual} hardware={hardware}
-            selection={selection} onSelect={setSelection} onSource={setSource} />
+            selection={selection} onSelect={setSelection} onSource={setSource}
+            onPartitionRename={(group, from, to) => setOptions((o) => renamePartitionInOptions(o, group, from, to))} />
         )} />}
       canvas={topo ? (
         <div className="topo-split" style={{ gridTemplateColumns: `${codeHidden ? `${RAIL}px` : `minmax(0, ${codeW}px)`} 0 minmax(240px, 1fr)` }}>

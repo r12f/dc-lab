@@ -2,7 +2,7 @@ import { Fragment, useEffect, useRef, useState, type CSSProperties } from 'react
 import type { Library } from '../../domain/library/library';
 import { parseInlineYaml, type YamlValue } from '../../domain/topo/yaml';
 import { flowYaml, type EditOptions, type YamlPath } from '../../domain/topo/yaml-edit';
-import { deleteGroup, deleteLink, linksOfGroup, renameGroup, renamePool, setGroupField, setLinkField, topoDoc } from '../../domain/topo/edit';
+import { deleteGroup, deleteLink, linksOfGroup, renameGroup, renamePartition, renamePool, setGroupField, setLinkField, topoDoc } from '../../domain/topo/edit';
 import { buildGroupDevices, DEFAULT_ID_FORMAT, previewGroupIds, supportedIdVariables } from '../../domain/topo/devices';
 import { compatibleLinkCables, poolCageGroups, type GroupHardware } from '../../domain/topo/hardware';
 import { opticFitsCage } from '../../domain/ports/optic-match';
@@ -60,6 +60,12 @@ export function insertIdVariable(current: string, token: string, start = current
   return current.slice(0, start) + token + current.slice(end);
 }
 
+/** Whether `candidate` is a valid, non-duplicate partition key for `partitions[index]` on a group. */
+export function canAcceptPartitionKey(partitions: readonly YamlValue[], index: number, candidate: string): boolean {
+  if (!NAME.test(candidate)) return false;
+  return !partitions.some((q, j) => j !== index && isObj(q) && text(q.key) === candidate);
+}
+
 /** A text input that commits on Enter or leaving the field (Esc puts the value back), so typing is not an edit. */
 export function Draft({ value, label, onCommit, accept, placeholder, title, style, disabled }: DraftProps) {
   const [draft, setDraft] = useState(value);
@@ -89,6 +95,8 @@ interface Props {
   onSelect(sel: TopoSelection | undefined): void;
   /** The edited file; `renamed` when a group got a new name (the view and selection follow it). */
   onSource(source: string, renamed?: { from: string; to: string }): void;
+  /** Optional notification when one of `group`'s partition keys is renamed (`from` -> `to`). */
+  onPartitionRename?(group: string, from: string, to: string): void;
 }
 
 /**
@@ -124,7 +132,7 @@ function RemoveButton({ label, onClick }: { label: string; onClick(): void }) {
   return <Button className="btn-icon" variant="danger" aria-label={label} title={label} onClick={onClick}>✕</Button>;
 }
 
-function GroupPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, name, g }: Props & { doc: Obj; name: string; g: Obj }) {
+function GroupPanel({ lib, source, virtual, hardware, onSource, onPartitionRename, onSelect, doc, name, g }: Props & { doc: Obj; name: string; g: Obj }) {
   const set = (path: YamlPath, v: YamlValue | undefined, opts?: EditOptions) => onSource(setGroupField(source, name, path, v, opts));
   const groups = Object.keys(isObj(doc.device_set_groups) ? doc.device_set_groups : {});
   const free = (n: string) => NAME.test(n) && !groups.includes(n);
@@ -275,23 +283,37 @@ function GroupPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, n
         {partitions.length > 0 && (
           <div className="topo-insp-grid part">
             <span className="head">Key</span><span className="head">Count</span><span className="head num" title="Devices per set: the group's count ÷ count">Size</span><span />
-            {partitions.map((p, i) => (isObj(p) ? (
-              <Fragment key={i}>
-                <Draft value={text(p.key)} label={`Partition ${i + 1} key`} accept={(v) => NAME.test(v)} onCommit={(v) => set(['partitions', i, 'key'], v)} />
-                {isObj(p.sizes) ? (
-                  <Draft value={sizesText(p.sizes)} label={`Partition ${i + 1} sizes`} title="Devices per set: 1: 54, 2: 18" style={{ gridColumn: 'span 2' }}
-                    accept={(v) => !!parseSizes(v)} onCommit={(v) => set(['partitions', i, 'sizes'], parseSizes(v)!)} />
-                ) : (
-                  <>
-                    <Draft value={text(p.count)} label={`Partition ${i + 1} count`} accept={(v) => int(v) !== undefined} onCommit={(v) => set(['partitions', i, 'count'], int(v)!)} />
-                    <span className="num muted" aria-label={`Partition ${i + 1} size`} title="Devices per set: the group's count ÷ count">
-                      {sizeText(vg?.partitions.find((x) => x.key === text(p.key))?.size)}
-                    </span>
-                  </>
-                )}
-                <RemoveButton label={`Remove partition ${text(p.key)}`} onClick={() => set(['partitions', i], undefined)} />
-              </Fragment>
-            ) : null))}
+            {partitions.map((p, i) => {
+              if (!isObj(p)) return null;
+              const curKey = text(p.key);
+              return (
+                <Fragment key={i}>
+                  <Draft
+                    value={curKey}
+                    label={`Partition ${i + 1} key`}
+                    accept={(v) => canAcceptPartitionKey(partitions, i, v)}
+                    onCommit={(v) => {
+                      const next = renamePartition(source, name, i, v);
+                      if (next === source) return;
+                      onSource(next);
+                      if (curKey && curKey !== v) onPartitionRename?.(name, curKey, v);
+                    }}
+                  />
+                  {isObj(p.sizes) ? (
+                    <Draft value={sizesText(p.sizes)} label={`Partition ${i + 1} sizes`} title="Devices per set: 1: 54, 2: 18" style={{ gridColumn: 'span 2' }}
+                      accept={(v) => !!parseSizes(v)} onCommit={(v) => set(['partitions', i, 'sizes'], parseSizes(v)!)} />
+                  ) : (
+                    <>
+                      <Draft value={text(p.count)} label={`Partition ${i + 1} count`} accept={(v) => int(v) !== undefined} onCommit={(v) => set(['partitions', i, 'count'], int(v)!)} />
+                      <span className="num muted" aria-label={`Partition ${i + 1} size`} title="Devices per set: the group's count ÷ count">
+                        {sizeText(vg?.partitions.find((x) => x.key === curKey)?.size)}
+                      </span>
+                    </>
+                  )}
+                  <RemoveButton label={`Remove partition ${curKey}`} onClick={() => set(['partitions', i], undefined)} />
+                </Fragment>
+              );
+            })}
           </div>
         )}
       </Section>
