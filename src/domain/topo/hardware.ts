@@ -187,15 +187,39 @@ interface LinkSideInfo {
   readonly optic?: OpticDefinition;
 }
 
+interface CachedGroupPoolInfo {
+  readonly cages: PortGroup[];
+  readonly resolvedPorts: DevicePort[];
+}
+
+const groupPoolInfoCache = new WeakMap<VGroup, WeakMap<object, Map<string, CachedGroupPoolInfo>>>();
+const NO_GHW_SENTINEL = {};
+
 function buildLinkSide(lib: Library, end: VEnd, group: VGroup, ghw: GroupHardware | undefined): LinkSideInfo {
-  const device = ghw?.device;
-  const cages = device ? poolCageGroups(device, group, end.ports) : [];
-  const resolvedPorts = (group.poolNames[end.ports] ?? [])
-    .map((n) => ghw?.ports.get(n))
-    .filter((p): p is DevicePort => !!p);
+  const ghwKey: object = ghw ?? NO_GHW_SENTINEL;
+  let byGhw = groupPoolInfoCache.get(group);
+  if (!byGhw) {
+    byGhw = new WeakMap();
+    groupPoolInfoCache.set(group, byGhw);
+  }
+  let byPool = byGhw.get(ghwKey);
+  if (!byPool) {
+    byPool = new Map();
+    byGhw.set(ghwKey, byPool);
+  }
+  let info = byPool.get(end.ports);
+  if (!info) {
+    const device = ghw?.device;
+    const cages = device ? poolCageGroups(device, group, end.ports) : [];
+    const resolvedPorts = (group.poolNames[end.ports] ?? [])
+      .map((n) => ghw?.ports.get(n))
+      .filter((p): p is DevicePort => !!p);
+    info = { cages, resolvedPorts };
+    byPool.set(end.ports, info);
+  }
   const opticId = group.poolOptics[end.ports];
   const optic = opticId ? lib.optics.get(opticId) : undefined;
-  return { end, group, device, cages, resolvedPorts, opticId, optic };
+  return { end, group, device: ghw?.device, cages: info.cages, resolvedPorts: info.resolvedPorts, opticId, optic };
 }
 
 function isCopperPatchCable(c: CableMedia): boolean {
@@ -518,6 +542,8 @@ interface PoolReceptacleTable {
   readonly portToLocal: Map<string, number>;
 }
 
+const poolReceptacleTableCache = new WeakMap<VGroup, WeakMap<object, Map<string, PoolReceptacleTable>>>();
+
 function buildPoolReceptacleTable(
   group: VGroup,
   pool: string,
@@ -525,6 +551,21 @@ function buildPoolReceptacleTable(
   ghw: GroupHardware | undefined,
   directAttach: boolean,
 ): PoolReceptacleTable {
+  const ghwKey: object = ghw ?? NO_GHW_SENTINEL;
+  const cacheKey = `${pool}\u0000${directAttach ? '1' : `0:${optic?.id ?? ''}:${optic?.fiberConnector ?? ''}`}`;
+  let byGhw = poolReceptacleTableCache.get(group);
+  if (!byGhw) {
+    byGhw = new WeakMap();
+    poolReceptacleTableCache.set(group, byGhw);
+  }
+  let byKey = byGhw.get(ghwKey);
+  if (!byKey) {
+    byKey = new Map();
+    byGhw.set(ghwKey, byKey);
+  }
+  const cached = byKey.get(cacheKey);
+  if (cached) return cached;
+
   const names = group.poolNames[pool] ?? [];
   const slotToLocal = new Int32Array(names.length);
   const localKeyToId = new Map<string, number>();
@@ -563,7 +604,7 @@ function buildPoolReceptacleTable(
     }
   }
 
-  return {
+  const table: PoolReceptacleTable = {
     slotCount: names.length,
     localCount: localLpr.length,
     slotToLocal,
@@ -571,6 +612,8 @@ function buildPoolReceptacleTable(
     localPhys: Int32Array.from(localPhysArr),
     portToLocal,
   };
+  byKey.set(cacheKey, table);
+  return table;
 }
 
 /**
@@ -1670,6 +1713,7 @@ function orientLinkCableWithContext(
   ctx: PrecomputedLinkContext,
   rawPairs?: readonly RawPortPair[],
   precomputedGraph?: LinkReceptacleGraph,
+  getGraph?: (direct: boolean) => LinkReceptacleGraph,
 ): { fromEnd: CableEnd; toEnd: CableEnd; problem?: string } {
   const { ga, gb, sideA, sideB, speedErr } = ctx;
   if (!(link.from.ports in ga.pools) || !(link.to.ports in gb.pools)) {
@@ -1716,7 +1760,7 @@ function orientLinkCableWithContext(
 
   if (speedErr) return { ...preferredEndChosen, problem: speedErr };
 
-  const graph = precomputedGraph ?? buildLinkReceptacleGraph(lib, v, link, direct, hw, rawPairs);
+  const graph = precomputedGraph ?? (getGraph ? getGraph(direct) : buildLinkReceptacleGraph(lib, v, link, direct, hw, rawPairs));
   const abFanoutErr = abEndOk ? receptacleFanoutProblem(link, cable, baseComp.a, baseComp.b, graph) : undefined;
   const baFanoutErr = baEndOk ? receptacleFanoutProblem(link, cable, baseComp.b, baseComp.a, graph) : undefined;
   const abOk = abEndOk && !abFanoutErr;
@@ -1825,7 +1869,7 @@ export function compatibleLinkCables(
 
   return lib.cableMedia
     .items()
-    .filter((c) => !orientLinkCableWithContext(lib, v, link, c, hw, ctx, undefined, graphFor(isDirectAttach(c.type))).problem)
+    .filter((c) => !orientLinkCableWithContext(lib, v, link, c, hw, ctx, undefined, undefined, graphFor).problem)
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
