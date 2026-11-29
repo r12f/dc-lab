@@ -1,6 +1,6 @@
 import type { Ref } from 'react';
 import type { CableMedia } from '../../domain/optics/types';
-import { CABLE_TYPES, isFiber } from '../../domain/optics/cable-types';
+import { CABLE_TYPES, isActiveCable, isDirectAttach, isFiber } from '../../domain/optics/cable-types';
 import { describeEnd, fiberMap } from '../../domain/optics/fiber-map';
 import { genderedConnector } from '../../domain/optics/connectors';
 import { formatGbps } from '../../domain/units';
@@ -65,12 +65,12 @@ export function CableDrawing({ ref, cable: c }: Props) {
   const facts = [
     CABLE_TYPES[c.type] ?? c.type,
     isFiber(c.type) && c.fiberCount ? `${c.fiberCount}F cable` : '',
-    c.speedGbps ? formatGbps(c.speedGbps) : '',
-    c.powerWPerEnd ? `${c.powerWPerEnd} W per end` : '',
+    isDirectAttach(c.type) && c.speedGbps ? formatGbps(c.speedGbps) : '',
+    isActiveCable(c.type) && c.powerWPerEnd ? `${c.powerWPerEnd} W per end` : '',
     c.maxLengthM ? `≤ ${c.maxLengthM} m` : '',
     `A ${describeEnd(c.ends.a)} → B ${describeEnd(c.ends.b)}`,
     c.mapping,
-    c.polarity ? `polarity ${c.polarity}` : '',
+    isFiber(c.type) && c.polarity ? `polarity ${c.polarity}` : '',
   ].filter(Boolean).join(' · ');
   const lines = conductorPairs(c, fm.pairs)
     .flatMap((row, a) => row.map((n, b) => ({ i: rowOf(slotsA, a), j: rowOf(slotsB, b), n })))
@@ -78,7 +78,7 @@ export function CableDrawing({ ref, cable: c }: Props) {
   // When every A-B pair carries the same fibers, one note replaces per-line labels (shuffles stay legible).
   const uniform = lines.every((l) => l.n === lines[0]?.n);
   const perPair = isFiber(c.type) && lines.length ? `${lines[0].n}F per A→B pair` : '';
-  const unused = [fm.unusedA ? `${fm.unusedA}F unused on A` : '', fm.unusedB ? `${fm.unusedB}F unused on B` : ''].filter(Boolean).join(' · ');
+  const unused = isFiber(c.type) ? [fm.unusedA ? `${fm.unusedA}F unused on A` : '', fm.unusedB ? `${fm.unusedB}F unused on B` : ''].filter(Boolean).join(' · ') : '';
   return (
     <svg ref={ref} viewBox={`0 0 ${width} ${height}`} width={width} className="drawing">
       <rect width={width} height={height} fill={paint.paper} />

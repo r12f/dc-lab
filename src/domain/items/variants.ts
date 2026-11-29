@@ -1,3 +1,5 @@
+import { isActiveCable } from '../optics/cable-types';
+import type { CableType } from '../optics/types';
 import type { PropertyValue } from '../properties/types';
 import type { ItemTarget, ItemVariant } from './types';
 import { GENERIC_SUFFIX, genericVariantId } from './types';
@@ -110,16 +112,19 @@ export function opticPowerW(item: ItemVariant | undefined, o: { powerW: number }
   return item?.specs?.typicalW ?? o.powerW;
 }
 
-/** Power per active end of a cable (AEC / AOC): the item's override when set, else the item type's. */
-export function cablePowerWPerEnd(item: ItemVariant | undefined, c: { powerWPerEnd?: number } | undefined): number {
-  if (!c) return 0;
+/** Power per active end of a cable (AEC / AOC): the item's override when set, else the item type's; 0 on passive cables. */
+export function cablePowerWPerEnd(
+  item: ItemVariant | undefined,
+  c: { type?: CableType; powerWPerEnd?: number } | undefined,
+): number {
+  if (!c || (c.type !== undefined && !isActiveCable(c.type))) return 0;
   return item?.specs?.typicalW ?? c.powerWPerEnd ?? 0;
 }
 
 /** Power (W) of one complete cable assembly: power per active end × total ends (`ends.a.count + ends.b.count`). */
 export function cableAssemblyPowerW(
   item: ItemVariant | undefined,
-  c: { powerWPerEnd?: number; ends: { a: { count: number }; b: { count: number } } } | undefined,
+  c: { type?: CableType; powerWPerEnd?: number; ends: { a: { count: number }; b: { count: number } } } | undefined,
 ): number {
   if (!c) return 0;
   return cablePowerWPerEnd(item, c) * (c.ends.a.count + c.ends.b.count);

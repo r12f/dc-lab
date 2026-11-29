@@ -1,6 +1,6 @@
 import type { CableMedia, CableType, FiberMapping, Polarity } from '../../domain/optics/types';
 import { CABLE_SCHEMA } from '../../domain/optics/types';
-import { CABLE_TYPE_DESCRIPTIONS, CABLE_TYPES, isActiveCable, isDirectAttach, isFiber } from '../../domain/optics/cable-types';
+import { CABLE_TYPE_DESCRIPTIONS, CABLE_TYPES, isActiveCable, isDirectAttach, isFiber, normalizeCableForType } from '../../domain/optics/cable-types';
 import { Field, NumberField, Section, SelectField, TextField } from '../../ui/fields';
 import { ReadOnlyNotice } from '../../ui/read-only-notice';
 import { ExportJsonButton } from './export-json-button';
@@ -24,10 +24,10 @@ const polarityOptions: { value: '' | Polarity; label: string }[] = [
 ];
 
 export function CableInspector({ cable: c, readOnly, onChange, onDuplicate }: Props) {
-  const set = (patch: Partial<CableMedia>) => onChange({ ...c, ...patch });
+  const set = (patch: Partial<CableMedia>) => onChange(normalizeCableForType({ ...c, ...patch }));
   const fiber = isFiber(c.type);
   const fm = fiberMap(c);
-  const multi = isMultiFiber(c.ends.a.connector) || isMultiFiber(c.ends.b.connector);
+  const multi = fiber && (isMultiFiber(c.ends.a.connector) || isMultiFiber(c.ends.b.connector));
   return (
     <>
       {readOnly && <ReadOnlyNotice onDuplicate={onDuplicate} />}
@@ -64,8 +64,10 @@ export function CableInspector({ cable: c, readOnly, onChange, onDuplicate }: Pr
                 onChange={(p) => set({ polarity: p || undefined })} />
             )}
           </div>
-          <p className="muted">{`${cableSummary(c)} · ${fm.links.length}F connected`
-            + `${fm.unusedA ? ` · ${fm.unusedA}F unused on A` : ''}${fm.unusedB ? ` · ${fm.unusedB}F unused on B` : ''}`}</p>
+          <p className="muted">{fiber
+            ? `${cableSummary(c)} · ${fm.links.length}F connected`
+              + `${fm.unusedA ? ` · ${fm.unusedA}F unused on A` : ''}${fm.unusedB ? ` · ${fm.unusedB}F unused on B` : ''}`
+            : cableSummary(c)}</p>
         </Section>
       </fieldset>
       <ExportJsonButton schema={CABLE_SCHEMA} item={c} label="Export cable JSON" />

@@ -5,6 +5,8 @@ import { genericVariantId, type ItemTarget } from '../domain/items/types';
 import { pruneCrossCables } from '../domain/layout/cross-cables';
 import type { DesignLookup } from '../domain/layout/tiles';
 import { Library, type CatalogSet } from '../domain/library/library';
+import { isActiveCable, normalizeCableForType } from '../domain/optics/cable-types';
+import type { CableMedia } from '../domain/optics/types';
 import { emptyProject, type BuiltinProfiles, type Project } from '../domain/project/types';
 import { mergeProjects } from '../domain/project/serializer';
 import type { PropertyDef, PropertyValue } from '../domain/properties/types';
@@ -269,25 +271,39 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
   renameProject: (name) => set((s) => ({ project: { ...s.project, name } })),
   upsert: (key, item) =>
     set((s) => {
+      const normalized = key === 'cableMedia' ? (normalizeCableForType(item as CableMedia) as ItemOf<typeof key>) : item;
       const list = s.project[key] as { id: string }[];
-      const exists = list.some((i) => i.id === item.id);
-      const nextList = exists ? list.map((i) => (i.id === item.id ? item : i)) : [...list, item];
+      const exists = list.some((i) => i.id === normalized.id);
+      const nextList = exists ? list.map((i) => (i.id === normalized.id ? normalized : i)) : [...list, normalized];
       const target = CATALOG_TARGET[key];
       const clearOrphans =
         !exists &&
         target !== undefined &&
-        !BUILTIN_CATALOG[key as CatalogKey].some((b) => b.id === item.id) &&
-        s.project.variants.some((v) => v.target === target && v.itemId === item.id);
+        !BUILTIN_CATALOG[key as CatalogKey].some((b) => b.id === normalized.id) &&
+        s.project.variants.some((v) => v.target === target && v.itemId === normalized.id);
+      const stripPassiveCablePower =
+        key === 'cableMedia' &&
+        !isActiveCable((normalized as CableMedia).type) &&
+        s.project.variants.some((v) => v.target === 'cable' && v.itemId === normalized.id && v.specs?.typicalW !== undefined);
+      let variants = s.project.variants;
+      if (clearOrphans) {
+        variants = variants.filter((v) => !(v.target === target && v.itemId === normalized.id));
+      } else if (stripPassiveCablePower) {
+        variants = variants.map((v) => {
+          if (v.target !== 'cable' || v.itemId !== normalized.id || v.specs?.typicalW === undefined) return v;
+          const { typicalW: _tw, ...restSpecs } = v.specs;
+          void _tw;
+          return { ...v, specs: Object.keys(restSpecs).length ? restSpecs : undefined };
+        });
+      }
       const nextProject: Project = {
         ...s.project,
         [key]: nextList,
-        ...(clearOrphans
-          ? { variants: s.project.variants.filter((v) => !(v.target === target && v.itemId === item.id)) }
-          : {}),
+        ...(variants !== s.project.variants ? { variants } : {}),
       };
       return {
         project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject,
-        ...(key === 'layouts' && !exists ? { layoutEpochs: nextLayoutEpoch(s.layoutEpochs, item.id) } : {}),
+        ...(key === 'layouts' && !exists ? { layoutEpochs: nextLayoutEpoch(s.layoutEpochs, normalized.id) } : {}),
       };
     }),
   update: (key, id, fn) =>
