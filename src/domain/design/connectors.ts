@@ -1,5 +1,6 @@
 import type { Library } from '../library/library';
 import { directAttachPlugGbps, fiberTypeFor, portConnectors } from '../ports/optic-match';
+import { minEndpointReach, type PortLeg } from '../ports/legs';
 import { formFactorSpec, moduleFits } from '../ports/form-factors';
 import { isDirectAttach } from '../optics/cable-types';
 import { connectorsMate, genderFits } from '../optics/connectors';
@@ -58,6 +59,7 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
   if (!media) return [`Unknown cable ${run.mediaId}`];
   const rack = lib.racks.get(design.templateId);
   const issues: string[] = [];
+  const attachedLegs: PortLeg[] = [];
   let hasUnmountedEndpoint = false;
   const check = (ep: CableEndpoint, side: 'A' | 'B') => {
     const p = design.placements.find((x) => x.id === ep.placementId);
@@ -89,6 +91,7 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
     if (ep.connector && ep.connector > legs.length) issues.push(`${label}: port has ${legs.length} connector(s)`);
     const leg = ep.connector ? legs[ep.connector - 1] ?? legs[0] : legs[0];
     if (!leg) return;
+    attachedLegs.push(leg);
     if (isDirectAttach(media.type)) {
       if (formFactorSpec(leg.connector).kind !== 'cage' || !moduleFits(leg.connector, end.connector)) {
         issues.push(`${label} is ${leg.connector}, cable end is ${end.connector}`);
@@ -125,10 +128,14 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
   if (!hasUnmountedEndpoint && run.lengthM === undefined && (run.from.length > 0 || run.to.length > 0) && estimateLengthM(lib, design, run) === undefined) {
     issues.push(`${media.name}: cannot estimate cable length`);
   }
-  if (media.maxLengthM) {
-    const len = effectiveLengthM(lib, design, run);
-    if (len > media.maxLengthM) {
-      issues.push(`${media.name} length ${len} m exceeds max ${media.maxLengthM} m`);
+  const len = effectiveLengthM(lib, design, run);
+  if (media.maxLengthM && len > media.maxLengthM) {
+    issues.push(`${media.name} length ${len} m exceeds max ${media.maxLengthM} m`);
+  }
+  if (!isDirectAttach(media.type) && media.type !== 'power') {
+    const reachLim = minEndpointReach(attachedLegs);
+    if (reachLim && len > reachLim.reachM) {
+      issues.push(`${media.name} length ${len} m exceeds ${reachLim.opticName} max reach ${reachLim.reachM} m`);
     }
   }
   const uses = connectorUses(lib, design);

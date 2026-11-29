@@ -21,12 +21,58 @@ export interface PortLeg {
   reach?: string;
   /** Explicit attached pigtail fiber type (`fiber-sm` / `fiber-mm`), if any. */
   fiberType?: 'fiber-sm' | 'fiber-mm';
+  /** Max optical / transceiver reach in metres (`> 0`), from the plugged optic, pigtail, or CPO/NPO engine. */
+  reachM?: number;
+  /** Display name of the optic or CPO/NPO engine imposing `reachM` (e.g. `"800G OSFP 2xSR4 RHS"`, `"CPO DR8"`). */
+  opticName?: string;
   /** "4x100G DR4 MPO-12". */
   label: string;
   /** Total speed of the port's mode (Gbps), for direct-attach cable speed checks. */
   portGbps: number;
   /** Gender of the cable end this leg takes (shown in the label: "MPO-12F" = plug a female end in). */
   cableGender?: ConnectorGender;
+}
+
+export interface EndpointReachLimit {
+  reachM: number;
+  opticName: string;
+}
+
+/** Tightest optical reach limit (`reachM > 0`) among attached endpoint legs, if any. */
+export function minEndpointReach(legs: Iterable<PortLeg | undefined>): EndpointReachLimit | undefined {
+  let best: EndpointReachLimit | undefined;
+  for (const leg of legs) {
+    if (!leg?.reachM || leg.reachM <= 0) continue;
+    const opticName = leg.opticName ?? leg.reach ?? 'optic';
+    if (!best || leg.reachM < best.reachM) {
+      best = { reachM: leg.reachM, opticName };
+    }
+  }
+  return best;
+}
+
+/** Standard IEEE optical reach (m) for native CPO/NPO optical engine ports (which have no pluggable optic item). */
+export function engineReachM(reach: string | undefined, portGbps: number): number | undefined {
+  if (!reach) return undefined;
+  const trimmed = reach.trim();
+  const mult = /^(\d+)x\s*(.+)$/i.exec(trimmed);
+  const legCount = mult ? Math.max(1, Number(mult[1])) : 1;
+  const core = (mult ? mult[2] : trimmed).replace(/\s+.*$/, '');
+  const legGbps = portGbps > 0 ? portGbps / legCount : 0;
+  if (/^VR\d*$/i.test(core)) return 50;
+  const sr = /^SR(\d+)?$/i.test(core) ? /^SR(\d+)?$/i.exec(core) : null;
+  if (sr) {
+    const lanes = sr[1] ? Math.max(1, Number(sr[1])) : 1;
+    return legGbps > 0 && legGbps / lanes >= 200 ? 50 : 100;
+  }
+  if (/^(DR\d*|PSM4)(\+|-2)$/i.test(core)) return 2000;
+  if (/^(DR\d*|PSM4)$/i.test(core)) return 500;
+  if (/^(FR\d*|CWDM4)\+?$/i.test(core)) return 2000;
+  if (/^LR\d*-6$/i.test(core)) return 6000;
+  if (/^LR\d*$/i.test(core)) return 10000;
+  if (/^ER\d*$/i.test(core)) return 40000;
+  if (/^ZR\d*$/i.test(core)) return 120000;
+  return undefined;
 }
 
 /** The share of a port mode on one of `legs` legs: 8x100G over 2 legs -> "4x100G"; 800G over 2 -> "400G". */
@@ -48,18 +94,33 @@ export function portLegs(group: PortGroup, r: ResolvedPort | undefined): PortLeg
   const mode = r?.mode ?? '';
   const m = parseMode(mode);
   const portGbps = m ? m.fanout * m.speedGbps : 0;
+  let reachM: number | undefined;
+  let opticName: string | undefined;
+  if (r?.optic && r.optic.reachM > 0) {
+    reachM = r.optic.reachM;
+    opticName = r.optic.name;
+  } else if (group.opticalEngine) {
+    const effReach = r?.reach || (group.reaches?.length === 1 ? group.reaches[0] : undefined);
+    const em = engineReachM(effReach, portGbps || group.speedGbps);
+    if (em && effReach) {
+      reachM = em;
+      opticName = `${group.opticalEngine.toUpperCase()} ${effReach}`;
+    }
+  }
+  const reachMeta = reachM ? { reachM, opticName } : {};
   const conns = r ? portConnectors(group, r.optic) : undefined;
   if (!conns) {
     const lm = legMode(mode, 1);
     const reach = r?.reach;
-    return [{ connector: group.formFactor, mode: lm, reach, portGbps, cableGender: group.cableGender,
+    return [{ connector: group.formFactor, mode: lm, reach, ...reachMeta, portGbps, cableGender: group.cableGender,
       label: [lm, reach, genderedConnector(group.formFactor, group.cableGender)].filter(Boolean).join(' ') }];
   }
   const lm = legMode(mode, conns.count);
   const reach = legReach(r?.reach, conns.count);
   const fiberType = r?.optic?.packaging === 'pigtail' ? r.optic.pigtail?.fiberType : undefined;
   return Array.from({ length: conns.count }, (_, i) => ({
-    index: i + 1, connector: conns.connector, mode: lm, reach, ...(fiberType ? { fiberType } : {}), portGbps, cableGender: conns.cableGender,
+    index: i + 1, connector: conns.connector, mode: lm, reach, ...(fiberType ? { fiberType } : {}), ...reachMeta,
+    portGbps, cableGender: conns.cableGender,
     label: [lm, reach, genderedConnector(conns.connector, conns.cableGender)].filter(Boolean).join(' '),
   }));
 }

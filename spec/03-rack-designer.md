@@ -62,7 +62,7 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
 - **Checks** (shown on the run): every A endpoint must mate with the cable's A connector and every B
   endpoint with the B connector (MPO-8 ≡ MPO-12 ferrule); no more endpoints than the end has connectors;
   a male (pinned) cable end on a transceiver port is pinned-to-pinned; a port leg may not be used by two
-  runs. The editor shows the cable's used/unused fibers.
+  runs; a cable's effective length may not exceed the cable media's `maxLengthM` or an attached transceiver / pigtail / CPO / NPO engine's `reachM`. The editor shows the cable's used/unused fibers.
 
 ## Derived data (recomputed on every change)
 

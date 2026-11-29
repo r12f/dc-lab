@@ -1,6 +1,8 @@
 import type { Library } from '../library/library';
 import type { CableEndpoint, Placement, RackDesign } from '../design/types';
 import type { CableMedia } from '../optics/types';
+import { isDirectAttach } from '../optics/cable-types';
+import { minEndpointReach, type EndpointReachLimit, type PortLeg } from '../ports/legs';
 import { cablePowerWPerEnd } from '../items/variants';
 import { bomItem } from '../design/bom-items';
 import { unwiredPortCableLegs } from '../design/optics';
@@ -356,12 +358,29 @@ export function estimateRackPairLengthM(
   return points ? pairPointsLengthM(lib, designs, a, b, points) : undefined;
 }
 
+/** Tightest optical reach limit (`reachM > 0`) among cross-rack endpoints in `layout`, if any. */
+export function crossEndsReachLimit(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  ends: readonly CrossRackEnd[],
+): EndpointReachLimit | undefined {
+  const legs: (PortLeg | undefined)[] = [];
+  for (const e of ends) {
+    const rack = layout.assignments.find((x) => x.id === e.assignmentId);
+    const d = rack && designs(rack.designId);
+    if (d) legs.push(endpointLeg(lib, d, e));
+  }
+  return minEndpointReach(legs);
+}
+
 /** One trace per rack pair with cross-rack cables between them (all cables of the pair aggregated). */
 export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayout, plan = computeFloorPlan(layout)): CrossTrace[] {
   const byPair = new Map<string, CrossTrace>();
   const pairLens = new Map<string, number>();
+  const pruned = pruneCrossCables(designs, layout, lib);
   // Cables whose ends lost their cross-rack mark (or rack / device) or no longer fit the port are not drawn.
-  for (const c of pruneCrossCables(designs, layout, lib).crossCables ?? []) {
+  for (const c of pruned.crossCables ?? []) {
     const ia = c.from[0]?.assignmentId;
     const ib = c.to[0]?.assignmentId;
     if (!ia || !ib || ia === ib) continue;
@@ -369,9 +388,9 @@ export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayou
     const key = `${x}|${y}`;
     let t = byPair.get(key);
     if (!t) {
-      const a = layout.assignments.find((r) => r.id === x);
-      const b = layout.assignments.find((r) => r.id === y);
-      const points = a && b ? clippedRackPairPoints(lib, designs, layout, plan, a, b) : undefined;
+      const a = pruned.assignments.find((r) => r.id === x);
+      const b = pruned.assignments.find((r) => r.id === y);
+      const points = a && b ? clippedRackPairPoints(lib, designs, pruned, plan, a, b) : undefined;
       if (!a || !b || !points) continue;
       t = { key, a, b, points, cables: 0, fibers: 0 };
       byPair.set(key, t);
@@ -379,7 +398,12 @@ export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayou
     }
     const media = lib.cableMedia.get(c.mediaId);
     const len = pairLens.get(key) ?? 0;
-    if (media?.maxLengthM && len > media.maxLengthM) t.hasOverLength = true;
+    const reachLim = media && !isDirectAttach(media.type) && media.type !== 'power'
+      ? crossEndsReachLimit(lib, designs, pruned, [...c.from, ...c.to])
+      : undefined;
+    if ((media?.maxLengthM && len > media.maxLengthM) || (reachLim && len > reachLim.reachM)) {
+      t.hasOverLength = true;
+    }
     t.cables += 1;
     t.fibers += cableFibers(media);
   }
@@ -648,32 +672,49 @@ export function crossPairLengths(lib: Library, designs: DesignLookup, layout: Dc
   return out;
 }
 
-/** Warnings for cross-rack cables whose routed length exceeds the cable media's `maxLengthM`. */
+/** Warnings for cross-rack cables whose routed length exceeds the cable media's `maxLengthM` or endpoint optical `reachM`. */
 export function crossCableWarnings(lib: Library, designs: DesignLookup, layout: DcLayout, plan = computeFloorPlan(layout)): string[] {
   const pruned = pruneCrossCables(designs, layout, lib);
   const cables = pruned.crossCables ?? [];
   if (!cables.length) return [];
   const lengths = crossPairLengths(lib, designs, pruned, plan);
-  const byGroup = new Map<string, { aLabel: string; bLabel: string; mediaName: string; len: number; maxLen: number; count: number }>();
+  const byGroup = new Map<string, { aLabel: string; bLabel: string; mediaName: string; len: number; detail: string; count: number }>();
+  const addWarn = (gk: string, aLabel: string, bLabel: string, mediaName: string, len: number, detail: string) => {
+    const existing = byGroup.get(gk);
+    if (existing) existing.count += 1;
+    else byGroup.set(gk, { aLabel, bLabel, mediaName, len, detail, count: 1 });
+  };
   for (const c of cables) {
     const media = lib.cableMedia.get(c.mediaId);
-    if (!media?.maxLengthM) continue;
+    if (!media) continue;
     const pairKey = crossPairKey(c);
     const len = lengths.get(pairKey);
-    if (len === undefined || len <= media.maxLengthM) continue;
+    if (len === undefined) continue;
     const [ia, ib] = pairKey.split('|');
     const rawA = pruned.assignments.find((x) => x.id === ia)?.label ?? ia;
     const rawB = pruned.assignments.find((x) => x.id === ib)?.label ?? ib;
     const [aLabel, bLabel] = rawA.localeCompare(rawB, undefined, { numeric: true }) <= 0 ? [rawA, rawB] : [rawB, rawA];
-    const gk = `${pairKey}\0${media.id}`;
-    const existing = byGroup.get(gk);
-    if (existing) existing.count += 1;
-    else byGroup.set(gk, { aLabel, bLabel, mediaName: media.name, len, maxLen: media.maxLengthM, count: 1 });
+    if (media.maxLengthM && len > media.maxLengthM) {
+      addWarn(`${pairKey}\0max\0${media.id}`, aLabel, bLabel, media.name, len, `exceeds max ${media.maxLengthM} m`);
+    }
+    if (!isDirectAttach(media.type) && media.type !== 'power') {
+      const reachLim = crossEndsReachLimit(lib, designs, pruned, [...c.from, ...c.to]);
+      if (reachLim && len > reachLim.reachM) {
+        addWarn(
+          `${pairKey}\0reach\0${media.id}\0${reachLim.opticName}\0${reachLim.reachM}`,
+          aLabel,
+          bLabel,
+          media.name,
+          len,
+          `exceeds ${reachLim.opticName} max reach ${reachLim.reachM} m`,
+        );
+      }
+    }
   }
   const out: string[] = [];
   for (const g of byGroup.values()) {
     const prefix = g.count > 1 ? `${g.count}× ${g.mediaName}` : g.mediaName;
-    out.push(`${g.aLabel} ↔ ${g.bLabel}: ${prefix} length ${g.len} m exceeds max ${g.maxLen} m`);
+    out.push(`${g.aLabel} ↔ ${g.bLabel}: ${prefix} length ${g.len} m ${g.detail}`);
   }
   return out;
 }

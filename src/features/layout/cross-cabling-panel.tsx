@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { CrossRackCable, CrossRackEnd, DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
-import { applicableCrossCables, crossCableWarnings, crossEndKey, crossRackLayout, estimateRackPairLengthM, planCrossCables, pruneCrossCables, usedCrossEnds } from '../../domain/layout/cross-cables';
+import { applicableCrossCables, crossCableWarnings, crossEndKey, crossEndsReachLimit, crossRackLayout, estimateRackPairLengthM, planCrossCables, pruneCrossCables, usedCrossEnds } from '../../domain/layout/cross-cables';
+import { isDirectAttach } from '../../domain/optics/cable-types';
 import { endpointKey } from '../../domain/design/cable-assign';
 import { canonicalEndpoint, crossRackKeys } from '../../domain/design/cross-rack';
 import { faceRows, groupCols, portCell, portName } from '../../domain/device/ports';
@@ -68,10 +69,16 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
   const cables = sameRack ? [] : applicableCrossCables(lib, designs, prunedLayout, selA, selB);
   const media = cables.some((m) => m.id === mediaId) ? mediaId : cables[0]?.id ?? '';
   const selectedMedia = media ? lib.cableMedia.get(media) : undefined;
+  const selReachLimit = useMemo(
+    () => crossEndsReachLimit(lib, designs, prunedLayout, [...selA, ...selB]),
+    [lib, designs, prunedLayout, selA, selB],
+  );
   const overLengthPreview =
     selectedMedia?.maxLengthM && pairLengthM !== undefined && pairLengthM > selectedMedia.maxLengthM
       ? `${selectedMedia.name} length ${pairLengthM} m exceeds max ${selectedMedia.maxLengthM} m`
-      : undefined;
+      : selectedMedia && !isDirectAttach(selectedMedia.type) && selectedMedia.type !== 'power' && selReachLimit && pairLengthM !== undefined && pairLengthM > selReachLimit.reachM
+        ? `${selectedMedia.name} length ${pairLengthM} m exceeds ${selReachLimit.opticName} max reach ${selReachLimit.reachM} m`
+        : undefined;
   const plan = selA.length && selB.length
     ? (sameRack
         ? { cables: [], error: 'Cross-rack cables must connect two different racks' }
@@ -147,7 +154,9 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
                 value: m.id,
                 label: m.maxLengthM && pairLengthM !== undefined && pairLengthM > m.maxLengthM
                   ? `${m.name} (max ${m.maxLengthM} m < ${pairLengthM} m)`
-                  : m.name,
+                  : !isDirectAttach(m.type) && m.type !== 'power' && selReachLimit && pairLengthM !== undefined && pairLengthM > selReachLimit.reachM
+                    ? `${m.name} (reach ${selReachLimit.reachM} m < ${pairLengthM} m)`
+                    : m.name,
               }))
             : [{ value: '', label: 'No cable fits' }]}
           onChange={setMediaId} />
