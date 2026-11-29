@@ -349,16 +349,24 @@ topo:
       toOpticId: optic800,
       toOpticName: lib.optics.get(optic800)!.name,
       speedGbps: 400,
+      cableInstanceId: 'gpu-leaf-01',
       cableId: cableMpo,
       cableName: lib.cableMedia.get(cableMpo)!.name,
     });
+    expect(rows.map((r) => r.cableInstanceId)).toEqual([
+      'gpu-leaf-01',
+      'gpu-leaf-02',
+      'gpu-leaf-03',
+      'gpu-leaf-04',
+    ]);
     expect(rows[2].toDevicePort).toBe('osfp/1 (lane b)');
 
-    // Overriding `link.cable` with a compatible cable updates `cableId`/`cableName`,
-    // while unknown or incompatible cables leave `cableId`/`cableName` empty (`""`).
+    // Overriding `link.cable` with a compatible cable updates `cableInstanceId`/`cableId`/`cableName`,
+    // while unknown or incompatible cables leave `cableInstanceId`/`cableId`/`cableName` empty (`""`).
     const migratedLink: VLink = { ...v.links[0], cable: 'mpo8-smf' };
     const partialIds = new Map<string, readonly string[]>([['gpu', ['dc1-gpu-only-1']]]);
     const migratedRows = expandTopoConnections(lib, { ...v, links: [migratedLink] }, hw, partialIds);
+    expect(migratedRows[0].cableInstanceId).toBe('gpu-leaf-01');
     expect(migratedRows[0].cableId).toBe('mpo8-smf');
     expect(migratedRows[0].cableName).toBe(lib.cableMedia.get('mpo8-smf')!.name);
     expect(migratedRows.map((r) => r.fromDeviceId)).toEqual([
@@ -369,9 +377,9 @@ topo:
     ]);
 
     const incompatRows = expandTopoConnections(lib, { ...v, links: [{ ...v.links[0], cable: 'dac-800g' }] }, hw);
-    expect(incompatRows.every((r) => r.cableId === '' && r.cableName === '')).toBe(true);
+    expect(incompatRows.every((r) => r.cableInstanceId === '' && r.cableId === '' && r.cableName === '')).toBe(true);
     const unknownCableRows = expandTopoConnections(lib, { ...v, links: [{ ...v.links[0], cable: 'no-such-cable' }] }, hw);
-    expect(unknownCableRows.every((r) => r.cableId === '' && r.cableName === '')).toBe(true);
+    expect(unknownCableRows.every((r) => r.cableInstanceId === '' && r.cableId === '' && r.cableName === '')).toBe(true);
 
     // Single-ended speed resolves when only one group has device_type; mismatched speeds yield undefined.
     const oneEnded = parseVirtual(`device_set_groups:
@@ -406,6 +414,7 @@ topo:
     expect(filterConnections(rows, '400g')).toHaveLength(4);
     expect(filterConnections(rows, optic800.toUpperCase())).toHaveLength(4);
     expect(filterConnections(rows, 'mpo12')).toHaveLength(4);
+    expect(filterConnections(rows, 'GPU-LEAF-03').map((r) => r.index)).toEqual([3]);
     expect(filterConnections(rows, 'no-such-match')).toEqual([]);
 
     const trickyRow = {
@@ -418,6 +427,6 @@ topo:
     const headerLine = csv.split('\n')[0];
     expect(headerLine).toBe(CONNECTION_CSV_HEADERS.join(','));
     expect(csv).toContain('1,"tier, ""alpha""",gpu-1,gpu,compute,be,be1,be/1,1x400G,"Optic\nLine2"');
-    expect(csv).toContain(',400G,"Patch, ""SMF"""');
+    expect(csv).toContain(',400G,gpu-leaf-01,"Patch, ""SMF"""');
   });
 });

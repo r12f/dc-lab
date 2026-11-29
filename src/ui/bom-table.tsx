@@ -40,7 +40,15 @@ export function exportBomTableCsv(
   download(`${filename}-bom.csv`, csv, 'text/csv');
 }
 
-export function BomTable({ lines, filename, itemsOf, onPick, columns, download = downloadText }: {
+export function BomTable({
+  lines,
+  filename,
+  itemsOf,
+  onPick,
+  columns,
+  download = downloadText,
+  showExport = true,
+}: {
   lines: BomLine[]; filename: string;
   /** Items of an item type; with `onPick`, lines carrying a pick key get a Vendor / Model (PN) picker. */
   itemsOf?(itemTypeId: string): ItemVariant[];
@@ -49,6 +57,8 @@ export function BomTable({ lines, filename, itemsOf, onPick, columns, download =
   columns?: BomColumn[];
   /** Optional download handler (defaults to browser `downloadText`). */
   download?(filename: string, text: string, mime?: string): void;
+  /** Whether to render the per-table `Export CSV` button (`true` by default; `false` when unified at pane level). */
+  showExport?: boolean;
 }) {
   const defs = useAppStore((s) => s.project.propertyDefs);
   const cols = columns ?? bomColumns(defs);
@@ -80,7 +90,9 @@ export function BomTable({ lines, filename, itemsOf, onPick, columns, download =
           ))}
         </tbody>
       </table>
-      <Button onClick={() => exportBomTableCsv(filename, lines, defs, download, columns)}>Export CSV</Button>
+      {showExport && (
+        <Button onClick={() => exportBomTableCsv(filename, lines, defs, download, columns)}>Export CSV</Button>
+      )}
     </div>
   );
 }

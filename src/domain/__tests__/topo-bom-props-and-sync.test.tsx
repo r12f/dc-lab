@@ -18,12 +18,12 @@ import {
   parseTopoLinkNames,
   reconcileTopoBomItems,
   topoBomColumns,
+  unifiedTopoBomToCsv,
   type TopoBomSettings,
 } from '../topo/bom';
 import { BomTable } from '../../ui/bom-table';
 import { useAppStore } from '../../state/store';
-import { deviceBomStem, TopoBomPane } from '../../features/topo/topo-bom';
-import { TopoConnectionsSection } from '../../features/topo/topo-connections';
+import { deviceBomStem, TopoBomActions, TopoBomPane } from '../../features/topo/topo-bom';
 
 class FakeIFrameElement {}
 
@@ -348,11 +348,12 @@ describe('Topo Builder Device BOM & Link BOM custom properties, CSV columns, and
   };
   const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, project);
 
-  it('includes Show in BOM cable custom properties in Link BOM table and Export Link BOM CSV while omitting non-cable or hidden properties', () => {
+  it('includes Show in BOM custom properties in Link BOM table and unified Export BOM CSV while omitting partial per-table BOM export buttons', () => {
     const src = setLinkField(SAMPLE_TOPOLOGY, 0, ['cable'], 'aec-800g');
     const v = parseVirtual(src);
     const settings: TopoBomSettings = {
       items: {
+        'switch-64x800g-osfp': 'vendorb-sw-64p',
         [linkPickKey('server-t0')]: 'vendora-aec-2m',
       },
     };
@@ -376,6 +377,12 @@ describe('Topo Builder Device BOM & Link BOM custom properties, CSV columns, and
         />,
       );
 
+      // Header exposes unified Export BOM CSV and Export Connections CSV; partial Export CSV / Export Link BOM CSV are omitted.
+      expect(html).toContain('>Export BOM CSV<');
+      expect(html).toContain('>Export Connections CSV<');
+      expect(html).not.toContain('>Export CSV<');
+      expect(html).not.toContain('>Export Link BOM CSV<');
+
       const linkIdx = html.indexOf('<h3>Link BOM</h3>');
       expect(linkIdx).toBeGreaterThan(-1);
       const linkSlice = html.slice(linkIdx);
@@ -392,49 +399,56 @@ describe('Topo Builder Device BOM & Link BOM custom properties, CSV columns, and
       // Links with `no cable` (`t0-t1`, `t1-t2`) must not show cable property defaultValue (`7 d`).
       expect(linkSlice).not.toContain('<td>7 d</td>');
 
-      // Export Link BOM CSV includes SKU and Lead time between Vendor / Model (PN) and Qty.
+      // Clicking unified `Export BOM CSV` downloads `<filename>-bom.csv` covering Device BOM + Link BOM + custom properties!
+      let exportedFilename = '';
       let exportedCsv = '';
-      const connTree = TopoConnectionsSection({
+      const actionsTree = TopoBomActions({
         lib,
         topo: v,
-        cableBom: bom.cableBom,
-        filename: 'example-backend',
+        bom,
         defs: allDefs,
-        onPick: () => {},
-        download: (_fn, text) => {
+        filename: 'example-backend',
+        download: (fn, text) => {
+          exportedFilename = fn;
           exportedCsv = text;
         },
       });
-      const findExportBtn = (node: unknown): { onClick?: () => void } | undefined => {
+      const findExportBtn = (node: unknown, label: string): { onClick?: () => void } | undefined => {
         if (!node || typeof node !== 'object') return undefined;
         if (Array.isArray(node)) {
           for (const child of node) {
-            const found = findExportBtn(child);
+            const found = findExportBtn(child, label);
             if (found) return found;
           }
           return undefined;
         }
         const el = node as { type?: unknown; props?: Record<string, unknown> };
         if (typeof el.type === 'function') {
-          return findExportBtn((el.type as (p: Record<string, unknown>) => unknown)(el.props ?? {}));
+          return findExportBtn((el.type as (p: Record<string, unknown>) => unknown)(el.props ?? {}), label);
         }
-        if (el.type === 'button' && el.props?.children === 'Export Link BOM CSV') {
+        if (el.type === 'button' && el.props?.children === label) {
           return el.props as { onClick?: () => void };
         }
-        return findExportBtn(el.props?.children);
+        return findExportBtn(el.props?.children, label);
       };
-      findExportBtn(connTree)!.onClick!();
+      findExportBtn(actionsTree, 'Export BOM CSV')!.onClick!();
 
+      expect(exportedFilename).toBe('example-backend-bom.csv');
       const lines = exportedCsv.split('\n');
       expect(lines[0]).toBe(
-        'Link,From Group,From Role,From Device Type,From Pool,From Mode,From Optic,To Group,To Role,To Device Type,To Pool,To Mode,To Optic,Links,Cable,Vendor / Model (PN),SKU,Lead time,Qty,Derivation,Power/pcs,Total W',
+        'Item,Category,Vendor / Model (PN),SKU,Lead time,Mounting,Qty,Derivation,Power/pcs,Total W',
       );
-      expect(lines[1]).toContain(',800G OSFP AEC,VendorA CAB-AEC-800G-2M,SKU-AEC-2M,14 d,512,server-t0 512,24,12288');
-      // `t0-t1` has no cable selected -> empty SKU and empty Lead time
-      expect(lines[2]).toContain(',,,,0,,0,0');
+      // Configured cable row (`server-t0`) carries SKU + Lead time (`14 d`) and blank device-only Mounting:
+      expect(exportedCsv).toContain(
+        '800G OSFP AEC,Cable,VendorA CAB-AEC-800G-2M,SKU-AEC-2M,14 d,,512,server-t0 512,24,12288',
+      );
+      // Unconfigured links (`t0-t1`, `t1-t2`) appear as `<link> (no cable)` placeholders with blank custom properties (not `7 d`):
+      expect(exportedCsv).toContain('t0-t1 (no cable),Cable,,,,,128,t0-t1 128,0,0');
+      expect(exportedCsv).toContain('t1-t2 (no cable),Cable,,,,,32,t1-t2 32,0,0');
+      expect(unifiedTopoBomToCsv(lib, bom, allDefs)).toBe(exportedCsv);
 
-      // Direct cableBomToCsv(lib, rows, defs) matches
-      expect(cableBomToCsv(lib, bom.cableBom, allDefs)).toBe(exportedCsv);
+      // Direct cableBomToCsv(lib, rows, defs) helper also remains functional
+      expect(cableBomToCsv(lib, bom.cableBom, allDefs)).toContain('SKU-AEC-2M,14 d,512,server-t0 512,24,12288');
     } finally {
       Object.assign(initial, { project: prevProject });
       useAppStore.setState({ project: prevProject });

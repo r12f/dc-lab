@@ -75,8 +75,8 @@ Note: in `TopoModule` (`div.topo-split`), the collapsible YAML Code & Problems p
 | [group-general 组属性]  |------------------------| | (虚拟拓扑切片图 TopoDiagramView SVG)      | |
 | [partitions 分区键]     | [problems 校验错误栏]  | +-------------------------------------------+ |
 | [port-pools 端口池]     |                        | topo.bottom (底栏)                            |
-| [link-editor 链路编辑]  | [rail «/» 折叠条]      | [hardware 组硬件] [device-bom 设备BOM]        |
-|                         |                        | [link-bom 链路BOM + CSV 导出]                 |
+| [link-editor 链路编辑]  | [rail «/» 折叠条]      | [header BOM + 连接 CSV 导出] [hardware 组硬件]|
+|                         |                        | [device-bom 设备BOM] [link-bom 链路BOM]       |
 +-------------------------+------------------------+-----------------------------------------------+
 ```
 
@@ -149,8 +149,8 @@ Human chat inputs follow the forgiving `.`-separated pattern:
 | `topo.左下.port pools` / `拓扑.左下.端口池` | `topo.left-bottom.port-pools` | Group `Port pools` & pool optic selector |
 | `topo.左下.partitions` / `拓扑.左下.分区` | `topo.left-bottom.partitions` | Group `Partitions` key/count/sizes grid |
 | `topo.画布.分片` / `topo.画布栏.groups` | `topo.canvas.slice-bar` | `Groups ▾` partition split & port-grid menu |
-| `topo.底栏.device bom` / `拓扑.底栏.设备bom` | `topo.bottom.device-bom` | `Device BOM` table (devices & optics) & CSV export |
-| `topo.底栏.link bom` / `拓扑.底栏.链路bom` | `topo.bottom.link-bom` | Per-link-spec `Link BOM`, inline `Cable` / PN pickers & CSV exports |
+| `topo.底栏.device bom` / `拓扑.底栏.设备bom` | `topo.bottom.device-bom` | `Device BOM` table (devices & optics) |
+| `topo.底栏.link bom` / `拓扑.底栏.链路bom` | `topo.bottom.link-bom` | Per-link-spec `Link BOM` & inline `Cable` / PN pickers |
 | `topo.代码栏` / `topo.右栏.yaml` | `topo.right.yaml` | YAML source `<textarea>` with line gutter |
 | `topo.代码栏.报错` / `topo.右栏.problems` | `topo.right.problems` | Validation & hardware/ID problems list |
 
@@ -251,9 +251,10 @@ Every row below is machine-checked by `src/domain/__tests__/ui-map-sync.test.ts`
 | `topo.canvas.toolbar` | `topo.画布栏`, `拓扑.工具栏` | `src/features/topo/topo-new-menu.tsx` (`src/features/topo/topo-module.tsx`, `src/ui/canvas-frame.tsx`) | `TopoNewMenu` + `className="canvas-toolbar"` | Virtual topology toolbar (`+ New ▾` group/link, `Export SVG`, zoom, maximize) / 拓扑图工具栏 |
 | `topo.canvas.slice-bar` | `topo.画布.分片`, `拓扑.画布栏.groups` | `src/features/topo/diagram-menu.tsx` | `Groups ▾` + `Split by partition (outer › inner)` | `Groups ▾` dropdown (partition split nesting, `Port grids`, `Reset box positions`) / 分区嵌套切片与端口网格菜单 |
 | `topo.canvas.viewport` | `topo.画布`, `拓扑.画布` | `src/features/topo/topo-diagram.tsx` (`src/features/topo/topo-module.tsx`) | `TopoDiagramView` + `No device set groups to draw.` | Interactive virtual topology slice SVG diagram / 虚拟拓扑切片主画布 |
+| `topo.bottom.header` | `topo.底栏.标题`, `拓扑.底栏.导出` | `src/features/topo/topo-bom.tsx` | `className="topo-bom-head"` + `Export BOM CSV` + `Export Connections CSV` | `Estimated BOM From Virtual Topo` header & unified CSV exports / 拓扑BOM顶栏与统一CSV导出按钮 |
 | `topo.bottom.hardware` | `topo.底栏.hardware`, `拓扑.底栏.组硬件` | `src/features/topo/topo-bom.tsx` | `Estimated BOM From Virtual Topo` + `<Section title="Hardware per group">` | Summary stats & `Hardware per group` table / 拓扑统计指标与设备组硬件表 |
-| `topo.bottom.device-bom` | `topo.底栏.device bom`, `拓扑.底栏.设备bom` | `src/features/topo/topo-bom.tsx` | `<Section title="Device BOM">` + `-device` | `Device BOM` procurement table (devices & optics) / 拓扑设备与光模块BOM表 |
-| `topo.bottom.link-bom` | `topo.底栏.link bom`, `拓扑.底栏.链路bom` | `src/features/topo/topo-connections.tsx` | `<Section title="Link BOM">` + `Export Link BOM CSV` + `Export Connections CSV` | Per-link-spec `Link BOM` table, inline `Cable` / PN pickers & CSV exports / 拓扑按链路规格线缆BOM与连接导出面板 |
+| `topo.bottom.device-bom` | `topo.底栏.device bom`, `拓扑.底栏.设备bom` | `src/features/topo/topo-bom.tsx` | `<Section title="Device BOM">` + `showExport={false}` | `Device BOM` procurement table (devices & optics) / 拓扑设备与光模块BOM表 |
+| `topo.bottom.link-bom` | `topo.底栏.link bom`, `拓扑.底栏.链路bom` | `src/features/topo/topo-connections.tsx` | `<Section title="Link BOM">` + `className="table topo-bom-hw topo-cable-bom"` | Per-link-spec `Link BOM` table & inline `Cable` / PN pickers / 拓扑按链路规格线缆BOM面板 |
 | `topo.right.yaml` | `topo.代码栏`, `topo.右栏.yaml`, `拓扑.代码栏` | `src/features/topo/topo-editor.tsx` | `className="topo-code"` + `aria-label="Topology source (YAML)"` | Line-numbered YAML source `<textarea>` / 拓扑YAML源码编辑区 |
 | `topo.right.problems` | `topo.代码栏.报错`, `topo.右栏.problems` | `src/features/topo/topo-editor.tsx` | `topo-problems` + `No problems.` | Live parse, schema, device-ID & hardware problems list / 拓扑实时校验问题栏 |
 | `topo.right.rail` | `topo.折叠条`, `topo.代码栏.折叠条`, `topo.右栏.rail` | `src/features/topo/topo-module.tsx` | `aria-label="Hide the code"` + `aria-label="Show the code"` | YAML code pane collapse button (`«`) & collapsed rail (`» Code`) / 拓扑代码栏折叠开关与折叠条 |

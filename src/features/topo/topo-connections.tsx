@@ -5,14 +5,10 @@ import { variantLabel } from '../../domain/items/variants';
 import type { CableMedia } from '../../domain/optics/types';
 import { formatValue, valueOf } from '../../domain/properties/properties';
 import type { PropertyDef } from '../../domain/properties/types';
-import { cableBomPropertyDefs, cableBomToCsv, type CableBomRow } from '../../domain/topo/bom';
-import { connectionsToCsv, expandTopoConnections } from '../../domain/topo/connections';
-import { topoDeviceIdMap } from '../../domain/topo/devices';
+import { cableBomPropertyDefs, type CableBomRow } from '../../domain/topo/bom';
 import { compatibleLinkCables, topoHardware, type GroupHardware } from '../../domain/topo/hardware';
 import type { VirtualTopo } from '../../domain/topo/virtual';
 import { formatPower } from '../../domain/units';
-import { downloadText } from '../../io/download';
-import { Button } from '../../ui/button';
 import { Section } from '../../ui/fields';
 
 const fmt = (n: number) => n.toLocaleString('en-US');
@@ -52,47 +48,28 @@ export interface TopoConnectionsProps {
   hardware?: ReadonlyMap<string, GroupHardware>;
   totalLinks?: number;
   cableBom: readonly CableBomRow[];
-  filename: string;
+  filename?: string;
   defs?: readonly PropertyDef[];
   /** Whether the current YAML text parses cleanly (`false` disables the inline `Cable` `<select>`). */
   yamlValid?: boolean;
   /** Callback when the user changes a link spec's `Cable` (`CableMedia` id, or `undefined` for `no cable`). */
   onLinkCable?(linkIndex: number, cableId: string | undefined): void;
   onPick(pickKey: string, itemId: string | undefined, cableId?: string): void;
-  /** Optional download handler (defaults to browser `downloadText`). */
   download?(filename: string, text: string, mime?: string): void;
 }
 
 function renderTopoConnections(
   {
     lib,
-    topo,
-    totalLinks,
     cableBom,
-    filename,
-    defs = [],
     yamlValid = true,
     onLinkCable,
     onPick,
-    download = downloadText,
   }: TopoConnectionsProps,
-  resolvedHw: ReadonlyMap<string, GroupHardware>,
   compatibleByLink: ReadonlyMap<number, readonly CableMedia[]>,
   cableProps: readonly PropertyDef[],
 ) {
-  const linkCount = totalLinks ?? topo.links.reduce((n, l) => n + (l.links ?? 0), 0);
   const opticLabel = (id?: string) => (id ? (lib.optics.get(id)?.name ?? `${id} (unknown)`) : 'not set');
-
-  const handleExportLinkBom = () => {
-    download(`${filename}-link-bom.csv`, cableBomToCsv(lib, cableBom, defs), 'text/csv');
-  };
-
-  const handleExportConnections = () => {
-    if (linkCount === 0) return;
-    const rows = expandTopoConnections(lib, topo, resolvedHw, topoDeviceIdMap(topo));
-    const cablePnByLink = new Map(cableBom.map((row) => [row.linkIndex, row.perCable !== undefined ? row.vendorModel : '']));
-    download(`${filename}-connections.csv`, connectionsToCsv(rows, cablePnByLink), 'text/csv');
-  };
 
   return (
     <Section title="Link BOM">
@@ -202,14 +179,6 @@ function renderTopoConnections(
             )}
           </tbody>
         </table>
-        <div className="topo-conn-actions">
-          <Button onClick={handleExportLinkBom}>
-            Export Link BOM CSV
-          </Button>
-          <Button disabled={linkCount === 0} onClick={handleExportConnections}>
-            Export Connections CSV
-          </Button>
-        </div>
       </div>
     </Section>
   );
@@ -221,7 +190,7 @@ export const MemoTopoConnectionsSection = memo(function MemoTopoConnectionsSecti
   const resolvedHw = useMemo(() => hardware ?? topoHardware(lib, topo), [hardware, lib, topo]);
   const compatibleByLink = useMemo(() => getCompatibleCablesByLink(lib, topo, resolvedHw), [lib, topo, resolvedHw]);
   const cableProps = useMemo(() => cableBomPropertyDefs(defs), [defs]);
-  return renderTopoConnections(props, resolvedHw, compatibleByLink, cableProps);
+  return renderTopoConnections(props, compatibleByLink, cableProps);
 });
 
 /** Direct-callable and JSX-renderable `Link BOM` section (also memoizes compatible cables per `(lib, topo, hardware)`). */
@@ -230,5 +199,5 @@ export function TopoConnectionsSection(props: TopoConnectionsProps) {
   const resolvedHw = hardware ?? topoHardware(lib, topo);
   const compatibleByLink = getCompatibleCablesByLink(lib, topo, resolvedHw);
   const cableProps = cableBomPropertyDefs(defs);
-  return renderTopoConnections(props, resolvedHw, compatibleByLink, cableProps);
+  return renderTopoConnections(props, compatibleByLink, cableProps);
 }

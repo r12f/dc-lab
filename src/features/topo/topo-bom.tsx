@@ -1,20 +1,27 @@
 import { memo, useCallback, useMemo, useRef } from 'react';
 import type { Library } from '../../domain/library/library';
+import type { PropertyDef } from '../../domain/properties/types';
 import type { VirtualTopo } from '../../domain/topo/virtual';
 import {
   estimateTopoBom,
   topoBomColumns,
+  unifiedTopoBomToCsv,
   withTopoBomPick,
   type PoolEstimate,
+  type TopoBom,
   type TopoBomSettings,
 } from '../../domain/topo/bom';
+import { connectionsToCsv, expandTopoConnections } from '../../domain/topo/connections';
+import { topoDeviceIdMap } from '../../domain/topo/devices';
 import { setLinkField } from '../../domain/topo/edit';
 import { topoHardware, type GroupHardware } from '../../domain/topo/hardware';
 import { parseYaml } from '../../domain/topo/yaml';
 import { lineTotalW } from '../../domain/bom/types';
 import { formatGbps, formatPower } from '../../domain/units';
+import { downloadText } from '../../io/download';
 import { useAppStore } from '../../state/store';
 import { BomTable } from '../../ui/bom-table';
+import { Button } from '../../ui/button';
 import { StatGrid } from '../../ui/stat-grid';
 import { Section } from '../../ui/fields';
 import { MemoTopoConnectionsSection } from './topo-connections';
@@ -37,7 +44,7 @@ interface Props {
   filename: string;
   /** Optional explicit pane height (px); when omitted, `.topo-bom` inherits `var(--topo-bom-h, 300px)`. */
   height?: number;
-  /** Optional download handler forwarded to `Device BOM` and `Link BOM` CSV buttons. */
+  /** Optional download handler forwarded to `Export BOM CSV` and `Export Connections CSV`. */
   download?(filename: string, text: string, mime?: string): void;
 }
 
@@ -45,7 +52,7 @@ const fmt = (n: number) => n.toLocaleString('en-US');
 /** A per-device figure, `≤ n` when devices of the group use fewer (uneven sets, filtered ends). */
 const bound = (p: PoolEstimate, n: number) => `${p.exact ? '' : '≤ '}${fmt(n)}`;
 
-/** Stem passed to `<BomTable filename={...}>` so its `-bom.csv` suffix produces `<filename>-device-bom.csv`. */
+/** Stem passed to `<BomTable filename={...}>` for `Device BOM`. */
 export function deviceBomStem(filename: string): string {
   return `${filename}-device`;
 }
@@ -59,12 +66,57 @@ function canParseTopoYaml(source: string): boolean {
   }
 }
 
+export interface TopoBomActionsProps {
+  lib: Library;
+  topo: VirtualTopo;
+  hardware?: ReadonlyMap<string, GroupHardware>;
+  bom: Pick<TopoBom, 'lines' | 'cableBom' | 'links'>;
+  defs?: readonly PropertyDef[];
+  filename: string;
+  download?(filename: string, text: string, mime?: string): void;
+}
+
+/** Hook-free header action buttons for `Estimated BOM From Virtual Topo` (`Export BOM CSV` & `Export Connections CSV`). */
+export function TopoBomActions({
+  lib,
+  topo,
+  hardware,
+  bom,
+  defs = [],
+  filename,
+  download = downloadText,
+}: TopoBomActionsProps) {
+  const handleExportBom = () => {
+    download(`${filename}-bom.csv`, unifiedTopoBomToCsv(lib, bom, defs), 'text/csv');
+  };
+
+  const handleExportConnections = () => {
+    if (bom.links === 0) return;
+    const resolvedHw = hardware ?? topoHardware(lib, topo);
+    const rows = expandTopoConnections(lib, topo, resolvedHw, topoDeviceIdMap(topo));
+    const cablePnByLink = new Map(
+      bom.cableBom.map((row) => [row.linkIndex, row.perCable !== undefined ? row.vendorModel : '']),
+    );
+    download(`${filename}-connections.csv`, connectionsToCsv(rows, cablePnByLink), 'text/csv');
+  };
+
+  return (
+    <div className="topo-bom-actions">
+      <Button onClick={handleExportBom}>Export BOM CSV</Button>
+      <Button disabled={bom.links === 0} onClick={handleExportConnections}>
+        Export Connections CSV
+      </Button>
+    </div>
+  );
+}
+
 /**
  * Unified bottom pane under the virtual topology diagram (`Estimated BOM From Virtual Topo`):
- * 1. `StatGrid` (`Devices`, `Links`, `Optics`, `Cables`, `Typical power`)
- * 2. `Hardware per group`
- * 3. `Device BOM` (devices and optics only, `<filename>-device-bom.csv`)
- * 4. `Link BOM` (one row per `topo:` link spec with inline `Cable` & per-link `Vendor / Model (PN)` pickers)
+ * 1. Header with unified `Export BOM CSV` (`<filename>-bom.csv`) and `Export Connections CSV` (`<filename>-connections.csv`)
+ * 2. `StatGrid` (`Devices`, `Links`, `Optics`, `Cables`, `Typical power`)
+ * 3. `Hardware per group`
+ * 4. `Device BOM` (devices and optics)
+ * 5. `Link BOM` (one row per `topo:` link spec with inline `Cable` & per-link `Vendor / Model (PN)` pickers)
  */
 export const TopoBomPane = memo(function TopoBomPane({
   lib,
@@ -82,7 +134,7 @@ export const TopoBomPane = memo(function TopoBomPane({
 }: Props) {
   const defs = useAppStore((s) => s.project.propertyDefs);
   const resolvedHw = useMemo(() => hardware ?? topoHardware(lib, topo), [hardware, lib, topo]);
-  const bom = useMemo(() => estimateTopoBom(lib, topo, settings), [lib, topo, settings]);
+  const bom = useMemo(() => estimateTopoBom(lib, topo, settings, resolvedHw), [lib, topo, settings, resolvedHw]);
   const columns = useMemo(() => topoBomColumns(defs), [defs]);
   const isYamlValid = useMemo(
     () => (yamlValid !== undefined ? yamlValid : source !== undefined ? canParseTopoYaml(source) : true),
@@ -127,6 +179,15 @@ export const TopoBomPane = memo(function TopoBomPane({
     >
       <div className="topo-bom-head">
         <h2>Estimated BOM From Virtual Topo</h2>
+        <TopoBomActions
+          lib={lib}
+          topo={topo}
+          hardware={resolvedHw}
+          bom={bom}
+          defs={defs}
+          filename={filename}
+          download={download}
+        />
       </div>
       <div className="topo-bom-body">
         <StatGrid stats={[
@@ -190,6 +251,7 @@ export const TopoBomPane = memo(function TopoBomPane({
             itemsOf={itemsOf}
             onPick={onDevicePick}
             download={download}
+            showExport={false}
           />
         </Section>
         <MemoTopoConnectionsSection

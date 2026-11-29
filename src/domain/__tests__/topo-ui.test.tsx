@@ -8,16 +8,15 @@ import type { ItemVariant } from '../items/types';
 import { TOPOLOGY_SCHEMA, parseVirtual } from '../topo/virtual';
 import { topoHardware } from '../topo/hardware';
 import { setDcId, setGroupField, setLinkField } from '../topo/edit';
-import { estimateTopoBom, linkPickKey, topoBomColumns, withTopoBomPick, type TopoBomSettings } from '../topo/bom';
+import { estimateTopoBom, linkPickKey, withTopoBomPick, type TopoBomSettings } from '../topo/bom';
 import { lineTotalW } from '../bom/types';
 import { formatPower } from '../units';
 import * as connectionsMod from '../topo/connections';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
 import { useAppStore } from '../../state/store';
-import { exportBomTableCsv } from '../../ui/bom-table';
 import { TopoModule } from '../../features/topo/topo-module';
 import { TopoInspector, insertIdVariable } from '../../features/topo/topo-inspector';
-import { TopoBomPane, deviceBomStem } from '../../features/topo/topo-bom';
+import { TopoBomActions, TopoBomPane } from '../../features/topo/topo-bom';
 import { TopoConnectionsSection } from '../../features/topo/topo-connections';
 
 function findButtonByText(node: ReactNode, text: string): { disabled?: boolean; onClick?: () => void } | undefined {
@@ -498,6 +497,10 @@ topo:
 
       // 4. `Link BOM` renders all 4 link specs, including `peer-link` with no `cable` set (`no cable` selected + compatible options).
       const linkBomSlice = html0.slice(linkIdx);
+      expect(html0).toContain('>Export BOM CSV<');
+      expect(html0).toContain('>Export Connections CSV<');
+      expect(html0).not.toContain('>Export CSV<');
+      expect(html0).not.toContain('>Export Link BOM CSV<');
       expect(linkBomSlice).toContain('aria-label="Cable for srv-be"');
       expect(linkBomSlice).toContain('aria-label="Cable for srv-fe"');
       expect(linkBomSlice).toContain('aria-label="Cable for be-spine"');
@@ -505,8 +508,6 @@ topo:
       expect(linkBomSlice).toContain('Generic Fiber Co FBR-MPO12-SMF-5M');
       expect(linkBomSlice).toContain('Generic Fiber Co FBR-MPO12-SMF-30M');
       expect(linkBomSlice).toContain('Generic Optics Co CAB-AEC-800G-2M');
-      expect(linkBomSlice).toContain('Export Link BOM CSV');
-      expect(linkBomSlice).toContain('Export Connections CSV');
 
       // 5. Selecting `aec-800g` on `peer-link` via `<select aria-label="Cable for peer-link">` rewrites `topo[3].cable` in YAML,
       //    and picking a distinct 9W/end SKU (`aec-generic-800g-5m-pn`) on `peer-link` keeps `be-spine` on its 6W/end SKU.
@@ -595,19 +596,56 @@ topo:
       expect(html2).toContain('<div class="stat-label">Cables</div><div class="stat-value">608</div>');
       expect(html2).toContain(`<div class="stat-label">Typical power</div><div class="stat-value">${formatPower(expectedTotalPower)}</div>`);
 
-      // 6. Export CSVs: `<filename>-device-bom.csv`, `<filename>-link-bom.csv`, and `<filename>-connections.csv`.
+      // 6. Unified `Export BOM CSV` (`<filename>-bom.csv`) and `Export Connections CSV` (`<filename>-connections.csv`) in `.topo-bom-head`.
       const downloads: { filename: string; text: string; mime?: string }[] = [];
-      exportBomTableCsv(
-        deviceBomStem('cluster-su'),
-        bom2.lines,
-        [],
-        (fn, text, mime) => downloads.push({ filename: fn, text, mime }),
-        topoBomColumns([]),
-      );
+      const actionsTree0 = TopoBomActions({
+        lib,
+        topo: parseVirtual(initialSrc),
+        bom: bom0,
+        filename: 'cluster-su',
+        download: (fn, text, mime) => downloads.push({ filename: fn, text, mime }),
+      });
+      // When `peer-link` has no cable set (`bom0`), unified BOM CSV includes `peer-link (no cable)` placeholder!
+      findButtonByText(actionsTree0, 'Export BOM CSV')!.onClick!();
       expect(downloads).toHaveLength(1);
-      expect(downloads[0].filename).toBe('cluster-su-device-bom.csv');
+      expect(downloads[0].filename).toBe('cluster-su-bom.csv');
+      expect(downloads[0].mime).toBe('text/csv');
       expect(downloads[0].text.split('\n')[0]).toBe('Item,Category,Vendor / Model (PN),Qty,Derivation,Power/pcs,Total W');
-      expect(downloads[0].text).not.toContain(',Cable,');
+      expect(downloads[0].text).toContain('peer-link (no cable),Cable,,32,peer-link 32,0,0');
+
+      const actionsTree2 = TopoBomActions({
+        lib,
+        topo: v,
+        hardware: hw,
+        bom: bom2,
+        filename: 'cluster-su',
+        download: (fn, text, mime) => downloads.push({ filename: fn, text, mime }),
+      });
+      findButtonByText(actionsTree2, 'Export BOM CSV')!.onClick!();
+      expect(downloads).toHaveLength(2);
+      expect(downloads[1].filename).toBe('cluster-su-bom.csv');
+      expect(downloads[1].text).toContain(',Switch,');
+      expect(downloads[1].text).toContain(',Optic,');
+      expect(downloads[1].text).toContain('MPO-12F to MPO-12F SMF patch (12F, Type B)');
+      expect(downloads[1].text).toContain('Generic Fiber Co FBR-MPO12-SMF-5M,256,srv-be 256,0,0');
+      expect(downloads[1].text).toContain('Generic Fiber Co FBR-MPO12-SMF-30M,256,srv-fe 256,0,0');
+      expect(downloads[1].text).toContain('800G OSFP AEC,Cable,Generic Optics Co CAB-AEC-800G-2M,64,be-spine 64,12,768');
+      expect(downloads[1].text).toContain('800G OSFP AEC,Cable,Generic Interconnect Co CAB-AEC-800G-5M,32,peer-link 32,18,576');
+
+      expect(expandSpy).not.toHaveBeenCalled();
+      findButtonByText(actionsTree2, 'Export Connections CSV')!.onClick!();
+      expect(expandSpy).toHaveBeenCalledTimes(1);
+      expect(downloads).toHaveLength(3);
+      expect(downloads[2].filename).toBe('cluster-su-connections.csv');
+      const csvLines = downloads[2].text.split('\n');
+      expect(csvLines[0]).toMatch(/,Speed,Cable ID,Cable,Cable PN$/);
+      expect(csvLines).toHaveLength(609); // header + all 608 connections
+      expect(downloads[2].text).toContain('srv-be,dc9-gpu-001,srv,compute,be,be1,be/1,1x400G,');
+      expect(downloads[2].text).toContain(',srv-be-001,"MPO-12F to MPO-12F SMF patch (12F, Type B)",Generic Fiber Co FBR-MPO12-SMF-5M');
+      expect(downloads[2].text).toContain(',srv-fe-001,"MPO-12F to MPO-12F SMF patch (12F, Type B)",Generic Fiber Co FBR-MPO12-SMF-30M');
+      expect(downloads[2].text).toContain('be-spine,dc9-core-leaf-01,core_leaf,core-leaf,up,osfp5,osfp/5,1x800G,,dc9-spine-02');
+      expect(downloads[2].text).toContain(',be-spine-01,800G OSFP AEC,Generic Optics Co CAB-AEC-800G-2M');
+      expect(downloads[2].text).toContain(',peer-link-01,800G OSFP AEC,Generic Interconnect Co CAB-AEC-800G-5M');
 
       const connTree2 = TopoConnectionsSection({
         lib,
@@ -621,31 +659,7 @@ topo:
           currentSrc = setLinkField(currentSrc, idx, ['cable'], cableId);
         },
         onPick: () => {},
-        download: (fn, text, mime) => downloads.push({ filename: fn, text, mime }),
       });
-      findButtonByText(connTree2, 'Export Link BOM CSV')!.onClick!();
-      expect(downloads).toHaveLength(2);
-      expect(downloads[1].filename).toBe('cluster-su-link-bom.csv');
-      expect(downloads[1].mime).toBe('text/csv');
-      expect(downloads[1].text).toContain('Generic Fiber Co FBR-MPO12-SMF-5M,256,srv-be 256,0,0');
-      expect(downloads[1].text).toContain('Generic Fiber Co FBR-MPO12-SMF-30M,256,srv-fe 256,0,0');
-      expect(downloads[1].text).toContain('Generic Optics Co CAB-AEC-800G-2M,64,be-spine 64,12,768');
-      expect(downloads[1].text).toContain('Generic Interconnect Co CAB-AEC-800G-5M,32,peer-link 32,18,576');
-
-      expect(expandSpy).not.toHaveBeenCalled();
-      findButtonByText(connTree2, 'Export Connections CSV')!.onClick!();
-      expect(expandSpy).toHaveBeenCalledTimes(1);
-      expect(downloads).toHaveLength(3);
-      expect(downloads[2].filename).toBe('cluster-su-connections.csv');
-      const csvLines = downloads[2].text.split('\n');
-      expect(csvLines[0]).toMatch(/,Cable,Cable PN$/);
-      expect(csvLines).toHaveLength(609); // header + all 608 connections
-      expect(downloads[2].text).toContain('srv-be,dc9-gpu-001,srv,compute,be,be1,be/1,1x400G,');
-      expect(downloads[2].text).toContain(',Generic Fiber Co FBR-MPO12-SMF-5M');
-      expect(downloads[2].text).toContain(',Generic Fiber Co FBR-MPO12-SMF-30M');
-      expect(downloads[2].text).toContain('be-spine,dc9-core-leaf-01,core_leaf,core-leaf,up,osfp5,osfp/5,1x800G,,dc9-spine-02');
-      expect(downloads[2].text).toContain(',800G OSFP AEC,Generic Optics Co CAB-AEC-800G-2M');
-      expect(downloads[2].text).toContain(',800G OSFP AEC,Generic Interconnect Co CAB-AEC-800G-5M');
 
       // Clearing `peer-link` cable back to `""` (`no cable`) removes `cable:` from `topo[3]` in YAML.
       findSelectByAriaLabel(connTree2, 'Cable for peer-link')!.onChange!({ target: { value: '' } });
@@ -759,12 +773,20 @@ topo:
       expect(fanoutBomHtml).not.toContain('value="mpo12-smf"');
       expect(fanoutBomHtml).toContain('<div class="topo-cable-qty"><span>0</span></div>');
 
-      findButtonByText(fanoutConnTree, 'Export Connections CSV')!.onClick!();
+      const fanoutActions = TopoBomActions({
+        lib: fanoutLib,
+        topo: vFanout,
+        hardware: hwFanout,
+        bom: bomFanout,
+        filename: 'shuffle-pod',
+        download: (fn, text) => fanoutDownloads.push({ filename: fn, text }),
+      });
+      findButtonByText(fanoutActions, 'Export Connections CSV')!.onClick!();
       expect(fanoutDownloads).toHaveLength(1);
       const fanoutCsvLines = fanoutDownloads[0].text.split('\n');
-      expect(fanoutCsvLines[0]).toMatch(/,Cable,Cable PN$/);
+      expect(fanoutCsvLines[0]).toMatch(/,Speed,Cable ID,Cable,Cable PN$/);
       expect(fanoutCsvLines).toHaveLength(17);
-      expect(fanoutCsvLines.slice(1).every((line) => line.endsWith(',,'))).toBe(true);
+      expect(fanoutCsvLines.slice(1).every((line) => line.endsWith(',,,'))).toBe(true);
     } finally {
       expandSpy.mockRestore();
     }

@@ -5,9 +5,18 @@ import { DEFAULT_OPTIONS, groupDevices, layoutDiagram, M, type GroupBox } from '
 import { pick, sliceTopo, withGaps } from '../topo/slice';
 import { portLayout, portUse } from '../topo/ports';
 import { ruleText } from '../topo/rule';
-import { CABLE_BOM_CSV_HEADERS, cableBomToCsv, estimateTopoBom, linkPickKey, topoBomColumns, withTopoBomPick } from '../topo/bom';
-import { compatibleLinkCables, hardwareProblems, orientLinkCable, topoHardware } from '../topo/hardware';
+import {
+  buildUnifiedTopoBomLines,
+  CABLE_BOM_CSV_HEADERS,
+  cableBomToCsv,
+  estimateTopoBom,
+  linkPickKey,
+  topoBomColumns,
+  unifiedTopoBomToCsv,
+  withTopoBomPick,
+} from '../topo/bom';
 import { connectionsToCsv, expandTopoConnections } from '../topo/connections';
+import { compatibleLinkCables, hardwareProblems, orientLinkCable, topoHardware } from '../topo/hardware';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
 import { normalizeProject, serializeProject } from '../project/serializer';
 import { emptyProject } from '../project/types';
@@ -1158,6 +1167,317 @@ topo:
     expect(hardwareProblems(fanoutLib, unresolvedPeer).map((p) => p.message)).toEqual([
       `server-t0: ${fanoutLib.cableMedia.get('mpo8-smf')!.name} connects 1×1 receptacles per assembly, server nic → t0 down fans out 1×4`,
     ]);
+  });
+
+  it('unifies Device + Link BOM CSV and assigns globally unique physical Cable IDs in Connections CSV with strict 1:1 BOM Qty conservation', () => {
+    const skuAecA: ItemVariant = {
+      id: 'aec-acme-a',
+      name: 'Acme AEC 2M',
+      target: 'cable',
+      itemId: 'aec-800g',
+      vendor: 'Acme',
+      model: 'SKU-AEC-2M',
+      properties: { sku: 'ACME-2M' },
+      specs: { typicalW: 6 },
+    };
+    const skuAecB: ItemVariant = {
+      id: 'aec-acme-b',
+      name: 'Acme AEC 5M',
+      target: 'cable',
+      itemId: 'aec-800g',
+      vendor: 'Acme',
+      model: 'SKU-AEC-5M',
+      properties: { sku: 'ACME-5M' },
+      specs: { typicalW: 10 },
+    };
+    const skuSw: ItemVariant = {
+      id: 'sw-acme-64',
+      name: 'Acme Switch',
+      target: 'device',
+      itemId: 'switch-64x800g-osfp',
+      vendor: 'Acme',
+      model: 'SKU-SW-64',
+      properties: { sku: 'ACME-SW64' },
+      specs: {},
+    };
+    const skuOptic: ItemVariant = {
+      id: 'opt-acme-dr4',
+      name: 'Acme Optic',
+      target: 'optic',
+      itemId: Q,
+      vendor: 'Acme',
+      model: 'SKU-OPT-DR4',
+      properties: { sku: 'ACME-DR4' },
+      specs: {},
+    };
+    const propDefs: import('../properties/types').PropertyDef[] = [
+      { id: 'sku', name: 'SKU', type: 'text', appliesTo: ['device', 'optic', 'cable'], showInBom: true },
+    ];
+
+    const mpo12Trunk8x = {
+      ...BUILTIN_CATALOG_FOR_TESTS.cableMedia.find((c) => c.id === 'mpo12-smf')!,
+      id: 'mpo12-8x-trunk-smf',
+      name: '8x MPO-12F to 8x MPO-12F SMF trunk (96F, Type B)',
+      fiberCount: 96,
+      ends: {
+        a: { count: 8, connector: 'MPO-12' as const, gender: 'female' as const, polish: 'APC' as const },
+        b: { count: 8, connector: 'MPO-12' as const, gender: 'female' as const, polish: 'APC' as const },
+      },
+    };
+
+    const testLib = new Library(
+      BUILTIN_CATALOG_FOR_TESTS,
+      {
+        ...emptyProject(),
+        cableMedia: [mpo12Trunk8x],
+        variants: [skuAecA, skuAecB, skuSw, skuOptic],
+      },
+      [],
+      {},
+      {
+        'server-gpu-8u': {
+          defaultProfileId: 'd',
+          breakoutProfiles: [
+            { id: 'd', name: 'All 4x100G', groupDefaults: { fe: { mode: '4x100G', reach: 'DR4' } }, overrides: {} },
+            { id: 'lc100', name: '1x100G LR', groupDefaults: { fe: { mode: '1x100G', reach: 'LR' } }, overrides: {} },
+          ],
+        },
+        'switch-64x800g-osfp': {
+          defaultProfileId: 'd',
+          breakoutProfiles: [
+            { id: 'd', name: 'All 8x100G', groupDefaults: { osfp: { mode: '8x100G', reach: '2xDR4' } }, overrides: {} },
+            { id: 'dr8', name: 'All 1x800G 2xDR4', groupDefaults: { osfp: { mode: '1x800G', reach: '2xDR4' } }, overrides: {} },
+            { id: 'dac800', name: 'All 1x800G DAC', groupDefaults: { osfp: { mode: '1x800G', reach: '' } }, overrides: {} },
+          ],
+        },
+        'switch-32x400g-qsfpdd': {
+          defaultProfileId: 'd',
+          breakoutProfiles: [
+            { id: 'd', name: '1x400G DR4', groupDefaults: { qsfpdd: { mode: '1x400G', reach: 'DR4' } }, overrides: {} },
+          ],
+        },
+      },
+    );
+
+    const complexTopo = parseVirtual(`device_set_groups:
+  server:
+    role: server
+    count: 8
+    partitions: [ { key: su, count: 2 } ]
+    device_type: server-gpu-8u
+    ports:
+      nic: { ports: "fe1{a-d}", optic: ${Q} }
+      par: { ports: "fe2{a-d}", optic: ${Q} }
+  t0:
+    role: tor
+    count: 8
+    partitions: [ { key: su, count: 2 } ]
+    device_type: switch-64x800g-osfp
+    ports:
+      down: { ports: "etp1{a-d}", optic: ${O} }
+      par:  { ports: "etp2{a-d}", optic: ${O} }
+  lc_srv:
+    role: server
+    count: 2
+    device_type: server-gpu-8u
+    ports:
+      nic: { ports: "fe1{a-d}", optic: ${Q} }
+  bo_tor:
+    role: tor
+    count: 4
+    device_type: switch-64x100g-qsfp28
+    ports:
+      down: { ports: "etp{1-2}", optic: qsfp28-100g-dr }
+  trunk_a:
+    role: tor
+    count: 1
+    device_type: switch-32x400g-qsfpdd
+    ports:
+      up: { ports: "qsfpdd{1-12}", optic: qsfpdd-400g-dr4 }
+  trunk_b:
+    role: spine
+    count: 1
+    device_type: switch-32x400g-qsfpdd
+    ports:
+      down: { ports: "qsfpdd{1-12}", optic: qsfpdd-400g-dr4 }
+  dr4_a:
+    role: tor
+    count: 1
+    device_type: switch-64x800g-osfp
+    ports:
+      up: { ports: "etp{1-2}", optic: ${O} }
+  dr4_b:
+    role: spine
+    count: 1
+    device_type: switch-64x800g-osfp
+    ports:
+      down: { ports: "etp{1-2}", optic: ${O} }
+  aec_sw:
+    role: spine
+    count: 2
+    device_type: switch-64x800g-osfp
+    ports:
+      p1: etp1
+      p2: etp2
+      p3: etp3
+      p4: etp4
+  untyped:
+    role: edge
+    count: 2
+    ports:
+      ext: p1
+topo:
+  - { name: server-t0, from: { group: server, key: "\${su}", ports: nic }, to: { group: t0, key: "\${su}", ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-4x4-shuffle-smf }
+  - { name: par-mpo, from: { group: server, ports: par, filters: { su: 1 } }, to: { group: t0, ports: par, filters: { su: 1 } }, pattern: { type: round-robin, per_pair: 4 }, cable: mpo8-smf }
+  - { name: bo-lc, from: { group: lc_srv, ports: nic }, to: { group: bo_tor, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo12-4xlc-smf-breakout }
+  - { name: trunk-link, from: { group: trunk_a, ports: up }, to: { group: trunk_b, ports: down }, pattern: { type: mesh, per_pair: 12 }, cable: mpo12-8x-trunk-smf }
+  - { name: dual-dr4, from: { group: dr4_a, ports: up }, to: { group: dr4_b, ports: down }, pattern: { type: mesh, per_pair: 2 }, cable: mpo8-smf }
+  - { name: aec-east, from: { group: aec_sw, ports: p1 }, to: { group: aec_sw, ports: p1 }, pattern: { type: mesh, per_pair: 1 }, cable: aec-800g }
+  - { name: aec-west, from: { group: aec_sw, ports: p2 }, to: { group: aec_sw, ports: p2 }, pattern: { type: mesh, per_pair: 1 }, cable: aec-800g }
+  - { name: aec-long, from: { group: aec_sw, ports: p3 }, to: { group: aec_sw, ports: p3 }, pattern: { type: mesh, per_pair: 1 }, cable: aec-800g }
+  - { name: bad-cable, from: { group: server, ports: nic }, to: { group: t0, ports: down }, pattern: { type: round-robin, per_pair: 1 }, cable: dac-800g }
+  - { name: unconfigured-ext, from: { group: untyped, ports: ext }, to: { group: untyped, ports: ext }, pattern: { type: mesh, per_pair: 1 } }
+`);
+
+    const hw = topoHardware(testLib, complexTopo);
+    const bomComplex = estimateTopoBom(
+      testLib,
+      complexTopo,
+      {
+        items: {
+          'switch-64x800g-osfp': 'sw-acme-64',
+          [Q]: 'opt-acme-dr4',
+          [linkPickKey('aec-east')]: 'aec-acme-a',
+          [linkPickKey('aec-west')]: 'aec-acme-a',
+          [linkPickKey('aec-long')]: 'aec-acme-b',
+        },
+      },
+      hw,
+    );
+
+    const conns = expandTopoConnections(testLib, complexTopo, hw);
+    const byLink = (name: string) => conns.filter((c) => c.linkName === name);
+
+    // 1. 4x4 shuffle (`2` su pods x 16 connections): Pod 1 shares `server-t0-01`, Pod 2 shares `server-t0-02`!
+    const shuffleConns = byLink('server-t0');
+    expect(shuffleConns).toHaveLength(32);
+    expect(new Set(shuffleConns.slice(0, 16).map((c) => c.cableInstanceId))).toEqual(new Set(['server-t0-01']));
+    expect(new Set(shuffleConns.slice(16, 32).map((c) => c.cableInstanceId))).toEqual(new Set(['server-t0-02']));
+
+    // 2. 4 parallel 100G lanes per MPO pair (`4` pairs x 4 lanes = 16 connections -> `par-mpo-01..04`, 4 rows each):
+    const parConns = byLink('par-mpo');
+    expect(parConns).toHaveLength(16);
+    expect(new Set(parConns.slice(0, 4).map((c) => c.cableInstanceId))).toEqual(new Set(['par-mpo-01']));
+    expect(new Set(parConns.slice(4, 8).map((c) => c.cableInstanceId))).toEqual(new Set(['par-mpo-02']));
+    expect(new Set(parConns.slice(8, 12).map((c) => c.cableInstanceId))).toEqual(new Set(['par-mpo-03']));
+    expect(new Set(parConns.slice(12, 16).map((c) => c.cableInstanceId))).toEqual(new Set(['par-mpo-04']));
+
+    // 3. 1x4 LC breakout (`8` connections across 2 QSFP-DD cages -> `bo-lc-01` x4, `bo-lc-02` x4):
+    const boConns = byLink('bo-lc');
+    expect(boConns).toHaveLength(8);
+    expect(boConns.slice(0, 4).map((c) => c.cableInstanceId)).toEqual(['bo-lc-01', 'bo-lc-01', 'bo-lc-01', 'bo-lc-01']);
+    expect(boConns.slice(4, 8).map((c) => c.cableInstanceId)).toEqual(['bo-lc-02', 'bo-lc-02', 'bo-lc-02', 'bo-lc-02']);
+
+    // 4. 8x MPO-12 trunk (`12` 1x400G links -> first 8 share `trunk-link-01`, remaining 4 share `trunk-link-02`):
+    const trunkConns = byLink('trunk-link');
+    expect(trunkConns).toHaveLength(12);
+    expect(new Set(trunkConns.slice(0, 8).map((c) => c.cableInstanceId))).toEqual(new Set(['trunk-link-01']));
+    expect(new Set(trunkConns.slice(8, 12).map((c) => c.cableInstanceId))).toEqual(new Set(['trunk-link-02']));
+
+    // 5. 1x800G over 2xDR4 (`perCable = 0.5` -> 2 consecutive IDs per connection joined by `"; "`):
+    const dualDr4Conns = byLink('dual-dr4');
+    expect(dualDr4Conns.map((c) => c.cableInstanceId)).toEqual([
+      'dual-dr4-01; dual-dr4-02',
+      'dual-dr4-03; dual-dr4-04',
+    ]);
+
+    // 6. Incompatible (`bad-cable`) and unconfigured (`unconfigured-ext`) links are present with empty `cableInstanceId`:
+    expect(byLink('bad-cable').length).toBeGreaterThan(0);
+    expect(byLink('bad-cable').every((c) => c.cableInstanceId === '' && c.cableName === '')).toBe(true);
+    expect(byLink('unconfigured-ext')).toHaveLength(1);
+    expect(byLink('unconfigured-ext')[0].cableInstanceId).toBe('');
+
+    // 7. Strict 1:1 Conservation Invariant: per-link and global distinct `Cable ID` tokens === `Link BOM` `qty`!
+    const allDistinctCableIds = new Set<string>();
+    for (const row of bomComplex.cableBom) {
+      const linkTokens = new Set<string>();
+      for (const c of conns) {
+        if (c.linkIndex !== row.linkIndex || !c.cableInstanceId) continue;
+        for (const tok of c.cableInstanceId.split('; ')) {
+          if (tok) {
+            linkTokens.add(tok);
+            allDistinctCableIds.add(tok);
+          }
+        }
+      }
+      expect(linkTokens.size, `Link "${row.link}" distinct Cable IDs must equal Link BOM qty`).toBe(row.qty);
+    }
+    const totalBomCables = bomComplex.cableBom.reduce((sum, r) => sum + r.qty, 0);
+    expect(allDistinctCableIds.size).toBe(totalBomCables);
+
+    // Verify `connectionsToCsv` includes `Cable ID` column right before `Cable` + `Cable PN`:
+    const cablePnByLink = new Map(
+      bomComplex.cableBom.map((row) => [row.linkIndex, row.perCable !== undefined ? row.vendorModel : '']),
+    );
+    const connCsv = connectionsToCsv(conns, cablePnByLink);
+    expect(connCsv.split('\n')[0]).toContain(',Speed,Cable ID,Cable,Cable PN');
+    expect(connCsv).toContain(',100G,server-t0-01,');
+    expect(connCsv).toContain(',800G,dual-dr4-01; dual-dr4-02,');
+
+    // 8. Duplicate link names in YAML disambiguate `<linkPrefix>` cleanly so `Cable ID`s remain globally unique:
+    const dupLinksTopo = parseVirtual(`device_set_groups:
+  a: { role: tor, count: 2, device_type: switch-64x800g-osfp, ports: { p1: etp1, p2: etp2, p3: etp3 } }
+  b: { role: spine, count: 2, device_type: switch-64x800g-osfp, ports: { p1: etp1, p2: etp2, p3: etp3 } }
+topo:
+  - { name: dup,   from: { group: a, ports: p1 }, to: { group: b, ports: p1 }, pattern: { type: round-robin, per_pair: 1 }, cable: aec-800g }
+  - { name: dup,   from: { group: a, ports: p2 }, to: { group: b, ports: p2 }, pattern: { type: round-robin, per_pair: 1 }, cable: aec-800g }
+  - { name: dup-2, from: { group: a, ports: p3 }, to: { group: b, ports: p3 }, pattern: { type: round-robin, per_pair: 1 }, cable: aec-800g }
+`);
+    const dupConns = expandTopoConnections(testLib, dupLinksTopo);
+    const dupIds = dupConns.map((c) => c.cableInstanceId);
+    expect(dupIds).toEqual(['dup-01', 'dup-02', 'dup-3-01', 'dup-3-02', 'dup-2-01', 'dup-2-02']);
+    expect(new Set(dupIds).size).toBe(6);
+
+    // 9. Unified BOM CSV (`buildUnifiedTopoBomLines` / `unifiedTopoBomToCsv`):
+    //    - Includes devices, untyped-group placeholder (`edge (no device type)`), and optics
+    //    - Merges `aec-east` + `aec-west` (`aec-acme-a`, `Qty = 2`, `Derivation = "aec-east 1 + aec-west 1"`, `12 W/pcs`, `Total W = 24`)
+    //    - Keeps `aec-long` (`aec-acme-b`, `Qty = 1`, `20 W/pcs`, `Total W = 20`) on its own row
+    //    - Emits `unconfigured-ext (no cable)` placeholder (`Category = Cable`, `Qty = 1`, `0 W`)
+    //    - Omits `bad-cable` (`qty === 0`)
+    const unifiedLines = buildUnifiedTopoBomLines(testLib, bomComplex);
+    expect(unifiedLines.find((l) => l.item === 'edge (no device type)')).toMatchObject({ qty: 2, unitW: 0 });
+    expect(unifiedLines.find((l) => l.itemId === 'aec-acme-a')).toMatchObject({
+      kind: 'cable',
+      category: 'Cable',
+      vendorModel: 'Acme SKU-AEC-2M',
+      qty: 2,
+      notes: ['aec-east 1 + aec-west 1'],
+      unitW: 12,
+    });
+    expect(unifiedLines.find((l) => l.itemId === 'aec-acme-b')).toMatchObject({
+      kind: 'cable',
+      category: 'Cable',
+      vendorModel: 'Acme SKU-AEC-5M',
+      qty: 1,
+      notes: ['aec-long 1'],
+      unitW: 20,
+    });
+    expect(unifiedLines.find((l) => l.item === 'unconfigured-ext (no cable)')).toMatchObject({
+      kind: 'cable',
+      category: 'Cable',
+      qty: 1,
+      notes: ['unconfigured-ext 1'],
+      unitW: 0,
+    });
+    expect(unifiedLines.some((l) => l.notes.some((n) => n.includes('bad-cable')))).toBe(false);
+
+    const unifiedCsv = unifiedTopoBomToCsv(testLib, bomComplex, propDefs);
+    expect(unifiedCsv.split('\n')[0]).toBe('Item,Category,Vendor / Model (PN),SKU,Qty,Derivation,Power/pcs,Total W');
+    expect(unifiedCsv).toContain('Switch,Acme SKU-SW-64,ACME-SW64,');
+    expect(unifiedCsv).toContain('Optic,Acme SKU-OPT-DR4,ACME-DR4,');
+    expect(unifiedCsv).toContain('800G OSFP AEC,Cable,Acme SKU-AEC-2M,ACME-2M,2,aec-east 1 + aec-west 1,12,24');
+    expect(unifiedCsv).toContain('800G OSFP AEC,Cable,Acme SKU-AEC-5M,ACME-5M,1,aec-long 1,20,20');
+    expect(unifiedCsv).toContain('unconfigured-ext (no cable),Cable,,,1,unconfigured-ext 1,0,0');
   });
 });
 
