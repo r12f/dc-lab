@@ -4,27 +4,68 @@ export function defsFor(defs: readonly PropertyDef[], target: PropertyTarget): P
   return defs.filter((d) => d.appliesTo.includes(target));
 }
 
-/** Value of a property on an item, falling back to the definition default. */
-export function valueOf(item: HasProperties | undefined, def: PropertyDef): PropertyValue | undefined {
-  const v = item?.properties?.[def.id];
-  return v === undefined || v === '' ? def.defaultValue : v;
+/** Parses comma-separated choice options, trimming whitespace, dropping blanks, and preserving order without duplicates. */
+export function parseChoices(raw: string): string[] {
+  return [...new Set(raw.split(',').map((s) => s.trim()).filter(Boolean))];
 }
 
-/** Display text of a value: yes/no for booleans, unit suffix for numbers. */
+/** True when `v` is a non-empty value valid for `def`'s type (and `def.options` when `def.type === 'select'`). */
+export function isValidPropertyValue(
+  def: Pick<PropertyDef, 'type' | 'options'>,
+  v: PropertyValue | undefined,
+): boolean {
+  if (v === undefined || v === '') return false;
+  if (def.type === 'text') return typeof v === 'string' && v !== '';
+  if (def.type === 'number') return typeof v === 'number' && Number.isFinite(v);
+  if (def.type === 'boolean') return typeof v === 'boolean';
+  if (def.type === 'select') return typeof v === 'string' && v !== '' && (def.options ?? []).includes(v);
+  return false;
+}
+
+/** Strips inapplicable fields (`unit`, `options`) and incompatible `defaultValue` for `def.type`. */
+export function normalizePropertyDef(def: PropertyDef): PropertyDef {
+  const next: PropertyDef = { ...def };
+  if (next.type !== 'number' || !next.unit) delete next.unit;
+  if (next.type !== 'select') delete next.options;
+  if (next.defaultValue !== undefined && !isValidPropertyValue(next, next.defaultValue)) {
+    delete next.defaultValue;
+  }
+  return next;
+}
+
+/** Value of a property on an item, ignoring wrong-type/invalid values and falling back to a valid definition default. */
+export function valueOf(item: HasProperties | undefined, def: PropertyDef): PropertyValue | undefined {
+  const v = item?.properties?.[def.id];
+  if (isValidPropertyValue(def, v)) return v;
+  return isValidPropertyValue(def, def.defaultValue) ? def.defaultValue : undefined;
+}
+
+/** Display text of a value: yes/no for booleans, unit suffix for numbers; empty when invalid. */
 export function formatValue(def: PropertyDef, v: PropertyValue | undefined): string {
-  if (v === undefined || v === '') return '';
+  if (!isValidPropertyValue(def, v)) return '';
   if (def.type === 'boolean') return v ? 'Yes' : 'No';
   if (def.type === 'number' && def.unit) return `${v} ${def.unit}`;
   return String(v);
 }
 
-/** Coerces raw input to the property type ('' clears the value). */
-export function coerce(def: PropertyDef, raw: string | boolean): PropertyValue | undefined {
+/** Coerces raw input to the property type ('' or invalid input clears to `undefined`). */
+export function coerce(def: PropertyDef, raw: string | number | boolean): PropertyValue | undefined {
   if (raw === '') return undefined;
-  if (def.type === 'boolean') return raw === true || raw === 'true';
+  if (def.type === 'boolean') {
+    if (raw === true || raw === 'true') return true;
+    if (raw === false || raw === 'false') return false;
+    return undefined;
+  }
   if (def.type === 'number') {
-    const n = Number(raw);
+    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : undefined;
+    const s = String(raw).trim();
+    if (!s) return undefined;
+    const n = Number(s);
     return Number.isFinite(n) ? n : undefined;
+  }
+  if (def.type === 'select') {
+    const s = String(raw);
+    return (def.options ?? []).includes(s) ? s : undefined;
   }
   return String(raw);
 }
