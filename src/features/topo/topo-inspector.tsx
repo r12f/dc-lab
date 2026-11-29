@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { Library } from '../../domain/library/library';
 import { parseInlineYaml, type YamlValue } from '../../domain/topo/yaml';
 import { flowYaml, type EditOptions, type YamlPath } from '../../domain/topo/yaml-edit';
@@ -103,10 +103,15 @@ interface Props {
  * Sidebar panel under the topology list: the properties of the block or link selected in the diagram, edited in
  * place in the file (only the lines they sit on change).
  */
-export function TopoInspector(props: Props) {
+export const TopoInspector = memo(function TopoInspector(props: Props) {
   const { source, selection } = props;
-  let doc: Obj | undefined;
-  try { doc = topoDoc(source); } catch { doc = undefined; }
+  const doc = useMemo(() => {
+    try {
+      return topoDoc(source);
+    } catch {
+      return undefined;
+    }
+  }, [source]);
   if (!doc) return <div className="topo-insp"><p className="muted">Fix the YAML problems to edit here.</p></div>;
   if (!selection) return <div className="topo-insp"><p className="muted">Select a block or a link in the diagram to edit it here.</p></div>;
   if (selection.kind === 'group') {
@@ -117,7 +122,7 @@ export function TopoInspector(props: Props) {
   const t = Array.isArray(doc.topo) ? doc.topo[selection.index] : undefined;
   if (!isObj(t)) return <div className="topo-insp"><p className="muted">No such link.</p></div>;
   return <LinkPanel {...props} doc={doc} index={selection.index} t={t} />;
-}
+});
 
 function Head({ title, onDelete, what }: { title: string; onDelete(): void; what: string }) {
   return (
@@ -359,9 +364,12 @@ function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, in
   const poolsOf = (group: string) => { const g = groups[group]; return isObj(g) && isObj(g.ports) ? Object.keys(g.ports) : []; };
   const pattern = isObj(t.pattern) ? t.pattern : {};
   const map = Array.isArray(t.map) ? t.map : [];
-  const vl = virtual.links.find((l) => l.index === index);
+  const vl = useMemo(() => virtual.links.find((l) => l.index === index), [virtual, index]);
   const cableId = text(t.cable);
-  const compatible = vl ? compatibleLinkCables(lib, virtual, vl, hardware) : [];
+  const compatible = useMemo(
+    () => (vl ? compatibleLinkCables(lib, virtual, vl, hardware) : []),
+    [lib, virtual, vl, hardware],
+  );
   const invalidCableLabel = cableId && !compatible.some((c) => c.id === cableId)
     ? (lib.cableMedia.get(cableId) ? `${lib.cableMedia.get(cableId)!.name} (incompatible)` : `${cableId} (unknown)`)
     : undefined;

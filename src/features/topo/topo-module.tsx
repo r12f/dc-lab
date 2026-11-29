@@ -1,4 +1,14 @@
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import { useAppStore } from '../../state/store';
 import { useLibrary } from '../../state/use-library';
 import { usePreferences } from '../../state/preferences';
@@ -7,8 +17,14 @@ import { ModuleLayout } from '../../ui/module-layout';
 import { Sidebar } from '../../ui/sidebar';
 import { CanvasFrame, EmptyCanvas } from '../../ui/canvas-frame';
 import { Splitter } from '../../ui/splitter';
-import { TOPOLOGY_SCHEMA, parseVirtual, type Topology } from '../../domain/topo/virtual';
-import { DEFAULT_OPTIONS, layoutDiagram, renamePartitionInOptions, type DiagramOptions, type DiagramView } from '../../domain/topo/diagram';
+import { TOPOLOGY_SCHEMA, parseVirtual, type Problem, type Topology, type VirtualTopo } from '../../domain/topo/virtual';
+import {
+  DEFAULT_OPTIONS,
+  layoutDiagram,
+  renamePartitionInOptions,
+  type DiagramOptions,
+  type DiagramView,
+} from '../../domain/topo/diagram';
 import { parseTopoLinkNames, reconcileTopoBomItems, type TopoBomSettings } from '../../domain/topo/bom';
 import { hardwareProblems, topoHardware } from '../../domain/topo/hardware';
 import { deviceIdProblems } from '../../domain/topo/devices';
@@ -22,12 +38,24 @@ import { TopoBomPane } from './topo-bom';
 import { Draft, TopoInspector, type TopoSelection } from './topo-inspector';
 import { TopoNewMenu } from './topo-new-menu';
 
-const CODE_W = 560;
-const BOM_H = 300;
-/** Width (px) of the rail a hidden code pane leaves. */
-const RAIL = 28;
+export const CODE_WIDTH_DEFAULT = 560;
+export const CODE_WIDTH_MIN = 240;
+export const CODE_WIDTH_MAX = 1600;
+export const BOM_HEIGHT_DEFAULT = 300;
+export const BOM_HEIGHT_MIN = 60;
+export const BOM_HEIGHT_MAX = 1200;
+
+export function clampCodeWidth(px: number): number {
+  return Math.max(CODE_WIDTH_MIN, Math.min(CODE_WIDTH_MAX, Math.round(px)));
+}
+
+export function clampBomHeight(px: number): number {
+  return Math.max(BOM_HEIGHT_MIN, Math.min(BOM_HEIGHT_MAX, Math.round(px)));
+}
+
 /** BOM settings of a topology that has none (stable, so the estimate is not recomputed every render). */
 const NO_BOM: TopoBomSettings = {};
+const EMPTY_VIEW: DiagramView = {};
 
 type Obj = { [k: string]: YamlValue };
 const isObj = (v: YamlValue | undefined): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -41,6 +69,189 @@ function renameInView(view: DiagramView | undefined, from: string, to: string): 
     ...(view.offsets ? { offsets: Object.fromEntries(Object.entries(view.offsets).map(([k, v]) => [rename(k), v])) } : {}),
     ...(view.collapsed ? { collapsed: view.collapsed.map(rename) } : {}),
   };
+}
+
+interface TopoCodePaneProps {
+  codeHidden: boolean;
+  source: string;
+  problems: Problem[];
+  onChange(next: string): void;
+  onHide(): void;
+}
+
+const TopoCodePane = memo(function TopoCodePane({ codeHidden, source, problems, onChange, onHide }: TopoCodePaneProps) {
+  return (
+    <div className="pane-wrap" hidden={codeHidden}>
+      <TopoEditor value={source} problems={problems} onChange={onChange} />
+      <button
+        type="button"
+        className="pane-toggle pane-toggle-left"
+        title="Hide the code"
+        aria-label="Hide the code"
+        onClick={onHide}
+      >
+        «
+      </button>
+    </div>
+  );
+});
+
+interface TopoDiagramPaneProps {
+  topoId: string;
+  topoName: string;
+  virtual: VirtualTopo;
+  diagram: ReturnType<typeof layoutDiagram>;
+  options: DiagramOptions;
+  view: DiagramView | undefined;
+  selection: TopoSelection | undefined;
+  canLink: boolean;
+  yamlValid: boolean;
+  onAdd(kind: 'group' | 'link'): void;
+  onOptionsChange(next: DiagramOptions): void;
+  onResetView?(): void;
+  onViewChange(next: DiagramView): void;
+  onSelect(sel: TopoSelection | undefined): void;
+}
+
+const TopoDiagramPane = memo(function TopoDiagramPane({
+  topoId,
+  topoName,
+  virtual,
+  diagram,
+  options,
+  view,
+  selection,
+  canLink,
+  yamlValid,
+  onAdd,
+  onOptionsChange,
+  onResetView,
+  onViewChange,
+  onSelect,
+}: TopoDiagramPaneProps) {
+  return (
+    <CanvasFrame
+      title={`${topoName} — virtual topology`}
+      exportName={`${topoId}-virtual`}
+      fitKey={`${topoId}:${diagram.width}`}
+      toolbar={
+        <>
+          <TopoNewMenu onAdd={onAdd} canLink={canLink} disabled={yamlValid ? undefined : 'Fix the YAML problems first'} />
+          <span className="toolbar-sep" />
+        </>
+      }
+      viewControls={<DiagramMenu topo={virtual} options={options} onChange={onOptionsChange} onResetView={onResetView} />}
+    >
+      {(ref) =>
+        virtual.groups.length ? (
+          <TopoDiagramView
+            ref={ref}
+            topo={virtual}
+            diagram={diagram}
+            view={view ?? EMPTY_VIEW}
+            onView={onViewChange}
+            selection={selection}
+            onSelect={onSelect}
+          />
+        ) : (
+          <div className="empty-canvas">No device set groups to draw.</div>
+        )
+      }
+    </CanvasFrame>
+  );
+});
+
+interface TopoSplitShellProps {
+  codeHidden: boolean;
+  rail: ReactNode;
+  codePane: ReactNode;
+  diagramPane: ReactNode;
+  bomPane: ReactNode;
+}
+
+/**
+ * Isolates `Code width` and `BOM height` splitter geometry from sibling React subtrees:
+ * pointer drag mutates `--topo-code-w` / `--topo-bom-h` CSS custom properties directly on `.topo-split`
+ * (`0` React renders per pointermove frame), syncing React state once on pointer release or double-click reset.
+ */
+function TopoSplitShell({ codeHidden, rail, codePane, diagramPane, bomPane }: TopoSplitShellProps) {
+  const [codeW, setCodeW] = useState(CODE_WIDTH_DEFAULT);
+  const [bomH, setBomH] = useState(BOM_HEIGHT_DEFAULT);
+  const codeWRef = useRef(CODE_WIDTH_DEFAULT);
+  const bomHRef = useRef(BOM_HEIGHT_DEFAULT);
+  const splitRef = useRef<HTMLDivElement>(null);
+
+  const resizeCode = useCallback((px: number) => {
+    const next = clampCodeWidth(px);
+    codeWRef.current = next;
+    splitRef.current?.style.setProperty('--topo-code-w', `${next}px`);
+  }, []);
+
+  const commitCode = useCallback(() => {
+    setCodeW(codeWRef.current);
+  }, []);
+
+  const resetCode = useCallback(() => {
+    codeWRef.current = CODE_WIDTH_DEFAULT;
+    splitRef.current?.style.setProperty('--topo-code-w', `${CODE_WIDTH_DEFAULT}px`);
+    setCodeW(CODE_WIDTH_DEFAULT);
+  }, []);
+
+  const resizeBom = useCallback((px: number) => {
+    const next = clampBomHeight(px);
+    bomHRef.current = next;
+    splitRef.current?.style.setProperty('--topo-bom-h', `${next}px`);
+  }, []);
+
+  const commitBom = useCallback(() => {
+    setBomH(bomHRef.current);
+  }, []);
+
+  const resetBom = useCallback(() => {
+    bomHRef.current = BOM_HEIGHT_DEFAULT;
+    splitRef.current?.style.setProperty('--topo-bom-h', `${BOM_HEIGHT_DEFAULT}px`);
+    setBomH(BOM_HEIGHT_DEFAULT);
+  }, []);
+
+  const splitStyle = {
+    '--topo-code-w': `${codeW}px`,
+    '--topo-bom-h': `${bomH}px`,
+  } as CSSProperties;
+
+  return (
+    <div ref={splitRef} className={`topo-split${codeHidden ? ' code-hidden' : ''}`} style={splitStyle}>
+      {/* Hidden, the code pane stays mounted (scroll and caret kept) behind a rail. */}
+      {codeHidden && rail}
+      {codePane}
+      {codeHidden ? (
+        <span />
+      ) : (
+        <Splitter
+          label="Code width"
+          width={codeW}
+          getLiveWidth={() => codeWRef.current}
+          direction={1}
+          onResize={resizeCode}
+          onDragEnd={commitCode}
+          onReset={resetCode}
+        />
+      )}
+      <div className="topo-right">
+        {diagramPane}
+        <Splitter
+          orientation="horizontal"
+          label="BOM height"
+          width={bomH}
+          getLiveWidth={() => bomHRef.current}
+          direction={-1}
+          onResize={resizeBom}
+          onDragEnd={commitBom}
+          onReset={resetBom}
+        />
+        {bomPane}
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -58,16 +269,16 @@ export function TopoModule() {
   const lib = useLibrary();
   const codeHidden = usePreferences((s) => s.collapsed.topoCode);
   const togglePane = usePreferences((s) => s.togglePane);
-  const [codeW, setCodeW] = useState(CODE_W);
-  const [bomH, setBomH] = useState(BOM_H);
   const [options, setOptions] = useState<DiagramOptions>(DEFAULT_OPTIONS);
   const [selection, setSelection] = useState<TopoSelection>();
   const lastValidSourceByTopoRef = useRef<Map<string, string>>(new Map());
   useEffect(() => setSelection(undefined), [selectedId]);
   const topo = topologies.find((t) => t.id === selectedId);
-  if (topo && parseTopoLinkNames(topo.source) !== undefined) {
-    lastValidSourceByTopoRef.current.set(topo.id, topo.source);
-  }
+  useMemo(() => {
+    if (topo && parseTopoLinkNames(topo.source) !== undefined) {
+      lastValidSourceByTopoRef.current.set(topo.id, topo.source);
+    }
+  }, [topo]);
   // Parse off the typing path: the diagram follows the source a frame later on big files.
   const source = useDeferredValue(topo?.source ?? '');
   const virtual = useMemo(() => parseVirtual(source), [source]);
@@ -86,62 +297,142 @@ export function TopoModule() {
       return undefined;
     }
   }, [topo?.source]);
+  const yamlValid = Boolean(doc);
   const groups = doc && isObj(doc.device_set_groups) ? doc.device_set_groups : {};
   const view = topo?.view;
   // Each box names its device type as the Devices module does (an id it lacks: as written, flagged in the problems).
-  const devices = useMemo(() => Object.fromEntries(virtual.groups.filter((g) => g.deviceType)
-    .map((g) => [g.name, lib.devices.get(g.deviceType)?.name ?? g.deviceType!])), [virtual, lib]);
+  const devices = useMemo(
+    () =>
+      Object.fromEntries(
+        virtual.groups.filter((g) => g.deviceType).map((g) => [g.name, lib.devices.get(g.deviceType)?.name ?? g.deviceType!]),
+      ),
+    [virtual, lib],
+  );
   const diagram = useMemo(() => layoutDiagram(virtual, options, view, devices), [virtual, options, view, devices]);
 
+  const topoRef = useRef(topo);
+  topoRef.current = topo;
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+
   /** A new file text; a renamed group carries its moved / collapsed state, split choice and selection along. */
-  const setSource = (next: string, renamed?: { from: string; to: string }, renamedLink?: { from: string; to: string }) => {
-    if (!topo) return;
-    update('topologies', topo.id, (t) => {
-      const baselineSource =
-        parseTopoLinkNames(t.source) !== undefined
-          ? t.source
-          : (lastValidSourceByTopoRef.current.get(t.id) ?? t.source);
-      const nextItems = reconcileTopoBomItems(baselineSource, next, t.bom?.items, renamedLink);
-      if (parseTopoLinkNames(next) !== undefined) {
-        lastValidSourceByTopoRef.current.set(t.id, next);
-      }
-      const nextBom: TopoBomSettings | undefined = nextItems ? { ...t.bom, items: nextItems } : undefined;
-      const { bom: _prevBom, ...rest } = t;
-      return {
-        ...rest,
-        source: next,
-        ...(renamed ? { view: renameInView(t.view, renamed.from, renamed.to) } : {}),
-        ...(nextBom ? { bom: nextBom } : {}),
-      };
-    });
-    if (!renamed) return;
-    setSelection({ kind: 'group', name: renamed.to });
-    setOptions((o) => (renamed.from in o.partition
-      ? { ...o, partition: Object.fromEntries(Object.entries(o.partition).map(([k, v]) => [k === renamed.from ? renamed.to : k, v])) }
-      : o));
-  };
+  const setSource = useCallback(
+    (next: string, renamed?: { from: string; to: string }, renamedLink?: { from: string; to: string }) => {
+      const curTopo = topoRef.current;
+      if (!curTopo) return;
+      update('topologies', curTopo.id, (t) => {
+        const baselineSource =
+          parseTopoLinkNames(t.source) !== undefined
+            ? t.source
+            : (lastValidSourceByTopoRef.current.get(t.id) ?? t.source);
+        const nextItems = reconcileTopoBomItems(baselineSource, next, t.bom?.items, renamedLink);
+        if (parseTopoLinkNames(next) !== undefined) {
+          lastValidSourceByTopoRef.current.set(t.id, next);
+        }
+        const nextBom: TopoBomSettings | undefined = nextItems ? { ...t.bom, items: nextItems } : undefined;
+        const { bom: _prevBom, ...rest } = t;
+        return {
+          ...rest,
+          source: next,
+          ...(renamed ? { view: renameInView(t.view, renamed.from, renamed.to) } : {}),
+          ...(nextBom ? { bom: nextBom } : {}),
+        };
+      });
+      if (!renamed) return;
+      setSelection({ kind: 'group', name: renamed.to });
+      setOptions((o) =>
+        renamed.from in o.partition
+          ? {
+              ...o,
+              partition: Object.fromEntries(
+                Object.entries(o.partition).map(([k, v]) => [k === renamed.from ? renamed.to : k, v]),
+              ),
+            }
+          : o,
+      );
+    },
+    [update],
+  );
+
   /** "+ New": a group (one device, one pool), or a link from the selected group (else the first) to another one. */
-  const add = (kind: 'group' | 'link') => {
-    if (!topo || !doc) return;
-    if (kind === 'group') {
-      const name = newGroupName(topo.source);
-      setSource(addGroup(topo.source, name, { role: 'device', count: 1, ports: { p: 'p{1-4}' } }));
-      setSelection({ kind: 'group', name });
-      return;
-    }
-    const names = Object.keys(groups);
-    const from = selection?.kind === 'group' && names.includes(selection.name) ? selection.name : names[0];
-    const to = names.find((n) => n !== from) ?? from;
-    const pool = (g: string) => { const x = groups[g]; return (isObj(x) && isObj(x.ports) ? Object.keys(x.ports)[0] : undefined) ?? 'p'; };
-    const { source: next, index } = addLink(topo.source, {
-      name: newLinkName(topo.source), from: { group: from, ports: pool(from) }, to: { group: to, ports: pool(to) }, pattern: { type: 'mesh', per_pair: 1 },
-    });
-    setSource(next);
-    setSelection({ kind: 'link', index });
-  };
+  const add = useCallback(
+    (kind: 'group' | 'link') => {
+      const curTopo = topoRef.current;
+      const curDoc = docRef.current;
+      if (!curTopo || !curDoc) return;
+      if (kind === 'group') {
+        const name = newGroupName(curTopo.source);
+        setSource(addGroup(curTopo.source, name, { role: 'device', count: 1, ports: { p: 'p{1-4}' } }));
+        setSelection({ kind: 'group', name });
+        return;
+      }
+      const curGroups = isObj(curDoc.device_set_groups) ? curDoc.device_set_groups : {};
+      const names = Object.keys(curGroups);
+      const curSel = selectionRef.current;
+      const from = curSel?.kind === 'group' && names.includes(curSel.name) ? curSel.name : names[0];
+      const to = names.find((n) => n !== from) ?? from;
+      const pool = (g: string) => {
+        const x = curGroups[g];
+        return (isObj(x) && isObj(x.ports) ? Object.keys(x.ports)[0] : undefined) ?? 'p';
+      };
+      const { source: next, index } = addLink(curTopo.source, {
+        name: newLinkName(curTopo.source),
+        from: { group: from, ports: pool(from) },
+        to: { group: to, ports: pool(to) },
+        pattern: { type: 'mesh', per_pair: 1 },
+      });
+      setSource(next);
+      setSelection({ kind: 'link', index });
+    },
+    [setSource],
+  );
+
+  const handlePartitionRename = useCallback(
+    (group: string, from: string, to: string) => setOptions((o) => renamePartitionInOptions(o, group, from, to)),
+    [],
+  );
+
+  const handleEditorChange = useCallback((v: string) => setSource(v), [setSource]);
+  const handleToggleCode = useCallback(() => togglePane('topoCode'), [togglePane]);
+
+  const handleLinkCable = useCallback(
+    (index: number, cableId: string | undefined) => {
+      const curTopo = topoRef.current;
+      if (curTopo && docRef.current) setSource(setLinkField(curTopo.source, index, ['cable'], cableId));
+    },
+    [setSource],
+  );
+
+  const handleBomChange = useCallback(
+    (b: TopoBomSettings) => {
+      const curTopo = topoRef.current;
+      if (curTopo) update('topologies', curTopo.id, (t) => ({ ...t, bom: b.items ? b : undefined }));
+    },
+    [update],
+  );
+
+  const handleViewChange = useCallback(
+    (vw: DiagramView) => {
+      const curTopo = topoRef.current;
+      if (curTopo) update('topologies', curTopo.id, (t) => ({ ...t, view: vw }));
+    },
+    [update],
+  );
+
+  const handleResetView = useCallback(() => {
+    const curTopo = topoRef.current;
+    if (curTopo) update('topologies', curTopo.id, (t) => ({ ...t, view: undefined }));
+  }, [update]);
 
   const create = () => {
-    const t: Topology = { schema: TOPOLOGY_SCHEMA, id: uniqueId(slugify('topology'), topologies.map((x) => x.id)), name: 'New topology', source: SAMPLE_TOPOLOGY };
+    const t: Topology = {
+      schema: TOPOLOGY_SCHEMA,
+      id: uniqueId(slugify('topology'), topologies.map((x) => x.id)),
+      name: 'New topology',
+      source: SAMPLE_TOPOLOGY,
+    };
     upsert('topologies', t);
     select('topo', t.id);
   };
@@ -153,80 +444,124 @@ export function TopoModule() {
     select('topo', copy.id);
   };
   const problemsText = problems.length ? ` · ${problems.length} problem${problems.length > 1 ? 's' : ''}` : '';
+  const hasViewOverrides = Boolean(view && (Object.keys(view.offsets ?? {}).length || view.collapsed?.length));
+
   return (
     <ModuleLayout
-      sidebar={<Sidebar title="Topologies" filterable selectedId={selectedId}
-        items={topologies.map((t) => ({ id: t.id, name: t.name, path: [], keywords: t.source.slice(0, 400) }))}
-        onSelect={(id) => select('topo', id)} onNew={create} onDuplicate={duplicate}
-        onDelete={(id) => { if (confirm('Delete this topology?')) { remove('topologies', id); select('topo', undefined); } }}
-        emptyText="Create a topology."
-        header={topo && (
-          <div className="pad topo-name">
-            <input aria-label="Topology name" title="Topology name" value={topo.name}
-              onChange={(e) => update('topologies', topo.id, (t) => ({ ...t, name: e.target.value }))} />
-            <Draft
-              label="DC id"
-              title={doc ? 'DC id (dc.id in YAML)' : 'Fix the YAML problems first'}
-              placeholder={virtual.name || topo.name}
-              value={virtual.dc?.id ?? ''}
-              disabled={!doc}
-              onCommit={(v) => { if (doc) setSource(setDcId(topo.source, v)); }}
-            />
-          </div>
-        )}
-        lower={topo && (
-          <TopoInspector lib={lib} source={topo.source} virtual={virtual} hardware={hardware}
-            selection={selection} onSelect={setSelection} onSource={setSource}
-            onPartitionRename={(group, from, to) => setOptions((o) => renamePartitionInOptions(o, group, from, to))} />
-        )} />}
-      canvas={topo ? (
-        <div className="topo-split" style={{ gridTemplateColumns: `${codeHidden ? `${RAIL}px` : `minmax(0, ${codeW}px)`} 0 minmax(240px, 1fr)` }}>
-          {/* Hidden, the code pane stays mounted (scroll and caret kept) behind a rail. */}
-          {codeHidden && (
-            <button type="button" className={`pane-rail pane-rail-left ${problems.length ? 'bad' : ''}`} title="Show the code" aria-label="Show the code"
-              onClick={() => togglePane('topoCode')}><b>»</b><span>{`Code${problemsText}`}</span></button>
-          )}
-          <div className="pane-wrap" hidden={codeHidden}>
-            <TopoEditor value={topo.source} problems={problems} onChange={(v) => setSource(v)} />
-            <button type="button" className="pane-toggle pane-toggle-left" title="Hide the code" aria-label="Hide the code"
-              onClick={() => togglePane('topoCode')}>«</button>
-          </div>
-          {codeHidden
-            ? <span />
-            : <Splitter label="Code width" width={codeW} direction={1} onResize={(px) => setCodeW(Math.max(240, Math.min(1600, px)))} onReset={() => setCodeW(CODE_W)} />}
-          <div className="topo-right">
-            <CanvasFrame title={`${topo.name} — virtual topology`} exportName={`${topo.id}-virtual`} fitKey={`${topo.id}:${diagram.width}`}
-              toolbar={<>
-                <TopoNewMenu onAdd={add} canLink={Object.keys(groups).length > 0} disabled={doc ? undefined : 'Fix the YAML problems first'} />
-                <span className="toolbar-sep" />
-              </>}
-              viewControls={<DiagramMenu topo={virtual} options={options} onChange={setOptions}
-                onResetView={view && (Object.keys(view.offsets ?? {}).length || view.collapsed?.length)
-                  ? () => update('topologies', topo.id, (t) => ({ ...t, view: undefined })) : undefined} />}>
-              {(ref) => virtual.groups.length
-                ? <TopoDiagramView ref={ref} topo={virtual} diagram={diagram} view={view ?? {}}
-                    onView={(vw) => update('topologies', topo.id, (t) => ({ ...t, view: vw }))}
-                    selection={selection} onSelect={setSelection} />
-                : <div className="empty-canvas">No device set groups to draw.</div>}
-            </CanvasFrame>
-            <Splitter orientation="horizontal" label="BOM height" width={bomH} direction={-1}
-              onResize={(px) => setBomH(Math.max(60, Math.min(1200, px)))} onReset={() => setBomH(BOM_H)} />
-            <TopoBomPane
-              lib={lib}
-              topo={virtual}
-              hardware={hardware}
-              yamlValid={!!doc}
-              onLinkCable={(index, cableId) => {
-                if (doc) setSource(setLinkField(topo.source, index, ['cable'], cableId));
-              }}
-              settings={topo.bom ?? NO_BOM}
-              filename={topo.id}
-              height={bomH}
-              onChange={(b) => update('topologies', topo.id, (t) => ({ ...t, bom: b.items ? b : undefined }))}
-            />
-          </div>
-        </div>
-      ) : <EmptyCanvas text="Select or create a topology." />}
+      sidebar={
+        <Sidebar
+          title="Topologies"
+          filterable
+          selectedId={selectedId}
+          items={topologies.map((t) => ({ id: t.id, name: t.name, path: [], keywords: t.source.slice(0, 400) }))}
+          onSelect={(id) => select('topo', id)}
+          onNew={create}
+          onDuplicate={duplicate}
+          onDelete={(id) => {
+            if (confirm('Delete this topology?')) {
+              remove('topologies', id);
+              select('topo', undefined);
+            }
+          }}
+          emptyText="Create a topology."
+          header={
+            topo && (
+              <div className="pad topo-name">
+                <input
+                  aria-label="Topology name"
+                  title="Topology name"
+                  value={topo.name}
+                  onChange={(e) => update('topologies', topo.id, (t) => ({ ...t, name: e.target.value }))}
+                />
+                <Draft
+                  label="DC id"
+                  title={yamlValid ? 'DC id (dc.id in YAML)' : 'Fix the YAML problems first'}
+                  placeholder={virtual.name || topo.name}
+                  value={virtual.dc?.id ?? ''}
+                  disabled={!yamlValid}
+                  onCommit={(v) => {
+                    if (yamlValid) setSource(setDcId(topo.source, v));
+                  }}
+                />
+              </div>
+            )
+          }
+          lower={
+            topo && (
+              <TopoInspector
+                lib={lib}
+                source={topo.source}
+                virtual={virtual}
+                hardware={hardware}
+                selection={selection}
+                onSelect={setSelection}
+                onSource={setSource}
+                onPartitionRename={handlePartitionRename}
+              />
+            )
+          }
+        />
+      }
+      canvas={
+        topo ? (
+          <TopoSplitShell
+            codeHidden={codeHidden}
+            rail={
+              <button
+                type="button"
+                className={`pane-rail pane-rail-left ${problems.length ? 'bad' : ''}`}
+                title="Show the code"
+                aria-label="Show the code"
+                onClick={handleToggleCode}
+              >
+                <b>»</b>
+                <span>{`Code${problemsText}`}</span>
+              </button>
+            }
+            codePane={
+              <TopoCodePane
+                codeHidden={codeHidden}
+                source={topo.source}
+                problems={problems}
+                onChange={handleEditorChange}
+                onHide={handleToggleCode}
+              />
+            }
+            diagramPane={
+              <TopoDiagramPane
+                topoId={topo.id}
+                topoName={topo.name}
+                virtual={virtual}
+                diagram={diagram}
+                options={options}
+                view={view}
+                selection={selection}
+                canLink={Object.keys(groups).length > 0}
+                yamlValid={yamlValid}
+                onAdd={add}
+                onOptionsChange={setOptions}
+                onResetView={hasViewOverrides ? handleResetView : undefined}
+                onViewChange={handleViewChange}
+                onSelect={setSelection}
+              />
+            }
+            bomPane={
+              <TopoBomPane
+                lib={lib}
+                topo={virtual}
+                hardware={hardware}
+                yamlValid={yamlValid}
+                onLinkCable={handleLinkCable}
+                settings={topo.bom ?? NO_BOM}
+                filename={topo.id}
+                onChange={handleBomChange}
+              />
+            }
+          />
+        ) : (
+          <EmptyCanvas text="Select or create a topology." />
+        )
+      }
     />
   );
 }
