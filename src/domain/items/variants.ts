@@ -92,6 +92,15 @@ export function cablePowerWPerEnd(item: ItemVariant | undefined, c: { powerWPerE
   return item?.specs?.typicalW ?? c.powerWPerEnd ?? 0;
 }
 
+/** Power (W) of one complete cable assembly: power per active end × total ends (`ends.a.count + ends.b.count`). */
+export function cableAssemblyPowerW(
+  item: ItemVariant | undefined,
+  c: { powerWPerEnd?: number; ends: { a: { count: number }; b: { count: number } } } | undefined,
+): number {
+  if (!c) return 0;
+  return cablePowerWPerEnd(item, c) * (c.ends.a.count + c.ends.b.count);
+}
+
 /** "Acme SW-6400", or just the model when the vendor is generic. */
 export function variantLabel(v: ItemVariant | undefined): string {
   if (!v) return '';

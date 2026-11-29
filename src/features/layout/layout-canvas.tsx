@@ -194,7 +194,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
           <text x={0} y={-PAD / 2 + 300} fontSize={220} fontWeight={700} fill={paint.danger} pointerEvents="none">{`Cannot move here — ${rackProblem}`}</text>
         )}
       </svg>
-      {hovered && <RackTooltip lines={rackSummary(lib, designs, hovered)} anchor={hover.box} />}
+      {hovered && <RackTooltip lines={rackSummary(lib, designs, hovered, layout)} anchor={hover.box} />}
       {traceTip && !hovered && <RackTooltip lines={[traceTip.text]} anchor={new DOMRect(traceTip.x, traceTip.y, 0, 0)} />}
     </>
   );

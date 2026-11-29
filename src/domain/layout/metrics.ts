@@ -2,13 +2,15 @@ import type { Library } from '../library/library';
 import { computeRackMetrics, type RackMetrics } from '../design/metrics';
 import { buildRackBom } from '../bom/rack-bom';
 import { BomBuilder } from '../bom/bom-builder';
-import { crossPairKey, crossPairLengths, pruneCrossCables } from './cross-cables';
-import { variantLabel } from '../items/variants';
+import { crossCableItem, crossCablePowerByAssignment, crossPairKey, crossPairLengths, crossWiredPortCablesByAssignment, pruneCrossCables } from './cross-cables';
+import { cableAssemblyPowerW, variantLabel } from '../items/variants';
 import type { BomLine } from '../bom/types';
 import type { DcLayout } from './types';
 import { tileWidthOf, type DesignLookup } from './tiles';
 import { computeFacilityLoads } from './facility-load';
 import { infraWarnings } from './infra';
+
+export { crossCableItem } from './cross-cables';
 
 export interface RowMetrics {
   rowId: string;
@@ -39,6 +41,7 @@ export function computeDcMetrics(lib: Library, designs: DesignLookup, layout: Dc
     return cache.get(id);
   };
   const loads = computeFacilityLoads(lib, designs, layout);
+  const crossPower = crossCablePowerByAssignment(lib, designs, layout);
   const m: DcMetrics = { rackCount: 0, typicalW: 0, maxW: 0, weightKg: 0, rows: [], warnings: [] };
   for (const row of layout.rows) {
     const r: RowMetrics = { rowId: row.id, tilesUsed: 0, typicalW: 0, budgetW: row.powerBudgetKw * 1000,
@@ -49,10 +52,11 @@ export function computeDcMetrics(lib: Library, designs: DesignLookup, layout: Dc
         m.warnings.push(`${a.label}: unknown rack design`);
         continue;
       }
+      const crossW = crossPower.get(a.id) ?? 0;
       m.rackCount++;
       r.tilesUsed += tileWidthOf(lib, designs(a.designId));
-      r.typicalW += rm.typicalW;
-      m.maxW += rm.maxW;
+      r.typicalW += rm.typicalW + crossW;
+      m.maxW += rm.maxW + crossW;
       m.weightKg += rm.totalWeightKg;
     }
     m.typicalW += r.typicalW;
@@ -62,15 +66,6 @@ export function computeDcMetrics(lib: Library, designs: DesignLookup, layout: Dc
   m.warnings.push(...loads.warnings);
   m.warnings.push(...infraWarnings(lib, designs, layout));
   return m;
-}
-
-/** Item bought for cross-rack cables of one type and length: the DC BOM pick (length key, then type), else Generic. */
-export function crossCableItem(lib: Library, layout: DcLayout, mediaId: string, pickKey: string) {
-  for (const k of [pickKey, mediaId]) {
-    const v = lib.variants.get(layout.bomItems?.[k] ?? '');
-    if (v && v.itemId === mediaId) return v;
-  }
-  return lib.variants.defaultOf(mediaId);
 }
 
 /** Item bought for a DC-level item type (floor PDU, cooling unit…): the DC BOM pick, else Generic. */
@@ -96,10 +91,32 @@ export function buildDcBomGroups(lib: Library, designs: DesignLookup, layout: Dc
 export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout): BomLine[] {
   const counts = new Map<string, number>();
   for (const a of layout.assignments) counts.set(a.designId, (counts.get(a.designId) ?? 0) + 1);
+  const replacedByDesign = new Map<string, Map<string, number>>();
+  for (const [assignmentId, byCable] of crossWiredPortCablesByAssignment(lib, designs, layout)) {
+    const a = layout.assignments.find((x) => x.id === assignmentId);
+    if (!a) continue;
+    let designMap = replacedByDesign.get(a.designId);
+    if (!designMap) {
+      designMap = new Map<string, number>();
+      replacedByDesign.set(a.designId, designMap);
+    }
+    for (const [cableId, legs] of byCable) {
+      designMap.set(cableId, (designMap.get(cableId) ?? 0) + legs);
+    }
+  }
   const bom = new BomBuilder();
   for (const [id, n] of counts) {
     const d = designs(id);
-    if (d) bom.addAll(buildRackBom(lib, d), n);
+    if (!d) continue;
+    const deducted = replacedByDesign.get(id);
+    for (const l of buildRackBom(lib, d)) {
+      const scaledQty = l.qty * n;
+      const qty = l.key.startsWith('portcable:') && l.itemTypeId
+        ? scaledQty - (deducted?.get(l.itemTypeId) ?? 0)
+        : scaledQty;
+      if (qty <= 0) continue;
+      bom.add({ ...l, qty, lengthM: l.lengthM === undefined ? undefined : l.lengthM * n });
+    }
   }
   // Equipment on the DC floor: facilities that are an item (floor PDU, cooling unit…), one line per item type.
   for (const f of layout.facilities) {
@@ -119,7 +136,7 @@ export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout
     const pickKey = `${c.mediaId}@${len}`;
     const v = crossCableItem(lib, layout, c.mediaId, pickKey);
     bom.add({ key: `xcable:${pickKey}`, kind: 'cable', item: `${media?.name ?? c.mediaId} ${len} m`, category: 'Cable',
-      itemTypeId: c.mediaId, pickKey, itemId: v?.id, vendorModel: variantLabel(v), qty: 1, unitW: 0, lengthM: len,
+      itemTypeId: c.mediaId, pickKey, itemId: v?.id, vendorModel: variantLabel(v), qty: 1, unitW: cableAssemblyPowerW(v, media), lengthM: len,
       notes: ['cross-rack'], properties: v?.properties });
   }
   return bom.build();
