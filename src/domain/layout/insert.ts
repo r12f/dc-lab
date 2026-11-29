@@ -1,6 +1,6 @@
 import { uniqueId } from '../ids';
 import { clampToRoom } from './geometry';
-import { newAisle, newCrossAisle, newFacility, newFloatingTray, newRow, newTray } from './factory';
+import { newAisle, newCrossAisle, newFacility, newFloatingTray, newRow, newTray, nextFacilityName } from './factory';
 import { computeFloorPlan } from './floor-plan';
 import { snap } from './geometry';
 import type { DcLayout, FacilityKind } from './types';
@@ -78,7 +78,7 @@ export function addTrayOver(l: DcLayout, overId?: string): { layout: DcLayout; i
 /** Adds a facility right of `nextTo` (same row of equipment), else along the north wall after the others. */
 export function addFacilityNear(l: DcLayout, kind: FacilityKind, nextTo?: string): { layout: DcLayout; id: string } {
   const id = uniqueId(kind, l.facilities.map((x) => x.id));
-  const f = newFacility(id, kind, 0, 200);
+  const f = newFacility(id, kind, 0, 200, nextFacilityName(l.facilities, kind));
   const ref = l.facilities.find((x) => x.id === nextTo);
   const x = ref ? ref.x + ref.widthMm + 200 : Math.max(200, ...l.facilities.filter((g) => g.y < 1000).map((g) => g.x + g.widthMm + 200));
   const y = ref ? ref.y : 200;

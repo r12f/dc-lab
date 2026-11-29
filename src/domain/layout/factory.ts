@@ -34,13 +34,28 @@ export function newFloatingTray(id: string, fromId: string, toId: string, y: num
   return { id, kind: 'data', widthMm: 300, floating: true, fromId, toId, y };
 }
 
-const FACILITY_DEFAULTS: Record<FacilityKind, { name: string; widthMm: number; depthMm: number }> = {
-  pdu: { name: 'PDU', widthMm: 1200, depthMm: 800 },
-  cooling: { name: 'CRAH', widthMm: 2400, depthMm: 900 },
-  other: { name: 'Facility', widthMm: 1200, depthMm: 1200 },
+export const FACILITY_PREFIX: Record<FacilityKind, string> = {
+  pdu: 'PDU',
+  cooling: 'CRAH',
+  other: 'Facility',
 };
 
-export function newFacility(id: string, kind: FacilityKind, x: number, y: number): Facility {
+const FACILITY_DEFAULTS: Record<FacilityKind, { widthMm: number; depthMm: number }> = {
+  pdu: { widthMm: 1200, depthMm: 800 },
+  cooling: { widthMm: 2400, depthMm: 900 },
+  other: { widthMm: 1200, depthMm: 1200 },
+};
+
+/** Next free sequential name for a facility of `kind` ("PDU 1", "PDU 2", "CRAH 1", "CRAH 2", "Facility 1"…). */
+export function nextFacilityName(facilities: readonly Pick<Facility, 'kind' | 'name'>[], kind: FacilityKind): string {
+  const prefix = FACILITY_PREFIX[kind];
+  const used = new Set(facilities.map((f) => f.name));
+  let n = facilities.filter((f) => f.kind === kind).length + 1;
+  while (used.has(`${prefix} ${n}`)) n++;
+  return `${prefix} ${n}`;
+}
+
+export function newFacility(id: string, kind: FacilityKind, x: number, y: number, name = FACILITY_PREFIX[kind]): Facility {
   const d = FACILITY_DEFAULTS[kind];
-  return { id, kind, name: d.name, x, y, widthMm: d.widthMm, depthMm: d.depthMm };
+  return { id, kind, name, x, y, widthMm: d.widthMm, depthMm: d.depthMm };
 }

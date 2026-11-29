@@ -21,8 +21,8 @@ export function WarningList({ warnings }: { warnings: string[] }) {
   if (warnings.length === 0) return null;
   return (
     <ul className="warnings">
-      {warnings.map((w) => (
-        <li key={w}>{w}</li>
+      {warnings.map((w, i) => (
+        <li key={`${i}:${w}`}>{w}</li>
       ))}
     </ul>
   );
