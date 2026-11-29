@@ -4,9 +4,10 @@ import { formFactorSpec, moduleFits } from '../ports/form-factors';
 import { isDirectAttach } from '../optics/cable-types';
 import { connectorsMate, genderFits } from '../optics/connectors';
 import { formatGbps } from '../units';
-import { effectiveLengthM } from './cabling';
+import { effectiveLengthM, estimateLengthM } from './cabling';
 import { resolvePlacedPort } from './optics';
 import { canonicalEndpoint, crossRackKeys, endpointKey, resolvedPortLegs } from './cross-rack';
+import { placedDevice } from './sizing';
 import type { CableEndpoint, CableRun, RackDesign } from './types';
 
 /** Connector legs of a port of a placed device: e.g. 2 x MPO-12 for a 2xDR4 module. */
@@ -55,14 +56,36 @@ export function endpointLabel(design: RackDesign, ep: CableEndpoint): string {
 export function cableIssues(lib: Library, design: RackDesign, run: CableRun): string[] {
   const media = lib.cableMedia.get(run.mediaId);
   if (!media) return [`Unknown cable ${run.mediaId}`];
+  const rack = lib.racks.get(design.templateId);
   const issues: string[] = [];
+  let hasUnmountedEndpoint = false;
   const check = (ep: CableEndpoint, side: 'A' | 'B') => {
+    const p = design.placements.find((x) => x.id === ep.placementId);
+    if (!p) {
+      issues.push(`${side}: unknown device placement "${ep.placementId}"`);
+      hasUnmountedEndpoint = true;
+      return;
+    }
+    const label = `${side} ${endpointLabel(design, ep)}`;
+    const d = placedDevice(lib, design, p);
+    if (!d) {
+      issues.push(`${label}: unknown device "${p.deviceId}"`);
+      hasUnmountedEndpoint = true;
+      return;
+    }
+    const mount = p.mount;
+    if (mount.kind === 'side' && rack && !rack.sideElements.some((e) => e.id === mount.elementId)) {
+      issues.push(`${label}: ${p.label} is in unknown side element "${mount.elementId}"`);
+      hasUnmountedEndpoint = true;
+    }
     if (!ep.portRef) return;
     const end = side === 'A' ? media.ends.a : media.ends.b;
     const sideKey = side === 'A' ? 'a' : 'b';
     const legs = resolvedPortLegs(lib, design, ep.placementId, ep.portRef);
-    if (!legs || !legs.length) return;
-    const label = `${side} ${endpointLabel(design, ep)}`;
+    if (!legs || !legs.length) {
+      issues.push(`${label}: port does not exist on ${d.name}`);
+      return;
+    }
     if (ep.connector && ep.connector > legs.length) issues.push(`${label}: port has ${legs.length} connector(s)`);
     const leg = ep.connector ? legs[ep.connector - 1] ?? legs[0] : legs[0];
     if (!leg) return;
@@ -99,6 +122,9 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
   run.to.forEach((ep) => check(ep, 'B'));
   if (run.from.length > media.ends.a.count) issues.push(`${run.from.length} A ends but cable has ${media.ends.a.count} A connector(s)`);
   if (run.to.length > media.ends.b.count) issues.push(`${run.to.length} B ends but cable has ${media.ends.b.count} B connector(s)`);
+  if (!hasUnmountedEndpoint && run.lengthM === undefined && (run.from.length > 0 || run.to.length > 0) && estimateLengthM(lib, design, run) === undefined) {
+    issues.push(`${media.name}: cannot estimate cable length`);
+  }
   if (media.maxLengthM) {
     const len = effectiveLengthM(lib, design, run);
     if (len > media.maxLengthM) {

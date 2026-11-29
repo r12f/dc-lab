@@ -92,6 +92,12 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
   };
 
   const inRack = design.placements.filter((p) => p.mount.kind === 'rack');
+  const knownSideIds = new Set(rack.sideElements.map((e) => e.id));
+  const missingSideElementIds = [
+    ...new Set(
+      design.placements.flatMap((p) => (p.mount.kind === 'side' && !knownSideIds.has(p.mount.elementId) ? [p.mount.elementId] : [])),
+    ),
+  ];
   // The rack frame as bought: the item picked in the BOM (else Generic) (vendor / PN, its own property values).
   const rackItem = item(rack.id);
   const children: BomNode[] = [
@@ -106,12 +112,21 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
       label: e.name,
       children: devicesIn(design.placements.filter((p) => p.mount.kind === 'side' && p.mount.elementId === e.id), `side:${e.id}`),
     })),
+    ...missingSideElementIds.map((elementId) => ({
+      key: `side:${elementId}`,
+      label: `${elementId} (missing side element)`,
+      children: devicesIn(
+        design.placements.filter((p) => p.mount.kind === 'side' && p.mount.elementId === elementId),
+        `side:${elementId}`,
+      ),
+    })),
   ];
 
   const cables = new BomBuilder();
   for (const c of design.cables) {
-    const media = lib.cableMedia.get(c.mediaId);
     const len = effectiveLengthM(lib, design, c);
+    if (len <= 0) continue;
+    const media = lib.cableMedia.get(c.mediaId);
     const { item: cv, fixed } = cableRunItem(lib, design, c, len);
     const lenKey = cableLengthPickKey(c.mediaId, len);
     // Runs with an item fixed in the cabling view are their own line (no BOM pick).

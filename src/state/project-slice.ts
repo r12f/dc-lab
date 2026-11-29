@@ -25,7 +25,7 @@ const CATALOG_TARGET: Partial<Record<ListKey, ItemTarget>> = {
   cableMedia: 'cable',
 };
 
-const CABLING_KEYS: ReadonlySet<ListKey> = new Set(['devices', 'optics', 'cableMedia', 'rackDesigns']);
+const CABLING_KEYS: ReadonlySet<ListKey> = new Set(['devices', 'racks', 'optics', 'cableMedia', 'rackDesigns']);
 
 function cleanBomPicks(
   picks: Record<string, string> | undefined,

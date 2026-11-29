@@ -11,6 +11,7 @@ import type { DesignEditor } from './use-design-editor';
 import { isRepeatable } from '../../domain/device/categories';
 import { findProfile } from '../../domain/device/breakout';
 import { repeatCount, sizedDevice } from '../../domain/design/sizing';
+import { sideAccepts } from '../../domain/rack/side-elements';
 import { deviceTypicalW } from '../../domain/items/variants';
 import { GroupOpticsEditor } from './group-optics-editor';
 import { PortConfigEditor } from './port-config-editor';
@@ -32,9 +33,26 @@ export function PlacementPanel({ lib, placement: p, templateId, editor, onRemove
   const device = lib.devices.get(p.deviceId);
   if (!device) return <p className="muted">Unknown device {p.deviceId}</p>;
   const update = (fn: (x: Placement) => Placement) => editor.updatePlacement(p.id, fn);
-  const placed = sizedDevice(device, lib.racks.get(templateId), p.repeat);
+  const rack = lib.racks.get(templateId);
+  const placed = sizedDevice(device, rack, p.repeat);
   const n = repeatCount(device, p.repeat);
   const mount = p.mount;
+  const sideOptions = mount.kind === 'side'
+    ? (() => {
+        const valid = (rack?.sideElements ?? [])
+          .filter((el) => sideAccepts(el, device))
+          .flatMap((el) =>
+            Array.from({ length: el.slots }, (_, i) => ({
+              value: `${el.id}:${i + 1}`,
+              label: el.slots > 1 ? `${el.name}, slot ${i + 1}` : el.name,
+            })),
+          );
+        const curKey = `${mount.elementId}:${mount.slot}`;
+        if (valid.some((o) => o.value === curKey)) return valid;
+        const curLabel = rack?.sideElements.find((e) => e.id === mount.elementId)?.name ?? mount.elementId;
+        return [{ value: curKey, label: `${curLabel}, slot ${mount.slot} (missing)` }, ...valid];
+      })()
+    : [];
 
   return (
     <>
@@ -42,7 +60,7 @@ export function PlacementPanel({ lib, placement: p, templateId, editor, onRemove
         <TextField label="Label" value={p.label} onChange={(label) => update((x) => ({ ...x, label }))} />
         <p className="muted">{`${placed.name}${n > 1 ? ` ×${n}` : ''} · ${formatHeight(placed.height)} · ${formatPower(deviceTypicalW(placed))}`}</p>
         {isRepeatable(device) && mount.kind === 'rack' && (
-          <NumberField label={`Repeat (× ${formatHeight(sizedDevice(device, lib.racks.get(templateId)).height)} each)`} value={n} min={1}
+          <NumberField label={`Repeat (× ${formatHeight(sizedDevice(device, rack).height)} each)`} value={n} min={1}
             onChange={(r) => onError(editor.setRepeat(p.id, Math.max(1, Math.round(r))))} />
         )}
         {mount.kind === 'rack' ? (
@@ -53,7 +71,11 @@ export function PlacementPanel({ lib, placement: p, templateId, editor, onRemove
               onChange={(face) => editor.moveTo(p.id, { ...mount, face })} />
           </div>
         ) : (
-          <p className="muted">{`${lib.racks.get(templateId)?.sideElements.find((e) => e.id === mount.elementId)?.name ?? mount.elementId}, slot ${mount.slot}`}</p>
+          <SelectField label="Side slot" value={`${mount.elementId}:${mount.slot}`} options={sideOptions}
+            onChange={(v) => {
+              const sep = v.lastIndexOf(':');
+              if (sep > 0) onError(editor.moveTo(p.id, { kind: 'side', elementId: v.slice(0, sep), slot: Number(v.slice(sep + 1)) }));
+            }} />
         )}
         <SelectField
           label="Breakout profile"

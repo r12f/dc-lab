@@ -88,6 +88,7 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
     const media = lib.cableMedia.get(c.mediaId);
     if (!media) continue;
     const len = effectiveLengthM(lib, design, c);
+    if (len <= 0) continue;
     const { item: cv } = cableRunItem(lib, design, c, len);
     const runW = cableAssemblyPowerW(cv, media) * c.quantity;
     m.typicalW += runW;

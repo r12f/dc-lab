@@ -2,7 +2,7 @@ import type { Library } from '../library/library';
 import type { PortFace } from '../device/types';
 import { cableGroupsOnFace, findGroup, formatPortRef } from '../device/ports';
 import { endpointLegs } from './connectors';
-import { canonicalEndpoint, crossRackKeys, endpointKey } from './cross-rack';
+import { canonicalEndpoint, crossRackKeys, endpointKey, hasLiveRunEndpoints, isEndpointPortPresent } from './cross-rack';
 import { estimateLengthM } from './cabling';
 import type { CableEndpoint, CableRoute, CableRun, Placement, RackDesign } from './types';
 import type { CableMedia } from '../optics/types';
@@ -41,8 +41,11 @@ export function placementConnectors(lib: Library, design: RackDesign, placement:
 export function usedConnectors(design: RackDesign, lib?: Library): Map<string, string> {
   const used = new Map<string, string>();
   for (const c of design.cables) {
+    if (lib && !hasLiveRunEndpoints(lib, design, c)) continue;
     for (const ep of [...c.from, ...c.to]) {
-      if (ep.portRef) used.set(endpointKey(lib ? canonicalEndpoint(lib, design, ep) : ep), c.id);
+      if (!ep.portRef) continue;
+      if (lib && !isEndpointPortPresent(lib, design, ep)) continue;
+      used.set(endpointKey(lib ? canonicalEndpoint(lib, design, ep) : ep), c.id);
     }
   }
   return used;

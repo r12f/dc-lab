@@ -1,7 +1,8 @@
 import type { Library } from '../../domain/library/library';
 import type { RackDesign } from '../../domain/design/types';
+import { Button } from '../../ui/button';
 import { Tabs } from '../../ui/tabs';
-import { TextField } from '../../ui/fields';
+import { Section, TextField } from '../../ui/fields';
 import { ABBR_MAX, abbrProblem } from '../../domain/design/abbr';
 import type { DesignEditor } from './use-design-editor';
 import { PlacementPanel } from './placement-panel';
@@ -25,6 +26,12 @@ interface Props {
 
 export function DesignInspector({ lib, design, editor, placementId, onSelectPlacement, tab, onTabChange, cableId, onSelectCable, onError }: Props) {
   const placement = design.placements.find((p) => p.id === placementId);
+  const rack = lib.racks.get(design.templateId);
+  const knownSideIds = new Set(rack?.sideElements.map((e) => e.id) ?? []);
+  const unmounted = design.placements.filter((p) => {
+    const m = p.mount;
+    return m.kind === 'side' && (!rack || !knownSideIds.has(m.elementId));
+  });
   return (
     <div className="inspector-inner">
       <div className="row2">
@@ -41,7 +48,20 @@ export function DesignInspector({ lib, design, editor, placementId, onSelectPlac
       {tab === 'placement' && (placement ? (
         <PlacementPanel lib={lib} placement={placement} templateId={design.templateId} editor={editor}
           onRemoved={() => onSelectPlacement(undefined)} onError={onError} />
-      ) : <p className="muted">Select a device on the rack.</p>)}
+      ) : (
+        <>
+          <p className="muted">Select a device on the rack.</p>
+          {unmounted.length > 0 && (
+            <Section title="Unmounted devices">
+              {unmounted.map((p) => (
+                <Button key={p.id} onClick={() => onSelectPlacement(p.id)}>
+                  {`${p.label} · ${lib.devices.get(p.deviceId)?.name ?? p.deviceId} ⚠`}
+                </Button>
+              ))}
+            </Section>
+          )}
+        </>
+      ))}
       {tab === 'cables' && (
         <CablesPanel lib={lib} design={design} editor={editor} selectedId={cableId} onSelect={onSelectCable}
           startPlacementId={placementId} />
