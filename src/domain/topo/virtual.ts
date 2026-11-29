@@ -282,7 +282,7 @@ export function parseVirtual(source: string): VirtualTopo {
       const need = devicePorts(l, side, a, b);
       const have = g.pools[e.ports] ?? 0;
       if (side === 'from') { l.fromPorts = need; l.fromSize = a.size; } else { l.toPorts = need; l.toSize = b.size; }
-      l.fanIn = l.map.length ? Math.max(...l.map.map((m) => m.from.length)) : 1;
+      l.fanIn = pairingShape(l, a, b).fanIn;
       if (need > have) problems.push({ message: `${l.name}: each ${g.name} device needs ${need} ports, pool ${e.ports} has ${have}` });
     }
   }
@@ -323,13 +323,48 @@ function instances(g: VGroup, e: VEnd): Inst | undefined {
   return { n, size, max };
 }
 
+interface PairingShape {
+  pairs: number;
+  fanIn: number;
+  fanOut: number;
+}
+
+function pairingShape(l: VLink, a: Inst, b: Inst): PairingShape {
+  if (l.map.length > 0) {
+    const byTo = new Map<string, number>();
+    const byFrom = new Map<string, number>();
+    let pairs = 0;
+    for (const m of l.map) {
+      const toKey = l.to.key ? m.to : '';
+      byTo.set(toKey, (byTo.get(toKey) ?? 0) + m.from.length);
+      for (const fk of m.from) {
+        const fromKey = l.from.key ? fk : '';
+        byFrom.set(fromKey, (byFrom.get(fromKey) ?? 0) + 1);
+        pairs++;
+      }
+    }
+    return {
+      pairs,
+      fanIn: Math.max(1, ...byTo.values()),
+      fanOut: Math.max(1, ...byFrom.values()),
+    };
+  }
+  if (l.from.key && l.to.key) return { pairs: Math.min(a.n, b.n), fanIn: 1, fanOut: 1 };
+  if (l.from.key && !l.to.key) return { pairs: a.n, fanIn: a.n, fanOut: 1 };
+  if (!l.from.key && l.to.key) return { pairs: b.n, fanIn: 1, fanOut: b.n };
+  return { pairs: 1, fanIn: 1, fanOut: 1 };
+}
+
 /** Ports one device of a side needs: its peers times per_pair. */
 function devicePorts(l: VLink, side: 'from' | 'to', a: Inst, b: Inst): number {
-  // With a map, one to-instance takes several from-instances.
-  const fanIn = l.map.length ? Math.max(...l.map.map((m) => m.from.length)) : 1;
-  // An uneven split's largest set holds whole devices.
-  if (l.pattern === 'mesh') return Math.ceil(side === 'from' ? b.max : a.max * fanIn) * l.perPair;
-  return (side === 'from' ? 1 : Math.ceil((a.max * fanIn) / b.size)) * l.perPair;
+  const { pairs, fanIn, fanOut } = pairingShape(l, a, b);
+  if (pairs <= 0 || a.size <= 0 || b.size <= 0) return 0;
+  // An unkeyed end without a map pairs with every instance of the keyed end (`n * size` total filtered peers);
+  // otherwise an uneven split's largest set (`max`) bounds per-device ports.
+  const toPeersOfFrom = !l.from.key && l.to.key && !l.map.length ? b.n * b.size : b.max * fanOut;
+  const fromPeersOfTo = l.from.key && !l.to.key && !l.map.length ? a.n * a.size : a.max * fanIn;
+  if (l.pattern === 'mesh') return Math.ceil(side === 'from' ? toPeersOfFrom : fromPeersOfTo) * l.perPair;
+  return (side === 'from' ? fanOut : Math.ceil(fromPeersOfTo / b.size)) * l.perPair;
 }
 
 function linkCount(l: VLink, groups: Map<string, VGroup>): Pick<VLink, 'links' | 'pairs'> {
@@ -337,7 +372,7 @@ function linkCount(l: VLink, groups: Map<string, VGroup>): Pick<VLink, 'links' |
   if (!ga || !gb) return {};
   const a = instances(ga, l.from); const b = instances(gb, l.to);
   if (!a || !b) return {};
-  const pairs = l.map.length ? l.map.reduce((n, m) => n + m.from.length, 0) : a.n;
+  const { pairs } = pairingShape(l, a, b);
   const same = l.from.group === l.to.group;
   const per = l.pattern === 'mesh'
     ? (same ? (a.size * (a.size - 1)) / 2 : a.size * b.size)

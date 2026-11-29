@@ -14,7 +14,8 @@ export function ruleText(l: VLink): [string, string] {
     ? `${l.fanIn} ${l.from.group} ${fk}s → 1 ${l.to.group} ${tk} (map)`
     : fk && tk ? `${l.from.group} ${fk} k → ${l.to.group} ${tk} k`
       : fk ? `each ${l.from.group} ${fk} → all ${l.to.group}${filters(l.to)}`
-        : `all ${l.from.group}${filters(l.from)} → all ${l.to.group}${filters(l.to)}`;
+        : tk ? `all ${l.from.group}${filters(l.from)} → each ${l.to.group} ${tk}`
+          : `all ${l.from.group}${filters(l.from)} → all ${l.to.group}${filters(l.to)}`;
   const shape = l.pattern === 'mesh'
     ? `mesh ${fmt(l.fromSize)} x ${fmt(l.toSize)} per pair`
     : `round-robin ${fmt(l.fromSize)} over ${fmt(l.toSize)}`;

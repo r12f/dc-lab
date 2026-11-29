@@ -326,16 +326,37 @@ function passes(d: DevBox, filters: Record<string, string>): boolean {
 function devicePairs(l: VLink, from: DevBox[], to: DevBox[]): [DevBox, DevBox][] {
   const ka = linkKey(l.from.key); const kb = linkKey(l.to.key);
   const peer = (val: string) => (l.map.length ? l.map.find((m) => m.from.includes(val))?.to : val);
+  const froms = from.filter((d) => passes(d, l.from.filters));
   const tos = to.filter((d) => passes(d, l.to.filters));
   const out: [DevBox, DevBox][] = [];
-  from.filter((d) => passes(d, l.from.filters)).forEach((x, i) => {
+  if (!ka && kb && l.pattern === 'round-robin' && !l.map.length) {
+    const byTarget = new Map<string, DevBox[]>();
+    for (const y of tos) {
+      const bv = y.values[kb] ?? '';
+      const bucket = byTarget.get(bv);
+      if (bucket) bucket.push(y);
+      else byTarget.set(bv, [y]);
+    }
+    for (const ys of byTarget.values()) {
+      froms.forEach((x, i) => out.push([x, ys[i % ys.length]]));
+    }
+    return out;
+  }
+  const rrAt = new Map<string, number>();
+  for (const x of froms) {
     const av = ka ? x.values[ka] : undefined;
     const pv = av === undefined ? undefined : peer(av);
-    if (av !== undefined && pv === undefined) return;
+    if (av !== undefined && pv === undefined) continue;
     const ys = tos.filter((y) => { const bv = kb ? y.values[kb] : undefined; return pv === undefined || bv === undefined || bv === pv; });
-    if (!ys.length) return;
-    if (l.pattern === 'mesh') for (const y of ys) out.push([x, y]);
-    else out.push([x, ys[i % ys.length]]);
-  });
+    if (!ys.length) continue;
+    if (l.pattern === 'mesh') {
+      for (const y of ys) out.push([x, y]);
+    } else {
+      const targetKey = kb ? (pv ?? '') : '';
+      const at = rrAt.get(targetKey) ?? 0;
+      out.push([x, ys[at % ys.length]]);
+      rrAt.set(targetKey, at + 1);
+    }
+  }
   return out;
 }
