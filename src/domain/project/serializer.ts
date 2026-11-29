@@ -1,4 +1,5 @@
-import { DEVICE_SCHEMA } from '../device/types';
+import { DEVICE_SCHEMA, type DeviceDefinition } from '../device/types';
+import { withoutPassThroughTwins } from '../device/ports';
 import { RACK_SCHEMA } from '../rack/types';
 import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
 import { DESIGN_SCHEMA } from '../design/types';
@@ -9,7 +10,18 @@ import { migrateProjectJson } from './migrate';
 import { emptyProject, PROJECT_SCHEMA, type Project } from './types';
 
 export function serializeProject(project: Project): string {
-  return JSON.stringify(project, null, 2);
+  const devices = project.devices.some((d) => d.ports.some((g) => g.passThroughOf))
+    ? project.devices.map(withoutPassThroughTwins)
+    : project.devices;
+  return JSON.stringify(devices === project.devices ? project : { ...project, devices }, null, 2);
+}
+
+/** Serializes a single device definition (`dc-lab/device@1`), omitting runtime-derived `passThroughOf` twin port groups. */
+export function serializeDevice(device: DeviceDefinition): string {
+  const clean = withoutPassThroughTwins(device) as DeviceDefinition & { schema?: string };
+  const { schema: _s, ...rest } = clean;
+  void _s;
+  return JSON.stringify({ schema: DEVICE_SCHEMA, ...rest }, null, 2);
 }
 
 type ListKey = 'devices' | 'racks' | 'optics' | 'cableMedia' | 'variants' | 'rackDesigns' | 'layouts' | 'topologies';
@@ -27,18 +39,33 @@ const ITEM_SCHEMAS: Record<string, ListKey> = {
   [TOPOLOGY_SCHEMA]: 'topologies',
 };
 
+export type OpenedFileKind = 'project' | 'item';
+
+export interface ParsedOpenedFile {
+  project: Project;
+  kind: OpenedFileKind;
+}
+
+/**
+ * Parses a project file (`dc-lab/project@1`) or a single item file into a Project,
+ * reporting whether the source file is a project file or a single-item file.
+ */
+export function parseOpenedFile(text: string): ParsedOpenedFile {
+  const data: unknown = JSON.parse(text);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Not a JSON object');
+  const obj = data as Record<string, unknown>;
+  if (obj.schema === PROJECT_SCHEMA) return { project: normalizeProject(obj), kind: 'project' };
+  const key = typeof obj.schema === 'string' ? ITEM_SCHEMAS[obj.schema] : undefined;
+  if (!key) throw new Error(`Unrecognised file schema "${String(obj.schema)}"`);
+  return { project: normalizeProject({ [key]: [obj] }), kind: 'item' };
+}
+
 /**
  * Parses a project file or a single item file into a Project.
  * Single items are wrapped into an otherwise empty project.
  */
 export function parseProjectFile(text: string): Project {
-  const data: unknown = JSON.parse(text);
-  if (!data || typeof data !== 'object') throw new Error('Not a JSON object');
-  const obj = data as Record<string, unknown>;
-  if (obj.schema === PROJECT_SCHEMA) return normalizeProject(obj);
-  const key = typeof obj.schema === 'string' ? ITEM_SCHEMAS[obj.schema] : undefined;
-  if (!key) throw new Error(`Unrecognised file schema "${String(obj.schema)}"`);
-  return normalizeProject({ [key]: [obj] });
+  return parseOpenedFile(text).project;
 }
 
 /** Builds a current-version Project from any (possibly older) project-shaped JSON. */

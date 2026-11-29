@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { ItemTabs } from '../items/item-tabs';
 import type { DeviceDefinition } from '../../domain/device/types';
 import type { Library } from '../../domain/library/library';
+import { serializeDevice } from '../../domain/project/serializer';
 import { validateDevice } from '../../domain/device/validate';
 import { ReadOnlyNotice } from '../../ui/read-only-notice';
 import { WarningList } from '../../ui/stat-grid';
@@ -57,7 +58,7 @@ function ItemTypeBody(props: Props) {
         <PortGroupsEditor device={device} onChange={onChange} />
       </fieldset>
       <BreakoutProfilesEditor {...props} />
-      <Button onClick={() => downloadText(`${device.id}.json`, JSON.stringify({ schema: 'dc-lab/device@1', ...device }, null, 2))}>
+      <Button onClick={() => downloadText(`${device.id}.json`, serializeDevice(device))}>
         Export device JSON
       </Button>
     </>

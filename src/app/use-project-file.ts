@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useAppStore } from '../state/store';
 import { emptyProject, type Project } from '../domain/project/types';
-import { parseProjectFile, serializeProject } from '../domain/project/serializer';
+import { parseOpenedFile, serializeProject } from '../domain/project/serializer';
 import { slugify } from '../domain/ids';
 import { projectFiles } from '../io/gateway';
 import { isAbort } from '../io/file-gateway';
@@ -40,15 +40,21 @@ export function useProjectFile() {
     bindFile(undefined, p);
   };
 
-  // Open replaces the current project with the file (a clean start, no prompt); Save then writes to that file.
+  // Open replaces the current project with the file (a clean start, no prompt).
+  // Only `dc-lab/project@1` files bind a write-back handle; single-item JSON files start unsaved so Save prompts Save As.
   const open = async () => {
     try {
       const opened = await projectFiles.open();
       if (!opened) return;
-      const p = parseProjectFile(opened.text);
+      const { project: p, kind } = parseOpenedFile(opened.text);
       setProject(p);
-      bindFile(projectFiles.canWriteBack ? opened.ref : undefined, p);
-      remember(opened.ref);
+      const loaded = useAppStore.getState().project;
+      if (kind === 'project') {
+        bindFile(projectFiles.canWriteBack ? opened.ref : undefined, loaded);
+        remember(opened.ref);
+      } else {
+        bindFile(undefined, loaded);
+      }
     } catch (e) {
       report(e, 'Open');
     }
@@ -61,13 +67,19 @@ export function useProjectFile() {
     await openRecent(h);
   };
 
-  /** Opens a previously used local file (from the recent list); Save then writes back to it. */
+  /** Opens a previously used local file (from the recent list); Save writes back only to project files. */
   const openRecent = async (handle: FileSystemFileHandle) => {
     try {
-      const p = parseProjectFile(await readRecent(handle));
+      const { project: p, kind } = parseOpenedFile(await readRecent(handle));
       setProject(p);
-      bindFile({ name: handle.name, handle } as never, p);
-      void rememberFile(handle).catch(() => undefined);
+      const loaded = useAppStore.getState().project;
+      if (kind === 'project') {
+        bindFile({ name: handle.name, handle } as never, loaded);
+        void rememberFile(handle).catch(() => undefined);
+      } else {
+        bindFile(undefined, loaded);
+        void forgetFile(handle).catch(() => undefined);
+      }
     } catch (e) {
       if (isAbort(e)) return;
       if ((e as DOMException).name === 'NotFoundError') {
