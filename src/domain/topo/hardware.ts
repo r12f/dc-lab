@@ -16,7 +16,9 @@ import {
 import { formFactorSpec, heatSinkOf, moduleFits } from '../ports/form-factors';
 import { isDirectAttach } from '../optics/cable-types';
 import { connectorsMate, genderFits, isMultiFiber, matingGender, MODULE_FACE_GENDER } from '../optics/connectors';
+import { fiberMap } from '../optics/fiber-map';
 import { formatGbps } from '../units';
+import { expandVirtualLink, expandVirtualLinks, type RawPortPair } from './expand';
 import { portNumber, type Problem, type VEnd, type VGroup, type VLink, type VirtualTopo } from './virtual';
 
 /** A topology port on its device type: the device port (cage) it sits in and the cage's breakout. */
@@ -260,8 +262,255 @@ function linkSpeedProblem(
 }
 
 /**
+ * Connected plug-component dimensions `(a, b)` of `cable` in its native `ends.a -> ends.b` orientation:
+ * - direct-attach (`DAC` / `AEC` / `AOC`): `(ends.a.count, ends.b.count)` (`1×1` straight, `1×K` / `K×1` breakout);
+ * - optical cables (`fiberMap(cable).links.length > 0`): largest connected component `(A_c, B_c)` of `fiberMap(cable).pairs`
+ *   (`1×1` for `1x1` patch and `NxN` straight trunks, `1×K` / `K×1` for breakouts and `N×(K·N)` breakout trunks, `A×B` for shuffles);
+ * - copper patch cables without fiber lanes (`Cat6A`): `(1, 1)` for equal-count straight cables, else reduced ratio.
+ */
+export function cablePlugComponent(cable: CableMedia): { a: number; b: number } {
+  const aCount = Math.max(1, cable.ends.a.count);
+  const bCount = Math.max(1, cable.ends.b.count);
+  if (isDirectAttach(cable.type)) {
+    return { a: aCount, b: bCount };
+  }
+  const fm = fiberMap(cable);
+  if (fm.links.length === 0) {
+    if (cable.mapping === 'shuffle') return { a: aCount, b: bCount };
+    const gcd = (x: number, y: number): number => (y === 0 ? x : gcd(y, x % y));
+    const g = gcd(aCount, bCount);
+    return { a: aCount / g, b: bCount / g };
+  }
+  const visitedA = new Uint8Array(aCount);
+  const visitedB = new Uint8Array(bCount);
+  let maxA = 1;
+  let maxB = 1;
+  for (let i = 0; i < aCount; i++) {
+    if (visitedA[i]) continue;
+    const hasEdge = fm.pairs[i]?.some((f) => f > 0) ?? false;
+    if (!hasEdge) continue;
+    let compA = 0;
+    let compB = 0;
+    const qA: number[] = [i];
+    const qB: number[] = [];
+    visitedA[i] = 1;
+    while (qA.length > 0 || qB.length > 0) {
+      while (qA.length > 0) {
+        const u = qA.pop()!;
+        compA++;
+        const row = fm.pairs[u] ?? [];
+        for (let v = 0; v < bCount; v++) {
+          if (row[v] > 0 && !visitedB[v]) {
+            visitedB[v] = 1;
+            qB.push(v);
+          }
+        }
+      }
+      while (qB.length > 0) {
+        const v = qB.pop()!;
+        compB++;
+        for (let u = 0; u < aCount; u++) {
+          if ((fm.pairs[u]?.[v] ?? 0) > 0 && !visitedA[u]) {
+            visitedA[u] = 1;
+            qA.push(u);
+          }
+        }
+      }
+    }
+    if (compA > maxA) maxA = compA;
+    if (compB > maxB) maxB = compB;
+  }
+  return { a: maxA, b: maxB };
+}
+
+interface ReceptacleComponent {
+  readonly uSize: number;
+  readonly vSize: number;
+  readonly multiPairs: readonly {
+    readonly lanes: number;
+    readonly fromLanesPerReceptacle?: number;
+    readonly toLanesPerReceptacle?: number;
+  }[];
+}
+
+/** Physical receptacle bipartite multigraph of an expanded `VLink`. */
+export interface LinkReceptacleGraph {
+  readonly usedFromReceptacles: number;
+  readonly usedToReceptacles: number;
+  readonly components: readonly ReceptacleComponent[];
+}
+
+function resolveEndpointReceptacle(
+  optic: OpticDefinition | undefined,
+  ghw: GroupHardware | undefined,
+  directAttach: boolean,
+  memberIdx: number,
+  poolPort: string,
+  fallbackIdx: number,
+): { key: string; lpr?: number; physCount: number } {
+  const dp = poolPort ? ghw?.ports.get(poolPort) : undefined;
+  if (!dp) {
+    return {
+      key: poolPort ? `${memberIdx}\u0000p\u0000${poolPort}` : `${memberIdx}\u0000u\u0000${fallbackIdx}`,
+      physCount: 1,
+    };
+  }
+  const r = directAttach ? 1 : cablesPerPort(dp.group, optic);
+  const lpr = dp.fanout / r;
+  const laneIdx = portNumber(poolPort)?.lane ?? 0;
+  const recIdx = lpr > 0 ? Math.floor(laneIdx / lpr) : 0;
+  return {
+    key: `${memberIdx}\u0000c\u0000${dp.cage}\u0000${recIdx}`,
+    lpr,
+    physCount: lpr < 1 ? Math.max(1, Math.round(1 / lpr)) : 1,
+  };
+}
+
+/**
+ * Group a link's expanded port pairs into physical receptacles on `from` and `to` and decompose into connected components.
+ */
+export function buildLinkReceptacleGraph(
+  lib: Library,
+  v: VirtualTopo,
+  link: VLink,
+  directAttach: boolean,
+  hw: ReadonlyMap<string, GroupHardware>,
+  rawPairs?: readonly RawPortPair[],
+): LinkReceptacleGraph {
+  const byName = new Map(v.groups.map((g) => [g.name, g]));
+  const ga = byName.get(link.from.group);
+  const gb = byName.get(link.to.group);
+  if (!ga || !gb) return { usedFromReceptacles: 0, usedToReceptacles: 0, components: [] };
+
+  const pairs = rawPairs ?? expandVirtualLink(v, link);
+  if (!pairs.length) return { usedFromReceptacles: 0, usedToReceptacles: 0, components: [] };
+
+  const ghwA = hw.get(ga.name);
+  const ghwB = hw.get(gb.name);
+  const opticA = ga.poolOptics[link.from.ports] ? lib.optics.get(ga.poolOptics[link.from.ports]) : undefined;
+  const opticB = gb.poolOptics[link.to.ports] ? lib.optics.get(gb.poolOptics[link.to.ports]) : undefined;
+
+  const uMeta = new Map<string, { lpr?: number; physCount: number }>();
+  const vMeta = new Map<string, { lpr?: number; physCount: number }>();
+  const uAdj = new Map<string, Map<string, number>>();
+  const vAdj = new Map<string, string[]>();
+
+  for (let i = 0; i < pairs.length; i++) {
+    const p = pairs[i];
+    const u = resolveEndpointReceptacle(opticA, ghwA, directAttach, p.fromMemberIdx, p.fromPoolPort, i);
+    const vNode = resolveEndpointReceptacle(opticB, ghwB, directAttach, p.toMemberIdx, p.toPoolPort, i);
+    if (!uMeta.has(u.key)) uMeta.set(u.key, { lpr: u.lpr, physCount: u.physCount });
+    if (!vMeta.has(vNode.key)) vMeta.set(vNode.key, { lpr: vNode.lpr, physCount: vNode.physCount });
+
+    let neighbors = uAdj.get(u.key);
+    if (!neighbors) {
+      neighbors = new Map<string, number>();
+      uAdj.set(u.key, neighbors);
+    }
+    const prev = neighbors.get(vNode.key) ?? 0;
+    neighbors.set(vNode.key, prev + 1);
+    if (prev === 0) {
+      const rev = vAdj.get(vNode.key);
+      if (rev) rev.push(u.key);
+      else vAdj.set(vNode.key, [u.key]);
+    }
+  }
+
+  let usedFromReceptacles = 0;
+  for (const m of uMeta.values()) usedFromReceptacles += m.physCount;
+  let usedToReceptacles = 0;
+  for (const m of vMeta.values()) usedToReceptacles += m.physCount;
+
+  const visitedU = new Set<string>();
+  const visitedV = new Set<string>();
+  const components: ReceptacleComponent[] = [];
+
+  for (const uStart of uAdj.keys()) {
+    if (visitedU.has(uStart)) continue;
+    const compU: string[] = [];
+    const compV: string[] = [];
+    const qU: string[] = [uStart];
+    const qV: string[] = [];
+    visitedU.add(uStart);
+
+    while (qU.length > 0 || qV.length > 0) {
+      while (qU.length > 0) {
+        const uKey = qU.pop()!;
+        compU.push(uKey);
+        for (const vKey of uAdj.get(uKey)?.keys() ?? []) {
+          if (!visitedV.has(vKey)) {
+            visitedV.add(vKey);
+            qV.push(vKey);
+          }
+        }
+      }
+      while (qV.length > 0) {
+        const vKey = qV.pop()!;
+        compV.push(vKey);
+        for (const uKey of vAdj.get(vKey) ?? []) {
+          if (!visitedU.has(uKey)) {
+            visitedU.add(uKey);
+            qU.push(uKey);
+          }
+        }
+      }
+    }
+
+    const multiPairs: {
+      lanes: number;
+      fromLanesPerReceptacle?: number;
+      toLanesPerReceptacle?: number;
+    }[] = [];
+    for (const uKey of compU) {
+      const fromLpr = uMeta.get(uKey)?.lpr;
+      for (const [vKey, lanes] of uAdj.get(uKey) ?? []) {
+        if (lanes > 1) {
+          multiPairs.push({
+            lanes,
+            fromLanesPerReceptacle: fromLpr,
+            toLanesPerReceptacle: vMeta.get(vKey)?.lpr,
+          });
+        }
+      }
+    }
+    components.push({ uSize: compU.length, vSize: compV.length, multiPairs });
+  }
+
+  return { usedFromReceptacles, usedToReceptacles, components };
+}
+
+function receptacleFanoutProblem(
+  link: VLink,
+  cable: CableMedia,
+  aComp: number,
+  bComp: number,
+  graph: LinkReceptacleGraph,
+): string | undefined {
+  for (const comp of graph.components) {
+    if (comp.uSize > aComp || comp.vSize > bComp) {
+      return `${link.name}: ${cable.name} connects ${aComp}×${bComp} receptacles per assembly, ${link.from.group} ${link.from.ports} → ${link.to.group} ${link.to.ports} fans out ${comp.uSize}×${comp.vSize}`;
+    }
+    for (const mp of comp.multiPairs) {
+      if (bComp > 1 && mp.fromLanesPerReceptacle !== undefined) {
+        const maxLanes = Math.floor(mp.fromLanesPerReceptacle / bComp);
+        if (mp.lanes > maxLanes) {
+          return `${link.name}: ${cable.name} carries at most ${maxLanes} lane${maxLanes === 1 ? '' : 's'} per receptacle pair, ${link.from.group} ${link.from.ports} → ${link.to.group} ${link.to.ports} runs ${mp.lanes} parallel links per pair`;
+        }
+      }
+      if (aComp > 1 && mp.toLanesPerReceptacle !== undefined) {
+        const maxLanes = Math.floor(mp.toLanesPerReceptacle / aComp);
+        if (mp.lanes > maxLanes) {
+          return `${link.name}: ${cable.name} carries at most ${maxLanes} lane${maxLanes === 1 ? '' : 's'} per receptacle pair, ${link.from.group} ${link.from.ports} → ${link.to.group} ${link.to.ports} runs ${mp.lanes} parallel links per pair`;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
  * Orient `cable` (`ends.a` / `ends.b`) onto `(link.from, link.to)`. Returns `{ fromEnd, toEnd, problem }`,
- * where `problem` is `undefined` iff `cable` validly connects both ends of `link`.
+ * where `problem` is `undefined` iff `cable` validly connects both ends of `link` (including physical receptacle fanout).
  */
 export function orientLinkCable(
   lib: Library,
@@ -269,6 +518,8 @@ export function orientLinkCable(
   link: VLink,
   cable: CableMedia,
   hw: ReadonlyMap<string, GroupHardware> = topoHardware(lib, v),
+  rawPairs?: readonly RawPortPair[],
+  precomputedGraph?: LinkReceptacleGraph,
 ): { fromEnd: CableEnd; toEnd: CableEnd; problem?: string } {
   const byName = new Map(v.groups.map((g) => [g.name, g]));
   const ga = byName.get(link.from.group);
@@ -286,45 +537,61 @@ export function orientLinkCable(
     return { fromEnd: cable.ends.a, toEnd: cable.ends.b, problem: `${link.name}: unknown pool optic` };
   }
 
+  const direct = isDirectAttach(cable.type);
   const endErr = (ce: CableEnd, side: LinkSideInfo): string | undefined =>
-    isDirectAttach(cable.type) ? dacEndProblem(link.name, cable, ce, side) : patchEndProblem(lib, link.name, cable, ce, side);
+    direct ? dacEndProblem(link.name, cable, ce, side) : patchEndProblem(lib, link.name, cable, ce, side);
+
+  const baseComp = cablePlugComponent(cable);
+  const symmetric = cable.ends.a.count === cable.ends.b.count && baseComp.a === baseComp.b;
 
   const aFromErr = endErr(cable.ends.a, sideA);
   const bToErr = endErr(cable.ends.b, sideB);
-  const abOk = !aFromErr && !bToErr;
+  const abEndOk = !aFromErr && !bToErr;
 
-  let chosen: { fromEnd: CableEnd; toEnd: CableEnd };
-  if (abOk && cable.ends.a.count === cable.ends.b.count) {
-    chosen = { fromEnd: cable.ends.a, toEnd: cable.ends.b };
-  } else {
-    const bFromErr = endErr(cable.ends.b, sideA);
-    const aToErr = endErr(cable.ends.a, sideB);
-    const baOk = !bFromErr && !aToErr;
-    if (abOk && baOk) {
-      const abCap = orientedLinksPerCable(sideA, sideB, cable.ends.a, cable.ends.b);
-      const baCap = orientedLinksPerCable(sideA, sideB, cable.ends.b, cable.ends.a);
-      chosen = baCap > abCap
-        ? { fromEnd: cable.ends.b, toEnd: cable.ends.a }
-        : { fromEnd: cable.ends.a, toEnd: cable.ends.b };
-    } else if (abOk) {
-      chosen = { fromEnd: cable.ends.a, toEnd: cable.ends.b };
-    } else if (baOk) {
-      chosen = { fromEnd: cable.ends.b, toEnd: cable.ends.a };
-    } else {
-      if (!aFromErr) return { fromEnd: cable.ends.a, toEnd: cable.ends.b, problem: bToErr };
-      if (!bFromErr) return { fromEnd: cable.ends.b, toEnd: cable.ends.a, problem: aToErr };
-      return { fromEnd: cable.ends.a, toEnd: cable.ends.b, problem: aFromErr ?? bToErr };
-    }
+  let baEndOk = false;
+  let bFromErr: string | undefined;
+  let aToErr: string | undefined;
+  if (!abEndOk || !symmetric) {
+    bFromErr = endErr(cable.ends.b, sideA);
+    aToErr = endErr(cable.ends.a, sideB);
+    baEndOk = !bFromErr && !aToErr;
   }
 
+  if (!abEndOk && !baEndOk) {
+    if (!aFromErr) return { fromEnd: cable.ends.a, toEnd: cable.ends.b, problem: bToErr };
+    if (bFromErr !== undefined && !bFromErr) return { fromEnd: cable.ends.b, toEnd: cable.ends.a, problem: aToErr };
+    return { fromEnd: cable.ends.a, toEnd: cable.ends.b, problem: aFromErr ?? bToErr };
+  }
+
+  const abPair = { fromEnd: cable.ends.a, toEnd: cable.ends.b };
+  const baPair = { fromEnd: cable.ends.b, toEnd: cable.ends.a };
+  const abCap = abEndOk ? orientedLinksPerCable(sideA, sideB, cable.ends.a, cable.ends.b) : -1;
+  const baCap = baEndOk ? orientedLinksPerCable(sideA, sideB, cable.ends.b, cable.ends.a) : -1;
+  const preferredEndChosen = abEndOk && (!baEndOk || abCap >= baCap) ? abPair : baPair;
+
   const speedErr = linkSpeedProblem(link, ga, gb, hw);
-  if (speedErr) return { ...chosen, problem: speedErr };
-  return chosen;
+  if (speedErr) return { ...preferredEndChosen, problem: speedErr };
+
+  const graph = precomputedGraph ?? buildLinkReceptacleGraph(lib, v, link, direct, hw, rawPairs);
+  const abFanoutErr = abEndOk ? receptacleFanoutProblem(link, cable, baseComp.a, baseComp.b, graph) : undefined;
+  const baFanoutErr = baEndOk ? receptacleFanoutProblem(link, cable, baseComp.b, baseComp.a, graph) : undefined;
+  const abOk = abEndOk && !abFanoutErr;
+  const baOk = baEndOk && !baFanoutErr;
+
+  if (abOk && baOk) {
+    return baCap > abCap ? baPair : abPair;
+  }
+  if (abOk) return abPair;
+  if (baOk) return baPair;
+
+  const fanoutErr = preferredEndChosen === abPair ? abFanoutErr : baFanoutErr;
+  return { ...preferredEndChosen, problem: fanoutErr };
 }
 
-/** Validate every `link.cable` across `v.links` against both ends' pools, cages, modes, and optics. */
+/** Validate every `link.cable` across `v.links` against both ends' pools, cages, modes, optics, and receptacle fanout. */
 function mediaProblems(lib: Library, v: VirtualTopo, hw: ReadonlyMap<string, GroupHardware>): Problem[] {
   const byName = new Map(v.groups.map((g) => [g.name, g]));
+  const expandedByLink = expandVirtualLinks(v.groups, v.links);
   const problems: Problem[] = [];
   for (const link of v.links) {
     if (!link.cable) continue;
@@ -353,13 +620,13 @@ function mediaProblems(lib: Library, v: VirtualTopo, hw: ReadonlyMap<string, Gro
       }
     }
     const speedErr = linkSpeedProblem(link, ga, gb, hw);
-    const oriented = orientLinkCable(lib, v, link, c, hw);
+    const oriented = orientLinkCable(lib, v, link, c, hw, expandedByLink.get(link));
     if (oriented.problem && oriented.problem !== speedErr) problems.push({ message: oriented.problem });
   }
   return problems;
 }
 
-/** Cables in `lib` valid for both ends of `link`, sorted alphabetically by cable name. */
+/** Cables in `lib` valid for both ends and physical receptacle fanout of `link`, sorted alphabetically by cable name. */
 export function compatibleLinkCables(
   lib: Library,
   v: VirtualTopo,
@@ -370,9 +637,22 @@ export function compatibleLinkCables(
   const ga = byName.get(link.from.group);
   const gb = byName.get(link.to.group);
   if (!ga || !gb || linkSpeedProblem(link, ga, gb, hw)) return [];
+
+  const rawPairs = expandVirtualLink(v, link);
+  let optGraph: LinkReceptacleGraph | undefined;
+  let dacGraph: LinkReceptacleGraph | undefined;
+  const graphFor = (direct: boolean): LinkReceptacleGraph => {
+    if (direct) {
+      dacGraph ??= buildLinkReceptacleGraph(lib, v, link, true, hw, rawPairs);
+      return dacGraph;
+    }
+    optGraph ??= buildLinkReceptacleGraph(lib, v, link, false, hw, rawPairs);
+    return optGraph;
+  };
+
   return lib.cableMedia
     .items()
-    .filter((c) => !orientLinkCable(lib, v, link, c, hw).problem)
+    .filter((c) => !orientLinkCable(lib, v, link, c, hw, rawPairs, graphFor(isDirectAttach(c.type))).problem)
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -515,7 +795,7 @@ export function topoHardware(lib: Library, v: VirtualTopo): Map<string, GroupHar
 
 /**
  * Problems that need the Devices and Optics & Cables modules: each group's hardware; link ends that run at different
- * speeds; and each link's cable validated against both ends' pools, cages, modes, and optics.
+ * speeds; and each link's cable validated against both ends' pools, cages, modes, optics, and receptacle fanout.
  */
 export function hardwareProblems(lib: Library, v: VirtualTopo, hw = topoHardware(lib, v)): Problem[] {
   const problems = [...hw.values()].flatMap((h) => h.problems);

@@ -354,19 +354,24 @@ topo:
     });
     expect(rows[2].toDevicePort).toBe('osfp/1 (lane b)');
 
-    // Overriding `link.cable` updates `cableId`/`cableName`,
-    // and partial `deviceIds` entries fall back to `${group}-${i + 1}` for remaining members.
-    const migratedLink: VLink = { ...v.links[0], cable: 'dac-800g' };
+    // Overriding `link.cable` with a compatible cable updates `cableId`/`cableName`,
+    // while unknown or incompatible cables leave `cableId`/`cableName` empty (`""`).
+    const migratedLink: VLink = { ...v.links[0], cable: 'mpo8-smf' };
     const partialIds = new Map<string, readonly string[]>([['gpu', ['dc1-gpu-only-1']]]);
     const migratedRows = expandTopoConnections(lib, { ...v, links: [migratedLink] }, hw, partialIds);
-    expect(migratedRows[0].cableId).toBe('dac-800g');
-    expect(migratedRows[0].cableName).toBe(lib.cableMedia.get('dac-800g')!.name);
+    expect(migratedRows[0].cableId).toBe('mpo8-smf');
+    expect(migratedRows[0].cableName).toBe(lib.cableMedia.get('mpo8-smf')!.name);
     expect(migratedRows.map((r) => r.fromDeviceId)).toEqual([
       'dc1-gpu-only-1',
       'dc1-gpu-only-1',
       'gpu-2',
       'gpu-2',
     ]);
+
+    const incompatRows = expandTopoConnections(lib, { ...v, links: [{ ...v.links[0], cable: 'dac-800g' }] }, hw);
+    expect(incompatRows.every((r) => r.cableId === '' && r.cableName === '')).toBe(true);
+    const unknownCableRows = expandTopoConnections(lib, { ...v, links: [{ ...v.links[0], cable: 'no-such-cable' }] }, hw);
+    expect(unknownCableRows.every((r) => r.cableId === '' && r.cableName === '')).toBe(true);
 
     // Single-ended speed resolves when only one group has device_type; mismatched speeds yield undefined.
     const oneEnded = parseVirtual(`device_set_groups:

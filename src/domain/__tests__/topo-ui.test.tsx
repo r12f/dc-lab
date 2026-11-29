@@ -425,7 +425,7 @@ device_set_groups:
       - { key: su, count: 4 }
     device_type: switch-64x800g-osfp
     ports:
-      down: { ports: "osfp{1-32}{a,b}", optic: osfp-800g-2xdr4-ihs }
+      down: { ports: "osfp{1-32}{a,c}", optic: osfp-800g-2xdr4-ihs }
   core_leaf:
     role: core-leaf
     count: 8
@@ -680,6 +680,86 @@ topo:
       );
       expect(emptyHtml).toContain('No links defined.');
       expect(emptyHtml).toMatch(/<button[^>]*disabled=""[^>]*>Export Connections CSV<\/button>/);
+
+      // 9. `server-t0` 4x4 cross-fanout UI check across `LinkPanel` + `Link BOM` + `Export Connections CSV`:
+      //    offers only `mpo8-4x4-shuffle-smf`, marks `mpo8-smf` `(incompatible)` with `Qty = 0`, and exports blank `Cable` / `Cable PN`.
+      const fanout4x4Src = `topology: shuffle-pod
+device_set_groups:
+  server:
+    role: server
+    count: 4
+    device_type: gpu-tray-1ru-lc-4x400g
+    ports:
+      nic: { ports: "fe1{a-d}", optic: qsfp112-400g-dr4 }
+  t0:
+    role: tor
+    count: 4
+    device_type: switch-64x800g-osfp
+    ports:
+      down: { ports: "osfp1{a-d}", optic: osfp-800g-2xdr4-ihs }
+topo:
+  - { name: server-t0, from: { group: server, ports: nic }, to: { group: t0, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-smf }
+`;
+      const fanoutLib = new Library(
+        BUILTIN_CATALOG_FOR_TESTS,
+        emptyProject(),
+        [],
+        {},
+        {
+          'gpu-tray-1ru-lc-4x400g': {
+            defaultProfileId: 'default',
+            breakoutProfiles: [
+              { id: 'default', name: 'Default', groupDefaults: {}, overrides: {} },
+              { id: 'fe-4x100g', name: 'Frontend 4x100G', groupDefaults: { fe: { mode: '4x100G', reach: 'DR4' } }, overrides: {} },
+            ],
+          },
+        },
+      );
+      const vFanout = parseVirtual(fanout4x4Src);
+      const hwFanout = topoHardware(fanoutLib, vFanout);
+      const linkPanelHtml = renderToStaticMarkup(
+        <TopoInspector
+          lib={fanoutLib}
+          source={fanout4x4Src}
+          virtual={vFanout}
+          hardware={hwFanout}
+          selection={{ kind: 'link', index: 0 }}
+          onSelect={() => {}}
+          onSource={() => {}}
+        />,
+      );
+      expect(linkPanelHtml).toContain(`${fanoutLib.cableMedia.get('mpo8-smf')!.name} (incompatible)`);
+      expect(linkPanelHtml).toContain('<option value="mpo8-4x4-shuffle-smf">4x MPO-8F to 4x MPO-8F SMF shuffle (32F, Type B)</option>');
+      expect(linkPanelHtml).not.toContain('value="mpo12-smf"');
+      expect(linkPanelHtml).not.toContain('value="mpo8-2x2-shuffle-smf"');
+      expect(linkPanelHtml).not.toContain('value="mpo8-4x2-shuffle-smf"');
+
+      const bomFanout = estimateTopoBom(fanoutLib, vFanout, {});
+      expect(bomFanout.cableBom[0].qty).toBe(0);
+      const fanoutDownloads: { filename: string; text: string }[] = [];
+      const fanoutConnTree = TopoConnectionsSection({
+        lib: fanoutLib,
+        topo: vFanout,
+        hardware: hwFanout,
+        totalLinks: bomFanout.links,
+        cableBom: bomFanout.cableBom,
+        filename: 'shuffle-pod',
+        yamlValid: true,
+        onPick: () => {},
+        download: (fn, text) => fanoutDownloads.push({ filename: fn, text }),
+      });
+      const fanoutBomHtml = renderToStaticMarkup(fanoutConnTree);
+      expect(fanoutBomHtml).toContain(`${fanoutLib.cableMedia.get('mpo8-smf')!.name} (incompatible)`);
+      expect(fanoutBomHtml).toContain('<option value="mpo8-4x4-shuffle-smf">4x MPO-8F to 4x MPO-8F SMF shuffle (32F, Type B)</option>');
+      expect(fanoutBomHtml).not.toContain('value="mpo12-smf"');
+      expect(fanoutBomHtml).toContain('<div class="topo-cable-qty"><span>0</span></div>');
+
+      findButtonByText(fanoutConnTree, 'Export Connections CSV')!.onClick!();
+      expect(fanoutDownloads).toHaveLength(1);
+      const fanoutCsvLines = fanoutDownloads[0].text.split('\n');
+      expect(fanoutCsvLines[0]).toMatch(/,Cable,Cable PN$/);
+      expect(fanoutCsvLines).toHaveLength(17);
+      expect(fanoutCsvLines.slice(1).every((line) => line.endsWith(',,'))).toBe(true);
     } finally {
       expandSpy.mockRestore();
     }

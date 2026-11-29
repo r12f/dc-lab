@@ -523,7 +523,7 @@ topo:
       down: { ports: "osfp{1-18}{a-d}", optic: osfp-1600g-2xdr4-ihs }
 topo:
   - { name: compute-be, from: { group: compute, ports: be }, to: { group: be_leaf, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo12-smf }
-  - { name: compute-fe, from: { group: compute, ports: fe }, to: { group: fe_leaf, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo12-smf }
+  - { name: compute-fe, from: { group: compute, ports: fe }, to: { group: fe_leaf, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-4x2-shuffle-smf }
 `);
       expect(v.problems).toEqual([]);
       const hw = topoHardware(lib, v);
@@ -546,7 +546,7 @@ topo:
       });
       expect(bom.cableBom.map((r) => [r.link, r.cableId, r.qty])).toEqual([
         ['compute-be', 'mpo12-smf', 576],
-        ['compute-fe', 'mpo12-smf', 144],
+        ['compute-fe', 'mpo8-4x2-shuffle-smf', 36],
       ]);
     });
 
@@ -626,7 +626,7 @@ topo:
       down: { ports: "osfp{1-8}{a-d}", optic: osfp-800g-2xdr4-ihs }
 topo:
   - { name: srv-be, from: { group: srv, ports: be }, to: { group: be_leaf, ports: down }, pattern: { type: mesh, per_pair: 2 }, cable: mpo12-smf }
-  - { name: tray-fe, from: { group: tray, ports: fe }, to: { group: fe_leaf, ports: down }, pattern: { type: mesh, per_pair: 2 }, cable: mpo12-smf }
+  - { name: tray-fe, from: { group: tray, ports: fe }, to: { group: fe_leaf, ports: down }, pattern: { type: mesh, per_pair: 2 }, cable: mpo8-4x2-shuffle-smf }
 `);
       expect(v.problems).toEqual([]);
       const hw = topoHardware(lib, v);
