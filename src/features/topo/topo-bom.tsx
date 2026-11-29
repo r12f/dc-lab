@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useCallback, useMemo, useRef } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { VirtualTopo } from '../../domain/topo/virtual';
 import {
@@ -17,7 +17,7 @@ import { useAppStore } from '../../state/store';
 import { BomTable } from '../../ui/bom-table';
 import { StatGrid } from '../../ui/stat-grid';
 import { Section } from '../../ui/fields';
-import { TopoConnectionsSection } from './topo-connections';
+import { MemoTopoConnectionsSection } from './topo-connections';
 
 interface Props {
   lib: Library;
@@ -35,8 +35,8 @@ interface Props {
   onChange(settings: TopoBomSettings): void;
   /** File name stem of the CSV exports. */
   filename: string;
-  /** Pane height (px). */
-  height: number;
+  /** Optional explicit pane height (px); when omitted, `.topo-bom` inherits `var(--topo-bom-h, 300px)`. */
+  height?: number;
   /** Optional download handler forwarded to `Device BOM` and `Link BOM` CSV buttons. */
   download?(filename: string, text: string, mime?: string): void;
 }
@@ -66,7 +66,7 @@ function canParseTopoYaml(source: string): boolean {
  * 3. `Device BOM` (devices and optics only, `<filename>-device-bom.csv`)
  * 4. `Link BOM` (one row per `topo:` link spec with inline `Cable` & per-link `Vendor / Model (PN)` pickers)
  */
-export function TopoBomPane({
+export const TopoBomPane = memo(function TopoBomPane({
   lib,
   topo,
   hardware,
@@ -97,20 +97,34 @@ export function TopoBomPane({
   const upperBound = bom.groups.some((g) => g.pools.some((p) => p.ports && !p.exact));
   const opticName = (id: string) => lib.optics.get(id)?.name ?? `${id} (unknown)`;
 
-  const onPick = (key: string, itemId: string | undefined, cableId?: string) =>
-    onChange({ ...settings, items: withTopoBomPick(topo, settings.items, key, itemId, cableId) });
+  const pickCtxRef = useRef({ topo, settings, onChange });
+  pickCtxRef.current = { topo, settings, onChange };
+  const onPick = useCallback((key: string, itemId: string | undefined, cableId?: string) => {
+    const { topo: curTopo, settings: curSettings, onChange: curOnChange } = pickCtxRef.current;
+    curOnChange({ ...curSettings, items: withTopoBomPick(curTopo, curSettings.items, key, itemId, cableId) });
+  }, []);
 
-  const handleLinkCable = (linkIndex: number, cableId: string | undefined) => {
-    if (!isYamlValid) return;
-    if (onLinkCable) {
-      onLinkCable(linkIndex, cableId);
-    } else if (source !== undefined && onSource) {
-      onSource(setLinkField(source, linkIndex, ['cable'], cableId));
+  const linkCableCtxRef = useRef({ isYamlValid, onLinkCable, source, onSource });
+  linkCableCtxRef.current = { isYamlValid, onLinkCable, source, onSource };
+  const handleLinkCable = useCallback((linkIndex: number, cableId: string | undefined) => {
+    const { isYamlValid: valid, onLinkCable: cb, source: src, onSource: setSrc } = linkCableCtxRef.current;
+    if (!valid) return;
+    if (cb) {
+      cb(linkIndex, cableId);
+    } else if (src !== undefined && setSrc) {
+      setSrc(setLinkField(src, linkIndex, ['cable'], cableId));
     }
-  };
+  }, []);
+
+  const itemsOf = useCallback((id: string) => lib.variants.of(id), [lib]);
+  const onDevicePick = useCallback((key: string, itemId: string | undefined) => onPick(key, itemId), [onPick]);
 
   return (
-    <section className="topo-bom" style={{ height }} aria-label="Estimated BOM From Virtual Topo">
+    <section
+      className="topo-bom"
+      style={height !== undefined ? { height } : undefined}
+      aria-label="Estimated BOM From Virtual Topo"
+    >
       <div className="topo-bom-head">
         <h2>Estimated BOM From Virtual Topo</h2>
       </div>
@@ -173,12 +187,12 @@ export function TopoBomPane({
             lines={bom.lines}
             filename={deviceBomStem(filename)}
             columns={columns}
-            itemsOf={(id) => lib.variants.of(id)}
-            onPick={(key, itemId) => onPick(key, itemId)}
+            itemsOf={itemsOf}
+            onPick={onDevicePick}
             download={download}
           />
         </Section>
-        <TopoConnectionsSection
+        <MemoTopoConnectionsSection
           lib={lib}
           topo={topo}
           hardware={resolvedHw}
@@ -198,4 +212,4 @@ export function TopoBomPane({
       </div>
     </section>
   );
-}
+});

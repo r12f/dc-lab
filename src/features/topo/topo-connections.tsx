@@ -1,6 +1,8 @@
+import { memo, useMemo } from 'react';
 import type { Library } from '../../domain/library/library';
 import { GENERIC_SUFFIX } from '../../domain/items/types';
 import { variantLabel } from '../../domain/items/variants';
+import type { CableMedia } from '../../domain/optics/types';
 import { formatValue, valueOf } from '../../domain/properties/properties';
 import type { PropertyDef } from '../../domain/properties/types';
 import { cableBomPropertyDefs, cableBomToCsv, type CableBomRow } from '../../domain/topo/bom';
@@ -20,6 +22,30 @@ function endpointSummary(lib: Library, group: string, deviceType: string | undef
   return `${group} · ${dev} · ${pool}`;
 }
 
+const compatibleCache = new WeakMap<
+  VirtualTopo,
+  {
+    readonly lib: Library;
+    readonly hw: ReadonlyMap<string, GroupHardware>;
+    readonly byLink: ReadonlyMap<number, readonly CableMedia[]>;
+  }
+>();
+
+function getCompatibleCablesByLink(
+  lib: Library,
+  topo: VirtualTopo,
+  resolvedHw: ReadonlyMap<string, GroupHardware>,
+): ReadonlyMap<number, readonly CableMedia[]> {
+  const hit = compatibleCache.get(topo);
+  if (hit && hit.lib === lib && hit.hw === resolvedHw) return hit.byLink;
+  const byLink = new Map<number, readonly CableMedia[]>();
+  for (const vl of topo.links) {
+    byLink.set(vl.index, compatibleLinkCables(lib, topo, vl, resolvedHw));
+  }
+  compatibleCache.set(topo, { lib, hw: resolvedHw, byLink });
+  return byLink;
+}
+
 export interface TopoConnectionsProps {
   lib: Library;
   topo: VirtualTopo;
@@ -37,22 +63,23 @@ export interface TopoConnectionsProps {
   download?(filename: string, text: string, mime?: string): void;
 }
 
-export function TopoConnectionsSection({
-  lib,
-  topo,
-  hardware,
-  totalLinks,
-  cableBom,
-  filename,
-  defs = [],
-  yamlValid = true,
-  onLinkCable,
-  onPick,
-  download = downloadText,
-}: TopoConnectionsProps) {
-  const cableProps = cableBomPropertyDefs(defs);
-  const resolvedHw = hardware ?? topoHardware(lib, topo);
-  const linkByIndex = new Map(topo.links.map((l) => [l.index, l]));
+function renderTopoConnections(
+  {
+    lib,
+    topo,
+    totalLinks,
+    cableBom,
+    filename,
+    defs = [],
+    yamlValid = true,
+    onLinkCable,
+    onPick,
+    download = downloadText,
+  }: TopoConnectionsProps,
+  resolvedHw: ReadonlyMap<string, GroupHardware>,
+  compatibleByLink: ReadonlyMap<number, readonly CableMedia[]>,
+  cableProps: readonly PropertyDef[],
+) {
   const linkCount = totalLinks ?? topo.links.reduce((n, l) => n + (l.links ?? 0), 0);
   const opticLabel = (id?: string) => (id ? (lib.optics.get(id)?.name ?? `${id} (unknown)`) : 'not set');
 
@@ -93,9 +120,8 @@ export function TopoConnectionsSection({
           </thead>
           <tbody>
             {cableBom.length > 0 ? cableBom.map((r) => {
-              const vl = linkByIndex.get(r.linkIndex);
               const cableId = r.cableId ?? '';
-              const compatible = vl ? compatibleLinkCables(lib, topo, vl, resolvedHw) : [];
+              const compatible = compatibleByLink.get(r.linkIndex) ?? [];
               const invalidCableLabel = cableId && !compatible.some((c) => c.id === cableId)
                 ? (lib.cableMedia.get(cableId) ? `${lib.cableMedia.get(cableId)!.name} (incompatible)` : `${cableId} (unknown)`)
                 : undefined;
@@ -187,4 +213,22 @@ export function TopoConnectionsSection({
       </div>
     </Section>
   );
+}
+
+/** Memoized React `Link BOM` component that memoizes `compatibleLinkCables` on `[lib, topo, resolvedHw]`. */
+export const MemoTopoConnectionsSection = memo(function MemoTopoConnectionsSection(props: TopoConnectionsProps) {
+  const { lib, topo, hardware, defs = [] } = props;
+  const resolvedHw = useMemo(() => hardware ?? topoHardware(lib, topo), [hardware, lib, topo]);
+  const compatibleByLink = useMemo(() => getCompatibleCablesByLink(lib, topo, resolvedHw), [lib, topo, resolvedHw]);
+  const cableProps = useMemo(() => cableBomPropertyDefs(defs), [defs]);
+  return renderTopoConnections(props, resolvedHw, compatibleByLink, cableProps);
+});
+
+/** Direct-callable and JSX-renderable `Link BOM` section (also memoizes compatible cables per `(lib, topo, hardware)`). */
+export function TopoConnectionsSection(props: TopoConnectionsProps) {
+  const { lib, topo, hardware, defs = [] } = props;
+  const resolvedHw = hardware ?? topoHardware(lib, topo);
+  const compatibleByLink = getCompatibleCablesByLink(lib, topo, resolvedHw);
+  const cableProps = cableBomPropertyDefs(defs);
+  return renderTopoConnections(props, resolvedHw, compatibleByLink, cableProps);
 }
