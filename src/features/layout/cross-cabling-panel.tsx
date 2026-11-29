@@ -31,7 +31,7 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
   const [sel, setSel] = useState<{ a: CrossRackEnd[]; b: CrossRackEnd[] }>({ a: [], b: [] });
   const [mediaId, setMediaId] = useState('');
   const selected = layout.assignments.find((a) => a.id === selectedRackId);
-  const prunedLayout = useMemo(() => pruneCrossCables(designs, layout), [designs, layout]);
+  const prunedLayout = useMemo(() => pruneCrossCables(designs, layout, lib), [designs, layout, lib]);
   const used = useMemo(() => usedCrossEnds(prunedLayout), [prunedLayout]);
   const validRackIds = useMemo(() => new Set(prunedLayout.assignments.map((a) => a.id)), [prunedLayout]);
   const sideA = sides.a && validRackIds.has(sides.a) ? sides.a : undefined;
@@ -43,7 +43,7 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
     const rack = prunedLayout.assignments.find((a) => a.id === rackId);
     const design = rack && designs(rack.designId);
     if (!rack || !design) return [];
-    const validPlacements = new Set(design.placements.map((p) => p.id));
+    const validPlacements = new Set(design.placements.filter((p) => lib.devices.get(p.deviceId)).map((p) => p.id));
     const validMarks = new Set((design.crossRack ?? []).map(endpointKey));
     return ends.filter((e) => e.assignmentId === rack.id && validPlacements.has(e.placementId) && validMarks.has(endpointKey(e)));
   };

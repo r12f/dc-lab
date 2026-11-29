@@ -193,7 +193,7 @@ export function traceGraph(
     if (!design) continue;
     for (const run of design.cables) cable(a.id, run.from, run.to, run.mediaId, 'cable', a.id, `${a.id}/${run.id}`);
   }
-  for (const c of pruneCrossCables(designs, layout).crossCables ?? []) {
+  for (const c of pruneCrossCables(designs, layout, lib).crossCables ?? []) {
     const ia = c.from[0]?.assignmentId;
     const ib = c.to[0]?.assignmentId;
     if (ia && ib && ia !== ib) cable(ia, c.from, c.to, c.mediaId, 'cross', ib, `x/${c.id}`);

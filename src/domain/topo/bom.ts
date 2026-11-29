@@ -4,12 +4,9 @@ import { bomColumns, SI_HEADER, type BomColumn } from '../bom/columns';
 import { formatValue, valueOf } from '../properties/properties';
 import type { PropertyDef, PropertyValue } from '../properties/types';
 import type { ItemVariant } from '../items/types';
-import type { CableEnd } from '../optics/types';
 import { traitsOf } from '../device/categories';
 import { cableAssemblyPowerW, opticPowerW, variantLabel, withItemSpecs } from '../items/variants';
-import { isDirectAttach } from '../optics/cable-types';
-import { cablesPerPort } from '../ports/optic-match';
-import { buildLinkReceptacleGraph, orientLinkCable, poolSpeeds, topoHardware, type GroupHardware } from './hardware';
+import { planLinkCables, poolSpeeds, topoHardware, type GroupHardware } from './hardware';
 import { portUse } from './ports';
 import { portNumber, type VGroup, type VLink, type VirtualTopo } from './virtual';
 import { parseYaml, type YamlValue } from './yaml';
@@ -340,25 +337,8 @@ function poolMode(g: VGroup | undefined, ghw: GroupHardware | undefined, pool: s
 }
 
 /**
- * Links one cable carries at an oriented link end: the cable's connectors on that side x the lanes each connector
- * holds (cage fanout / connectors per cage: 2x400G on a 2xDR4 module = 1, 8x100G = 4, 1x800G = 1/2).
- */
-function linksPerOrientedEnd(
-  lib: Library,
-  g: VGroup | undefined,
-  ghw: GroupHardware | undefined,
-  pool: string,
-  cableEnd: CableEnd,
-): number | undefined {
-  const port = g ? (g.poolNames[pool] ?? []).map((n) => ghw?.ports.get(n)).find((p) => !!p) : undefined;
-  if (!port || !g) return undefined;
-  const optic = lib.optics.get(g.poolOptics[pool]);
-  return (cableEnd.count * port.fanout) / cablesPerPort(port.group, optic);
-}
-
-/**
  * Cables per link spec: computed from `link.cable` using oriented end connector counts, `fanout / cablesPerPort`,
- * and active physical receptacle counts on both ends (`usedFromReceptacles / fromEnd.count`, `usedToReceptacles / toEnd.count`).
+ * and physical receptacle component packing (`planLinkCables`).
  */
 function estimateCables(lib: Library, v: VirtualTopo, hw: ReadonlyMap<string, GroupHardware>): CableEstimate[] {
   const byName = new Map(v.groups.map((g) => [g.name, g]));
@@ -367,30 +347,15 @@ function estimateCables(lib: Library, v: VirtualTopo, hw: ReadonlyMap<string, Gr
     if (l.links === undefined || !l.cable) continue;
     const cable = lib.cableMedia.get(l.cable);
     if (!cable) continue;
-    const graph = buildLinkReceptacleGraph(lib, v, l, isDirectAttach(cable.type), hw);
-    const { fromEnd, toEnd, problem } = orientLinkCable(lib, v, l, cable, hw, undefined, graph);
-    if (problem) continue;
-    const ga = byName.get(l.from.group);
-    const gb = byName.get(l.to.group);
-    const fromPer = linksPerOrientedEnd(lib, ga, hw.get(l.from.group), l.from.ports, fromEnd);
-    const toPer = linksPerOrientedEnd(lib, gb, hw.get(l.to.group), l.to.ports, toEnd);
-    const perCable =
-      fromPer !== undefined && toPer !== undefined
-        ? Math.min(fromPer, toPer)
-        : (fromPer ?? toPer ?? Math.max(1, Math.min(fromEnd.count, toEnd.count)));
-    const byLinks = Math.ceil(l.links / perCable);
-    const fromEndCount = Math.max(1, fromEnd.count);
-    const toEndCount = Math.max(1, toEnd.count);
-    const byFrom = Math.ceil(graph.usedFromReceptacles / fromEndCount);
-    const byTo = Math.ceil(graph.usedToReceptacles / toEndCount);
-    const qty = Math.max(byLinks, byFrom, byTo);
-    const receptacleBound =
-      qty > byLinks
-        ? byFrom >= byTo
-          ? { count: graph.usedFromReceptacles, endCount: fromEndCount }
-          : { count: graph.usedToReceptacles, endCount: toEndCount }
-        : undefined;
-    out.push({ link: l, cableId: cable.id, perCable, qty, ...(receptacleBound ? { receptacleBound } : {}) });
+    const planned = planLinkCables(lib, v, l, cable, hw, byName);
+    if (!planned) continue;
+    out.push({
+      link: l,
+      cableId: cable.id,
+      perCable: planned.perCable,
+      qty: planned.qty,
+      ...(planned.receptacleBound ? { receptacleBound: planned.receptacleBound } : {}),
+    });
   }
   return out;
 }
@@ -605,4 +570,85 @@ export function deviceBomToCsv(lines: readonly BomLine[], defs: readonly Propert
     ),
   ];
   return rows.map((r) => r.map(escapeCsvCell).join(',')).join('\n');
+}
+
+/**
+ * Build unified topology procurement lines (`Device BOM` devices + optics followed by `Link BOM` cables):
+ * - Merges valid cabled links (`r.cableId` with `r.qty > 0`) sharing `(r.cableId, resolvedItemId)` while keeping
+ *   distinct vendor SKUs (`ItemVariant`s) of the same `CableMedia` on separate lines;
+ * - Emits `<linkName> (no cable)` placeholder rows for unconfigured links (`!r.cableId` and `r.links > 0`);
+ * - Omits incompatible/unknown cable rows whose `qty === 0`.
+ */
+export function buildUnifiedTopoBomLines(lib: Library, bom: Pick<TopoBom, 'lines' | 'cableBom'>): BomLine[] {
+  const out: BomLine[] = [...bom.lines];
+  const skuCountByCable = new Map<string, Set<string>>();
+  for (const r of bom.cableBom) {
+    if (!r.cableId || r.qty <= 0) continue;
+    const resolvedItemId = r.itemId ?? lib.variants.defaultOf(r.cableId)?.id ?? '';
+    let skus = skuCountByCable.get(r.cableId);
+    if (!skus) {
+      skus = new Set();
+      skuCountByCable.set(r.cableId, skus);
+    }
+    skus.add(resolvedItemId);
+  }
+
+  const mergedCables = new Map<string, { line: BomLine; parts: string[] }>();
+  for (const r of bom.cableBom) {
+    if (!r.cableId) {
+      if (r.links !== undefined && r.links > 0) {
+        out.push({
+          key: `link:${r.linkIndex}:${r.link}`,
+          kind: 'cable',
+          item: `${r.link} (no cable)`,
+          category: 'Cable',
+          vendorModel: '',
+          qty: r.links,
+          unitW: 0,
+          notes: [`${r.link} ${fmt(r.links)}`],
+        });
+      }
+      continue;
+    }
+    if (r.qty <= 0) continue;
+
+    const resolvedItemId = r.itemId ?? lib.variants.defaultOf(r.cableId)?.id ?? '';
+    const compoundKey = `${r.cableId}\u0000${resolvedItemId}`;
+    let entry = mergedCables.get(compoundKey);
+    if (!entry) {
+      const multiSku = (skuCountByCable.get(r.cableId)?.size ?? 0) > 1;
+      const line: BomLine = {
+        key: multiSku && resolvedItemId ? `cable:${r.cableId}#${resolvedItemId}` : `cable:${r.cableId}`,
+        kind: 'cable',
+        item: lib.cableMedia.get(r.cableId)?.name ?? r.cableId,
+        category: 'Cable',
+        itemTypeId: r.cableId,
+        ...(resolvedItemId ? { itemId: resolvedItemId } : {}),
+        vendorModel: r.vendorModel,
+        qty: 0,
+        unitW: r.unitW,
+        notes: [],
+        ...(r.properties ? { properties: r.properties } : {}),
+      };
+      entry = { line, parts: [] };
+      mergedCables.set(compoundKey, entry);
+      out.push(line);
+    }
+    entry.line.qty += r.qty;
+    if (r.derivation) entry.parts.push(r.derivation);
+  }
+
+  for (const { line, parts } of mergedCables.values()) {
+    line.notes = parts.length ? [parts.join(' + ')] : [];
+  }
+  return out;
+}
+
+/** Export unified topology BOM (`Device BOM` + `Link BOM`) as RFC-4180 CSV (`<filename>-bom.csv`). */
+export function unifiedTopoBomToCsv(
+  lib: Library,
+  bom: Pick<TopoBom, 'lines' | 'cableBom'>,
+  defs: readonly PropertyDef[] = [],
+): string {
+  return deviceBomToCsv(buildUnifiedTopoBomLines(lib, bom), defs);
 }

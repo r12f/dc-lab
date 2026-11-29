@@ -1,7 +1,13 @@
 import type { Library } from '../library/library';
 import { formatGbps } from '../units';
 import { expandVirtualLinks } from './expand';
-import { orientLinkCable, topoHardware, type DevicePort, type GroupHardware } from './hardware';
+import {
+  assignLinkCableInstanceIds,
+  resolveLinkCablePrefixes,
+  topoHardware,
+  type DevicePort,
+  type GroupHardware,
+} from './hardware';
 import { portNumber, type VGroup, type VirtualTopo } from './virtual';
 
 /** One concrete point-to-point port connection expanded from a virtual topology link spec. */
@@ -33,6 +39,8 @@ export interface PortConnection {
   toOpticName: string;
   /** Resolved link speed when both ends agree or a single end resolves a speed. */
   speedGbps: number | undefined;
+  /** Globally unique physical cable assembly ID (`<linkPrefix>-<paddedSeq>`, or `"; "`-joined IDs when `perCable < 1`). */
+  cableInstanceId: string;
   cableId: string;
   cableName: string;
 }
@@ -57,6 +65,7 @@ export const CONNECTION_CSV_HEADERS = [
   'To Mode',
   'To Optic',
   'Speed',
+  'Cable ID',
   'Cable',
 ] as const;
 
@@ -70,7 +79,8 @@ function formatPhysicalPort(poolPort: string, dp: DevicePort | undefined): strin
 
 /**
  * Expand all virtual topology link specs into concrete end-to-end physical port connections.
- * When `link.cable` is unknown or fails `orientLinkCable`, `cableId` and `cableName` are left empty (`""`).
+ * Assigns globally unique physical `cableInstanceId`s (`<linkPrefix>-<paddedSeq>`) shared across co-bundled connections;
+ * when `link.cable` is unset, unknown, or fails `orientLinkCable`, `cableInstanceId`, `cableId`, and `cableName` are `""`.
  */
 export function expandTopoConnections(
   lib: Library,
@@ -80,6 +90,7 @@ export function expandTopoConnections(
 ): PortConnection[] {
   const groupByName = new Map(virtual.groups.map((g) => [g.name, g]));
   const expandedByLink = expandVirtualLinks(virtual.groups, virtual.links);
+  const prefixes = resolveLinkCablePrefixes(virtual.links);
 
   const deviceIdOf = (group: VGroup, memberIdx: number): string => {
     const custom = deviceIds?.get(group.name)?.[memberIdx];
@@ -88,7 +99,8 @@ export function expandTopoConnections(
 
   const connections: PortConnection[] = [];
 
-  for (const link of virtual.links) {
+  for (let lPos = 0; lPos < virtual.links.length; lPos++) {
+    const link = virtual.links[lPos];
     const fromGroup = groupByName.get(link.from.group);
     const toGroup = groupByName.get(link.to.group);
     if (!fromGroup || !toGroup || link.perPair <= 0) continue;
@@ -105,11 +117,15 @@ export function expandTopoConnections(
 
     const rawCableId = link.cable ?? '';
     const media = rawCableId ? lib.cableMedia.get(rawCableId) : undefined;
-    const cableValid = !!media && !orientLinkCable(lib, virtual, link, media, hardware, pairs).problem;
-    const cableId = cableValid ? rawCableId : '';
-    const cableName = cableValid ? media.name : '';
+    const prefix = prefixes[lPos] ?? (link.name.trim() || `link-${link.index + 1}`);
+    const assigned = media
+      ? assignLinkCableInstanceIds(lib, virtual, link, media, hardware, pairs, prefix)
+      : { valid: false, ids: new Array<string>(pairs.length).fill(''), qty: 0 };
+    const cableId = assigned.valid && media ? rawCableId : '';
+    const cableName = assigned.valid && media ? media.name : '';
 
-    for (const pair of pairs) {
+    for (let i = 0; i < pairs.length; i++) {
+      const pair = pairs[i];
       const fromDp = pair.fromPoolPort ? fromHw?.ports.get(pair.fromPoolPort) : undefined;
       const toDp = pair.toPoolPort ? toHw?.ports.get(pair.toPoolPort) : undefined;
       const speedGbps =
@@ -142,6 +158,7 @@ export function expandTopoConnections(
         toOpticId,
         toOpticName,
         speedGbps,
+        cableInstanceId: assigned.ids[i] ?? '',
         cableId,
         cableName,
       });
@@ -179,6 +196,7 @@ export function filterConnections(rows: readonly PortConnection[], query: string
       has(r.toOpticId) ||
       has(r.toOpticName) ||
       has(speedLabel) ||
+      has(r.cableInstanceId) ||
       has(r.cableId) ||
       has(r.cableName)
     );
@@ -218,6 +236,7 @@ export function connectionsToCsv(
       r.toMode,
       r.toOpticName,
       r.speedGbps !== undefined ? formatGbps(r.speedGbps) : '',
+      r.cableInstanceId,
       r.cableName,
     ];
     if (cablePnByLink) cells.push(r.cableName ? (cablePnByLink.get(r.linkIndex) ?? '') : '');

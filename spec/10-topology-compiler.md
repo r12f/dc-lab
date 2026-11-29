@@ -340,6 +340,12 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
   what building the virtual topology takes, from each group's `device_type` at the breakout profile matched to its
   ports, each pool's optic, and each link's cable. Procurement item picks are saved with the topology:
   `bom: { items: { <item type>: <item>, "link:<link name>": <item> } }`.
+  - header actions: **Export BOM CSV** (`<filename>-bom.csv`, unified `Device BOM` + `Link BOM` lines using
+    `topoBomColumns`, merging same-SKU cables across links, keeping distinct vendor SKUs separate, and listing
+    unconfigured links as `<link> (no cable)`) and **Export Connections CSV** (`<filename>-connections.csv`, disabled
+    when total links = 0, expanding point-to-point port connections on demand with globally unique physical `Cable ID`s
+    `<linkPrefix>-<paddedSeq>` shared across co-bundled shuffle/breakout/trunk/multi-lane connections and `; `-joined
+    IDs when a single logical link spans multiple cables, with strict 1:1 count conservation against `Link BOM` `Qty`);
   - totals: devices, links, optics, cables (sum of the `Link BOM` quantities), typical power (`Device BOM` power +
     `Link BOM` power);
   - **Hardware per group**, a row per pool: the group's device type and matched breakout profile, the pool's speed, the
@@ -350,15 +356,14 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
   - **Device BOM**: a line per device type and optic type, quantities summed over the groups / pools; a group without a
     device type is its own line (`<role> (no device type)`). Columns: Item, Category, Vendor / Model (PN) (the item
     picked per line, Generic by default), custom properties, Qty, Derivation (`t0 512 + t1 256`, `t1 down 256 × 64`),
-    Power/pcs, Total W (Qty x Power/pcs). Export CSV (`<filename>-device-bom.csv`);
+    Power/pcs, Total W (Qty x Power/pcs);
   - **Link BOM**: one row per `topo:` link spec in `topo` order (`Link`, `From`, `From Mode`, `From Optic`, `To`,
     `To Mode`, `To Optic`, `Links`, `Cable`, `Vendor / Model (PN)`, custom properties, `Qty`, `Power/pcs`, `Total W`). `Cable` is picked
     inline (`no cable` plus compatible cables from Optics & Cables, rewriting `topo[].cable` in YAML; disabled while
     the YAML does not parse), and `Vendor / Model (PN)` is picked per link spec (`link:<link name>`, falling back to
     `items[<cableId>]`). Qty = links / the links one cable carries at its oriented end = its connectors there x the
     lanes each optic connector holds (fanout / connectors per cage: 2x400G on 2xDR4 = 1, 8x100G = 4; a 1 MPO to 4 LC
-    breakout = 4). **Export Link BOM CSV** (`<filename>-link-bom.csv`) and **Export Connections CSV**
-    (`<filename>-connections.csv`, expanding point-to-point port connections on demand);
+    breakout = 4);
   - cable lengths, fiber housings, trunks, racks and power distribution depend on the DC layout and are not estimated.
 
 The YAML reader covers block maps / lists, flow `{}` / `[]` (may span lines), quoted and plain scalars and `#`
