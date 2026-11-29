@@ -88,6 +88,10 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
       const want = expectedFiber === 'fiber-mm' ? 'MMF' : 'SMF';
       const got = media.type === 'fiber-mm' ? 'MMF' : 'SMF';
       issues.push(`${label} (${leg.reach}) takes ${want}, cable is ${got}`);
+    } else if (leg.fiberType && media.type.startsWith('fiber') && media.type !== leg.fiberType) {
+      const want = leg.fiberType === 'fiber-mm' ? 'MMF' : 'SMF';
+      const got = media.type === 'fiber-mm' ? 'MMF' : 'SMF';
+      issues.push(`${label} pigtail takes ${want}, cable is ${got}`);
     }
   };
   run.from.forEach((ep) => check(ep, 'A'));

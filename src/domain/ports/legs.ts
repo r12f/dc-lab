@@ -19,6 +19,8 @@ export interface PortLeg {
   mode: string;
   /** Reach class on this leg: "DR4" for each leg of a 2xDR4 module. */
   reach?: string;
+  /** Explicit attached pigtail fiber type (`fiber-sm` / `fiber-mm`), if any. */
+  fiberType?: 'fiber-sm' | 'fiber-mm';
   /** "4x100G DR4 MPO-12". */
   label: string;
   /** Total speed of the port's mode (Gbps), for direct-attach cable speed checks. */
@@ -55,8 +57,9 @@ export function portLegs(group: PortGroup, r: ResolvedPort | undefined): PortLeg
   }
   const lm = legMode(mode, conns.count);
   const reach = legReach(r?.reach, conns.count);
+  const fiberType = r?.optic?.packaging === 'pigtail' ? r.optic.pigtail?.fiberType : undefined;
   return Array.from({ length: conns.count }, (_, i) => ({
-    index: i + 1, connector: conns.connector, mode: lm, reach, portGbps, cableGender: conns.cableGender,
+    index: i + 1, connector: conns.connector, mode: lm, reach, ...(fiberType ? { fiberType } : {}), portGbps, cableGender: conns.cableGender,
     label: [lm, reach, genderedConnector(conns.connector, conns.cableGender)].filter(Boolean).join(' '),
   }));
 }

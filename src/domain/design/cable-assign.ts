@@ -121,7 +121,8 @@ export function endFits(media: CableMedia, side: 'a' | 'b', leg: PortLeg | undef
   if (isDirectAttach(media.type)) return directAttachEndFits(media, side, leg.connector, leg.portGbps);
   if (!connectorsMate(end.connector, leg.connector)) return false;
   const fiber = fiberTypeFor(leg.reach);
-  return !fiber || !media.type.startsWith('fiber') || media.type === fiber;
+  return (!fiber || !media.type.startsWith('fiber') || media.type === fiber)
+    && (!leg.fiberType || !media.type.startsWith('fiber') || media.type === leg.fiberType);
 }
 
 export interface CablePlan extends AssignmentPlan {

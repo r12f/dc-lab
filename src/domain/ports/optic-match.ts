@@ -161,6 +161,13 @@ export function connectorForReach(reach: string | undefined): string | undefined
   return undefined;
 }
 
+/** Number of optical legs a reach class implies ("2xDR4+" -> 2, "DR8" -> 1); undefined when reach has no known optical connector. */
+export function legsForReach(reach: string | undefined): number | undefined {
+  if (!connectorForReach(reach) || !reach) return undefined;
+  const n = Number(/^(\d+)x/i.exec(reach.trim())?.[1]);
+  return n > 0 ? n : 1;
+}
+
 /**
  * Connector a cable must have on this port: the port itself (CPO/NPO), the module's fiber connector, the one an
  * optical reach implies, or — no module in the cage — the cage form factor (a DAC / AEC / AOC plugs in there).
@@ -213,22 +220,25 @@ export function cablesPerPort(group: PortGroup, optic?: OpticDefinition): number
 }
 
 /** Fiber type a reach class needs: SR/VR = multimode, every other optical reach = single-mode. */
-export function fiberTypeFor(reach: string | undefined): CableMedia['type'] | undefined {
-  if (!reach || /DAC|AEC|AOC|ELS/i.test(reach)) return undefined;
-  return /SR|VR/i.test(reach) ? 'fiber-mm' : 'fiber-sm';
+export function fiberTypeFor(reach: string | undefined): 'fiber-sm' | 'fiber-mm' | undefined {
+  const r = reach?.trim();
+  if (!r || /DAC|AEC|AOC|ELS/i.test(r)) return undefined;
+  return /SR|VR/i.test(r) ? 'fiber-mm' : 'fiber-sm';
 }
 
-/** Cables whose connector matches the port/module and whose fiber type matches the reach. */
+/** Cables whose connector matches the port/module and whose fiber type matches the reach (and pigtail fiber when attached). */
 export function compatibleCables(lib: Library, group: PortGroup, optic?: OpticDefinition, reach?: string, mode?: string): CableMedia[] {
   // Empty cage: only direct-attach cables plug in (of the reach's kind when one is set).
   if (!optic && !isEnginePort(group) && !connectorForReach(reach)) return directAttachCables(lib, group, mode ?? `1x${group.speedGbps}G`, reach);
   const connector = cableConnector(group, optic, reach);
-  const fiber = fiberTypeFor(optic?.reach ?? reach);
+  const reachFiber = fiberTypeFor(optic?.reach ?? reach);
+  const pigtailFiber = optic?.packaging === 'pigtail' ? optic.pigtail?.fiberType : undefined;
   const gender = expectedCableGender(group, optic);
   // An end fits when its connector mates and it is the gender the port takes.
   const endFits = (e: CableMedia['ends']['a']) => !connector || (connectorsMate(e.connector, connector) && genderFits(e.gender, gender));
   return lib.cableMedia.items().filter((c) =>
     c.type !== 'power' && !isDirectAttach(c.type)
     && (endFits(c.ends.a) || endFits(c.ends.b))
-    && (!fiber || !c.type.startsWith('fiber') || c.type === fiber));
+    && (!reachFiber || !c.type.startsWith('fiber') || c.type === reachFiber)
+    && (!pigtailFiber || !c.type.startsWith('fiber') || c.type === pigtailFiber));
 }

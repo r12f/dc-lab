@@ -133,8 +133,11 @@ BOM show the values of `showInBom` properties.
 — use **MPO-8/12** (one per leg); 8-lane DR8 / SR8 use MPO-16; duplex optics — DR1, FR4, LR4, ER4, ZR, SFP
 SR/LR/ER — use **LC**. In a breakout profile (and Rack Designer port settings) the chosen module / reach shows
 its cable connector and the Cable list offers only cables with that connector (and the right fiber type).
-In the Optics editor, typing a reach sets the module's fiber connector (2xDR4 -> "2x MPO-12"), and a connector
-that contradicts the reach is flagged. Every shipped optic follows the rule (tested).
+In the Optics editor, typing a reach sets the module's fiber connector — or for a pigtail optic, its leg count,
+end connector, female multi-fiber gender default, and SMF / MMF fiber type (`2xDR4` -> `2x MPO-12` SMF,
+`FR4` -> `1x LC` SMF, `SR8` -> `1x MPO-16` MMF); switching a module to `pigtail` preserves/derives those fields,
+and any connector, leg-count, or fiber-type setting that contradicts the reach is flagged. Every shipped optic
+follows the rule (tested).
 
 **Cable drawing lines**: fiber cables draw one line per A-B pair from the fiber map. DAC / AEC / AOC / power
 cables have no fibers: they draw 1:1 straight lines, or a breakout (1 -> 2 / 4) from the A connector to each B.
