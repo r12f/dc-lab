@@ -3,6 +3,7 @@ import type { CableEndpoint, CableRoute, CableRun, RackDesign } from '../../doma
 import type { CableEnd } from '../../domain/optics/types';
 import { estimateLengthM } from '../../domain/design/cabling';
 import { cableIssues } from '../../domain/design/connectors';
+import { isFiber } from '../../domain/optics/cable-types';
 import { cableSummary, describeEnd, fiberMap } from '../../domain/optics/fiber-map';
 import { Button } from '../../ui/button';
 import { NumberField, SelectField } from '../../ui/fields';
@@ -44,7 +45,10 @@ function EndList({ lib, design, side, end, eps, onChange }: {
 
 /** Editor for one run: cable, A and B connectors, route, length, quantity, and checks. */
 export function CableEditor({ lib, design, editor, c }: Props) {
-  const media = lib.cableMedia.items().filter((m) => m.type !== 'power');
+  const media = lib.cableMedia.items();
+  const mediaOptions = media.some((x) => x.id === c.mediaId)
+    ? media.map((x) => ({ value: x.id, label: `${x.name} · ${cableSummary(x)}` }))
+    : [{ value: c.mediaId, label: `${c.mediaId} (unknown)` }, ...media.map((x) => ({ value: x.id, label: `${x.name} · ${cableSummary(x)}` }))];
   const set = (patch: Partial<CableRun>) => editor.updateCable(c.id, (x) => ({ ...x, ...patch }));
   const m = lib.cableMedia.get(c.mediaId);
   const fm = m && fiberMap(m);
@@ -53,11 +57,21 @@ export function CableEditor({ lib, design, editor, c }: Props) {
   return (
     <>
       <SelectField label="Cable" value={c.mediaId}
-        options={media.map((x) => ({ value: x.id, label: `${x.name} · ${cableSummary(x)}` }))}
+        options={mediaOptions}
         onChange={(mediaId) => set({ mediaId, itemId: undefined })} />
-      {m && fm && (
-        <p className="muted">{`A ${describeEnd(m.ends.a)} · B ${describeEnd(m.ends.b)} · ${m.mapping} · ${fm.links.length}F used`
-          + `${fm.unusedA ? ` · ${fm.unusedA}F unused on A` : ''}${fm.unusedB ? ` · ${fm.unusedB}F unused on B` : ''}`}</p>
+      {m && (
+        <p className="muted">{[
+          `A ${describeEnd(m.ends.a)}`,
+          `B ${describeEnd(m.ends.b)}`,
+          m.mapping,
+          ...(isFiber(m.type) && fm
+            ? [
+                `${fm.links.length}F used`,
+                fm.unusedA ? `${fm.unusedA}F unused on A` : '',
+                fm.unusedB ? `${fm.unusedB}F unused on B` : '',
+              ]
+            : []),
+        ].filter(Boolean).join(' · ')}</p>
       )}
       <SelectField label="Item (vendor / PN)" value={lib.variants.get(c.itemId)?.itemId === c.mediaId ? c.itemId ?? '' : ''}
         options={[{ value: '', label: 'Decided in BOM' }, ...lib.variants.of(c.mediaId).map((v) => ({ value: v.id, label: v.id.endsWith(GENERIC_SUFFIX) ? 'Generic' : variantLabel(v) || v.id }))]}

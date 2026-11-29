@@ -1,7 +1,7 @@
 import { genderedConnector } from '../../domain/optics/connectors';
 import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, RackDesign } from '../../domain/design/types';
-import { allPortRefs } from '../../domain/device/ports';
+import { cablePortRefs } from '../../domain/device/ports';
 import { endpointLegs } from '../../domain/design/connectors';
 import { SelectField } from '../../ui/fields';
 
@@ -17,7 +17,8 @@ interface Props {
 export function EndpointEditor({ lib, design, label, value, onChange }: Props) {
   const placement = design.placements.find((p) => p.id === value.placementId);
   const device = placement && lib.devices.get(placement.deviceId);
-  const ports = device ? allPortRefs(device) : [];
+  const ports = device ? cablePortRefs(device) : [];
+  const portOptions = value.portRef && !ports.includes(value.portRef) ? [...ports, value.portRef] : ports;
   const legs = endpointLegs(lib, design, value.placementId, value.portRef);
   const legOptions = legs
     ? Array.from({ length: legs.count }, (_, i) => ({ value: String(i + 1), label: `${i + 1} · ${genderedConnector(legs.connector, legs.cableGender)}` }))
@@ -28,7 +29,7 @@ export function EndpointEditor({ lib, design, label, value, onChange }: Props) {
         options={design.placements.map((p) => ({ value: p.id, label: `${p.label} · ${lib.devices.get(p.deviceId)?.name ?? ''}` }))}
         onChange={(placementId) => onChange({ placementId, portRef: '' })} />
       <SelectField label="Port" value={value.portRef}
-        options={[{ value: '', label: 'any' }, ...ports.map((r) => ({ value: r, label: r }))]}
+        options={[{ value: '', label: 'any' }, ...portOptions.map((r) => ({ value: r, label: r }))]}
         onChange={(portRef) => {
           const n = endpointLegs(lib, design, value.placementId, portRef);
           onChange({ ...value, portRef, connector: n ? 1 : undefined });
