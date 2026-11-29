@@ -1,6 +1,7 @@
+import { rackLabel } from './assign';
 import { addDoor } from './doors';
 import { uniqueId } from '../ids';
-import type { Aisle, CableTray, DcLayout, Facility, Row } from './types';
+import type { Aisle, CableTray, DcLayout, Facility, RackAssignment, Row } from './types';
 
 export type DuplicableKind = 'row' | 'aisle' | 'tray' | 'facility' | 'door';
 
@@ -14,7 +15,8 @@ function nextRowName(rows: Row[]): string {
 
 /**
  * Copies the given elements; returns the new layout and the copies' ids.
- * - row: copy (with its racks, relabelled) added at the east end of the sequence;
+ * - row: copy (with its racks: automatic labels updated to the new row, custom labels kept, and intra-selection
+ *   power/CDU `serves` remapped to the copied IT racks) added at the east end of the sequence;
  * - aisle: copy added at the east end of the sequence;
  *   several rows/aisles are copied in their west-to-east order, so a selected block repeats as a block;
  * - tray: copy over the nearest aisle to the east that has no tray of the same kind (else same aisle);
@@ -24,20 +26,44 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
   let next = l;
   const created: string[] = [];
   const takenIds = () => [...next.rows, ...next.aisles].map((x) => x.id);
+  const uniqueIds = [...new Set(ids)];
   // Rows/aisles copy in west-to-east order so the copies keep the originals' order.
-  const ordered = kind === 'row' || kind === 'aisle' ? [...ids].sort((a, b) => l.sequence.indexOf(a) - l.sequence.indexOf(b)) : ids;
+  const ordered = kind === 'row' || kind === 'aisle'
+    ? uniqueIds.sort((a, b) => l.sequence.indexOf(a) - l.sequence.indexOf(b))
+    : uniqueIds;
+  const rackIdMap = new Map<string, string>();
+  const copiedRackIds = new Set<string>();
+
   for (const id of ordered) {
     if (kind === 'row') {
       const src = next.rows.find((r) => r.id === id);
       if (!src) continue;
       const copy: Row = { ...structuredClone(src), id: uniqueId('row', takenIds()), name: nextRowName(next.rows) };
       const taken = next.assignments.map((x) => x.id);
-      const racks = next.assignments.filter((a) => a.rowId === id).map((a) => {
-        const rid = uniqueId('r', taken);
-        taken.push(rid);
-        return { ...a, id: rid, rowId: copy.id, label: `${copy.name.replace(/\s+/g, '')}-${String(a.startTile + 1).padStart(2, '0')}` };
-      });
-      next = { ...next, rows: [...next.rows, copy], sequence: [...next.sequence, copy.id], assignments: [...next.assignments, ...racks] };
+      const racks: RackAssignment[] = next.assignments
+        .filter((a) => a.rowId === id)
+        .map((a) => {
+          const rid = uniqueId('r', taken);
+          taken.push(rid);
+          rackIdMap.set(a.id, rid);
+          copiedRackIds.add(rid);
+          const label = a.label === rackLabel(src.name, a.startTile)
+            ? rackLabel(copy.name, a.startTile)
+            : a.label;
+          return {
+            ...a,
+            id: rid,
+            rowId: copy.id,
+            label,
+            ...(a.serves ? { serves: [...a.serves] } : {}),
+          };
+        });
+      next = {
+        ...next,
+        rows: [...next.rows, copy],
+        sequence: [...next.sequence, copy.id],
+        assignments: [...next.assignments, ...racks],
+      };
       created.push(copy.id);
     } else if (kind === 'aisle') {
       const src = next.aisles.find((a) => a.id === id);
@@ -57,7 +83,7 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
       }
       if (!src.overId) continue;
       // Next band of the same sort (row / aisle / cross aisle) east that has no tray of this kind.
-      const sortOf = (id: string) => (next.rows.some((r) => r.id === id) ? 'row' : next.aisles.find((a) => a.id === id)?.cross ? 'cross' : 'aisle');
+      const sortOf = (bandId: string) => (next.rows.some((r) => r.id === bandId) ? 'row' : next.aisles.find((a) => a.id === bandId)?.cross ? 'cross' : 'aisle');
       const same = next.sequence.filter((x) => sortOf(x) === sortOf(src.overId!));
       const after = same.slice(same.indexOf(src.overId!) + 1);
       const free = after.find((a) => !next.trays.some((t) => t.overId === a && t.kind === src.kind));
@@ -76,5 +102,19 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
       created.push(copy.id);
     }
   }
+
+  if (copiedRackIds.size > 0) {
+    const validIds = new Set(next.assignments.map((a) => a.id));
+    next = {
+      ...next,
+      assignments: next.assignments.map((a) => {
+        if (!copiedRackIds.has(a.id) || !a.serves) return a;
+        if (a.serves.length === 0) return a;
+        const mapped = [...new Set(a.serves.map((sid) => rackIdMap.get(sid) ?? sid).filter((sid) => validIds.has(sid)))];
+        return { ...a, serves: mapped.length > 0 ? mapped : undefined };
+      }),
+    };
+  }
+
   return { layout: next, ids: created };
 }
