@@ -1,4 +1,4 @@
-import type { CableType } from './types';
+import type { CableEnd, CableMedia, CableType } from './types';
 
 export const CABLE_TYPES: Record<CableType, string> = {
   'fiber-sm': 'Single-mode fiber (SMF)',
@@ -28,3 +28,29 @@ export const isDirectAttach = (t: CableType): boolean => t === 'copper-dac' || t
 
 /** Active cables draw power in each plug. */
 export const isActiveCable = (t: CableType): boolean => t === 'aec' || t === 'aoc';
+
+/** Strips fields that do not apply to `c.type` (active power, direct-attach speed, optical fiber counts / polarity). */
+export function normalizeCableForType(c: CableMedia): CableMedia {
+  const fiber = isFiber(c.type);
+  const direct = isDirectAttach(c.type);
+  const active = isActiveCable(c.type);
+  const stripEnd = (e: CableEnd): CableEnd => {
+    if (fiber) return e;
+    if (e.fibers === undefined && e.gender === undefined) return e;
+    const { fibers: _f, gender: _g, ...rest } = e;
+    void _f;
+    void _g;
+    return rest;
+  };
+  const next: CableMedia = {
+    ...c,
+    ends: { a: stripEnd(c.ends.a), b: stripEnd(c.ends.b) },
+  };
+  if (!active) delete next.powerWPerEnd;
+  if (!direct) delete next.speedGbps;
+  if (!fiber) {
+    delete next.fiberCount;
+    delete next.polarity;
+  }
+  return next;
+}
