@@ -1,9 +1,10 @@
 import type { StateCreator } from 'zustand';
 import { BUILTIN_CATALOG } from '../catalog';
+import { reconcileDesignPorts } from '../domain/design/cross-rack';
 import { genericVariantId, type ItemTarget } from '../domain/items/types';
 import { pruneCrossCables } from '../domain/layout/cross-cables';
 import type { DesignLookup } from '../domain/layout/tiles';
-import type { CatalogSet } from '../domain/library/library';
+import { Library, type CatalogSet } from '../domain/library/library';
 import { emptyProject, type BuiltinProfiles, type Project } from '../domain/project/types';
 import { mergeProjects } from '../domain/project/serializer';
 import type { PropertyDef, PropertyValue } from '../domain/properties/types';
@@ -19,6 +20,8 @@ const CATALOG_TARGET: Partial<Record<ListKey, ItemTarget>> = {
   optics: 'optic',
   cableMedia: 'cable',
 };
+
+const CABLING_KEYS: ReadonlySet<ListKey> = new Set(['devices', 'optics', 'cableMedia', 'rackDesigns']);
 
 function cleanBomPicks(
   picks: Record<string, string> | undefined,
@@ -39,21 +42,33 @@ function cleanBomPicks(
   return Object.keys(next).length ? next : undefined;
 }
 
-/** Prunes invalidated `crossCables` across all DC layouts whenever rack designs (or deleted custom cables) change. */
-function syncLayoutCrossCables(project: Project, deletedCableMediaId?: string): Project {
-  if (!project.layouts.length) return project;
-  const designById = new Map(project.rackDesigns.map((d) => [d.id, d]));
+/** Reconciles rack-design port/cross-rack endpoints and prunes invalidated or incompatible `crossCables` across DC layouts. */
+function syncLayoutCrossCables(project: Project, deletedCableMediaId?: string, builtin: CatalogSet = BUILTIN_CATALOG): Project {
+  if (!project.rackDesigns.length && !project.layouts.length) return project;
+  const lib = new Library(builtin, project, project.hiddenBuiltins, project.builtinProperties, project.builtinProfiles);
+  let designsChanged = false;
+  const rackDesigns = project.rackDesigns.map((d) => {
+    const next = reconcileDesignPorts(lib, d);
+    if (next !== d) designsChanged = true;
+    return next;
+  });
+  const designById = new Map(rackDesigns.map((d) => [d.id, d]));
   const designs: DesignLookup = (id) => designById.get(id);
-  let changed = false;
+  let layoutsChanged = false;
   const layouts = project.layouts.map((l) => {
-    let next = pruneCrossCables(designs, l);
+    let next = pruneCrossCables(designs, l, lib);
     if (deletedCableMediaId && next.crossCables?.some((c) => c.mediaId === deletedCableMediaId)) {
       next = { ...next, crossCables: next.crossCables.filter((c) => c.mediaId !== deletedCableMediaId) };
     }
-    if (next !== l) changed = true;
+    if (next !== l) layoutsChanged = true;
     return next;
   });
-  return changed ? { ...project, layouts } : project;
+  if (!designsChanged && !layoutsChanged) return project;
+  return {
+    ...project,
+    ...(designsChanged ? { rackDesigns } : {}),
+    ...(layoutsChanged ? { layouts } : {}),
+  };
 }
 
 /** Removes an item from `project[key]` and cascades cleanup of child vendor Items and dependent design/layout references. */
@@ -195,8 +210,8 @@ export function cascadeCatalogRemoval(
     nextProject = { ...nextProject, topologies };
   }
 
-  if (key === 'devices') return syncLayoutCrossCables(nextProject);
-  if (key === 'cableMedia') return syncLayoutCrossCables(nextProject, id);
+  if (key === 'cableMedia') return syncLayoutCrossCables(nextProject, id, builtin);
+  if (CABLING_KEYS.has(key)) return syncLayoutCrossCables(nextProject, undefined, builtin);
   return nextProject;
 }
 
@@ -218,8 +233,8 @@ export interface ProjectSlice {
 
 export const createProjectSlice: StateCreator<ProjectSlice, [], [], ProjectSlice> = (set) => ({
   project: emptyProject(),
-  setProject: (project) => set({ project }),
-  importProject: (incoming) => set((s) => ({ project: mergeProjects(s.project, incoming) })),
+  setProject: (project) => set({ project: syncLayoutCrossCables(project) }),
+  importProject: (incoming) => set((s) => ({ project: syncLayoutCrossCables(mergeProjects(s.project, incoming)) })),
   renameProject: (name) => set((s) => ({ project: { ...s.project, name } })),
   upsert: (key, item) =>
     set((s) => {
@@ -239,14 +254,14 @@ export const createProjectSlice: StateCreator<ProjectSlice, [], [], ProjectSlice
           ? { variants: s.project.variants.filter((v) => !(v.target === target && v.itemId === item.id)) }
           : {}),
       };
-      return { project: key === 'rackDesigns' ? syncLayoutCrossCables(nextProject) : nextProject };
+      return { project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject };
     }),
   update: (key, id, fn) =>
     set((s) => {
       const list = s.project[key] as { id: string }[];
       const nextList = list.map((i) => (i.id === id ? (fn as (x: unknown) => { id: string })(i) : i));
       const nextProject = { ...s.project, [key]: nextList };
-      return { project: key === 'rackDesigns' ? syncLayoutCrossCables(nextProject) : nextProject };
+      return { project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject };
     }),
   remove: (key, id) =>
     set((s) => ({
@@ -271,6 +286,6 @@ export const createProjectSlice: StateCreator<ProjectSlice, [], [], ProjectSlice
     set((s) => {
       const next = { ...s.project.builtinProfiles };
       if (profiles) next[deviceId] = profiles; else delete next[deviceId];
-      return { project: { ...s.project, builtinProfiles: next } };
+      return { project: syncLayoutCrossCables({ ...s.project, builtinProfiles: next }) };
     }),
 });

@@ -1,7 +1,11 @@
 import type { Library } from '../library/library';
-import { portConnectors } from '../ports/optic-match';
+import { directAttachPlugGbps, fiberTypeFor, portConnectors } from '../ports/optic-match';
+import { formFactorSpec, moduleFits } from '../ports/form-factors';
+import { isDirectAttach } from '../optics/cable-types';
 import { connectorsMate, genderFits } from '../optics/connectors';
+import { formatGbps } from '../units';
 import { resolvePlacedPort } from './optics';
+import { canonicalEndpoint, crossRackKeys, endpointKey, resolvedPortLegs } from './cross-rack';
 import type { CableEndpoint, CableRun, RackDesign } from './types';
 
 /** Connector legs of a port of a placed device: e.g. 2 x MPO-12 for a 2xDR4 module. */
@@ -13,16 +17,25 @@ export function endpointLegs(lib: Library, design: RackDesign, placementId: stri
   return r ? portConnectors(r.group, r.optic) : undefined;
 }
 
-
-const endKey = (e: CableEndpoint) => `${e.placementId}|${e.portRef}|${e.connector ?? ''}`;
-/** How many cable ends sit on each connector (placement + port + leg); > 1 = used twice. Cached per design. */
-const usesCache = new WeakMap<RackDesign, Map<string, number>>();
-function connectorUses(design: RackDesign): Map<string, number> {
-  let m = usesCache.get(design);
+/** How many cable ends sit on each connector/port (placement + port + leg); > 1 = used twice. Cached per (lib, design). */
+const usesCache = new WeakMap<Library, WeakMap<RackDesign, Map<string, number>>>();
+function connectorUses(lib: Library, design: RackDesign): Map<string, number> {
+  let byDesign = usesCache.get(lib);
+  if (!byDesign) {
+    byDesign = new WeakMap();
+    usesCache.set(lib, byDesign);
+  }
+  let m = byDesign.get(design);
   if (!m) {
     m = new Map();
-    for (const c of design.cables) for (const e of [...c.from, ...c.to]) if (e.portRef && e.connector) m.set(endKey(e), (m.get(endKey(e)) ?? 0) + 1);
-    usesCache.set(design, m);
+    for (const c of design.cables) {
+      for (const e of [...c.from, ...c.to]) {
+        if (!e.portRef) continue;
+        const k = endpointKey(canonicalEndpoint(lib, design, e));
+        m.set(k, (m.get(k) ?? 0) + 1);
+      }
+    }
+    byDesign.set(design, m);
   }
   return m;
 }
@@ -34,29 +47,60 @@ export function endpointLabel(design: RackDesign, ep: CableEndpoint): string {
   return `${p?.label ?? '?'}${port}`;
 }
 
-/** Problems with a run: connector mismatch, too many endpoints, pinned-to-pinned, legs used twice. */
+/**
+ * Problems with a run: connector/cage mismatch, direct-attach speed mismatch, SMF/MMF fiber mismatch,
+ * too many endpoints, pinned-to-pinned gender, cross-rack port collision, or ports/legs used twice.
+ */
 export function cableIssues(lib: Library, design: RackDesign, run: CableRun): string[] {
   const media = lib.cableMedia.get(run.mediaId);
   if (!media) return [`Unknown cable ${run.mediaId}`];
   const issues: string[] = [];
   const check = (ep: CableEndpoint, side: 'A' | 'B') => {
+    if (!ep.portRef) return;
     const end = side === 'A' ? media.ends.a : media.ends.b;
-    const legs = endpointLegs(lib, design, ep.placementId, ep.portRef);
-    if (!ep.portRef || !legs) return;
+    const sideKey = side === 'A' ? 'a' : 'b';
+    const legs = resolvedPortLegs(lib, design, ep.placementId, ep.portRef);
+    if (!legs || !legs.length) return;
     const label = `${side} ${endpointLabel(design, ep)}`;
-    if (!connectorsMate(legs.connector, end.connector)) issues.push(`${label} is ${legs.connector}, cable end is ${end.connector}`);
-    if (ep.connector && ep.connector > legs.count) issues.push(`${label}: port has ${legs.count} connector(s)`);
-    if (!genderFits(end.gender, legs.cableGender)) {
-      issues.push(`${label}: ${end.gender} cable end, port takes ${legs.cableGender} ${legs.connector}`);
+    if (ep.connector && ep.connector > legs.length) issues.push(`${label}: port has ${legs.length} connector(s)`);
+    const leg = ep.connector ? legs[ep.connector - 1] ?? legs[0] : legs[0];
+    if (!leg) return;
+    if (isDirectAttach(media.type)) {
+      if (formFactorSpec(leg.connector).kind !== 'cage' || !moduleFits(leg.connector, end.connector)) {
+        issues.push(`${label} is ${leg.connector}, cable end is ${end.connector}`);
+      } else {
+        const plugGbps = directAttachPlugGbps(media, sideKey);
+        if (plugGbps && leg.portGbps && plugGbps !== leg.portGbps) {
+          issues.push(`${label} runs at ${formatGbps(leg.portGbps)}, cable end is ${formatGbps(plugGbps)}`);
+        }
+      }
+      if (!genderFits(end.gender, leg.cableGender)) {
+        issues.push(`${label}: ${end.gender} cable end, port takes ${leg.cableGender} ${leg.connector}`);
+      }
+      return;
+    }
+    if (!connectorsMate(leg.connector, end.connector)) issues.push(`${label} is ${leg.connector}, cable end is ${end.connector}`);
+    if (!genderFits(end.gender, leg.cableGender)) {
+      issues.push(`${label}: ${end.gender} cable end, port takes ${leg.cableGender} ${leg.connector}`);
+    }
+    const expectedFiber = fiberTypeFor(leg.reach);
+    if (expectedFiber && media.type.startsWith('fiber') && media.type !== expectedFiber) {
+      const want = expectedFiber === 'fiber-mm' ? 'MMF' : 'SMF';
+      const got = media.type === 'fiber-mm' ? 'MMF' : 'SMF';
+      issues.push(`${label} (${leg.reach}) takes ${want}, cable is ${got}`);
     }
   };
   run.from.forEach((ep) => check(ep, 'A'));
   run.to.forEach((ep) => check(ep, 'B'));
   if (run.from.length > media.ends.a.count) issues.push(`${run.from.length} A ends but cable has ${media.ends.a.count} A connector(s)`);
   if (run.to.length > media.ends.b.count) issues.push(`${run.to.length} B ends but cable has ${media.ends.b.count} B connector(s)`);
-  const uses = connectorUses(design);
+  const uses = connectorUses(lib, design);
+  const cross = crossRackKeys(design, lib);
   for (const ep of [...run.from, ...run.to]) {
-    if (ep.portRef && ep.connector && (uses.get(endKey(ep)) ?? 0) > 1) issues.push(`${endpointLabel(design, ep)} is already connected`);
+    if (!ep.portRef) continue;
+    const k = endpointKey(canonicalEndpoint(lib, design, ep));
+    if ((uses.get(k) ?? 0) > 1) issues.push(`${endpointLabel(design, ep)} is already connected`);
+    if (cross.has(k)) issues.push(`${endpointLabel(design, ep)} is a cross-rack port`);
   }
   return [...new Set(issues)];
 }

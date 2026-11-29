@@ -4,7 +4,8 @@ import type { CableMedia } from '../optics/types';
 import { cablePowerWPerEnd } from '../items/variants';
 import { bomItem } from '../design/bom-items';
 import { unwiredPortCableLegs } from '../design/optics';
-import { endFits, endpointKey, endpointLeg } from '../design/cable-assign';
+import { endFits, endpointKey, endpointLeg, usedConnectors } from '../design/cable-assign';
+import { canonicalEndpoint, crossRackKeys, reconcileCrossRack } from '../design/cross-rack';
 import { placedDevice } from '../design/sizing';
 import { unitsIn } from '../units';
 import { cableGroupsOnFace, drawOrder, parsePortRef } from '../device/ports';
@@ -48,7 +49,7 @@ export interface CrossDevice {
  * cross-rack connector are left out.
  */
 export function crossRackLayout(lib: Library, design: RackDesign): CrossDevice[] {
-  const marks = design.crossRack ?? [];
+  const marks = reconcileCrossRack(lib, design);
   if (!marks.length) return [];
   const rack = lib.racks.get(design.templateId);
   const top = (p: Placement) => {
@@ -316,7 +317,7 @@ export interface CrossTrace {
 /** One trace per rack pair with cross-rack cables between them (all cables of the pair aggregated). */
 export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayout, plan = computeFloorPlan(layout)): CrossTrace[] {
   const byPair = new Map<string, CrossTrace>();
-  // Cables whose ends lost their cross-rack mark (or rack / device) are not drawn.
+  // Cables whose ends lost their cross-rack mark (or rack / device) or no longer fit the port are not drawn.
   for (const c of pruneCrossCables(designs, layout, lib).crossCables ?? []) {
     const ia = c.from[0]?.assignmentId;
     const ib = c.to[0]?.assignmentId;
@@ -345,36 +346,77 @@ export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayou
 }
 
 /**
- * Drops cross-rack cables whose racks or placed devices are gone, whose ends are no longer marked cross-rack,
- * or whose ends do not span two distinct racks without duplicate endpoints.
+ * Drops cross-rack cables whose racks or placed devices are gone, whose ends are no longer marked cross-rack or
+ * collide with in-rack cables, whose ends do not span two distinct racks without duplicate endpoints, or (when `lib`
+ * is supplied) whose cable media no longer physically fits the configured ports (`Module Type` / `Speed / breakout`).
  */
 export function pruneCrossCables(designs: DesignLookup, layout: DcLayout, lib?: Library): DcLayout {
   if (!layout.crossCables?.length) return layout;
-  const ok = (e: CrossRackEnd) => {
+  const designMarks = new Map<RackDesign, Set<string>>();
+  const designInRack = new Map<RackDesign, Map<string, string>>();
+  const marksOf = (d: RackDesign) => {
+    let s = designMarks.get(d);
+    if (!s) { s = crossRackKeys(d, lib); designMarks.set(d, s); }
+    return s;
+  };
+  const inRackOf = (d: RackDesign) => {
+    let m = designInRack.get(d);
+    if (!m) { m = usedConnectors(d, lib); designInRack.set(d, m); }
+    return m;
+  };
+  const normalizeEnd = (e: CrossRackEnd): CrossRackEnd | undefined => {
     const a = layout.assignments.find((x) => x.id === e.assignmentId);
     const d = a && designs(a.designId);
-    if (!d) return false;
-    const p = d.placements.find((x) => x.id === e.placementId);
-    if (!p || (lib && !lib.devices.get(p.deviceId))) return false;
-    return (d.crossRack ?? []).some((m) => endpointKey(m) === endpointKey(e));
+    const p = d?.placements.find((x) => x.id === e.placementId);
+    if (!d || !p || (lib && !lib.devices.get(p.deviceId))) return undefined;
+    const canon = lib ? canonicalEndpoint(lib, d, toEndpoint(e)) : toEndpoint(e);
+    const key = endpointKey(canon);
+    if (!marksOf(d).has(key) || inRackOf(d).has(key)) return undefined;
+    if (canon.connector === e.connector) return e;
+    return canon.connector === undefined
+      ? { assignmentId: e.assignmentId, placementId: e.placementId, portRef: e.portRef }
+      : { assignmentId: e.assignmentId, placementId: e.placementId, portRef: e.portRef, connector: canon.connector };
   };
-  const validCable = (c: CrossRackCable) => {
-    if (!c.from.length || !c.to.length) return false;
-    if (lib && !lib.cableMedia.get(c.mediaId)) return false;
+  const claimedEnds = new Set<string>();
+  let changed = false;
+  const kept: CrossRackCable[] = [];
+  for (const c of layout.crossCables) {
+    if (!c.from.length || !c.to.length) { changed = true; continue; }
     const ia = c.from[0].assignmentId;
     const ib = c.to[0].assignmentId;
-    if (!ia || !ib || ia === ib) return false;
-    if (!c.from.every((e) => e.assignmentId === ia) || !c.to.every((e) => e.assignmentId === ib)) return false;
-    const keys = new Set<string>();
-    for (const e of [...c.from, ...c.to]) {
-      const k = crossEndKey(e);
-      if (keys.has(k) || !ok(e)) return false;
-      keys.add(k);
+    if (!ia || !ib || ia === ib) { changed = true; continue; }
+    if (!c.from.every((e) => e.assignmentId === ia) || !c.to.every((e) => e.assignmentId === ib)) { changed = true; continue; }
+    const normFrom: CrossRackEnd[] = [];
+    const normTo: CrossRackEnd[] = [];
+    const cableKeys = new Set<string>();
+    let valid = true;
+    for (const [src, dst] of [[c.from, normFrom], [c.to, normTo]] as const) {
+      for (const e of src) {
+        const ne = normalizeEnd(e);
+        if (!ne) { valid = false; break; }
+        const k = crossEndKey(ne);
+        if (cableKeys.has(k) || claimedEnds.has(k)) { valid = false; break; }
+        cableKeys.add(k);
+        dst.push(ne);
+      }
+      if (!valid) break;
     }
-    return true;
-  };
-  const kept = layout.crossCables.filter(validCable);
-  return kept.length === layout.crossCables.length ? layout : { ...layout, crossCables: kept };
+    if (!valid) { changed = true; continue; }
+    if (lib) {
+      const media = lib.cableMedia.get(c.mediaId);
+      if (!media) { changed = true; continue; }
+      const fit = (side: 'a' | 'b', ends: CrossRackEnd[]) => ends.every((e) => endFitsCross(lib, designs, layout, media, side, e));
+      if (!((fit('a', normFrom) && fit('b', normTo)) || (fit('a', normTo) && fit('b', normFrom)))) {
+        changed = true;
+        continue;
+      }
+    }
+    for (const k of cableKeys) claimedEnds.add(k);
+    const endsChanged = normFrom.some((e, i) => e !== c.from[i]) || normTo.some((e, i) => e !== c.to[i]);
+    if (endsChanged) changed = true;
+    kept.push(endsChanged ? { ...c, from: normFrom, to: normTo } : c);
+  }
+  return changed ? { ...layout, crossCables: kept } : layout;
 }
 
 /** Item bought for cross-rack cables of one type and length: the DC BOM pick (length key, then type), else Generic. */

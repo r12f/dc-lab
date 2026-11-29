@@ -4,6 +4,7 @@ import type { CrossRackCable, CrossRackEnd, DcLayout } from '../../domain/layout
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { applicableCrossCables, crossEndKey, crossRackLayout, planCrossCables, pruneCrossCables, usedCrossEnds } from '../../domain/layout/cross-cables';
 import { endpointKey } from '../../domain/design/cable-assign';
+import { canonicalEndpoint, crossRackKeys } from '../../domain/design/cross-rack';
 import { faceRows, groupCols, portCell, portName } from '../../domain/device/ports';
 import { uniqueId } from '../../domain/ids';
 import { Button } from '../../ui/button';
@@ -40,8 +41,15 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
     const design = rack && designs(rack.designId);
     if (!rack || !design) return [];
     const validPlacements = new Set(design.placements.filter((p) => lib.devices.get(p.deviceId)).map((p) => p.id));
-    const validMarks = new Set((design.crossRack ?? []).map(endpointKey));
-    return ends.filter((e) => e.assignmentId === rack.id && validPlacements.has(e.placementId) && validMarks.has(endpointKey(e)));
+    const validMarks = crossRackKeys(design, lib);
+    return ends
+      .map((e) => {
+        const canon = canonicalEndpoint(lib, design, e);
+        return canon.connector === e.connector
+          ? e
+          : { assignmentId: e.assignmentId, placementId: e.placementId, portRef: e.portRef, connector: canon.connector };
+      })
+      .filter((e) => e.assignmentId === rack.id && validPlacements.has(e.placementId) && validMarks.has(endpointKey(e)));
   };
 
   const selA = filterValidEnds(sides.a, sel.a);
