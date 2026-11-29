@@ -2,7 +2,7 @@ import type { Library } from '../library/library';
 import type { BreakoutProfile, DeviceDefinition, PortGroup } from '../device/types';
 import type { CableEnd, CableMedia, OpticDefinition } from '../optics/types';
 import { parseMode } from '../device/breakout';
-import { resolvePort } from '../device/port-settings';
+import { resolvePort, type ResolvedPort } from '../device/port-settings';
 import {
   cablesPerPort,
   compatibleCables,
@@ -19,7 +19,16 @@ import { connectorsMate, genderFits, isMultiFiber, matingGender, MODULE_FACE_GEN
 import { fiberMap } from '../optics/fiber-map';
 import { formatGbps } from '../units';
 import { expandVirtualLink, expandVirtualLinks, type RawPortPair } from './expand';
-import { portNumber, type Problem, type VEnd, type VGroup, type VLink, type VirtualTopo } from './virtual';
+import {
+  isSelfInstanceLink,
+  keyVars,
+  portNumber,
+  type Problem,
+  type VEnd,
+  type VGroup,
+  type VLink,
+  type VirtualTopo,
+} from './virtual';
 
 /** A topology port on its device type: the device port (cage) it sits in and the cage's breakout. */
 export interface DevicePort {
@@ -49,10 +58,40 @@ type DataPorts = { ref: string; group: PortGroup }[];
 /** "x" or "x (and 3 more)". */
 const firstOf = (xs: string[]) => `${xs[0]}${xs.length > 1 ? ` (and ${xs.length - 1} more)` : ''}`;
 
+interface CachedDevicePorts {
+  data: DataPorts;
+  byGroupId: Map<string, PortGroup>;
+}
+
+const devicePortsCache = new WeakMap<DeviceDefinition, CachedDevicePorts>();
+
+function getDevicePortsInfo(device: DeviceDefinition): CachedDevicePorts {
+  let cached = devicePortsCache.get(device);
+  if (!cached) {
+    const data = device.ports
+      .filter((g) => g.role === 'data')
+      .flatMap((g) => Array.from({ length: g.count }, (_, i) => ({ ref: `${g.id}/${i + 1}`, group: g })));
+    const byGroupId = new Map(device.ports.map((g) => [g.id, g]));
+    cached = { data, byGroupId };
+    devicePortsCache.set(device, cached);
+  }
+  return cached;
+}
+
 /** A device type's data ports in front-panel order (its data port groups in order, each port in order). */
 export function dataPorts(device: DeviceDefinition): DataPorts {
-  return device.ports.filter((g) => g.role === 'data')
-    .flatMap((g) => Array.from({ length: g.count }, (_, i) => ({ ref: `${g.id}/${i + 1}`, group: g })));
+  return getDevicePortsInfo(device).data;
+}
+
+function cageFromParsed(
+  byGroupId: ReadonlyMap<string, PortGroup>,
+  data: DataPorts,
+  parsed: { prefix: string; n: number } | undefined,
+): { ref: string; group: PortGroup } | undefined {
+  if (!parsed) return undefined;
+  const own = byGroupId.get(parsed.prefix);
+  if (own) return parsed.n >= 1 && parsed.n <= own.count ? { ref: `${own.id}/${parsed.n}`, group: own } : undefined;
+  return data[parsed.n - 1];
 }
 
 /**
@@ -62,22 +101,48 @@ export function dataPorts(device: DeviceDefinition): DataPorts {
 export function cageOf(device: DeviceDefinition, data: DataPorts, name: string): { ref: string; group: PortGroup } | undefined {
   const p = portNumber(name);
   if (!p) return undefined;
-  const own = device.ports.find((g) => g.id === p.prefix);
+  const own = getDevicePortsInfo(device).byGroupId.get(p.prefix);
   if (own) return p.n >= 1 && p.n <= own.count ? { ref: `${own.id}/${p.n}`, group: own } : undefined;
   return data[p.n - 1];
 }
 
 /** Port groups of the cages a pool's ports sit in. */
 export function poolCageGroups(device: DeviceDefinition, g: VGroup, pool: string, data = dataPorts(device)): PortGroup[] {
-  return [...new Set((g.poolNames[pool] ?? []).map((n) => cageOf(device, data, n)?.group).filter((x): x is PortGroup => !!x))];
+  const { byGroupId } = getDevicePortsInfo(device);
+  const out: PortGroup[] = [];
+  const seen = new Set<PortGroup>();
+  for (const n of g.poolNames[pool] ?? []) {
+    const cg = cageFromParsed(byGroupId, data, portNumber(n))?.group;
+    if (cg && !seen.has(cg)) {
+      seen.add(cg);
+      out.push(cg);
+    }
+  }
+  return out;
+}
+
+interface ParsedPoolPort {
+  name: string;
+  num: { prefix: string; n: number; lane?: number } | undefined;
+  cage: { ref: string; group: PortGroup } | undefined;
 }
 
 /** Pool ports that name no device port (no number, or no port of that number). */
-function numberProblems(device: DeviceDefinition, g: VGroup, data: DataPorts): Problem[] {
+function numberProblems(
+  device: DeviceDefinition,
+  g: VGroup,
+  data: DataPorts,
+  parsedByPool: ReadonlyMap<string, readonly ParsedPoolPort[]>,
+): Problem[] {
   const problems: Problem[] = [];
-  for (const [pool, names] of Object.entries(g.poolNames)) {
-    const none = names.filter((n) => !portNumber(n));
-    const past = names.filter((n) => !!portNumber(n) && !cageOf(device, data, n));
+  for (const [pool] of Object.entries(g.poolNames)) {
+    const entries = parsedByPool.get(pool) ?? [];
+    const none: string[] = [];
+    const past: string[] = [];
+    for (const e of entries) {
+      if (!e.num) none.push(e.name);
+      else if (!e.cage) past.push(e.name);
+    }
     if (none.length) problems.push({ message: `group ${g.name}: pool ${pool} port ${firstOf(none)} has no port number` });
     if (past.length) problems.push({ message: `group ${g.name}: pool ${pool} names ${firstOf(past)}, ${device.name} has no such port (${data.length} data ports)` });
   }
@@ -134,6 +199,27 @@ function isDataCable(c: CableMedia): boolean {
   if (c.type === 'power') return false;
   if (c.type === 'other') return isCopperPatchCable(c);
   return true;
+}
+
+const compatCableIdsCache = new WeakMap<Library, WeakMap<PortGroup, Map<OpticDefinition | undefined, Set<string>>>>();
+
+function getCompatibleCableIdSet(lib: Library, cg: PortGroup, optic?: OpticDefinition): Set<string> {
+  let byCg = compatCableIdsCache.get(lib);
+  if (!byCg) {
+    byCg = new WeakMap();
+    compatCableIdsCache.set(lib, byCg);
+  }
+  let byOptic = byCg.get(cg);
+  if (!byOptic) {
+    byOptic = new Map();
+    byCg.set(cg, byOptic);
+  }
+  let ids = byOptic.get(optic);
+  if (!ids) {
+    ids = new Set(compatibleCables(lib, cg, optic).map((x) => x.id));
+    byOptic.set(optic, ids);
+  }
+  return ids;
 }
 
 function dacEndProblem(linkName: string, c: CableMedia, cableEnd: CableEnd, side: LinkSideInfo): string | undefined {
@@ -199,7 +285,7 @@ function patchEndProblem(
       return `${linkName}: ${c.name} does not fit ${side.optic.name} on ${side.group.name} ${side.end.ports}`;
     }
     for (const cg of side.cages) {
-      if (!compatibleCables(lib, cg, side.optic).some((x) => x.id === c.id)) {
+      if (!getCompatibleCableIdSet(lib, cg, side.optic).has(c.id)) {
         return `${linkName}: ${c.name} does not fit ${side.optic.name} on ${side.group.name} ${side.end.ports}`;
       }
     }
@@ -220,7 +306,7 @@ function patchEndProblem(
           (cg) =>
             connectorsMate(cableEnd.connector, cg.formFactor) &&
             genderFits(cableEnd.gender, expectedCableGender(cg)) &&
-            compatibleCables(lib, cg).some((x) => x.id === c.id),
+            getCompatibleCableIdSet(lib, cg).has(c.id),
         );
       return ok ? undefined : `${linkName}: ${c.name} does not fit ${side.group.name} ${side.end.ports}`;
     }
@@ -261,6 +347,8 @@ function linkSpeedProblem(
   return undefined;
 }
 
+const cablePlugCache = new WeakMap<CableMedia, { a: number; b: number }>();
+
 /**
  * Connected plug-component dimensions `(a, b)` of `cable` in its native `ends.a -> ends.b` orientation:
  * - direct-attach (`DAC` / `AEC` / `AOC`): `(ends.a.count, ends.b.count)` (`1×1` straight, `1×K` / `K×1` breakout);
@@ -269,61 +357,74 @@ function linkSpeedProblem(
  * - copper patch cables without fiber lanes (`Cat6A`): `(1, 1)` for equal-count straight cables, else reduced ratio.
  */
 export function cablePlugComponent(cable: CableMedia): { a: number; b: number } {
+  const cached = cablePlugCache.get(cable);
+  if (cached) return cached;
+
   const aCount = Math.max(1, cable.ends.a.count);
   const bCount = Math.max(1, cable.ends.b.count);
+  let res: { a: number; b: number };
+
   if (isDirectAttach(cable.type)) {
-    return { a: aCount, b: bCount };
-  }
-  const fm = fiberMap(cable);
-  if (fm.links.length === 0) {
-    if (cable.mapping === 'shuffle') return { a: aCount, b: bCount };
-    const gcd = (x: number, y: number): number => (y === 0 ? x : gcd(y, x % y));
-    const g = gcd(aCount, bCount);
-    return { a: aCount / g, b: bCount / g };
-  }
-  const visitedA = new Uint8Array(aCount);
-  const visitedB = new Uint8Array(bCount);
-  let maxA = 1;
-  let maxB = 1;
-  for (let i = 0; i < aCount; i++) {
-    if (visitedA[i]) continue;
-    const hasEdge = fm.pairs[i]?.some((f) => f > 0) ?? false;
-    if (!hasEdge) continue;
-    let compA = 0;
-    let compB = 0;
-    const qA: number[] = [i];
-    const qB: number[] = [];
-    visitedA[i] = 1;
-    while (qA.length > 0 || qB.length > 0) {
-      while (qA.length > 0) {
-        const u = qA.pop()!;
-        compA++;
-        const row = fm.pairs[u] ?? [];
-        for (let v = 0; v < bCount; v++) {
-          if (row[v] > 0 && !visitedB[v]) {
-            visitedB[v] = 1;
-            qB.push(v);
+    res = { a: aCount, b: bCount };
+  } else {
+    const fm = fiberMap(cable);
+    if (fm.links.length === 0) {
+      if (cable.mapping === 'shuffle') {
+        res = { a: aCount, b: bCount };
+      } else {
+        const gcd = (x: number, y: number): number => (y === 0 ? x : gcd(y, x % y));
+        const g = gcd(aCount, bCount);
+        res = { a: aCount / g, b: bCount / g };
+      }
+    } else {
+      const visitedA = new Uint8Array(aCount);
+      const visitedB = new Uint8Array(bCount);
+      let maxA = 1;
+      let maxB = 1;
+      for (let i = 0; i < aCount; i++) {
+        if (visitedA[i]) continue;
+        const hasEdge = fm.pairs[i]?.some((f) => f > 0) ?? false;
+        if (!hasEdge) continue;
+        let compA = 0;
+        let compB = 0;
+        const qA: number[] = [i];
+        const qB: number[] = [];
+        visitedA[i] = 1;
+        while (qA.length > 0 || qB.length > 0) {
+          while (qA.length > 0) {
+            const u = qA.pop()!;
+            compA++;
+            const row = fm.pairs[u] ?? [];
+            for (let v = 0; v < bCount; v++) {
+              if (row[v] > 0 && !visitedB[v]) {
+                visitedB[v] = 1;
+                qB.push(v);
+              }
+            }
+          }
+          while (qB.length > 0) {
+            const v = qB.pop()!;
+            compB++;
+            for (let u = 0; u < aCount; u++) {
+              if ((fm.pairs[u]?.[v] ?? 0) > 0 && !visitedA[u]) {
+                visitedA[u] = 1;
+                qA.push(u);
+              }
+            }
           }
         }
+        if (compA > maxA) maxA = compA;
+        if (compB > maxB) maxB = compB;
       }
-      while (qB.length > 0) {
-        const v = qB.pop()!;
-        compB++;
-        for (let u = 0; u < aCount; u++) {
-          if ((fm.pairs[u]?.[v] ?? 0) > 0 && !visitedA[u]) {
-            visitedA[u] = 1;
-            qA.push(u);
-          }
-        }
-      }
+      res = { a: maxA, b: maxB };
     }
-    if (compA > maxA) maxA = compA;
-    if (compB > maxB) maxB = compB;
   }
-  return { a: maxA, b: maxB };
+
+  cablePlugCache.set(cable, res);
+  return res;
 }
 
-interface ReceptacleComponent {
+export interface ReceptacleComponent {
   readonly uSize: number;
   readonly vSize: number;
   readonly multiPairs: readonly {
@@ -340,31 +441,919 @@ export interface LinkReceptacleGraph {
   readonly components: readonly ReceptacleComponent[];
 }
 
-function resolveEndpointReceptacle(
+const EMPTY_RECEPTACLE_GRAPH: LinkReceptacleGraph = {
+  usedFromReceptacles: 0,
+  usedToReceptacles: 0,
+  components: [],
+};
+
+interface PoolReceptacleTable {
+  readonly slotCount: number;
+  readonly localCount: number;
+  readonly slotToLocal: Int32Array;
+  readonly localLpr: readonly (number | undefined)[];
+  readonly localPhys: Int32Array;
+  readonly portToLocal: Map<string, number>;
+}
+
+function buildPoolReceptacleTable(
+  group: VGroup,
+  pool: string,
   optic: OpticDefinition | undefined,
   ghw: GroupHardware | undefined,
   directAttach: boolean,
-  memberIdx: number,
-  poolPort: string,
-  fallbackIdx: number,
-): { key: string; lpr?: number; physCount: number } {
-  const dp = poolPort ? ghw?.ports.get(poolPort) : undefined;
-  if (!dp) {
-    return {
-      key: poolPort ? `${memberIdx}\u0000p\u0000${poolPort}` : `${memberIdx}\u0000u\u0000${fallbackIdx}`,
-      physCount: 1,
-    };
+): PoolReceptacleTable {
+  const names = group.poolNames[pool] ?? [];
+  const slotToLocal = new Int32Array(names.length);
+  const localKeyToId = new Map<string, number>();
+  const localLpr: (number | undefined)[] = [];
+  const localPhysArr: number[] = [];
+  const portToLocal = new Map<string, number>();
+
+  for (let at = 0; at < names.length; at++) {
+    const poolPort = names[at];
+    const dp = poolPort ? ghw?.ports.get(poolPort) : undefined;
+    let localKey: string;
+    let lpr: number | undefined;
+    let physCount = 1;
+
+    if (!dp) {
+      localKey = `p\u0000${poolPort}`;
+    } else {
+      const r = directAttach ? 1 : cablesPerPort(dp.group, optic);
+      lpr = dp.fanout / r;
+      const laneIdx = portNumber(poolPort)?.lane ?? 0;
+      const recIdx = lpr > 0 ? Math.floor(laneIdx / lpr) : 0;
+      localKey = `c\u0000${dp.cage}\u0000${recIdx}`;
+      physCount = lpr < 1 ? Math.max(1, Math.round(1 / lpr)) : 1;
+    }
+
+    let id = localKeyToId.get(localKey);
+    if (id === undefined) {
+      id = localLpr.length;
+      localKeyToId.set(localKey, id);
+      localLpr.push(lpr);
+      localPhysArr.push(physCount);
+    }
+    slotToLocal[at] = id;
+    if (!portToLocal.has(poolPort)) {
+      portToLocal.set(poolPort, id);
+    }
   }
-  const r = directAttach ? 1 : cablesPerPort(dp.group, optic);
-  const lpr = dp.fanout / r;
-  const laneIdx = portNumber(poolPort)?.lane ?? 0;
-  const recIdx = lpr > 0 ? Math.floor(laneIdx / lpr) : 0;
+
   return {
-    key: `${memberIdx}\u0000c\u0000${dp.cage}\u0000${recIdx}`,
-    lpr,
-    physCount: lpr < 1 ? Math.max(1, Math.round(1 / lpr)) : 1,
+    slotCount: names.length,
+    localCount: localLpr.length,
+    slotToLocal,
+    localLpr,
+    localPhys: Int32Array.from(localPhysArr),
+    portToLocal,
   };
 }
+
+/**
+ * Shared integer bipartite multigraph -> connected-components kernel used by both symmetry-quotient slices
+ * and general raw-pair expansion.
+ */
+function buildComponentsFromIntPairs(
+  pairsU: Int32Array | readonly number[],
+  pairsV: Int32Array | readonly number[],
+  edgeCount: number,
+  uLprOf: (uKey: number) => number | undefined,
+  uPhysOf: (uKey: number) => number,
+  vLprOf: (vKey: number) => number | undefined,
+  vPhysOf: (vKey: number) => number,
+): LinkReceptacleGraph {
+  if (edgeCount === 0) return EMPTY_RECEPTACLE_GRAPH;
+
+  const uKeyToDense = new Map<number, number>();
+  const vKeyToDense = new Map<number, number>();
+  const uDenseLpr: (number | undefined)[] = [];
+  const vDenseLpr: (number | undefined)[] = [];
+  const uAdjTargets: number[][] = [];
+  const uAdjLanes: number[][] = [];
+  const uAdjIndexMaps: (Map<number, number> | undefined)[] = [];
+  const vAdjTargets: number[][] = [];
+
+  let usedFromReceptacles = 0;
+  let usedToReceptacles = 0;
+
+  for (let e = 0; e < edgeCount; e++) {
+    const uKey = pairsU[e];
+    const vKey = pairsV[e];
+
+    let u = uKeyToDense.get(uKey);
+    if (u === undefined) {
+      u = uDenseLpr.length;
+      uKeyToDense.set(uKey, u);
+      uDenseLpr.push(uLprOf(uKey));
+      usedFromReceptacles += uPhysOf(uKey);
+      uAdjTargets.push([]);
+      uAdjLanes.push([]);
+      uAdjIndexMaps.push(undefined);
+    }
+
+    let v = vKeyToDense.get(vKey);
+    if (v === undefined) {
+      v = vDenseLpr.length;
+      vKeyToDense.set(vKey, v);
+      vDenseLpr.push(vLprOf(vKey));
+      usedToReceptacles += vPhysOf(vKey);
+      vAdjTargets.push([]);
+    }
+
+    const targets = uAdjTargets[u];
+    const lanes = uAdjLanes[u];
+    let idxMap = uAdjIndexMaps[u];
+    let pos = -1;
+    if (idxMap) {
+      pos = idxMap.get(v) ?? -1;
+    } else {
+      pos = targets.indexOf(v);
+    }
+    if (pos === -1) {
+      const nextPos = targets.length;
+      targets.push(v);
+      lanes.push(1);
+      vAdjTargets[v].push(u);
+      if (idxMap) {
+        idxMap.set(v, nextPos);
+      } else if (targets.length === 16) {
+        idxMap = new Map();
+        for (let k = 0; k < targets.length; k++) idxMap.set(targets[k], k);
+        uAdjIndexMaps[u] = idxMap;
+      }
+    } else {
+      lanes[pos] += 1;
+    }
+  }
+
+  const uTotal = uDenseLpr.length;
+  const vTotal = vDenseLpr.length;
+  const visitedU = new Uint8Array(uTotal);
+  const visitedV = new Uint8Array(vTotal);
+  const qU = new Int32Array(uTotal);
+  const qV = new Int32Array(vTotal);
+  const components: ReceptacleComponent[] = [];
+
+  for (let uStart = 0; uStart < uTotal; uStart++) {
+    if (visitedU[uStart]) continue;
+    visitedU[uStart] = 1;
+    let uHead = 0;
+    let uTail = 0;
+    let vHead = 0;
+    let vTail = 0;
+    qU[uTail++] = uStart;
+
+    while (uHead < uTail || vHead < vTail) {
+      while (uHead < uTail) {
+        const u = qU[uHead++];
+        const targets = uAdjTargets[u];
+        for (let k = 0; k < targets.length; k++) {
+          const v = targets[k];
+          if (!visitedV[v]) {
+            visitedV[v] = 1;
+            qV[vTail++] = v;
+          }
+        }
+      }
+      while (vHead < vTail) {
+        const v = qV[vHead++];
+        const rev = vAdjTargets[v];
+        for (let k = 0; k < rev.length; k++) {
+          const u = rev[k];
+          if (!visitedU[u]) {
+            visitedU[u] = 1;
+            qU[uTail++] = u;
+          }
+        }
+      }
+    }
+
+    const multiPairs: {
+      lanes: number;
+      fromLanesPerReceptacle?: number;
+      toLanesPerReceptacle?: number;
+    }[] = [];
+    for (let idx = 0; idx < uTail; idx++) {
+      const u = qU[idx];
+      const fromLpr = uDenseLpr[u];
+      const targets = uAdjTargets[u];
+      const lanes = uAdjLanes[u];
+      for (let k = 0; k < targets.length; k++) {
+        const ln = lanes[k];
+        if (ln > 1) {
+          multiPairs.push({
+            lanes: ln,
+            fromLanesPerReceptacle: fromLpr,
+            toLanesPerReceptacle: vDenseLpr[targets[k]],
+          });
+        }
+      }
+    }
+    components.push({ uSize: uTail, vSize: vTail, multiPairs });
+  }
+
+  return { usedFromReceptacles, usedToReceptacles, components };
+}
+
+function componentShapeKey(c: ReceptacleComponent): string {
+  if (c.multiPairs.length === 0) return `${c.uSize}x${c.vSize}`;
+  const mp = c.multiPairs
+    .map((m) => `${m.lanes}:${m.fromLanesPerReceptacle ?? ''}:${m.toLanesPerReceptacle ?? ''}`)
+    .join(',');
+  return `${c.uSize}x${c.vSize}|${mp}`;
+}
+
+function dedupComponentShapes(comps: readonly ReceptacleComponent[]): ReceptacleComponent[] {
+  const out: ReceptacleComponent[] = [];
+  const seen = new Set<string>();
+  for (const c of comps) {
+    const k = componentShapeKey(c);
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(c);
+    }
+  }
+  return out;
+}
+
+type UniformLinkPlan =
+  | {
+      kind: 'inter';
+      sliceCount: number;
+      sFrom: number;
+      sTo: number;
+      curA: number;
+      curB: number;
+      pattern: 'mesh' | 'round-robin';
+      perPair: number;
+    }
+  | {
+      kind: 'intra';
+      sliceCount: number;
+      sInst: number;
+      curA: number;
+      curB: number;
+      samePool: boolean;
+      pattern: 'mesh' | 'round-robin';
+      perPair: number;
+    };
+
+function isEqualPartitionGridGroup(g: VGroup): boolean {
+  if (!Number.isInteger(g.count) || g.count <= 0) return false;
+  let sub = g.count;
+  const seen = new Set<string>();
+  for (const p of g.partitions) {
+    if (!p.key || seen.has(p.key) || p.sizes) return false;
+    if (!Number.isInteger(p.count) || p.count <= 0) return false;
+    if (sub % p.count !== 0) return false;
+    sub /= p.count;
+    seen.add(p.key);
+  }
+  return true;
+}
+
+interface UniformEndSpec {
+  instanceCount: number;
+  instanceSize: number;
+  literals: string[];
+  counts: number[];
+}
+
+function parseUniformEndSpec(g: VGroup, keyTemplate: string | undefined): UniformEndSpec | undefined {
+  if (!isEqualPartitionGridGroup(g)) return undefined;
+  if (!keyTemplate) {
+    return { instanceCount: 1, instanceSize: g.count, literals: [''], counts: [] };
+  }
+  const vars = keyVars(keyTemplate);
+  if (!vars.length) return undefined;
+  const seen = new Set<string>();
+  const byKey = new Map(g.partitions.map((p) => [p.key, p]));
+  const counts: number[] = [];
+  for (const vName of vars) {
+    if (seen.has(vName)) return undefined;
+    const p = byKey.get(vName);
+    if (!p) return undefined;
+    seen.add(vName);
+    counts.push(p.count);
+  }
+  const literals = keyTemplate.split(/\$\{[\w.-]+\}/);
+  if (literals.length !== vars.length + 1) return undefined;
+  // Adjacent numeric variables must have at least one non-digit separator to prevent key collisions (`1`+`12` vs `11`+`2`).
+  for (let i = 1; i < literals.length - 1; i++) {
+    if (!/\D/.test(literals[i])) return undefined;
+  }
+  const instanceCount = counts.reduce((acc, c) => acc * c, 1);
+  if (instanceCount <= 0 || g.count % instanceCount !== 0) return undefined;
+  return { instanceCount, instanceSize: g.count / instanceCount, literals, counts };
+}
+
+interface TopologyLinkPlans {
+  plans: (UniformLinkPlan | undefined)[];
+  uniformPoolCursorAtStep: Map<string, number>[];
+}
+
+const topoLinkPlanCache = new WeakMap<VirtualTopo, TopologyLinkPlans>();
+
+function computeTopologyLinkPlans(v: VirtualTopo): TopologyLinkPlans {
+  let cached = topoLinkPlanCache.get(v);
+  if (cached) return cached;
+
+  const byName = new Map(v.groups.map((g) => [g.name, g]));
+  // Pool cursor state: number >= 0 when all members of `group` have identical cursor on `pool`; -1 when non-uniform.
+  const poolCursors = new Map<string, number>();
+  const getCursor = (groupName: string, pool: string): number => poolCursors.get(`${groupName}\u0000${pool}`) ?? 0;
+  const setCursor = (groupName: string, pool: string, val: number): void => {
+    poolCursors.set(`${groupName}\u0000${pool}`, val);
+  };
+
+  const plans: (UniformLinkPlan | undefined)[] = [];
+  const uniformPoolCursorAtStep: Map<string, number>[] = [];
+
+  for (const link of v.links) {
+    uniformPoolCursorAtStep.push(new Map(poolCursors));
+    const ga = byName.get(link.from.group);
+    const gb = byName.get(link.to.group);
+    if (!ga || !gb || link.perPair <= 0 || !Number.isInteger(link.perPair)) {
+      plans.push(undefined);
+      continue;
+    }
+
+    const plan = tryBuildSingleUniformPlan(ga, gb, link, getCursor, setCursor);
+    plans.push(plan);
+  }
+
+  cached = { plans, uniformPoolCursorAtStep };
+  topoLinkPlanCache.set(v, cached);
+  return cached;
+}
+
+function tryBuildSingleUniformPlan(
+  ga: VGroup,
+  gb: VGroup,
+  link: VLink,
+  getCursor: (groupName: string, pool: string) => number,
+  setCursor: (groupName: string, pool: string, val: number) => void,
+): UniformLinkPlan | undefined {
+  const poolKeyA = link.from.ports;
+  const poolKeyB = link.to.ports;
+  const curA = getCursor(ga.name, poolKeyA);
+  const curB = getCursor(gb.name, poolKeyB);
+  const pCountA = (ga.poolNames[poolKeyA] ?? []).length;
+  const pCountB = (gb.poolNames[poolKeyB] ?? []).length;
+
+  const markDirty = (): undefined => {
+    setCursor(ga.name, poolKeyA, -1);
+    setCursor(gb.name, poolKeyB, -1);
+    return undefined;
+  };
+
+  if (curA < 0 || curB < 0) return markDirty();
+  if (Object.keys(link.from.filters).length > 0 || Object.keys(link.to.filters).length > 0 || link.map.length > 0) {
+    return markDirty();
+  }
+
+  const fromSpec = parseUniformEndSpec(ga, link.from.key);
+  const toSpec = parseUniformEndSpec(gb, link.to.key);
+  if (!fromSpec || !toSpec) return markDirty();
+
+  const perPair = link.perPair;
+
+  // Intra-group self-instance link (`mesh` or `round-robin` ring inside each instance).
+  if (ga.name === gb.name) {
+    if (!isSelfInstanceLink(link) || fromSpec.instanceSize <= 256) {
+      if (!isSelfInstanceLink(link)) return markDirty();
+    } else {
+      return markDirty();
+    }
+    const sInst = fromSpec.instanceSize;
+    const samePool = poolKeyA === poolKeyB;
+    if (sInst <= 1) {
+      return {
+        kind: 'intra',
+        sliceCount: 0,
+        sInst,
+        curA,
+        curB,
+        samePool,
+        pattern: link.pattern,
+        perPair,
+      };
+    }
+    const endsPerDev = link.pattern === 'mesh' ? (sInst - 1) * perPair : perPair;
+    if (samePool) {
+      if (curA + 2 * endsPerDev > pCountA) return markDirty();
+      setCursor(ga.name, poolKeyA, curA + 2 * endsPerDev);
+    } else {
+      if (curA + endsPerDev > pCountA || curB + endsPerDev > pCountB) return markDirty();
+      setCursor(ga.name, poolKeyA, curA + endsPerDev);
+      setCursor(gb.name, poolKeyB, curB + endsPerDev);
+    }
+    return {
+      kind: 'intra',
+      sliceCount: fromSpec.instanceCount,
+      sInst,
+      curA,
+      curB,
+      samePool,
+      pattern: link.pattern,
+      perPair,
+    };
+  }
+
+  // Inter-group link (`ga.name !== gb.name`).
+  let sliceCount = 0;
+  let sFrom = 0;
+  let sTo = 0;
+  let allFromMatched = false;
+  let allToMatched = false;
+
+  if (!link.from.key && !link.to.key) {
+    sliceCount = 1;
+    sFrom = ga.count;
+    sTo = gb.count;
+    allFromMatched = true;
+    allToMatched = true;
+  } else if (link.from.key && !link.to.key) {
+    sliceCount = 1;
+    sFrom = ga.count;
+    sTo = gb.count;
+    allFromMatched = true;
+    allToMatched = true;
+  } else if (!link.from.key && link.to.key) {
+    if (link.pattern === 'mesh') {
+      sliceCount = 1;
+      sFrom = ga.count;
+      sTo = gb.count;
+      allFromMatched = true;
+      allToMatched = true;
+    } else {
+      return markDirty();
+    }
+  } else {
+    // Both `link.from.key` and `link.to.key` are set.
+    if (
+      fromSpec.literals.length !== toSpec.literals.length ||
+      !fromSpec.literals.every((lit, idx) => lit === toSpec.literals[idx])
+    ) {
+      return markDirty();
+    }
+    sliceCount = 1;
+    for (let i = 0; i < fromSpec.counts.length; i++) {
+      sliceCount *= Math.min(fromSpec.counts[i], toSpec.counts[i]);
+    }
+    sFrom = fromSpec.instanceSize;
+    sTo = toSpec.instanceSize;
+    allFromMatched = sliceCount === fromSpec.instanceCount;
+    allToMatched = sliceCount === toSpec.instanceCount;
+  }
+
+  if (sliceCount <= 0 || sFrom <= 0 || sTo <= 0) {
+    return { kind: 'inter', sliceCount: 0, sFrom: 0, sTo: 0, curA, curB, pattern: link.pattern, perPair };
+  }
+
+  const deltaFrom = link.pattern === 'mesh' ? sTo * perPair : perPair;
+  const q = Math.floor(sFrom / sTo);
+  const rem = sFrom % sTo;
+  const maxDeltaTo = link.pattern === 'mesh' ? sFrom * perPair : (q + (rem > 0 ? 1 : 0)) * perPair;
+  const exactUniformTo = link.pattern === 'mesh' || rem === 0;
+
+  if (curA + deltaFrom > pCountA || curB + maxDeltaTo > pCountB) {
+    return markDirty();
+  }
+
+  setCursor(ga.name, poolKeyA, allFromMatched ? curA + deltaFrom : -1);
+  setCursor(gb.name, poolKeyB, allToMatched && exactUniformTo ? curB + maxDeltaTo : -1);
+
+  return {
+    kind: 'inter',
+    sliceCount,
+    sFrom,
+    sTo,
+    curA,
+    curB,
+    pattern: link.pattern,
+    perPair,
+  };
+}
+
+function partitionIndicesBySharedReceptacles(
+  memberCount: number,
+  perPair: number,
+  startCursor: number,
+  table: PoolReceptacleTable,
+): number[][] {
+  const parent = new Int32Array(memberCount);
+  for (let i = 0; i < memberCount; i++) parent[i] = i;
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    let c = x;
+    while (c !== r) {
+      const nxt = parent[c];
+      parent[c] = r;
+      c = nxt;
+    }
+    return r;
+  };
+  const owner = new Int32Array(table.localCount).fill(-1);
+  for (let i = 0; i < memberCount; i++) {
+    const base = startCursor + i * perPair;
+    for (let k = 0; k < perPair; k++) {
+      const r = table.slotToLocal[base + k];
+      const prev = owner[r];
+      if (prev === -1) {
+        owner[r] = i;
+      } else {
+        const ra = find(prev);
+        const rb = find(i);
+        if (ra !== rb) {
+          if (ra < rb) parent[rb] = ra;
+          else parent[ra] = rb;
+        }
+      }
+    }
+  }
+
+  const buckets = new Map<number, number[]>();
+  for (let i = 0; i < memberCount; i++) {
+    const root = find(i);
+    const list = buckets.get(root);
+    if (list) list.push(i);
+    else buckets.set(root, [i]);
+  }
+  return [...buckets.values()];
+}
+
+function uniqueBlockRepresentatives(
+  blocks: readonly number[][],
+  perPair: number,
+  startCursor: number,
+  table: PoolReceptacleTable,
+): number[][] {
+  const reps: number[][] = [];
+  const seenSigs = new Set<string>();
+  for (const blk of blocks) {
+    const relabel = new Map<number, number>();
+    const parts: string[] = [];
+    for (let idx = 0; idx < blk.length; idx++) {
+      const m = blk[idx];
+      const base = startCursor + m * perPair;
+      for (let k = 0; k < perPair; k++) {
+        const r = table.slotToLocal[base + k];
+        let norm = relabel.get(r);
+        if (norm === undefined) {
+          norm = relabel.size;
+          relabel.set(r, norm);
+        }
+        parts.push(`${norm}:${table.localLpr[r] ?? ''}`);
+      }
+      parts.push('|');
+    }
+    const sig = parts.join(',');
+    if (!seenSigs.has(sig)) {
+      seenSigs.add(sig);
+      reps.push(blk);
+    }
+  }
+  return reps;
+}
+
+function evalRoundRobinStar(
+  tableA: PoolReceptacleTable,
+  curA: number,
+  tableB: PoolReceptacleTable,
+  curB: number,
+  fromCount: number,
+  perPair: number,
+): LinkReceptacleGraph {
+  const edgeCount = fromCount * perPair;
+  if (edgeCount === 0) return EMPTY_RECEPTACLE_GRAPH;
+  const pairsU = new Int32Array(edgeCount);
+  const pairsV = new Int32Array(edgeCount);
+  const rCountA = Math.max(1, tableA.localCount);
+  let e = 0;
+  for (let i = 0; i < fromCount; i++) {
+    for (let k = 0; k < perPair; k++) {
+      const rA = tableA.slotToLocal[curA + k];
+      const rB = tableB.slotToLocal[curB + e];
+      pairsU[e] = i * rCountA + rA;
+      pairsV[e] = rB;
+      e++;
+    }
+  }
+  return buildComponentsFromIntPairs(
+    pairsU,
+    pairsV,
+    edgeCount,
+    (uKey) => tableA.localLpr[uKey % rCountA],
+    (uKey) => tableA.localPhys[uKey % rCountA],
+    (vKey) => tableB.localLpr[vKey],
+    (vKey) => tableB.localPhys[vKey],
+  );
+}
+
+function evaluateUniformLinkPlan(
+  plan: UniformLinkPlan,
+  tableA: PoolReceptacleTable,
+  tableB: PoolReceptacleTable,
+): LinkReceptacleGraph {
+  if (plan.sliceCount <= 0) return EMPTY_RECEPTACLE_GRAPH;
+
+  if (plan.kind === 'intra') {
+    const { sliceCount, sInst, curA, curB, samePool, pattern, perPair } = plan;
+    if (sInst <= 1) return EMPTY_RECEPTACLE_GRAPH;
+    const pairCount = pattern === 'mesh' ? (sInst * (sInst - 1)) / 2 : sInst;
+    const edgeCount = pairCount * perPair;
+    const pairsU = new Int32Array(edgeCount);
+    const pairsV = new Int32Array(edgeCount);
+    const curFrom = new Int32Array(sInst).fill(curA);
+    const curTo = samePool ? curFrom : new Int32Array(sInst).fill(curB);
+    const rCountA = Math.max(1, tableA.localCount);
+    const rCountB = Math.max(1, tableB.localCount);
+    let e = 0;
+
+    if (pattern === 'mesh') {
+      for (let i = 0; i < sInst; i++) {
+        for (let j = i + 1; j < sInst; j++) {
+          for (let k = 0; k < perPair; k++) {
+            const rA = tableA.slotToLocal[curFrom[i]++];
+            const rB = tableB.slotToLocal[curTo[j]++];
+            pairsU[e] = i * rCountA + rA;
+            pairsV[e] = j * rCountB + rB;
+            e++;
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i < sInst; i++) {
+        const j = (i + 1) % sInst;
+        for (let k = 0; k < perPair; k++) {
+          const rA = tableA.slotToLocal[curFrom[i]++];
+          const rB = tableB.slotToLocal[curTo[j]++];
+          pairsU[e] = i * rCountA + rA;
+          pairsV[e] = j * rCountB + rB;
+          e++;
+        }
+      }
+    }
+
+    const single = buildComponentsFromIntPairs(
+      pairsU,
+      pairsV,
+      edgeCount,
+      (uKey) => tableA.localLpr[uKey % rCountA],
+      (uKey) => tableA.localPhys[uKey % rCountA],
+      (vKey) => tableB.localLpr[vKey % rCountB],
+      (vKey) => tableB.localPhys[vKey % rCountB],
+    );
+    return {
+      usedFromReceptacles: sliceCount * single.usedFromReceptacles,
+      usedToReceptacles: sliceCount * single.usedToReceptacles,
+      components: single.components,
+    };
+  }
+
+  const { sliceCount, sFrom, sTo, curA, curB, pattern, perPair } = plan;
+  if (sFrom <= 0 || sTo <= 0) return EMPTY_RECEPTACLE_GRAPH;
+
+  if (pattern === 'round-robin') {
+    const q = Math.floor(sFrom / sTo);
+    const rem = sFrom % sTo;
+    const starHi = rem > 0 ? evalRoundRobinStar(tableA, curA, tableB, curB, q + 1, perPair) : undefined;
+    const starLo = q > 0 && sTo > rem ? evalRoundRobinStar(tableA, curA, tableB, curB, q, perPair) : undefined;
+    const usedFromPerSlice =
+      rem * (starHi?.usedFromReceptacles ?? 0) + (sTo - rem) * (starLo?.usedFromReceptacles ?? 0);
+    const usedToPerSlice =
+      rem * (starHi?.usedToReceptacles ?? 0) + (sTo - rem) * (starLo?.usedToReceptacles ?? 0);
+    const components = dedupComponentShapes([
+      ...(starHi?.components ?? []),
+      ...(starLo?.components ?? []),
+    ]);
+    return {
+      usedFromReceptacles: sliceCount * usedFromPerSlice,
+      usedToReceptacles: sliceCount * usedToPerSlice,
+      components,
+    };
+  }
+
+  // Uniform inter-group `mesh`: exact `I_block × J_block` symmetry quotient.
+  const seenA = new Uint8Array(tableA.localCount);
+  let physOneA = 0;
+  const endA = curA + sTo * perPair;
+  for (let at = curA; at < endA; at++) {
+    const r = tableA.slotToLocal[at];
+    if (!seenA[r]) {
+      seenA[r] = 1;
+      physOneA += tableA.localPhys[r];
+    }
+  }
+
+  const seenB = new Uint8Array(tableB.localCount);
+  let physOneB = 0;
+  const endB = curB + sFrom * perPair;
+  for (let at = curB; at < endB; at++) {
+    const r = tableB.slotToLocal[at];
+    if (!seenB[r]) {
+      seenB[r] = 1;
+      physOneB += tableB.localPhys[r];
+    }
+  }
+
+  const iBlocks = partitionIndicesBySharedReceptacles(sFrom, perPair, curB, tableB);
+  const jBlocks = partitionIndicesBySharedReceptacles(sTo, perPair, curA, tableA);
+  const iReps = uniqueBlockRepresentatives(iBlocks, perPair, curB, tableB);
+  const jReps = uniqueBlockRepresentatives(jBlocks, perPair, curA, tableA);
+
+  const rCountA = Math.max(1, tableA.localCount);
+  const rCountB = Math.max(1, tableB.localCount);
+  const allComps: ReceptacleComponent[] = [];
+
+  for (const iBlk of iReps) {
+    for (const jBlk of jReps) {
+      const edgeCount = iBlk.length * jBlk.length * perPair;
+      const pairsU = new Int32Array(edgeCount);
+      const pairsV = new Int32Array(edgeCount);
+      let e = 0;
+      for (let ii = 0; ii < iBlk.length; ii++) {
+        const i = iBlk[ii];
+        for (let jj = 0; jj < jBlk.length; jj++) {
+          const j = jBlk[jj];
+          for (let k = 0; k < perPair; k++) {
+            const rA = tableA.slotToLocal[curA + j * perPair + k];
+            const rB = tableB.slotToLocal[curB + i * perPair + k];
+            pairsU[e] = ii * rCountA + rA;
+            pairsV[e] = jj * rCountB + rB;
+            e++;
+          }
+        }
+      }
+      const cellGraph = buildComponentsFromIntPairs(
+        pairsU,
+        pairsV,
+        edgeCount,
+        (uKey) => tableA.localLpr[uKey % rCountA],
+        (uKey) => tableA.localPhys[uKey % rCountA],
+        (vKey) => tableB.localLpr[vKey % rCountB],
+        (vKey) => tableB.localPhys[vKey % rCountB],
+      );
+      for (const c of cellGraph.components) allComps.push(c);
+    }
+  }
+
+  return {
+    usedFromReceptacles: sliceCount * sFrom * physOneA,
+    usedToReceptacles: sliceCount * sTo * physOneB,
+    components: dedupComponentShapes(allComps),
+  };
+}
+
+function buildRawPairsReceptacleGraph(
+  ga: VGroup,
+  gb: VGroup,
+  link: VLink,
+  tableA: PoolReceptacleTable,
+  tableB: PoolReceptacleTable,
+  opticA: OpticDefinition | undefined,
+  opticB: OpticDefinition | undefined,
+  ghwA: GroupHardware | undefined,
+  ghwB: GroupHardware | undefined,
+  directAttach: boolean,
+  pairs: readonly RawPortPair[],
+): LinkReceptacleGraph {
+  if (!pairs.length) return EMPTY_RECEPTACLE_GRAPH;
+
+  const extraLprA: (number | undefined)[] = [];
+  const extraPhysA: number[] = [];
+  const extraPortMapA = new Map<string, number>();
+
+  const extraLprB: (number | undefined)[] = [];
+  const extraPhysB: number[] = [];
+  const extraPortMapB = new Map<string, number>();
+
+  const resolveAdHocLocal = (
+    poolPort: string,
+    table: PoolReceptacleTable,
+    optic: OpticDefinition | undefined,
+    ghw: GroupHardware | undefined,
+    extraMap: Map<string, number>,
+    extraLpr: (number | undefined)[],
+    extraPhys: number[],
+  ): number => {
+    const known = table.portToLocal.get(poolPort);
+    if (known !== undefined) return known;
+    const existing = extraMap.get(poolPort);
+    if (existing !== undefined) return existing;
+
+    const dp = ghw?.ports.get(poolPort);
+    let lpr: number | undefined;
+    let phys = 1;
+    let canonicalKey = `p\u0000${poolPort}`;
+    if (dp) {
+      const r = directAttach ? 1 : cablesPerPort(dp.group, optic);
+      lpr = dp.fanout / r;
+      const laneIdx = portNumber(poolPort)?.lane ?? 0;
+      const recIdx = lpr > 0 ? Math.floor(laneIdx / lpr) : 0;
+      canonicalKey = `c\u0000${dp.cage}\u0000${recIdx}`;
+      phys = lpr < 1 ? Math.max(1, Math.round(1 / lpr)) : 1;
+    }
+    let id = extraMap.get(canonicalKey);
+    if (id === undefined) {
+      id = table.localCount + extraLpr.length;
+      extraLpr.push(lpr);
+      extraPhys.push(phys);
+      extraMap.set(canonicalKey, id);
+    }
+    extraMap.set(poolPort, id);
+    return id;
+  };
+
+  // Pre-scan any unknown non-empty ports so `stride` is fixed before encoding integer keys.
+  for (let i = 0; i < pairs.length; i++) {
+    const p = pairs[i];
+    if (p.fromPoolPort && !tableA.portToLocal.has(p.fromPoolPort)) {
+      resolveAdHocLocal(p.fromPoolPort, tableA, opticA, ghwA, extraPortMapA, extraLprA, extraPhysA);
+    }
+    if (p.toPoolPort && !tableB.portToLocal.has(p.toPoolPort)) {
+      resolveAdHocLocal(p.toPoolPort, tableB, opticB, ghwB, extraPortMapB, extraLprB, extraPhysB);
+    }
+  }
+
+  const strideA = Math.max(1, tableA.localCount + extraLprA.length);
+  const strideB = Math.max(1, tableB.localCount + extraLprB.length);
+  let maxMemberA = Math.max(1, ga.count);
+  let maxMemberB = Math.max(1, gb.count);
+  for (let i = 0; i < pairs.length; i++) {
+    if (pairs[i].fromMemberIdx >= maxMemberA) maxMemberA = pairs[i].fromMemberIdx + 1;
+    if (pairs[i].toMemberIdx >= maxMemberB) maxMemberB = pairs[i].toMemberIdx + 1;
+  }
+  const overflowBaseA = maxMemberA * strideA;
+  const overflowBaseB = maxMemberB * strideB;
+
+  const pairsU: number[] = new Array(pairs.length);
+  const pairsV: number[] = new Array(pairs.length);
+
+  for (let i = 0; i < pairs.length; i++) {
+    const p = pairs[i];
+    if (!p.fromPoolPort) {
+      pairsU[i] = overflowBaseA + i;
+    } else {
+      const locA = tableA.portToLocal.get(p.fromPoolPort) ?? extraPortMapA.get(p.fromPoolPort)!;
+      pairsU[i] = p.fromMemberIdx * strideA + locA;
+    }
+
+    if (!p.toPoolPort) {
+      pairsV[i] = overflowBaseB + i;
+    } else {
+      const locB = tableB.portToLocal.get(p.toPoolPort) ?? extraPortMapB.get(p.toPoolPort)!;
+      pairsV[i] = p.toMemberIdx * strideB + locB;
+    }
+  }
+
+  void link;
+  return buildComponentsFromIntPairs(
+    pairsU,
+    pairsV,
+    pairs.length,
+    (uKey) => {
+      if (uKey >= overflowBaseA) return undefined;
+      const loc = uKey % strideA;
+      return loc < tableA.localCount ? tableA.localLpr[loc] : extraLprA[loc - tableA.localCount];
+    },
+    (uKey) => {
+      if (uKey >= overflowBaseA) return 1;
+      const loc = uKey % strideA;
+      return loc < tableA.localCount ? tableA.localPhys[loc] : extraPhysA[loc - tableA.localCount];
+    },
+    (vKey) => {
+      if (vKey >= overflowBaseB) return undefined;
+      const loc = vKey % strideB;
+      return loc < tableB.localCount ? tableB.localLpr[loc] : extraLprB[loc - tableB.localCount];
+    },
+    (vKey) => {
+      if (vKey >= overflowBaseB) return 1;
+      const loc = vKey % strideB;
+      return loc < tableB.localCount ? tableB.localPhys[loc] : extraPhysB[loc - tableB.localCount];
+    },
+  );
+}
+
+const lazyExpandedLinksCache = new WeakMap<VirtualTopo, Map<VLink, RawPortPair[]>>();
+
+function getLazyExpandedLinks(v: VirtualTopo): Map<VLink, RawPortPair[]> {
+  let cached = lazyExpandedLinksCache.get(v);
+  if (!cached) {
+    cached = expandVirtualLinks(v.groups, v.links);
+    lazyExpandedLinksCache.set(v, cached);
+  }
+  return cached;
+}
+
+const linkGraphCache = new WeakMap<
+  VirtualTopo,
+  WeakMap<Library, WeakMap<ReadonlyMap<string, GroupHardware>, Map<string, LinkReceptacleGraph>>>
+>();
 
 /**
  * Group a link's expanded port pairs into physical receptacles on `from` and `to` and decompose into connected components.
@@ -377,106 +1366,76 @@ export function buildLinkReceptacleGraph(
   hw: ReadonlyMap<string, GroupHardware>,
   rawPairs?: readonly RawPortPair[],
 ): LinkReceptacleGraph {
+  const isCanonicalLink = rawPairs === undefined && v.links[link.index] === link;
+  if (isCanonicalLink) {
+    const existing = linkGraphCache.get(v)?.get(lib)?.get(hw)?.get(`${link.index}:${directAttach ? 1 : 0}`);
+    if (existing) return existing;
+  }
+
   const byName = new Map(v.groups.map((g) => [g.name, g]));
   const ga = byName.get(link.from.group);
   const gb = byName.get(link.to.group);
-  if (!ga || !gb) return { usedFromReceptacles: 0, usedToReceptacles: 0, components: [] };
-
-  const pairs = rawPairs ?? expandVirtualLink(v, link);
-  if (!pairs.length) return { usedFromReceptacles: 0, usedToReceptacles: 0, components: [] };
+  if (!ga || !gb) return EMPTY_RECEPTACLE_GRAPH;
 
   const ghwA = hw.get(ga.name);
   const ghwB = hw.get(gb.name);
   const opticA = ga.poolOptics[link.from.ports] ? lib.optics.get(ga.poolOptics[link.from.ports]) : undefined;
   const opticB = gb.poolOptics[link.to.ports] ? lib.optics.get(gb.poolOptics[link.to.ports]) : undefined;
+  const tableA = buildPoolReceptacleTable(ga, link.from.ports, opticA, ghwA, directAttach);
+  const tableB = buildPoolReceptacleTable(gb, link.to.ports, opticB, ghwB, directAttach);
 
-  const uMeta = new Map<string, { lpr?: number; physCount: number }>();
-  const vMeta = new Map<string, { lpr?: number; physCount: number }>();
-  const uAdj = new Map<string, Map<string, number>>();
-  const vAdj = new Map<string, string[]>();
+  let result: LinkReceptacleGraph | undefined;
 
-  for (let i = 0; i < pairs.length; i++) {
-    const p = pairs[i];
-    const u = resolveEndpointReceptacle(opticA, ghwA, directAttach, p.fromMemberIdx, p.fromPoolPort, i);
-    const vNode = resolveEndpointReceptacle(opticB, ghwB, directAttach, p.toMemberIdx, p.toPoolPort, i);
-    if (!uMeta.has(u.key)) uMeta.set(u.key, { lpr: u.lpr, physCount: u.physCount });
-    if (!vMeta.has(vNode.key)) vMeta.set(vNode.key, { lpr: vNode.lpr, physCount: vNode.physCount });
-
-    let neighbors = uAdj.get(u.key);
-    if (!neighbors) {
-      neighbors = new Map<string, number>();
-      uAdj.set(u.key, neighbors);
+  if (rawPairs === undefined) {
+    const topoPlans = computeTopologyLinkPlans(v);
+    let plan: UniformLinkPlan | undefined;
+    if (isCanonicalLink) {
+      plan = topoPlans.plans[link.index];
+    } else if (link.index >= 0 && link.index < topoPlans.uniformPoolCursorAtStep.length) {
+      const snap = topoPlans.uniformPoolCursorAtStep[link.index];
+      const tempCursors = new Map(snap);
+      plan = tryBuildSingleUniformPlan(
+        ga,
+        gb,
+        link,
+        (gn, pl) => tempCursors.get(`${gn}\u0000${pl}`) ?? 0,
+        (gn, pl, val) => {
+          tempCursors.set(`${gn}\u0000${pl}`, val);
+        },
+      );
     }
-    const prev = neighbors.get(vNode.key) ?? 0;
-    neighbors.set(vNode.key, prev + 1);
-    if (prev === 0) {
-      const rev = vAdj.get(vNode.key);
-      if (rev) rev.push(u.key);
-      else vAdj.set(vNode.key, [u.key]);
+    if (plan) {
+      result = evaluateUniformLinkPlan(plan, tableA, tableB);
     }
   }
 
-  let usedFromReceptacles = 0;
-  for (const m of uMeta.values()) usedFromReceptacles += m.physCount;
-  let usedToReceptacles = 0;
-  for (const m of vMeta.values()) usedToReceptacles += m.physCount;
-
-  const visitedU = new Set<string>();
-  const visitedV = new Set<string>();
-  const components: ReceptacleComponent[] = [];
-
-  for (const uStart of uAdj.keys()) {
-    if (visitedU.has(uStart)) continue;
-    const compU: string[] = [];
-    const compV: string[] = [];
-    const qU: string[] = [uStart];
-    const qV: string[] = [];
-    visitedU.add(uStart);
-
-    while (qU.length > 0 || qV.length > 0) {
-      while (qU.length > 0) {
-        const uKey = qU.pop()!;
-        compU.push(uKey);
-        for (const vKey of uAdj.get(uKey)?.keys() ?? []) {
-          if (!visitedV.has(vKey)) {
-            visitedV.add(vKey);
-            qV.push(vKey);
-          }
-        }
-      }
-      while (qV.length > 0) {
-        const vKey = qV.pop()!;
-        compV.push(vKey);
-        for (const uKey of vAdj.get(vKey) ?? []) {
-          if (!visitedU.has(uKey)) {
-            visitedU.add(uKey);
-            qU.push(uKey);
-          }
-        }
-      }
-    }
-
-    const multiPairs: {
-      lanes: number;
-      fromLanesPerReceptacle?: number;
-      toLanesPerReceptacle?: number;
-    }[] = [];
-    for (const uKey of compU) {
-      const fromLpr = uMeta.get(uKey)?.lpr;
-      for (const [vKey, lanes] of uAdj.get(uKey) ?? []) {
-        if (lanes > 1) {
-          multiPairs.push({
-            lanes,
-            fromLanesPerReceptacle: fromLpr,
-            toLanesPerReceptacle: vMeta.get(vKey)?.lpr,
-          });
-        }
-      }
-    }
-    components.push({ uSize: compU.length, vSize: compV.length, multiPairs });
+  if (!result) {
+    const pairs =
+      rawPairs ??
+      (isCanonicalLink ? (getLazyExpandedLinks(v).get(link) ?? []) : expandVirtualLink(v, link));
+    result = buildRawPairsReceptacleGraph(ga, gb, link, tableA, tableB, opticA, opticB, ghwA, ghwB, directAttach, pairs);
   }
 
-  return { usedFromReceptacles, usedToReceptacles, components };
+  if (isCanonicalLink) {
+    let byLib = linkGraphCache.get(v);
+    if (!byLib) {
+      byLib = new WeakMap();
+      linkGraphCache.set(v, byLib);
+    }
+    let byHw = byLib.get(lib);
+    if (!byHw) {
+      byHw = new WeakMap();
+      byLib.set(lib, byHw);
+    }
+    let byKey = byHw.get(hw);
+    if (!byKey) {
+      byKey = new Map();
+      byHw.set(hw, byKey);
+    }
+    byKey.set(`${link.index}:${directAttach ? 1 : 0}`, result);
+  }
+
+  return result;
 }
 
 function receptacleFanoutProblem(
@@ -508,31 +1467,31 @@ function receptacleFanoutProblem(
   return undefined;
 }
 
-/**
- * Orient `cable` (`ends.a` / `ends.b`) onto `(link.from, link.to)`. Returns `{ fromEnd, toEnd, problem }`,
- * where `problem` is `undefined` iff `cable` validly connects both ends of `link` (including physical receptacle fanout).
- */
-export function orientLinkCable(
+interface PrecomputedLinkContext {
+  readonly ga: VGroup;
+  readonly gb: VGroup;
+  readonly sideA: LinkSideInfo;
+  readonly sideB: LinkSideInfo;
+  readonly speedErr?: string;
+}
+
+function orientLinkCableWithContext(
   lib: Library,
   v: VirtualTopo,
   link: VLink,
   cable: CableMedia,
-  hw: ReadonlyMap<string, GroupHardware> = topoHardware(lib, v),
+  hw: ReadonlyMap<string, GroupHardware>,
+  ctx: PrecomputedLinkContext,
   rawPairs?: readonly RawPortPair[],
   precomputedGraph?: LinkReceptacleGraph,
 ): { fromEnd: CableEnd; toEnd: CableEnd; problem?: string } {
-  const byName = new Map(v.groups.map((g) => [g.name, g]));
-  const ga = byName.get(link.from.group);
-  const gb = byName.get(link.to.group);
-  if (!ga || !gb || !(link.from.ports in ga.pools) || !(link.to.ports in gb.pools)) {
+  const { ga, gb, sideA, sideB, speedErr } = ctx;
+  if (!(link.from.ports in ga.pools) || !(link.to.ports in gb.pools)) {
     return { fromEnd: cable.ends.a, toEnd: cable.ends.b, problem: `${link.name}: undefined link end` };
   }
   if (!isDataCable(cable)) {
     return { fromEnd: cable.ends.a, toEnd: cable.ends.b, problem: `${link.name}: ${cable.name} is not a data cable` };
   }
-
-  const sideA = buildLinkSide(lib, link.from, ga, hw.get(ga.name));
-  const sideB = buildLinkSide(lib, link.to, gb, hw.get(gb.name));
   if ((sideA.opticId && !sideA.optic) || (sideB.opticId && !sideB.optic)) {
     return { fromEnd: cable.ends.a, toEnd: cable.ends.b, problem: `${link.name}: unknown pool optic` };
   }
@@ -569,7 +1528,6 @@ export function orientLinkCable(
   const baCap = baEndOk ? orientedLinksPerCable(sideA, sideB, cable.ends.b, cable.ends.a) : -1;
   const preferredEndChosen = abEndOk && (!baEndOk || abCap >= baCap) ? abPair : baPair;
 
-  const speedErr = linkSpeedProblem(link, ga, gb, hw);
   if (speedErr) return { ...preferredEndChosen, problem: speedErr };
 
   const graph = precomputedGraph ?? buildLinkReceptacleGraph(lib, v, link, direct, hw, rawPairs);
@@ -588,10 +1546,34 @@ export function orientLinkCable(
   return { ...preferredEndChosen, problem: fanoutErr };
 }
 
+/**
+ * Orient `cable` (`ends.a` / `ends.b`) onto `(link.from, link.to)`. Returns `{ fromEnd, toEnd, problem }`,
+ * where `problem` is `undefined` iff `cable` validly connects both ends of `link` (including physical receptacle fanout).
+ */
+export function orientLinkCable(
+  lib: Library,
+  v: VirtualTopo,
+  link: VLink,
+  cable: CableMedia,
+  hw: ReadonlyMap<string, GroupHardware> = topoHardware(lib, v),
+  rawPairs?: readonly RawPortPair[],
+  precomputedGraph?: LinkReceptacleGraph,
+): { fromEnd: CableEnd; toEnd: CableEnd; problem?: string } {
+  const byName = new Map(v.groups.map((g) => [g.name, g]));
+  const ga = byName.get(link.from.group);
+  const gb = byName.get(link.to.group);
+  if (!ga || !gb || !(link.from.ports in ga.pools) || !(link.to.ports in gb.pools)) {
+    return { fromEnd: cable.ends.a, toEnd: cable.ends.b, problem: `${link.name}: undefined link end` };
+  }
+  const sideA = buildLinkSide(lib, link.from, ga, hw.get(ga.name));
+  const sideB = buildLinkSide(lib, link.to, gb, hw.get(gb.name));
+  const speedErr = linkSpeedProblem(link, ga, gb, hw);
+  return orientLinkCableWithContext(lib, v, link, cable, hw, { ga, gb, sideA, sideB, speedErr }, rawPairs, precomputedGraph);
+}
+
 /** Validate every `link.cable` across `v.links` against both ends' pools, cages, modes, optics, and receptacle fanout. */
 function mediaProblems(lib: Library, v: VirtualTopo, hw: ReadonlyMap<string, GroupHardware>): Problem[] {
   const byName = new Map(v.groups.map((g) => [g.name, g]));
-  const expandedByLink = expandVirtualLinks(v.groups, v.links);
   const problems: Problem[] = [];
   for (const link of v.links) {
     if (!link.cable) continue;
@@ -620,7 +1602,7 @@ function mediaProblems(lib: Library, v: VirtualTopo, hw: ReadonlyMap<string, Gro
       }
     }
     const speedErr = linkSpeedProblem(link, ga, gb, hw);
-    const oriented = orientLinkCable(lib, v, link, c, hw, expandedByLink.get(link));
+    const oriented = orientLinkCable(lib, v, link, c, hw);
     if (oriented.problem && oriented.problem !== speedErr) problems.push({ message: oriented.problem });
   }
   return problems;
@@ -636,24 +1618,90 @@ export function compatibleLinkCables(
   const byName = new Map(v.groups.map((g) => [g.name, g]));
   const ga = byName.get(link.from.group);
   const gb = byName.get(link.to.group);
-  if (!ga || !gb || linkSpeedProblem(link, ga, gb, hw)) return [];
+  const speedErr = ga && gb ? linkSpeedProblem(link, ga, gb, hw) : undefined;
+  if (!ga || !gb || speedErr || !(link.from.ports in ga.pools) || !(link.to.ports in gb.pools)) return [];
 
-  const rawPairs = expandVirtualLink(v, link);
+  const sideA = buildLinkSide(lib, link.from, ga, hw.get(ga.name));
+  const sideB = buildLinkSide(lib, link.to, gb, hw.get(gb.name));
+  if ((sideA.opticId && !sideA.optic) || (sideB.opticId && !sideB.optic)) return [];
+  const ctx: PrecomputedLinkContext = { ga, gb, sideA, sideB };
+
   let optGraph: LinkReceptacleGraph | undefined;
   let dacGraph: LinkReceptacleGraph | undefined;
   const graphFor = (direct: boolean): LinkReceptacleGraph => {
     if (direct) {
-      dacGraph ??= buildLinkReceptacleGraph(lib, v, link, true, hw, rawPairs);
+      dacGraph ??= buildLinkReceptacleGraph(lib, v, link, true, hw);
       return dacGraph;
     }
-    optGraph ??= buildLinkReceptacleGraph(lib, v, link, false, hw, rawPairs);
+    optGraph ??= buildLinkReceptacleGraph(lib, v, link, false, hw);
     return optGraph;
   };
 
   return lib.cableMedia
     .items()
-    .filter((c) => !orientLinkCable(lib, v, link, c, hw, rawPairs, graphFor(isDirectAttach(c.type))).problem)
+    .filter((c) => !orientLinkCableWithContext(lib, v, link, c, hw, ctx, undefined, graphFor(isDirectAttach(c.type))).problem)
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+interface ProfileCageResolution {
+  resolved: ResolvedPort | undefined;
+  parsedMode: { fanout: number; speedGbps: number } | undefined;
+  hasModule: boolean;
+}
+
+const profileCageCache = new WeakMap<
+  Library,
+  WeakMap<DeviceDefinition, WeakMap<BreakoutProfile, Map<string, ProfileCageResolution>>>
+>();
+
+function getProfileCageMap(
+  lib: Library,
+  device: DeviceDefinition,
+  profile: BreakoutProfile,
+  data: DataPorts,
+): Map<string, ProfileCageResolution> {
+  let byDev = profileCageCache.get(lib);
+  if (!byDev) {
+    byDev = new WeakMap();
+    profileCageCache.set(lib, byDev);
+  }
+  let byProf = byDev.get(device);
+  if (!byProf) {
+    byProf = new WeakMap();
+    byDev.set(device, byProf);
+  }
+  let map = byProf.get(profile);
+  if (map) return map;
+
+  map = new Map<string, ProfileCageResolution>();
+  const defaultByGroupId = new Map<string, ProfileCageResolution>();
+
+  const buildEntry = (ref: string): ProfileCageResolution => {
+    const resolved = resolvePort(lib, device, ref, profile);
+    const parsedMode = resolved ? parseMode(resolved.mode) : undefined;
+    const hasModule = Boolean(resolved && (resolved.optic || directAttachType(resolved.reach)));
+    return { resolved, parsedMode, hasModule };
+  };
+
+  for (const g of device.ports) {
+    for (let idx = 1; idx <= g.count; idx++) {
+      const ref = `${g.id}/${idx}`;
+      if (Object.hasOwn(profile.overrides, ref)) {
+        map.set(ref, buildEntry(ref));
+      } else {
+        let groupDefault = defaultByGroupId.get(g.id);
+        if (!groupDefault) {
+          groupDefault = buildEntry(ref);
+          defaultByGroupId.set(g.id, groupDefault);
+        }
+        map.set(ref, groupDefault);
+      }
+    }
+  }
+  // Ensure any data-port refs are covered (already covered above, kept as invariant).
+  void data;
+  byProf.set(profile, map);
+  return map;
 }
 
 /**
@@ -661,19 +1709,20 @@ export function compatibleLinkCables(
  * profile gives as a Rack Designer placement with that profile gets it (`resolvePort`). A cage broken out n ways
  * holds sub-ports `<port>a` … (lane letters a, b, …); unbroken (fanout 1), the plain name.
  */
-function resolveGroup(lib: Library, device: DeviceDefinition, g: VGroup, profile: BreakoutProfile, data: DataPorts): Map<string, DevicePort> {
+function resolveGroup(
+  uniquePoolPorts: readonly ParsedPoolPort[],
+  cageMap: ReadonlyMap<string, ProfileCageResolution>,
+): Map<string, DevicePort> {
   const ports = new Map<string, DevicePort>();
-  for (const names of Object.values(g.poolNames)) {
-    for (const name of names) {
-      const num = portNumber(name);
-      const d = num && cageOf(device, data, name);
-      if (!num || !d || ports.has(name)) continue;
-      const port = resolvePort(lib, device, d.ref, profile);
-      const m = port && parseMode(port.mode);
-      if (!port || !m) continue;
-      if (m.fanout > 1 ? num.lane === undefined || num.lane >= m.fanout : num.lane !== undefined) continue;
-      ports.set(name, { cage: d.ref, group: d.group, mode: port.mode, fanout: m.fanout, speedGbps: m.speedGbps });
-    }
+  for (const entry of uniquePoolPorts) {
+    const { name, num, cage } = entry;
+    if (!num || !cage) continue;
+    const resolvedCage = cageMap.get(cage.ref);
+    const port = resolvedCage?.resolved;
+    const m = resolvedCage?.parsedMode;
+    if (!port || !m) continue;
+    if (m.fanout > 1 ? num.lane === undefined || num.lane >= m.fanout : num.lane !== undefined) continue;
+    ports.set(name, { cage: cage.ref, group: cage.group, mode: port.mode, fanout: m.fanout, speedGbps: m.speedGbps });
   }
   return ports;
 }
@@ -704,15 +1753,20 @@ function misfit(lib: Library, g: VGroup, ports: Map<string, DevicePort>): string
  * for the cage or its port group), and cages it fits a module in (an optic, or a direct-attach reach) the group
  * does not use.
  */
-function closeness(lib: Library, device: DeviceDefinition, profile: BreakoutProfile, data: DataPorts, ports: Map<string, DevicePort>): Pick<Fit, 'unset' | 'spare'> {
-  const busy = new Map([...ports.values()].map((p) => [p.cage, p.group]));
+function closeness(
+  profile: BreakoutProfile,
+  data: DataPorts,
+  ports: Map<string, DevicePort>,
+  cageMap: ReadonlyMap<string, ProfileCageResolution>,
+): Pick<Fit, 'unset' | 'spare'> {
+  const busy = new Map<string, PortGroup>();
+  for (const p of ports.values()) busy.set(p.cage, p.group);
   let unset = 0;
   for (const [ref, group] of busy) if (!profile.overrides[ref] && !profile.groupDefaults[group.id]) unset++;
   let spare = 0;
   for (const { ref } of data) {
     if (busy.has(ref)) continue;
-    const r = resolvePort(lib, device, ref, profile);
-    if (r && (r.optic || directAttachType(r.reach))) spare++;
+    if (cageMap.get(ref)?.hasModule) spare++;
   }
   return { unset, spare };
 }
@@ -753,6 +1807,8 @@ function chooseFits(v: VirtualTopo, fits: Map<string, Fit[]>): Map<string, Fit> 
   return chosen;
 }
 
+const topoHardwareCache = new WeakMap<VirtualTopo, WeakMap<Library, Map<string, GroupHardware>>>();
+
 /**
  * Every group's hardware. A pool port's number is its device port (`cageOf`), its lane letter the sub-port of the
  * cage's breakout. The topology names no breakout profile: each group runs a profile of its device type that gives
@@ -763,24 +1819,48 @@ function chooseFits(v: VirtualTopo, fits: Map<string, Fit[]>): Map<string, Fit> 
  * first need it misses. Optics come from the pools and cables from the links, never from the profile.
  */
 export function topoHardware(lib: Library, v: VirtualTopo): Map<string, GroupHardware> {
+  const cached = topoHardwareCache.get(v)?.get(lib);
+  if (cached) return cached;
+
   const out = new Map<string, GroupHardware>();
   const fits = new Map<string, Fit[]>();
   for (const g of v.groups) {
     const problems: Problem[] = [];
     const device = lib.devices.get(g.deviceType);
     if (g.deviceType && !device) problems.push({ message: `group ${g.name}: device type "${g.deviceType}" is not in the Devices module` });
-    const data = device ? dataPorts(device) : [];
+    const devPorts = device ? getDevicePortsInfo(device) : undefined;
+    const data = devPorts ? devPorts.data : [];
     problems.push(...poolOpticProblems(lib, g, device, data));
     out.set(g.name, { device, ports: new Map(), problems });
-    if (!device || !Object.keys(g.poolNames).length) continue;
-    const numbers = numberProblems(device, g, data);
+    if (!device || !devPorts || !Object.keys(g.poolNames).length) continue;
+
+    const parsedByPool = new Map<string, ParsedPoolPort[]>();
+    const uniquePoolPorts: ParsedPoolPort[] = [];
+    const seenPortNames = new Set<string>();
+    for (const [pool, names] of Object.entries(g.poolNames)) {
+      const list: ParsedPoolPort[] = [];
+      for (const name of names) {
+        const num = portNumber(name);
+        const cage = cageFromParsed(devPorts.byGroupId, data, num);
+        const item: ParsedPoolPort = { name, num, cage };
+        list.push(item);
+        if (!seenPortNames.has(name)) {
+          seenPortNames.add(name);
+          uniquePoolPorts.push(item);
+        }
+      }
+      parsedByPool.set(pool, list);
+    }
+
+    const numbers = numberProblems(device, g, data, parsedByPool);
     if (numbers.length) { problems.push(...numbers); continue; }
     const ok: Fit[] = [];
     const missed = new Map<string, string[]>();
     for (const profile of device.breakoutProfiles) {
-      const ports = resolveGroup(lib, device, g, profile, data);
+      const cageMap = getProfileCageMap(lib, device, profile, data);
+      const ports = resolveGroup(uniquePoolPorts, cageMap);
       const why = misfit(lib, g, ports);
-      if (why === undefined) ok.push({ profile, ports, ...closeness(lib, device, profile, data, ports) });
+      if (why === undefined) ok.push({ profile, ports, ...closeness(profile, data, ports, cageMap) });
       else missed.set(why, [...(missed.get(why) ?? []), `"${profile.name}"`]);
     }
     if (ok.length) fits.set(g.name, ok.sort((a, b) => a.unset - b.unset || a.spare - b.spare));
@@ -790,6 +1870,13 @@ export function topoHardware(lib: Library, v: VirtualTopo): Map<string, GroupHar
     }
   }
   for (const [name, f] of chooseFits(v, fits)) out.set(name, { ...out.get(name)!, profile: f.profile, ports: f.ports });
+
+  let byLib = topoHardwareCache.get(v);
+  if (!byLib) {
+    byLib = new WeakMap();
+    topoHardwareCache.set(v, byLib);
+  }
+  byLib.set(lib, out);
   return out;
 }
 
