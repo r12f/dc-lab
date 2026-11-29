@@ -1,17 +1,15 @@
 import type { Library } from '../library/library';
 import type { PortFace } from '../device/types';
-import { cableGroupsOnFace, findGroup, formatPortRef } from '../device/ports';
+import { cableGroupsOnFace, formatPortRef } from '../device/ports';
 import { endpointLegs } from './connectors';
-import { canonicalEndpoint, crossRackKeys, endpointKey, hasLiveRunEndpoints, isEndpointPortPresent } from './cross-rack';
+import { canonicalEndpoint, crossRackKeys, endpointKey, hasLiveRunEndpoints, isEndpointPortPresent, resolvedPortLegs } from './cross-rack';
 import { estimateLengthM } from './cabling';
 import type { CableEndpoint, CableRoute, CableRun, Placement, RackDesign } from './types';
 import type { CableMedia } from '../optics/types';
 import { connectorsMate, genderFits } from '../optics/connectors';
 import { isDirectAttach } from '../optics/cable-types';
 import { directAttachEndFits, fiberTypeFor } from '../ports/optic-match';
-import { portLegs, type PortLeg } from '../ports/legs';
-import { parsePortRef } from '../device/ports';
-import { resolvePlacedPort } from './optics';
+import type { PortLeg } from '../ports/legs';
 
 export { endpointKey };
 
@@ -107,13 +105,8 @@ export function planAssignments(
 
 /** Leg of an endpoint (the physical connector and what runs on it). */
 export function endpointLeg(lib: Library, design: RackDesign, ep: CableEndpoint): PortLeg | undefined {
-  const p = design.placements.find((x) => x.id === ep.placementId);
-  const d = p && lib.devices.get(p.deviceId);
-  const ref = parsePortRef(ep.portRef);
-  const g = d && ref && findGroup(d, ref.groupId);
-  if (!p || !d || !g) return undefined;
-  const legs = portLegs(g, resolvePlacedPort(lib, d, p, ep.portRef));
-  return ep.connector ? legs[ep.connector - 1] : legs[0];
+  const legs = resolvedPortLegs(lib, design, ep.placementId, ep.portRef);
+  return legs ? (ep.connector ? legs[ep.connector - 1] : legs[0]) : undefined;
 }
 
 /** True when a cable end fits a leg: connector/cage mates; fiber type matches the reach; direct-attach per-plug speed matches. */

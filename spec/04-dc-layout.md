@@ -181,7 +181,7 @@ cabling mode the A / B racks get an ink outline and an ink badge with the letter
 
 **BOM**: the DC BOM is a tree in two groups: **In-rack items** — everything the racks hold, summed over the layout, items as picked per rack design in the Rack Designer (read-only here) — and **DC items**, whose items are picked here: **Facility Items** (every facility with an item — floor PDU, cooling unit…; one line per item type, key = item type id, notes list the facilities) and **Cross-rack cables**. It adds every cross-rack cable (`cross-rack` note), one line per cable type and length. Length per
 rack pair = up out of each rack into the trays (rack height at both ends) + the trace's tray route on the plan + 1 m
-slack, rounded up to 0.5 m. Each line's Vendor / Model (PN) is a picker like the Rack Designer BOM: the item picked
+slack, rounded up to 0.5 m (cross-rack cables exceeding a cable's `maxLengthM` or an endpoint transceiver / pigtail / CPO / NPO engine's `reachM` surface a warning in **DC totals** and **Cross-rack cabling** and draw their trace in alert colour). Each line's Vendor / Model (PN) is a picker like the Rack Designer BOM: the item picked
 per cable type and length (`layout.bomItems`, key `<cable id>@<length m>`), else Generic; each DC item line (`Facility Items` and `Cross-rack cables`) also has an **SI may adjust** checkbox persisted in `layout.bomSiAdjustable`.
 
 **View menu** (toolbar, before rotation): checkboxes for Trays, Floating trays, Row labels and Cables. Drawing only:

@@ -169,4 +169,120 @@ describe('Cable maxLengthM enforcement in Rack Designer and DC Layout', () => {
     expect(crossCableWarnings(lib, designs, aocLayout)).toEqual([]);
     expect(crossTraces(lib, designs, aocLayout)[0]?.hasOverLength).toBeUndefined();
   });
+
+  it('flags in-rack and cross-rack fiber runs exceeding optical transceiver, pigtail, or CPO/NPO reachM and clears when within reach', () => {
+    const mmf12 = SHIPPED_CATALOG.cableMedia.find((c) => c.id === 'mpo12-mmf')!;
+    const srOptic = SHIPPED_CATALOG.optics.find((o) => o.id === 'osfp-800g-2xsr4-ihs')!;
+    expect(srOptic.reachM).toBe(50);
+
+    // 1. In-rack: 800G OSFP 2xSR4 RHS (`reachM: 50`) wired over manual `120 m` MMF patch -> flags reach problem!
+    const design = newDesign('sr-rack', 'Leaf Rack', 'network-42ru-600');
+    design.placements.push(
+      {
+        ...newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+        groupSettings: { osfp: { mode: '2x400G', reach: '2xSR4', opticId: srOptic.id } },
+      },
+      {
+        ...newPlacement('sw2', 'switch-64x800g-osfp', 'SW2', { kind: 'rack', position: 10, face: 'front' }),
+        groupSettings: { osfp: { mode: '2x400G', reach: '2xSR4', opticId: srOptic.id } },
+      },
+    );
+    const overRun: CableRun = {
+      id: 'c-mmf-over',
+      mediaId: mmf12.id,
+      from: [{ placementId: 'sw1', portRef: 'osfp/1', connector: 1 }],
+      to: [{ placementId: 'sw2', portRef: 'osfp/1', connector: 1 }],
+      route: 'left',
+      lengthM: 120,
+      quantity: 1,
+    };
+    design.cables.push(overRun);
+    design.crossRack = toggleCrossRack(
+      design,
+      [
+        { placementId: 'sw1', portRef: 'osfp/2', connector: 1 },
+        { placementId: 'sw1', portRef: 'osfp/2', connector: 2 },
+      ],
+      lib,
+    ).crossRack;
+
+    const expectedRunErr = `${mmf12.name} length 120 m exceeds ${srOptic.name} max reach 50 m`;
+    expect(cableIssues(lib, design, overRun)).toEqual([expectedRunErr]);
+    expect(designIssues(lib, design).count).toBe(1);
+    expect(computeCablingLayout(lib, design, ['front', 'rear']).runColor.get('c-mmf-over')).toBe(paint.danger);
+    expect(renderToStaticMarkup(<RackSummaryPanel lib={lib} design={design} />)).toContain(
+      `SW1 osfp/1.1 → SW2 osfp/1.1: ${expectedRunErr}`,
+    );
+
+    // Reducing length to 30 m (<= 50 m) clears all in-rack problems:
+    const okDesign: RackDesign = { ...design, cables: [{ ...overRun, lengthM: 30 }] };
+    expect(designIssues(lib, okDesign).count).toBe(0);
+
+    // 2. Cross-rack: two racks 100 tiles apart (~65 m route > 50 m `2xSR4` reachM):
+    const designs = (id: string) => (id === 'sr-rack' ? okDesign : undefined);
+    const baseRow = addRowAfter(newLayout('dc-sr', 'Pod Hall'));
+    const rowId = baseRow.id!;
+    const wideHall: DcLayout = {
+      ...baseRow.layout,
+      room: { widthMm: 20000, depthMm: 80000 },
+      whitespace: { x: 2000, y: 2000, widthMm: 16000, depthMm: 75000 },
+      rows: baseRow.layout.rows.map((r) => (r.id === rowId ? { ...r, tileCount: 110 } : r)),
+      assignments: [
+        { id: 'r1', rowId, startTile: 0, designId: 'sr-rack', label: 'Row1-01' },
+        { id: 'r2', rowId, startTile: 100, designId: 'sr-rack', label: 'Row1-101' },
+      ],
+    };
+    const routeM = estimateRackPairLengthM(lib, designs, wideHall, 'r1', 'r2')!;
+    expect(routeM).toBeGreaterThan(50);
+
+    const endA1 = { assignmentId: 'r1', placementId: 'sw1', portRef: 'osfp/2', connector: 1 };
+    const endB1 = { assignmentId: 'r2', placementId: 'sw1', portRef: 'osfp/2', connector: 1 };
+    const endA2 = { assignmentId: 'r1', placementId: 'sw1', portRef: 'osfp/2', connector: 2 };
+    const endB2 = { assignmentId: 'r2', placementId: 'sw1', portRef: 'osfp/2', connector: 2 };
+    const planned = planCrossCables(lib, designs, wideHall, [endA1, endA2], [endB1, endB2], mmf12.id);
+    expect(planned.error).toBeUndefined();
+
+    const wiredSrLayout: DcLayout = {
+      ...wideHall,
+      crossCables: planned.cables.map((c, idx) => ({ id: `xc-sr-${idx + 1}`, ...c })),
+    };
+
+    const expectedCrossWarn = `Row1-01 ↔ Row1-101: 2× ${mmf12.name} length ${routeM} m exceeds ${srOptic.name} max reach 50 m`;
+    expect(crossCableWarnings(lib, designs, wiredSrLayout)).toEqual([expectedCrossWarn]);
+    expect(computeDcMetrics(lib, designs, wiredSrLayout).warnings).toContain(expectedCrossWarn);
+    expect(crossTraces(lib, designs, wiredSrLayout)[0]?.hasOverLength).toBe(true);
+    expect(renderToStaticMarkup(<DcSummaryPanel lib={lib} designs={designs} layout={wiredSrLayout} />)).toContain(
+      expectedCrossWarn,
+    );
+    expect(
+      renderToStaticMarkup(
+        <CrossCablingPanel
+          lib={lib}
+          designs={designs}
+          layout={wiredSrLayout}
+          sides={{ a: 'r1', b: 'r2' }}
+          onSides={() => {}}
+          onChange={() => {}}
+        />,
+      ),
+    ).toContain(expectedCrossWarn);
+
+    // Switching the ports to single-mode `2xDR4+` (`reachM: 2000` m) with `mpo12-smf` clears all cross-rack reach warnings!
+    const drOptic = SHIPPED_CATALOG.optics.find((o) => o.id === 'osfp-800g-2xdr4-ihs')!;
+    const drDesign: RackDesign = {
+      ...okDesign,
+      placements: okDesign.placements.map((p) => ({
+        ...p,
+        groupSettings: { osfp: { mode: '2x400G', reach: '2xDR4+', opticId: drOptic.id } },
+      })),
+      cables: [],
+    };
+    const drDesigns = (id: string) => (id === 'sr-rack' ? drDesign : undefined);
+    const wiredDrLayout: DcLayout = {
+      ...wideHall,
+      crossCables: wiredSrLayout.crossCables!.map((c) => ({ ...c, mediaId: 'mpo12-smf' })),
+    };
+    expect(crossCableWarnings(lib, drDesigns, wiredDrLayout)).toEqual([]);
+    expect(crossTraces(lib, drDesigns, wiredDrLayout)[0]?.hasOverLength).toBeUndefined();
+  });
 });
