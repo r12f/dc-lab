@@ -1,4 +1,4 @@
-import { keyVars, type VGroup, type VirtualTopo, type VLink } from './virtual';
+import { isSelfInstanceLink, keyVars, type VGroup, type VirtualTopo, type VLink } from './virtual';
 import { allValues, drawnValues, pick, sliceTopo, withGaps, type Slice } from './slice';
 import { portLayout, portUse } from './ports';
 
@@ -74,8 +74,8 @@ export interface GroupBox {
   grids: PortGrid[];
   body: SetBox;
 }
-/** A line of a link spec: device to device, or to a collapsed group's box edge (`bundle`: stands for all its lines). */
-export interface LinkLine { link: number; from: [number, number]; to: [number, number]; bundle?: boolean }
+/** A line of a link spec: device to device, or to a collapsed group's box edge (`bundle`: stands for all its lines; `arcY`: cubic control Y for intra-group arcs). */
+export interface LinkLine { link: number; from: [number, number]; to: [number, number]; bundle?: boolean; arcY?: number }
 /** Where a link spec's rule text goes: right-aligned in the gap between its two tiers. */
 export interface RuleAnchor { link: number; x: number; y: number }
 export interface TopoDiagram { width: number; height: number; boxes: GroupBox[]; lines: LinkLine[]; rules: RuleAnchor[] }
@@ -126,6 +126,7 @@ export function shownNesting(g: VGroup, o: DiagramOptions, v: VirtualTopo): stri
   for (const l of links) if (l.map.length) { if (l.from.group === g.name) add(l.from.key); if (l.to.group === g.name) add(l.to.key); }
   for (const l of links) if (l.to.group === g.name) add(l.to.key);
   for (const l of links) if (l.from.group === g.name) add(l.from.key);
+  for (const l of v.links) if (l.from.group === g.name && l.to.group === g.name) { add(l.from.key); add(l.to.key); }
   return keys.length ? keys.slice(0, 2).join('>') : g.partitions[0]?.key ?? '';
 }
 
@@ -278,9 +279,39 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
   const devs = new Map(boxes.map((b) => [b.group.name, groupDevices(b)]));
   const lines: LinkLine[] = [];
   const rules: RuleAnchor[] = [];
+  const bottomSelfRules = new Map<string, RuleAnchor[]>();
   v.links.forEach((l, li) => {
     const a = at.get(l.from.group); const b = at.get(l.to.group);
-    if (!a || !b || a === b) return;
+    if (!a || !b) return;
+    if (a === b) {
+      if (a.collapsed) {
+        const edgeY = a.y + a.h;
+        const peakY = edgeY + 22;
+        lines.push({ link: li, bundle: true, from: [a.x + a.w / 2 - 18, edgeY], to: [a.x + a.w / 2 + 18, edgeY], arcY: edgeY + (peakY - edgeY) / 0.75 });
+      } else {
+        for (const [da, db] of devicePairs(l, devs.get(a.group.name)!, devs.get(a.group.name)!, true)) {
+          const x1 = da.x + da.w / 2;
+          const x2 = db.x + db.w / 2;
+          const y1 = da.y + da.h;
+          const y2 = db.y + db.h;
+          const baseY = Math.max(y1, y2);
+          const peakY = a.y + a.h + 14 + Math.min(26, Math.abs(x2 - x1) * 0.14);
+          lines.push({ link: li, from: [x1, y1], to: [x2, y2], arcY: baseY + (peakY - baseY) / 0.75 });
+        }
+      }
+      const lowerRow = !view.offsets?.[a.group.name]
+        ? boxes.filter((x) => x.tier === a.tier - 1 && !view.offsets?.[x.group.name])
+        : [];
+      if (lowerRow.length > 0) {
+        rules.push({ link: li, x: width - M.pad, y: (a.y + a.h + lowerRow[0].y) / 2 });
+      } else {
+        const list = bottomSelfRules.get(a.group.name) ?? [];
+        const r: RuleAnchor = { link: li, x: width - M.pad, y: a.y + a.h + 28 + list.length * M.ruleH };
+        list.push(r);
+        bottomSelfRules.set(a.group.name, list);
+      }
+      return;
+    }
     const aBelow = b.y + b.h / 2 < a.y + a.h / 2;
     if (a.collapsed || b.collapsed) {
       // One line for the spec, between box edges (a collapsed group has no devices to end on).
@@ -297,9 +328,16 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
   const byGap = new Map<number, RuleAnchor[]>();
   for (const r of rules) byGap.set(r.y, [...(byGap.get(r.y) ?? []), r]);
   for (const [y0, rs] of byGap) rs.forEach((r, i) => { r.y = y0 + (i - (rs.length - 1) / 2) * M.ruleH; });
-  // The drawing grows to hold moved boxes.
+  for (const list of bottomSelfRules.values()) rules.push(...list);
+  rules.sort((a, b) => a.link - b.link);
+  // The drawing grows to hold moved boxes, intra-group arcs, and bottom rule labels.
   const right = Math.max(width, ...boxes.map((b) => b.x + b.w + M.pad + M.ruleRoom));
-  const bottomEdge = Math.max(y - M.gapY + M.pad, ...boxes.map((b) => b.y + b.h + M.pad));
+  const arcBottom = Math.max(
+    0,
+    ...lines.map((p) => (p.arcY !== undefined ? 0.25 * Math.max(p.from[1], p.to[1]) + 0.75 * p.arcY + M.pad : 0)),
+  );
+  const ruleBottom = Math.max(0, ...rules.map((r) => r.y + 18 + M.pad));
+  const bottomEdge = Math.max(y - M.gapY + M.pad, ...boxes.map((b) => b.y + b.h + M.pad), arcBottom, ruleBottom);
   for (const r of rules) r.x = right - M.pad;
   return { width: right, height: Math.max(M.pad * 2, bottomEdge), boxes, lines, rules };
 }
@@ -323,11 +361,13 @@ function passes(d: DevBox, filters: Record<string, string>): boolean {
  * (`map`, else the same value; ends without a drawn key pair with all): all of them for mesh, the next in turn for
  * round-robin.
  */
-function devicePairs(l: VLink, from: DevBox[], to: DevBox[]): [DevBox, DevBox][] {
+function devicePairs(l: VLink, from: DevBox[], to: DevBox[], sameGroup = false): [DevBox, DevBox][] {
   const ka = linkKey(l.from.key); const kb = linkKey(l.to.key);
   const peer = (val: string) => (l.map.length ? l.map.find((m) => m.from.includes(val))?.to : val);
   const froms = from.filter((d) => passes(d, l.from.filters));
   const tos = to.filter((d) => passes(d, l.to.filters));
+  const sameInst = sameGroup && isSelfInstanceLink(l);
+  const idxOf = sameGroup ? new Map(to.map((d, i) => [d, i])) : undefined;
   const out: [DevBox, DevBox][] = [];
   if (!ka && kb && l.pattern === 'round-robin' && !l.map.length) {
     const byTarget = new Map<string, DevBox[]>();
@@ -338,7 +378,11 @@ function devicePairs(l: VLink, from: DevBox[], to: DevBox[]): [DevBox, DevBox][]
       else byTarget.set(bv, [y]);
     }
     for (const ys of byTarget.values()) {
-      froms.forEach((x, i) => out.push([x, ys[i % ys.length]]));
+      froms.forEach((x, i) => {
+        let y = ys[i % ys.length];
+        if (sameGroup && y === x && ys.length > 1) y = ys[(i + 1) % ys.length];
+        if (!sameGroup || y !== x) out.push([x, y]);
+      });
     }
     return out;
   }
@@ -350,11 +394,24 @@ function devicePairs(l: VLink, from: DevBox[], to: DevBox[]): [DevBox, DevBox][]
     const ys = tos.filter((y) => { const bv = kb ? y.values[kb] : undefined; return pv === undefined || bv === undefined || bv === pv; });
     if (!ys.length) continue;
     if (l.pattern === 'mesh') {
-      for (const y of ys) out.push([x, y]);
+      const xi = idxOf?.get(x) ?? -1;
+      for (const y of ys) {
+        const yi = idxOf?.get(y) ?? -1;
+        if (sameInst && yi <= xi) continue;
+        if (sameGroup && y === x) continue;
+        out.push([x, y]);
+      }
+    } else if (sameInst) {
+      if (ys.length > 1) {
+        const pos = ys.indexOf(x);
+        if (pos >= 0) out.push([x, ys[(pos + 1) % ys.length]]);
+      }
     } else {
       const targetKey = kb ? (pv ?? '') : '';
       const at = rrAt.get(targetKey) ?? 0;
-      out.push([x, ys[at % ys.length]]);
+      let y = ys[at % ys.length];
+      if (sameGroup && y === x && ys.length > 1) y = ys[(at + 1) % ys.length];
+      if (!sameGroup || y !== x) out.push([x, y]);
       rrAt.set(targetKey, at + 1);
     }
   }

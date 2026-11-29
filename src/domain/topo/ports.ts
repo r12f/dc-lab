@@ -1,4 +1,4 @@
-import type { VGroup, VirtualTopo } from './virtual';
+import { linkPoolDemands, maxPoolNeed, type VGroup, type VirtualTopo } from './virtual';
 
 /** Ports without a lane suffix are laid out in rows of this many, in pool order. */
 const FALLBACK_COLS = 64;
@@ -48,16 +48,16 @@ export interface PortUse {
  * one device needs for it (`fromPorts` / `toPorts`).
  */
 export function portUse(g: VGroup, v: VirtualTopo): PortUse {
+  const byName = new Map(v.groups.map((x) => [x.name, x]));
   const owner = new Map<string, number>(); const used = new Map<string, number>(); const pool = new Map<string, string>();
   for (const [name, ports] of Object.entries(g.poolNames)) {
     for (const port of ports) pool.set(port, name);
+    const uses = v.links.flatMap((l) => linkPoolDemands(l, byName).filter((d) => d.group === g.name && d.pool === name));
+    const cap = Math.min(ports.length, Math.round(maxPoolNeed(g, uses)));
     let at = 0;
-    v.links.forEach((l, li) => {
-      for (const [e, n] of [[l.from, l.fromPorts], [l.to, l.toPorts]] as const) {
-        if (e.group !== g.name || e.ports !== name || n === undefined) continue;
-        for (let k = 0; k < Math.round(n) && at < ports.length; k++, at++) owner.set(ports[at], li);
-      }
-    });
+    for (const u of uses) {
+      for (let k = 0; k < Math.round(u.ports) && at < cap; k++, at++) owner.set(ports[at], u.linkIndex);
+    }
     used.set(name, at);
   }
   return { owner, used, pool };

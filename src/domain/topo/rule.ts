@@ -1,4 +1,4 @@
-import { keyVars, type VEnd, type VLink } from './virtual';
+import { isSelfInstanceLink, keyVars, type VEnd, type VLink } from './virtual';
 
 const fmt = (n?: number) => (n === undefined ? '?' : Number.isInteger(n) ? n.toLocaleString('en-US') : n.toFixed(1));
 const keyName = (e: VEnd) => keyVars(e.key ?? '').join('.');
@@ -19,8 +19,15 @@ export function ruleText(l: VLink): [string, string] {
   const shape = l.pattern === 'mesh'
     ? `mesh ${fmt(l.fromSize)} x ${fmt(l.toSize)} per pair`
     : `round-robin ${fmt(l.fromSize)} over ${fmt(l.toSize)}`;
-  const ports = l.fromPorts !== undefined && l.toPorts !== undefined
-    ? ` · each ${l.from.group} ${fmt(l.fromPorts)} ${l.from.ports} · each ${l.to.group} ${fmt(l.toPorts)} ${l.to.ports}` : '';
+  let ports = '';
+  if (l.fromPorts !== undefined && l.toPorts !== undefined) {
+    if (l.from.group === l.to.group && l.from.ports === l.to.ports && isSelfInstanceLink(l)) {
+      const perDev = l.pattern === 'mesh' ? l.fromPorts : l.fromPorts + l.toPorts;
+      ports = ` · each ${l.from.group} ${fmt(perDev)} ${l.from.ports}`;
+    } else {
+      ports = ` · each ${l.from.group} ${fmt(l.fromPorts)} ${l.from.ports} · each ${l.to.group} ${fmt(l.toPorts)} ${l.to.ports}`;
+    }
+  }
   return [`${l.name} · ${fmt(l.links)} links`, `${pairing} · ${shape}${l.perPair > 1 ? ` x${l.perPair}` : ''}${ports}`];
 }
 

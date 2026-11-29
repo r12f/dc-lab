@@ -245,22 +245,39 @@ export function expandVirtualLinks(
     const rrCursor = new Map<GroupMember[], number>();
     for (const [fromDevs, toDevs] of instancePairs) {
       if (!toDevs.length) continue;
+      const sameInstance =
+        sameGroup &&
+        fromDevs.length === toDevs.length &&
+        fromDevs.every((d, idx) => d.memberIdx === toDevs[idx].memberIdx);
       switch (link.pattern) {
         case 'mesh': {
           for (const fromDev of fromDevs) {
             for (const toDev of toDevs) {
-              if (sameGroup && toDev.memberIdx <= fromDev.memberIdx) continue;
+              if (sameInstance && toDev.memberIdx <= fromDev.memberIdx) continue;
+              if (sameGroup && toDev.memberIdx === fromDev.memberIdx) continue;
               emitPair(fromDev, toDev);
             }
           }
           break;
         }
         case 'round-robin': {
-          let rrAt = rrCursor.get(toDevs) ?? 0;
-          for (let i = 0; i < fromDevs.length; i++, rrAt++) {
-            emitPair(fromDevs[i], toDevs[rrAt % toDevs.length]);
+          if (sameInstance) {
+            if (toDevs.length > 1) {
+              for (let i = 0; i < fromDevs.length; i++) {
+                emitPair(fromDevs[i], toDevs[(i + 1) % toDevs.length]);
+              }
+            }
+          } else {
+            let rrAt = rrCursor.get(toDevs) ?? 0;
+            for (let i = 0; i < fromDevs.length; i++, rrAt++) {
+              let peer = toDevs[rrAt % toDevs.length];
+              if (sameGroup && peer.memberIdx === fromDevs[i].memberIdx && toDevs.length > 1) {
+                peer = toDevs[(rrAt + 1) % toDevs.length];
+              }
+              emitPair(fromDevs[i], peer);
+            }
+            rrCursor.set(toDevs, rrAt);
           }
-          rrCursor.set(toDevs, rrAt);
           break;
         }
         default: {
