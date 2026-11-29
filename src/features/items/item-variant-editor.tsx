@@ -4,7 +4,7 @@ import { Button } from '../../ui/button';
 import { Field, Section, TextField } from '../../ui/fields';
 import { CustomPropertiesSection } from '../properties/custom-properties-section';
 import type { ItemVariantCommands } from './use-item-variants';
-import { variantLabel } from '../../domain/items/variants';
+import { deviceMaxW, deviceTypicalW, variantLabel } from '../../domain/items/variants';
 
 interface Props {
   lib: Library;
@@ -41,8 +41,8 @@ function DeviceSpecs({ lib, v, set, disabled }: { lib: Library; v: ItemVariant; 
       <p className="muted">Empty = item type value. Set a value to override it for this product.</p>
       <fieldset disabled={disabled} className="plain">
         <div className="row3">
-          <OverrideField label="Typical W" value={s.typicalW} inherited={d.power.typicalW} onChange={(x) => put('typicalW', x)} />
-          <OverrideField label="Max W" value={s.maxW} inherited={d.power.maxW} onChange={(x) => put('maxW', x)} />
+          <OverrideField label="Typical W" value={s.typicalW} inherited={deviceTypicalW(d)} onChange={(x) => put('typicalW', x)} />
+          <OverrideField label="Max W" value={s.maxW} inherited={deviceMaxW(d)} onChange={(x) => put('maxW', x)} />
           <OverrideField label="Weight kg" value={s.weightKg} inherited={d.weightKg} onChange={(x) => put('weightKg', x)} />
         </div>
       </fieldset>

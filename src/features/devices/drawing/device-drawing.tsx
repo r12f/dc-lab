@@ -1,6 +1,7 @@
 import type { Ref } from 'react';
 import type { DeviceDefinition } from '../../../domain/device/types';
 import { traitsOf } from '../../../domain/device/categories';
+import { deviceMaxW, deviceTypicalW } from '../../../domain/items/variants';
 import { formatHeight, formatPower } from '../../../domain/units';
 import { drawingStrategyFor } from './drawing-strategy';
 import type { DrawingContext } from './types';
@@ -31,7 +32,7 @@ export function DeviceDrawing({ ref, device, ctx, compact }: Props) {
           <text x={0} y={10} fontSize={20} fontWeight={700} fill={paint.ink}>{device.name}</text>
           <text x={0} y={32} fontSize={13} fill={paint.inkMuted}>
             {`${traitsOf(device.category).label} · ${formatHeight(device.height)} · ` +
-              `${formatPower(device.power.typicalW)} typ / ${formatPower(device.power.maxW)} max · ${device.weightKg} kg${psu}`}
+              `${formatPower(deviceTypicalW(device))} typ / ${formatPower(deviceMaxW(device))} max · ${device.weightKg} kg${psu}`}
           </text>
         </>
       )}
