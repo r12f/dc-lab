@@ -102,11 +102,13 @@ Human chat inputs follow the forgiving `.`-separated pattern:
 |---|---|---|
 | `顶栏`, `全局顶栏`, `topbar`, `header` | `shell.topbar` | `DC Lab` top header |
 | `devices`, `device`, `设备`, `l10` | `devices` | `Devices (L10)` |
-| `optics`, `optic`, `cables`, `光模块`, `线缆`, `光模块与线缆` | `optics` | `Optics & Cables` |
+| `optics`, `optic`, `cables`, `cable`, `光模块`, `线缆`, `光模块与线缆` | `optics` | `Optics & Cables` |
 | `racks`, `rack`, `机柜模板`, `机柜` | `racks` | `Racks` |
 | `designer`, `rack-designer`, `配柜`, `机柜设计`, `l11` | `designer` | `Rack Designer (L11)` |
 | `layout`, `dc-layout`, `机房`, `机房布局`, `l12` | `layout` | `DC Layout (L12)` |
 | `topo`, `topology`, `拓扑`, `拓扑构建` | `topo` | `Topo Builder` |
+
+- **`optics` sub-kind disambiguation (`光模块` vs `线缆`)**: `optics`, `optic`, and `光模块` default shared inspector headings (`general`) to `optics.right.optic-*` (`optics.right.optic-general`), whereas `线缆`, `cables`, and `cable` select `optics.right.cable-*` (`optics.right.cable-general`) whenever a heading exists on both `optic-*` and `cable-*` inspectors.
 
 ### 3.2 Spatial Zone Aliases / 方位别名表
 
@@ -136,8 +138,9 @@ Human chat inputs follow the forgiving `.`-separated pattern:
 | `optics.左栏` / `光模块.左栏` | `optics.left.tree` | Optics & cable media tree |
 | `optics.右栏.media` / `线缆.右栏.media` | `optics.right.cable-media` | Cable `Media` section (`Type`, `Power per end W`) |
 | `racks.右栏.side elements` | `racks.right.side-elements` | Rack template `Side elements` editor |
+| `racks.右栏.custom properties` / `机柜模板.右栏.自定义属性` | `racks.right.custom-properties` | Rack template `Custom properties` & global definitions manager |
 | `designer.左栏.组件库` / `配柜.左栏.device palette` | `designer.left.device-palette` | Rack Designer lower `Device palette` |
-| `designer.画布栏.操作` / `配柜.工具栏` | `designer.canvas.actions` | `Elevation` / `Cabling` toggle & Duplicate/Delete device |
+| `designer.画布栏.操作` / `配柜.工具栏.模式` | `designer.canvas.actions` | `Elevation` / `Cabling` toggle & Duplicate/Delete device |
 | `designer.右栏.bom` / `配柜.右栏.bom & metrics` | `designer.right.bom-metrics` | Rack `BOM & metrics` summary & `BomTreeTable` |
 | `layout.左栏.机柜库` / `机房.左栏.rack palette` | `layout.left.rack-palette` | DC Layout lower `Rack palette` (`Assign rack`) |
 | `layout.右栏.跨柜布线` / `layout.右栏.cabling` | `layout.right.cabling-panel` | `Cross-rack cabling` A/B side panel |
@@ -205,6 +208,7 @@ Every row below is machine-checked by `src/domain/__tests__/ui-map-sync.test.ts`
 | `racks.right.dimensions` | `racks.右栏.dimensions`, `机柜模板.右栏.尺寸` | `src/features/racks/rack-inspector.tsx` | `<Section title="Dimensions">` | Rack `Dimensions` & tile footprint summary / 机柜宽高深与地砖占地 |
 | `racks.right.limits` | `racks.右栏.limits`, `机柜模板.右栏.负载限制` | `src/features/racks/rack-inspector.tsx` | `<Section title="Limits">` | Rack `Limits` section (weight & max power W) / 机柜承重与功率上限 |
 | `racks.right.side-elements` | `racks.右栏.side elements`, `机柜模板.右栏.侧边空间` | `src/features/racks/side-elements-editor.tsx` | `<Section title="Side elements">` | Rack `Side elements` editor (`+ Left` / `+ Right` PDU bays & sidepods) / 机柜两侧扩展位编辑器 |
+| `racks.right.custom-properties` | `racks.右栏.custom properties`, `机柜模板.右栏.自定义属性` | `src/features/properties/custom-properties-section.tsx` (`src/features/racks/rack-inspector.tsx`) | `target="rack"` + `<Section title="Custom properties"` | Rack `Custom properties` values & global definitions manager (`+ Property`, `Manage`) / 机柜自定义属性与全局字段管理 |
 | `designer.left.header` | `designer.左栏.标题`, `配柜.左栏.新建` | `src/features/designer/designer-module.tsx` (`src/features/designer/new-design-form.tsx`, `src/ui/sidebar.tsx`) | `title="Rack designs"` + `className="sidebar-head"` | Rack designs header, `+ New` form, Duplicate & Delete / 配柜方案左栏头部 |
 | `designer.left.filter` | `designer.左栏.搜索`, `配柜.左栏.过滤` | `src/features/designer/designer-module.tsx` (`src/ui/sidebar.tsx`) | `title="Rack designs"` + `className="sidebar-filter"` | Rack designs filter input & Expand/Collapse all / 配柜方案过滤栏 |
 | `designer.left.tree` | `designer.左栏`, `配柜.左栏` | `src/features/designer/designer-module.tsx` (`src/ui/sidebar.tsx`) | `title="Rack designs"` + `className="sidebar-split-top"` | Rack designs tree grouped by rack template / 配柜方案列表树 |
