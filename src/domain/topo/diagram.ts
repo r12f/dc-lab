@@ -1,5 +1,5 @@
 import { isSelfInstanceLink, keyVars, type VGroup, type VirtualTopo, type VLink } from './virtual';
-import { allValues, drawnValues, pick, sliceTopo, withGaps, type Slice } from './slice';
+import { drawnValues, numericRangeWithGaps, sliceTopo, type Slice } from './slice';
 import { portLayout, portUse } from './ports';
 
 /** What the diagram shows. */
@@ -161,15 +161,19 @@ function buildLevel(g: VGroup, keys: string[], outer: string | undefined, size: 
   const [key, ...rest] = keys;
   if (!key) {
     const n = Math.round(size);
-    const all = Array.from({ length: n }, (_, i) => String(i + 1));
-    const items = withGaps(pick(all), all).map((i) => (i === null ? null : dev(i, `device ${i} of ${n}`, values, Number(i))));
+    const items = numericRangeWithGaps(n).map((i) => (i === null ? null : dev(i, `device ${i} of ${n}`, values, Number(i))));
     box.devices = items.filter((x): x is DevBox => !!x);
     placeRow(box, items);
     return box;
   }
   const drawn = drawnValues(slice, g, key);
-  const sizes = new Map(allValues(g, key).map((val) => [val, setSize(g, key, val, outer, size)]));
-  if (!rest.length && [...sizes.values()].every((n) => Math.round(n) === 1)) {
+  const part = g.partitions.find((x) => x.key === key);
+  const allSingleDevice = part?.sizes
+    ? Object.keys(part.sizes).every((val) => Math.round(setSize(g, key, val, outer, size)) === 1)
+    : part
+      ? (part.count === 0 || Math.round(setSize(g, key, '1', outer, size)) === 1)
+      : true;
+  if (!rest.length && allSingleDevice) {
     const items = drawn.map((val) => (val === null ? null : dev(val, `${key} ${val}`, { ...values, [key]: val })));
     box.devices = items.filter((x): x is DevBox => !!x);
     placeRow(box, items);
@@ -177,7 +181,7 @@ function buildLevel(g: VGroup, keys: string[], outer: string | undefined, size: 
   }
   const items = drawn.map((val) => {
     if (val === null) return null;
-    const n = sizes.get(val) ?? 0;
+    const n = part ? setSize(g, key, val, outer, size) : 0;
     const inner = buildLevel(g, rest, key, n, { ...values, [key]: val }, slice);
     inner.x = M.set.pad; inner.y = M.set.head;
     return { label: `${key} ${val} · ${fmt(n)} dev`, x: 0, y: 0, w: Math.max(inner.w + 2 * M.set.pad, M.set.minW), h: M.set.head + inner.h + M.set.pad, sets: [inner], devices: [], ellipses: [] } as SetBox;

@@ -9,7 +9,6 @@ import { traitsOf } from '../device/categories';
 import { cableAssemblyPowerW, opticPowerW, variantLabel, withItemSpecs } from '../items/variants';
 import { isDirectAttach } from '../optics/cable-types';
 import { cablesPerPort } from '../ports/optic-match';
-import { expandVirtualLinks } from './expand';
 import { buildLinkReceptacleGraph, orientLinkCable, poolSpeeds, topoHardware, type GroupHardware } from './hardware';
 import { portUse } from './ports';
 import { portNumber, type VGroup, type VLink, type VirtualTopo } from './virtual';
@@ -361,17 +360,15 @@ function linksPerOrientedEnd(
  * Cables per link spec: computed from `link.cable` using oriented end connector counts, `fanout / cablesPerPort`,
  * and active physical receptacle counts on both ends (`usedFromReceptacles / fromEnd.count`, `usedToReceptacles / toEnd.count`).
  */
-function estimateCables(lib: Library, v: VirtualTopo, hw: Map<string, GroupHardware>): CableEstimate[] {
+function estimateCables(lib: Library, v: VirtualTopo, hw: ReadonlyMap<string, GroupHardware>): CableEstimate[] {
   const byName = new Map(v.groups.map((g) => [g.name, g]));
-  const expandedByLink = expandVirtualLinks(v.groups, v.links);
   const out: CableEstimate[] = [];
   for (const l of v.links) {
     if (l.links === undefined || !l.cable) continue;
     const cable = lib.cableMedia.get(l.cable);
     if (!cable) continue;
-    const rawPairs = expandedByLink.get(l);
-    const graph = buildLinkReceptacleGraph(lib, v, l, isDirectAttach(cable.type), hw, rawPairs);
-    const { fromEnd, toEnd, problem } = orientLinkCable(lib, v, l, cable, hw, rawPairs, graph);
+    const graph = buildLinkReceptacleGraph(lib, v, l, isDirectAttach(cable.type), hw);
+    const { fromEnd, toEnd, problem } = orientLinkCable(lib, v, l, cable, hw, undefined, graph);
     if (problem) continue;
     const ga = byName.get(l.from.group);
     const gb = byName.get(l.to.group);
@@ -411,7 +408,7 @@ function cableDerivation(c: CableEstimate): string {
 function buildCableBom(
   lib: Library,
   v: VirtualTopo,
-  hw: Map<string, GroupHardware>,
+  hw: ReadonlyMap<string, GroupHardware>,
   cables: readonly CableEstimate[],
   s: TopoBomSettings,
 ): CableBomRow[] {
@@ -467,8 +464,12 @@ function buildCableBom(
  *   (`link:<linkName>`, falling back to `items[cableId]`).
  * Housings, trunks, racks and power distribution need the physical layout and are not estimated.
  */
-export function estimateTopoBom(lib: Library, v: VirtualTopo, s: TopoBomSettings): TopoBom {
-  const hw = topoHardware(lib, v);
+export function estimateTopoBom(
+  lib: Library,
+  v: VirtualTopo,
+  s: TopoBomSettings,
+  hw: ReadonlyMap<string, GroupHardware> = topoHardware(lib, v),
+): TopoBom {
   const groups = v.groups.map((g) => estimateGroup(lib, v, g, hw.get(g.name)!));
   const cables = estimateCables(lib, v, hw);
   const cableBom = buildCableBom(lib, v, hw, cables, s);

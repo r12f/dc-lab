@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
 import { paint, LAYOUT_PAINT } from '../../theme/paint';
 import { M, type DiagramView, type GroupBox, type LinkLine, type PortGrid, type SetBox, type TopoDiagram } from '../../domain/topo/diagram';
 import { ruleDetail, ruleText } from '../../domain/topo/rule';
@@ -38,6 +38,9 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
   const [drag, setDrag] = useState<{ group: string; dx: number; dy: number }>();
   // A drag ends with a click on the box: that click neither selects nor clears.
   const dragged = useRef(false);
+  const latestRef = useRef({ view, onView, selection, onSelect });
+  latestRef.current = { view, onView, selection, onSelect };
+
   useEffect(() => {
     if (!selection) return;
     const key = (e: KeyboardEvent) => {
@@ -47,29 +50,35 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
     window.addEventListener('keydown', key);
     return () => window.removeEventListener('keydown', key);
   }, [selection, onSelect]);
+
   const setRef = (el: SVGSVGElement | null) => {
     svgEl.current = el;
     if (typeof ref === 'function') ref(el);
     else if (ref) (ref as { current: SVGSVGElement | null }).current = el;
   };
+
   /** Drawing coordinates of a pointer (CSS zoom-safe via the screen CTM). */
-  const toSvg = (e: { clientX: number; clientY: number }) => {
+  const toSvg = useCallback((e: { clientX: number; clientY: number }) => {
     const m = svgEl.current?.getScreenCTM();
     if (!m) return { x: e.clientX, y: e.clientY };
     const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
     return { x: pt.x, y: pt.y };
-  };
-  const toggle = (group: string) => {
-    const c = new Set(view.collapsed ?? []);
+  }, []);
+
+  const handleToggle = useCallback((group: string) => {
+    const { view: curView, onView: emitView } = latestRef.current;
+    const c = new Set(curView.collapsed ?? []);
     if (c.has(group)) c.delete(group); else c.add(group);
-    onView({ ...view, collapsed: [...c] });
-  };
+    emitView({ ...curView, collapsed: [...c] });
+  }, []);
+
   /** Press on a box header: dragging moves the box; a click without a move selects it (the ▾ button folds). */
-  const startDrag = (b: GroupBox) => (ev: ReactPointerEvent) => {
+  const handleHeaderDown = useCallback((groupName: string, ev: ReactPointerEvent) => {
     if (ev.button !== 0) return;
     ev.preventDefault();
     const start = toSvg(ev);
-    const from = view.offsets?.[b.group.name] ?? { dx: 0, dy: 0 };
+    const curView = latestRef.current.view;
+    const from = curView.offsets?.[groupName] ?? { dx: 0, dy: 0 };
     let last = { dx: 0, dy: 0 };
     const pane = svgEl.current?.closest('.canvas-scroll');
     const move = (e: PointerEvent) => {
@@ -81,7 +90,7 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
       }
       const p = toSvg(e);
       last = { dx: p.x - start.x, dy: p.y - start.y };
-      setDrag({ group: b.group.name, ...last });
+      setDrag({ group: groupName, ...last });
     };
     const up = () => {
       window.removeEventListener('pointermove', move);
@@ -91,12 +100,26 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
       // The click that follows the release comes before this runs (a release off the box sends none).
       if (dragged.current) setTimeout(() => { dragged.current = false; }, 0);
       if (dragged.current) {
-        onView({ ...view, offsets: { ...view.offsets, [b.group.name]: { dx: Math.round(from.dx + last.dx), dy: Math.round(from.dy + last.dy) } } });
+        const { view: vNow, onView: emitView } = latestRef.current;
+        emitView({
+          ...vNow,
+          offsets: {
+            ...vNow.offsets,
+            [groupName]: { dx: Math.round(from.dx + last.dx), dy: Math.round(from.dy + last.dy) },
+          },
+        });
       }
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
-  };
+  }, [toSvg]);
+
+  const handlePickGroup = useCallback((name: string) => {
+    if (dragged.current) return;
+    const { selection: curSel, onSelect: emitSelect } = latestRef.current;
+    emitSelect(curSel?.kind === 'group' && curSel.name === name ? undefined : { kind: 'group', name });
+  }, []);
+
   // While dragging, the drawing grows with the box (right / down), so it is never clipped mid-drag.
   const moving = drag && diagram.boxes.find((b) => b.group.name === drag.group);
   const width = Math.max(diagram.width, moving ? moving.x + drag.dx + moving.w + M.pad : 0);
@@ -109,10 +132,7 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
     const l = topo.links[link];
     if (l) onSelect(isSel(link) ? undefined : { kind: 'link', index: l.index });
   };
-  const pickGroup = (name: string) => {
-    if (dragged.current) return;
-    onSelect(selection?.kind === 'group' && selection.name === name ? undefined : { kind: 'group', name });
-  };
+
   return (
     <svg ref={setRef} viewBox={`0 0 ${width} ${height}`} width={width} className="drawing" fontSize={12}>
       <rect x={0} y={0} width={width} height={height} fill={paint.paper} onClick={() => onSelect(undefined)} />
@@ -125,9 +145,16 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
         ))}
       </g>
       {diagram.boxes.map((b, i) => (
-        <Group key={b.group.name} b={b} i={i} shift={drag?.group === b.group.name ? drag : undefined}
+        <Group
+          key={b.group.name}
+          b={b}
+          i={i}
+          shift={drag?.group === b.group.name ? drag : undefined}
           selected={selection?.kind === 'group' && selection.name === b.group.name}
-          onHeaderDown={startDrag(b)} onToggle={() => toggle(b.group.name)} onSelect={() => pickGroup(b.group.name)} />
+          onHeaderDown={handleHeaderDown}
+          onToggle={handleToggle}
+          onSelect={handlePickGroup}
+        />
       ))}
       <g pointerEvents="none">
         {diagram.lines.map((p, i) => {
@@ -166,26 +193,26 @@ interface GroupProps {
   shift?: { dx: number; dy: number };
   /** Shown in the sidebar panel: outlined. */
   selected: boolean;
-  onHeaderDown(e: ReactPointerEvent): void;
-  onToggle(): void;
-  onSelect(): void;
+  onHeaderDown(groupName: string, e: ReactPointerEvent): void;
+  onToggle(groupName: string): void;
+  onSelect(groupName: string): void;
 }
 
 /**
  * A group box: header (drag to move, ▾ / ▸ to collapse or expand; title, device type, split), port grids and sets.
  * A click anywhere on it selects it.
  */
-function Group({ b, i, shift, selected, onHeaderDown, onToggle, onSelect }: GroupProps) {
+const Group = memo(function Group({ b, i, shift, selected, onHeaderDown, onToggle, onSelect }: GroupProps) {
   const s = LAYOUT_PAINT.itRack(i);
   const g = b.group;
   return (
     <g transform={`translate(${b.x + (shift?.dx ?? 0)},${b.y + (shift?.dy ?? 0)})`} opacity={shift ? 0.85 : 1}
-      onClick={(e) => { e.stopPropagation(); onSelect(); }}>
+      onClick={(e) => { e.stopPropagation(); onSelect(g.name); }}>
       <rect width={b.w} height={b.h} rx={8} fill={s.fill} stroke={s.stroke} strokeWidth={1.5} />
-      <rect width={b.w} height={b.head} rx={8} fill="transparent" style={{ cursor: shift ? 'grabbing' : 'grab' }} onPointerDown={onHeaderDown}>
+      <rect width={b.w} height={b.head} rx={8} fill="transparent" style={{ cursor: shift ? 'grabbing' : 'grab' }} onPointerDown={(e) => onHeaderDown(g.name, e)}>
         <title>Drag to move</title>
       </rect>
-      <g style={{ cursor: 'pointer' }} onClick={(e) => { e.stopPropagation(); onToggle(); }} onPointerDown={(e) => e.stopPropagation()}>
+      <g style={{ cursor: 'pointer' }} onClick={(e) => { e.stopPropagation(); onToggle(g.name); }} onPointerDown={(e) => e.stopPropagation()}>
         <rect x={6} y={6} width={18} height={18} rx={3} fill="transparent" />
         <text x={15} y={20} textAnchor="middle" fontSize={12} fill={s.text}>{b.collapsed ? '▸' : '▾'}</text>
         <title>{b.collapsed ? 'Expand' : 'Collapse'}</title>
@@ -200,13 +227,13 @@ function Group({ b, i, shift, selected, onHeaderDown, onToggle, onSelect }: Grou
       {selected && <rect x={-3} y={-3} width={b.w + 6} height={b.h + 6} rx={10} fill="none" stroke={paint.selection} strokeWidth={3} pointerEvents="none" />}
     </g>
   );
-}
+});
 
 /**
  * Port grid of one device: every port a cell (column = port number, row = lane). Ports of this edge's pools are
  * outlined, and filled in the color of the link spec using them; ports the other edge's pools use are grey.
  */
-function Grid({ q, stroke, text }: { q: PortGrid; stroke: string; text: string }) {
+const Grid = memo(function Grid({ q, stroke, text }: { q: PortGrid; stroke: string; text: string }) {
   const { cell, head, left } = M.grid;
   const top = q.side === 'top';
   const summary = q.pools.map((p) => `${p.name} ${p.used}/${p.ports} used${p.slots > 1 ? ` · ${p.slots} slots` : ''}`).join('   ');
@@ -234,9 +261,9 @@ function Grid({ q, stroke, text }: { q: PortGrid; stroke: string; text: string }
       ))}
     </g>
   );
-}
+});
 
-function Level({ s, stroke, text }: { s: SetBox; stroke: string; text: string }) {
+const Level = memo(function Level({ s, stroke, text }: { s: SetBox; stroke: string; text: string }) {
   return (
     <g transform={`translate(${s.x},${s.y})`}>
       {s.label && <rect width={s.w} height={s.h} rx={5} fill={paint.paper} fillOpacity={0.55} stroke={stroke} />}
@@ -252,4 +279,4 @@ function Level({ s, stroke, text }: { s: SetBox; stroke: string; text: string })
       {s.ellipses.map((e, k) => <text key={`e${k}`} x={e.x} y={e.y} textAnchor="middle" fontSize={14} fill={text}>…</text>)}
     </g>
   );
-}
+});
