@@ -1,7 +1,7 @@
 import type { PointerEvent } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { DcLayout, Rect, Row } from '../../domain/layout/types';
-import { formatTiles, tilesUsed, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
+import { assignmentProblem, formatTiles, tilesUsed, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
 import { tileRect } from '../../domain/layout/floor-plan';
 import { computeRackMetrics } from '../../domain/design/metrics';
 import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
@@ -55,6 +55,7 @@ export function RowDrawing({ lib, designs, layout, row, rect, powerW, selection,
   const frontX = row.frontFacing === 'east' ? rect.x + rect.widthMm : rect.x;
   const rowSelected = isSelected(selection, 'row', row.id);
   const used = formatTiles(tilesUsed(lib, designs, assignments));
+  const rowTileProblem = assignments.some((a) => !!assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id));
   const budgetW = row.powerBudgetKw * 1000;
   const over = powerW > budgetW;
   const cx = rect.x + rect.widthMm / 2;
@@ -80,8 +81,8 @@ export function RowDrawing({ lib, designs, layout, row, rect, powerW, selection,
           {/* Power / budget and tiles: one compact line each, sized to fit the header. */}
           <text x={cx} y={headCy + 90} fontSize={fit(powerLine, 210)} textAnchor="middle"
             fill={over ? paint.danger : rowSelected ? paint.ink : paint.frameText}>{powerLine}</text>
-          <text x={cx} y={headCy + 340} fontSize={fit(tilesLine, 210)} textAnchor="middle"
-            fill={rowSelected ? paint.ink : paint.frameText}>{tilesLine}</text>
+          <text x={cx} y={headCy + 340} fontSize={fit(tilesLine, 210)} fontWeight={rowTileProblem ? 700 : undefined} textAnchor="middle"
+            fill={rowTileProblem ? paint.danger : rowSelected ? paint.ink : paint.frameText}>{tilesLine}</text>
         </g>
       </g>}
       {tiles.map((t) => {
@@ -106,6 +107,7 @@ export function RowDrawing({ lib, designs, layout, row, rect, powerW, selection,
       <line x1={frontX} x2={frontX} y1={rect.y} y2={rect.y + length} stroke={paint.accent} strokeWidth={50} />
       {assignments.map((a) => {
         const design = designs(a.designId);
+        const problem = assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id);
         const r = tileRect(rect, row, a.startTile, tileWidthOf(lib, design));
         const power = design ? computeRackMetrics(lib, design).typicalW + (crossPower?.get(a.id) ?? 0) : 0;
         const sel = isSelected(selection, 'assignment', a.id);
@@ -123,12 +125,15 @@ export function RowDrawing({ lib, designs, layout, row, rect, powerW, selection,
         const abbr = design?.abbr ?? '?';
         const mx = r.x + r.widthMm / 2;
         const my = r.y + r.depthMm / 2;
+        const badgeX = r.x + r.widthMm - 110;
+        const badgeY = r.y + 110;
         return (
-          <g key={a.id} style={{ cursor: 'move' }}
+          <g key={a.id} data-rack-assignment={a.id} data-rack-problem={problem ? 'true' : undefined} style={{ cursor: 'move' }}
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => onRackPointerDown(a.id, e)}
             onPointerEnter={(e) => onRackHover(a.id, (e.currentTarget as Element).getBoundingClientRect())}
             onPointerLeave={() => onRackHover(undefined)}>
+            {problem && <title>{`${a.label} — ⚠ ${problem}`}</title>}
             <rect x={r.x + 30} y={r.y + 30} width={r.widthMm - 60} height={r.depthMm - 60} rx={40}
               fill={look.fill} stroke={sel ? paint.selection : look.stroke} strokeWidth={sel ? 60 : 24} />
             {servedBySel && selRole !== 'it' && (
@@ -136,11 +141,21 @@ export function RowDrawing({ lib, designs, layout, row, rect, powerW, selection,
                 stroke={LAYOUT_PAINT.rack[selRole].stroke} strokeWidth={50} strokeDasharray="120 80" pointerEvents="none" />
             )}
             <g transform={upright(mx, my)} pointerEvents="none">
-            <text x={mx} y={my - font * 0.55} fontSize={Math.min(font * 1.5, (sb.w - 80) / (abbr.length * 0.72))} textAnchor="middle"
-              fill={look.text} fontWeight={800} pointerEvents="none">{abbr}</text>
-            <text x={mx} y={my + font * 0.75} fontSize={font * 0.8} textAnchor="middle" fill={look.text} fontWeight={600} pointerEvents="none">{a.label}</text>
-            <text x={mx} y={my + font * 1.7} fontSize={font * 0.75} textAnchor="middle" fill={look.text} opacity={0.85} pointerEvents="none">{role === 'it' ? formatPower(power) : role === 'power' ? 'POWER' : role === 'cdu' ? 'CDU' : 'CHILLER'}</text>
+              <text x={mx} y={my - font * 0.55} fontSize={Math.min(font * 1.5, (sb.w - 80) / (abbr.length * 0.72))} textAnchor="middle"
+                fill={look.text} fontWeight={800} pointerEvents="none">{abbr}</text>
+              <text x={mx} y={my + font * 0.75} fontSize={font * 0.8} textAnchor="middle" fill={look.text} fontWeight={600} pointerEvents="none">{a.label}</text>
+              <text x={mx} y={my + font * 1.7} fontSize={font * 0.75} textAnchor="middle" fill={look.text} opacity={0.85} pointerEvents="none">{role === 'it' ? formatPower(power) : role === 'power' ? 'POWER' : role === 'cdu' ? 'CDU' : 'CHILLER'}</text>
             </g>
+            {problem && (
+              <g pointerEvents="none">
+                <rect x={r.x + 15} y={r.y + 15} width={r.widthMm - 30} height={r.depthMm - 30} rx={48}
+                  fill={paint.danger} fillOpacity={0.12} stroke={paint.danger} strokeWidth={36} />
+                <g transform={upright(badgeX, badgeY)}>
+                  <circle cx={badgeX} cy={badgeY} r={75} fill={paint.danger} stroke={paint.paper} strokeWidth={14} />
+                  <text x={badgeX} y={badgeY + 42} fontSize={115} fontWeight={800} textAnchor="middle" fill={paint.paper}>!</text>
+                </g>
+              </g>
+            )}
           </g>
         );
       })}

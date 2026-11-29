@@ -8,7 +8,7 @@ import { assignTiles as assignTilesTo, duplicateRacks as duplicateRacksIn, rackL
 import { clampToRoom, snap } from '../../domain/layout/geometry';
 import { reorderTo } from '../../domain/layout/floor-plan';
 import { duplicateElements, type DuplicableKind } from '../../domain/layout/duplicate';
-import { changeDesigns, moveAssignments } from '../../domain/layout/move';
+import { changeDesigns, moveAssignments, updateRows } from '../../domain/layout/move';
 import { normalizeFacilityForKind } from '../../domain/layout/facility-load';
 import { removeAssignments, removeLayoutElements, type LayoutListName } from '../../domain/layout/remove';
 import { uniqueId } from '../../domain/ids';
@@ -49,14 +49,19 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
   }
   /** Applies the same patch to several elements (batch edit). */
   function updateElements<T extends Element>(list: ListName, ids: string[], patch: Partial<T>) {
-    mutate((l) => ({
-      ...l,
-      [list]: (l[list] as Element[]).map((e) => {
-        if (!ids.includes(e.id)) return e;
-        const merged = { ...e, ...patch };
-        return list === 'facilities' ? normalizeFacilityForKind(lib, merged as Facility) : merged;
-      }),
-    }));
+    mutate((l) => {
+      if (list === 'rows') {
+        return updateRows(l, ids, patch as Partial<Row>);
+      }
+      return {
+        ...l,
+        [list]: (l[list] as Element[]).map((e) => {
+          if (!ids.includes(e.id)) return e;
+          const merged = { ...e, ...patch };
+          return list === 'facilities' ? normalizeFacilityForKind(lib, merged as Facility) : merged;
+        }),
+      };
+    });
   }
   /** Copies elements; returns the copies' ids (selected afterwards). */
   const duplicate = (kind: DuplicableKind, ids: string[]): string[] => {
@@ -146,6 +151,12 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
     if (itemId) bomItems[key] = itemId; else delete bomItems[key];
     return { ...l, bomItems };
   });
+  /** Sets a DC item BOM line's "SI may adjust" flag (`layout.bomSiAdjustable`). */
+  const setSiAdjustable = (siKey: string, on: boolean) => mutate((l) => {
+    const { [siKey]: _old, ...rest } = l.bomSiAdjustable ?? {};
+    const next = on ? { ...rest, [siKey]: true } : rest;
+    return { ...l, bomSiAdjustable: Object.keys(next).length ? next : undefined };
+  });
   /** Replaces the layout's cross-rack cables. */
   const setCrossCables = (crossCables: DcLayout['crossCables']) => mutate((l) => ({ ...l, crossCables }));
   const setRoom = (room: DcLayout['room']) => mutate((l) => ({ ...l, room }));
@@ -156,7 +167,7 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
 
   return {
     addRow, addAisle, addCrossAisle, addTray, addFloating, moveFloatingTray, addFacility, updateElement, updateElements, duplicate, removeElement, removeElements, reorder, setSequence, moveTray, moveFacility,
-    assign, assignTiles, duplicateRacks, unassign, unassignAll, moveRacks, changeDesign, relabel, setServes, setRoom, setWhitespace, rename, setFacilityLinks, rotateView, addDoor: addDoorTo, moveDoor, setCrossCables, pickBomItem,
+    assign, assignTiles, duplicateRacks, unassign, unassignAll, moveRacks, changeDesign, relabel, setServes, setRoom, setWhitespace, rename, setFacilityLinks, rotateView, addDoor: addDoorTo, moveDoor, setCrossCables, pickBomItem, setSiAdjustable,
   };
 }
 

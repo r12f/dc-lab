@@ -1,9 +1,35 @@
 import type { Library } from '../library/library';
-import type { DcLayout, RackAssignment } from './types';
+import type { DcLayout, RackAssignment, Row } from './types';
 import { rowOrder } from './floor-plan';
 import { assignmentProblem, type DesignLookup } from './tiles';
 import { rackLabel } from './assign';
 import { pruneCrossCables } from './cross-cables';
+
+/**
+ * Applies `patch` to the selected rows; when `patch.name` changes a row's name, automatic rack labels in that row
+ * (`Row1-02`) follow the new row name (`R01-02`) while hand-edited rack labels stay unchanged.
+ */
+export function updateRows(layout: DcLayout, rowIds: readonly string[], patch: Partial<Row>): DcLayout {
+  const idSet = new Set(rowIds);
+  const prevNames = new Map<string, string>();
+  const rows = layout.rows.map((r) => {
+    if (!idSet.has(r.id)) return r;
+    prevNames.set(r.id, r.name);
+    return { ...r, ...patch };
+  });
+  if (patch.name === undefined || prevNames.size === 0) {
+    return { ...layout, rows };
+  }
+  const nextName = patch.name;
+  const assignments = layout.assignments.map((a) => {
+    const oldName = prevNames.get(a.rowId);
+    if (oldName === undefined || oldName === nextName) return a;
+    return a.label === rackLabel(oldName, a.startTile)
+      ? { ...a, label: rackLabel(nextName, a.startTile) }
+      : a;
+  });
+  return { ...layout, rows, assignments };
+}
 
 export interface MoveResult {
   layout: DcLayout;

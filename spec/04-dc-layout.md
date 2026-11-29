@@ -150,7 +150,7 @@ south (down), units are millimetres.
   - **Several racks**: Ctrl- or Shift-click racks to add / remove them (any rows). **Drag** a selected rack and
     the whole selection moves with it by whole rows (in row order, across row blocks) and tiles. A move is **all or none**: when any rack would leave its
     row or overlap a rack that stays, nothing moves and the reason is shown (red on the canvas while dragging).
-    Labels still in the automatic form (`Row1-03`) follow the new row / tile; hand-set labels stay. **Duplicate** /
+    Labels still in the automatic form (`Row1-03`) follow the new row / tile; hand-set labels stay. Renaming a row likewise updates automatic rack labels in that row (`Row1-03` → `R01-03`) while leaving hand-set labels untouched, and out-of-bounds or overlapping racks (e.g. after reducing a row's **Tiles** count) are flagged in **DC totals** warnings, the row header, the rack tooltip, and on the floor plan. **Duplicate** /
     **Delete** in the title bar (Ctrl+D / Del) copy or remove the selected racks.
   - Drawing scale is fixed (100 % = 0.1 px/mm); when the layout is opened, rotated or the room size changes,
     the canvas zoom fits the room width to the pane (≤ 100 %), so the zoom level always matches the drawing.
@@ -182,7 +182,7 @@ cabling mode the A / B racks get an ink outline and an ink badge with the letter
 **BOM**: the DC BOM is a tree in two groups: **In-rack items** — everything the racks hold, summed over the layout, items as picked per rack design in the Rack Designer (read-only here) — and **DC items**, whose items are picked here: **Facility Items** (every facility with an item — floor PDU, cooling unit…; one line per item type, key = item type id, notes list the facilities) and **Cross-rack cables**. It adds every cross-rack cable (`cross-rack` note), one line per cable type and length. Length per
 rack pair = up out of each rack into the trays (rack height at both ends) + the trace's tray route on the plan + 1 m
 slack, rounded up to 0.5 m. Each line's Vendor / Model (PN) is a picker like the Rack Designer BOM: the item picked
-per cable type and length (`layout.bomItems`, key `<cable id>@<length m>`), else Generic.
+per cable type and length (`layout.bomItems`, key `<cable id>@<length m>`), else Generic; each DC item line (`Facility Items` and `Cross-rack cables`) also has an **SI may adjust** checkbox persisted in `layout.bomSiAdjustable`.
 
 **View menu** (toolbar, before rotation): checkboxes for Trays, Floating trays, Row labels and Cables. Drawing only:
 a hidden tray still routes cable traces (they keep following it), hidden row labels drop the row headers (and their

@@ -7,7 +7,7 @@ import { crossCableItem, crossCablePowerByAssignment, crossPairKey, crossPairLen
 import { cableAssemblyPowerW, deviceTypicalW, variantLabel, withItemSpecs } from '../items/variants';
 import type { BomLine } from '../bom/types';
 import type { DcLayout } from './types';
-import { tileWidthOf, type DesignLookup } from './tiles';
+import { assignmentProblem, tileWidthOf, type DesignLookup } from './tiles';
 import { computeFacilityLoads, facilityDevice } from './facility-load';
 import { infraWarnings } from './infra';
 
@@ -22,6 +22,8 @@ export interface RowMetrics {
   demandKw: number;
   /** Number of PDUs feeding the row. */
   pduCount: number;
+  /** True when any rack in the row is out of bounds, overlapping, or has an unknown design. */
+  hasProblem?: boolean;
 }
 
 export interface DcMetrics {
@@ -50,8 +52,14 @@ export function computeDcMetrics(lib: Library, designs: DesignLookup, layout: Dc
     for (const a of layout.assignments.filter((x) => x.rowId === row.id)) {
       const rm = metricsOf(a.designId);
       if (!rm) {
+        r.hasProblem = true;
         m.warnings.push(`${a.label}: unknown rack design`);
         continue;
+      }
+      const problem = assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id);
+      if (problem) {
+        r.hasProblem = true;
+        m.warnings.push(`${a.label}: ${problem}`);
       }
       const crossW = crossPower.get(a.id) ?? 0;
       m.rackCount++;
@@ -156,7 +164,8 @@ export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout
     if (!d) continue;
     const v = dcItem(lib, layout, d.id);
     bom.add({ key: `dcfloor:${d.id}`, kind: 'device', item: d.name, category: categoryPickerLabel(d.category),
-      itemTypeId: d.id, pickKey: d.id, itemId: v?.id, vendorModel: variantLabel(v), qty: 1, unitW: deviceTypicalW(d, v),
+      itemTypeId: d.id, pickKey: d.id, itemId: v?.id, siKey: d.id, siAdjustable: !!layout.bomSiAdjustable?.[d.id],
+      vendorModel: variantLabel(v), qty: 1, unitW: deviceTypicalW(d, v),
       notes: ['dc-floor', f.name], properties: v?.properties });
   }
   // Cables between racks (cross-rack cabling), one line per cable type and estimated length.
@@ -168,7 +177,8 @@ export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout
     const pickKey = `${c.mediaId}@${len}`;
     const v = crossCableItem(lib, layout, c.mediaId, pickKey);
     bom.add({ key: `xcable:${pickKey}`, kind: 'cable', item: `${media?.name ?? c.mediaId} ${len} m`, category: 'Cable',
-      itemTypeId: c.mediaId, pickKey, itemId: v?.id, vendorModel: variantLabel(v), qty: 1, unitW: cableAssemblyPowerW(v, media), lengthM: len,
+      itemTypeId: c.mediaId, pickKey, itemId: v?.id, siKey: pickKey, siAdjustable: !!layout.bomSiAdjustable?.[pickKey],
+      vendorModel: variantLabel(v), qty: 1, unitW: cableAssemblyPowerW(v, media), lengthM: len,
       notes: ['cross-rack'], properties: v?.properties });
   }
   return bom.build();
