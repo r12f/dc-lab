@@ -34,7 +34,12 @@ export function TracePanel({ lib, designs, layout, selectedRackId, sides, onSide
   const traces = useTraces((s) => s.traces);
   const [msg, setMsg] = useState<string>();
   const selected = layout.assignments.find((a) => a.id === selectedRackId);
-  const set = (k: 'a' | 'b', v: TraceSide | undefined) => { onSides({ ...sides, [k]: v }); setMsg(undefined); };
+  const validSide = (s: TraceSide | undefined): TraceSide | undefined =>
+    s && layout.assignments.some((a) => a.id === s.assignmentId) ? s : undefined;
+  const sideA = validSide(sides.a);
+  const sideB = validSide(sides.b);
+  const effectiveSides: TraceSides = { a: sideA, b: sideB };
+  const set = (k: 'a' | 'b', v: TraceSide | undefined) => { onSides({ ...effectiveSides, [k]: v }); setMsg(undefined); };
   const label = (s: TraceSide) => {
     const a = layout.assignments.find((x) => x.id === s.assignmentId);
     const d = a && designs(a.designId);
@@ -44,23 +49,23 @@ export function TracePanel({ lib, designs, layout, selectedRackId, sides, onSide
     return [a?.label ?? '?', devs.length ? `${devs.slice(0, 2).join(', ')}${devs.length > 2 ? '…' : ''}` : '', n ? `${n}p` : ''].filter(Boolean).join(' · ');
   };
   const run = () => {
-    if (!sides.a) return;
-    const r = traceTopology(lib, designs, layout, sides.a, sides.b);
-    if (!r.links.length) { setMsg(sides.b ? 'No path from A to B.' : 'Nothing is connected to A.'); return; }
+    if (!sideA) return;
+    const r = traceTopology(lib, designs, layout, sideA, sideB);
+    if (!r.links.length) { setMsg(sideB ? 'No path from A to B.' : 'Nothing is connected to A.'); return; }
     const id = uniqueId('trace', traces.map((t) => t.id));
-    add({ id, name: `${label(sides.a)} → ${sides.b ? label(sides.b) : 'all'}`, layoutId: layout.id, a: sides.a, b: sides.b, ...r });
+    add({ id, name: `${label(sideA)} → ${sideB ? label(sideB) : 'all'}`, layoutId: layout.id, a: sideA, b: sideB, ...r });
     setMsg(`${r.links.length} links traced.`);
   };
   return (
     <div className="inspector-inner">
       <Section title="Topo tracing" actions={
-        <Button variant="primary" disabled={!sides.a} title={sides.a ? 'Trace from A (to B if set)' : 'Set an A side first'} onClick={run}>⌖ Trace</Button>
+        <Button variant="primary" disabled={!sideA} title={sideA ? 'Trace from A (to B if set)' : 'Set an A side first'} onClick={run}>⌖ Trace</Button>
       }>
         <p className="muted">Select a rack on the plan and set it as A or B side. Pick ports below (press and sweep, or click a device name for all its ports); nothing picked = the whole rack. Without B, everything connected to A is traced.</p>
         <div className="row3 cross-set">
           <Button disabled={!selected} title={selected ? `Set ${selected.label} as A side` : 'Select a rack on the plan'}
             onClick={() => selected && set('a', { assignmentId: selected.id })}>{`Set A${selected ? ` = ${selected.label}` : ''}`}</Button>
-          <Button disabled={!sides.a && !sides.b} title="Swap A and B sides (picked ports swap with them)" onClick={() => onSides({ a: sides.b, b: sides.a })}>⇄</Button>
+          <Button disabled={!sideA && !sideB} title="Swap A and B sides (picked ports swap with them)" onClick={() => onSides({ a: sideB, b: sideA })}>⇄</Button>
           <Button disabled={!selected} title={selected ? `Set ${selected.label} as B side` : 'Select a rack on the plan'}
             onClick={() => selected && set('b', { assignmentId: selected.id })}>{`Set B${selected ? ` = ${selected.label}` : ''}`}</Button>
         </div>
@@ -69,7 +74,7 @@ export function TracePanel({ lib, designs, layout, selectedRackId, sides, onSide
       </Section>
       <div className="cross-sides">
         {(['a', 'b'] as const).map((k) => (
-          <SideColumn key={k} lib={lib} designs={designs} layout={layout} name={k.toUpperCase()} side={sides[k]}
+          <SideColumn key={k} lib={lib} designs={designs} layout={layout} name={k.toUpperCase()} side={effectiveSides[k]}
             onChange={(v) => set(k, v)} />
         ))}
       </div>

@@ -33,6 +33,10 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
   const selected = layout.assignments.find((a) => a.id === selectedRackId);
   const prunedLayout = useMemo(() => pruneCrossCables(designs, layout, lib), [designs, layout, lib]);
   const used = useMemo(() => usedCrossEnds(prunedLayout), [prunedLayout]);
+  const validRackIds = useMemo(() => new Set(prunedLayout.assignments.map((a) => a.id)), [prunedLayout]);
+  const sideA = sides.a && validRackIds.has(sides.a) ? sides.a : undefined;
+  const sideB = sides.b && validRackIds.has(sides.b) ? sides.b : undefined;
+  const effectiveSides: CrossSides = { a: sideA, b: sideB };
 
   const filterValidEnds = (rackId: string | undefined, ends: CrossRackEnd[]): CrossRackEnd[] => {
     if (!rackId || !ends.length) return [];
@@ -44,9 +48,9 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
     return ends.filter((e) => e.assignmentId === rack.id && validPlacements.has(e.placementId) && validMarks.has(endpointKey(e)));
   };
 
-  const selA = filterValidEnds(sides.a, sel.a);
-  const selB = filterValidEnds(sides.b, sel.b);
-  const sameRack = Boolean(sides.a && sides.a === sides.b);
+  const selA = filterValidEnds(sideA, sel.a);
+  const selB = filterValidEnds(sideB, sel.b);
+  const sameRack = Boolean(sideA && sideA === sideB);
   const cables = sameRack ? [] : applicableCrossCables(lib, designs, prunedLayout, selA, selB);
   const media = cables.some((m) => m.id === mediaId) ? mediaId : cables[0]?.id ?? '';
   const plan = selA.length && selB.length
@@ -59,17 +63,17 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
   const setSide = (side: 'a' | 'b') => {
     if (!selected) return;
     const other = side === 'a' ? 'b' : 'a';
-    if (sides[other] === selected.id) {
-      onSides({ [side]: selected.id, [other]: sides[side] });
+    if (effectiveSides[other] === selected.id) {
+      onSides({ [side]: selected.id, [other]: effectiveSides[side] });
       setSel({ [side]: [], [other]: side === 'a' ? selA : selB } as { a: CrossRackEnd[]; b: CrossRackEnd[] });
       return;
     }
-    onSides({ ...sides, [side]: selected.id });
+    onSides({ ...effectiveSides, [side]: selected.id });
     setSel({ a: side === 'a' ? [] : selA, b: side === 'b' ? [] : selB });
   };
   /** Selects (on) or deselects a connector; selection order is kept (it pairs A and B ends in order). */
   const mark = (side: 'a' | 'b', e: CrossRackEnd, on: boolean) => setSel((cur) => {
-    const base = { a: filterValidEnds(sides.a, cur.a), b: filterValidEnds(sides.b, cur.b) };
+    const base = { a: filterValidEnds(sideA, cur.a), b: filterValidEnds(sideB, cur.b) };
     const k = crossEndKey(e);
     const has = base[side].some((x) => crossEndKey(x) === k);
     if (has === on) return base;
@@ -112,8 +116,8 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
           <Button disabled={!selected} title={selected ? `Set ${selected.label} as A side` : 'Select a rack on the plan'} onClick={() => setSide('a')}>
             {`Set A${selected ? ` = ${selected.label}` : ''}`}
           </Button>
-          <Button disabled={!sides.a && !sides.b} title="Swap A and B sides (selected connectors swap with them)"
-            onClick={() => { onSides({ a: sides.b, b: sides.a }); setSel({ a: selB, b: selA }); }}>⇄</Button>
+          <Button disabled={!sideA && !sideB} title="Swap A and B sides (selected connectors swap with them)"
+            onClick={() => { onSides({ a: sideB, b: sideA }); setSel({ a: selB, b: selA }); }}>⇄</Button>
           <Button disabled={!selected} title={selected ? `Set ${selected.label} as B side` : 'Select a rack on the plan'} onClick={() => setSide('b')}>
             {`Set B${selected ? ` = ${selected.label}` : ''}`}
           </Button>
@@ -133,7 +137,7 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
       </Section>
       <div className="cross-sides">
         {(['a', 'b'] as const).map((side) => (
-          <SideColumn key={side} lib={lib} designs={designs} layout={prunedLayout} side={side} rackId={sides[side]}
+          <SideColumn key={side} lib={lib} designs={designs} layout={prunedLayout} side={side} rackId={effectiveSides[side]}
             selected={side === 'a' ? selA : selB} used={used} peers={peers} onMark={(e, on) => mark(side, e, on)}
             onClear={() => setSel({ a: side === 'a' ? [] : selA, b: side === 'b' ? [] : selB })} />
         ))}
