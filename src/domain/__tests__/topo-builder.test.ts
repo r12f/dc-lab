@@ -5,7 +5,7 @@ import { DEFAULT_OPTIONS, groupDevices, layoutDiagram, M, type GroupBox } from '
 import { pick, sliceTopo, withGaps } from '../topo/slice';
 import { portLayout, portUse } from '../topo/ports';
 import { ruleText } from '../topo/rule';
-import { CABLE_BOM_CSV_HEADERS, cableBomToCsv, estimateTopoBom, topoBomColumns } from '../topo/bom';
+import { CABLE_BOM_CSV_HEADERS, cableBomToCsv, estimateTopoBom, linkPickKey, topoBomColumns, withTopoBomPick } from '../topo/bom';
 import { compatibleLinkCables, hardwareProblems, orientLinkCable, topoHardware } from '../topo/hardware';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
 import { normalizeProject, serializeProject } from '../project/serializer';
@@ -441,11 +441,12 @@ topo:
       ['bo-ab', 4, 1],
       ['bo-ba', 4, 1],
     ]);
-    // Active AEC cable carries 2 * 7 = 14 W per cable, custom vendor/PN pick, and RFC-4180 CSV escaping.
+    // Active AEC cable carries 2 * 7 = 14 W per cable, custom vendor/PN pick (legacy cableId fallback -> per-link key), and RFC-4180 CSV escaping.
     expect(validBom.cableBom[0]).toMatchObject({
+      linkIndex: 0,
       link: 'dac-link',
       cableId: 'aec-800g',
-      pickKey: 'aec-800g',
+      pickKey: 'link:dac-link',
       itemId: 'aec-x',
       vendorModel: 'Credo AEC, "800G"',
       unitW: 14,
@@ -652,7 +653,7 @@ topo:
       toOpticId: O,
       links: 16,
       cableId: 'mpo12-smf',
-      pickKey: 'mpo12-smf',
+      pickKey: 'link:s-t',
       perCable: 4,
       qty: 4,
       derivation: 's-t 16 ÷ 4',
@@ -664,19 +665,55 @@ topo:
     expect(csv).toContain('s-t,s,server,');
     expect(csv).toContain(',4,s-t 16 ÷ 4,0,0');
   });
-  it('merges lines by item type, with the derivation and the picked item', () => {
+  it('merges Device BOM lines by device/optic type (excluding cables) and supports independent per-link cable SKU picks', () => {
     expect(bom.lines.map((l) => [l.key, l.qty, l.notes[0]])).toEqual([
       ['device:server-gpu-8u', 8, 's 8'],
       ['device:switch-64x800g-osfp', 6, 't 4 + u 2'],
       [`optic:${Q}`, 8, 's nic 8 × 1'],
       [`optic:${O}`, 20, 't down 4 × 2 + t up 4 × 1 + u down 2 × 4'],
-      ['cable:mpo12-smf', 4, 's-t 16 ÷ 4'],
-      ['cable:mpo8-smf', 2, 't-u 8 ÷ 4'],
     ]);
+    expect(bom.lines.every((l) => l.kind !== 'cable')).toBe(true);
     const swLine = bom.lines[1];
     expect([swLine.vendorModel, swLine.unitW, swLine.pickKey, swLine.itemId]).toEqual(['V SW', 100, 'switch-64x800g-osfp', 'sw-x']);
     expect(bom.lines[0].itemId).toMatch(/--generic$/);
     expect(bom.links).toBe(24);
+
+    // Independent per-link SKU picks on two links sharing `aec-800g`, plus stale-pick ignore when cable changes.
+    const aec9: ItemVariant = { id: 'aec-9w', name: 'AEC 9W', target: 'cable', itemId: 'aec-800g', vendor: 'VendorB', model: 'AEC-9W', properties: {}, specs: { typicalW: 9 } };
+    const dualLib = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), variants: [sw, aecVar, aec9] });
+    const dualAec = parseVirtual(`device_set_groups:
+  a: { role: leaf, count: 2, device_type: switch-64x800g-osfp, ports: { p1: etp{1-2}, p2: etp{3-4} } }
+  b: { role: spine, count: 2, device_type: switch-64x800g-osfp, ports: { p1: etp{1-2}, p2: etp{3-4} } }
+topo:
+  - { name: east, from: { group: a, ports: p1 }, to: { group: b, ports: p1 }, pattern: { type: mesh, per_pair: 1 }, cable: aec-800g }
+  - { name: west, from: { group: a, ports: p2 }, to: { group: b, ports: p2 }, pattern: { type: mesh, per_pair: 1 }, cable: aec-800g }
+`);
+    // Legacy `items['aec-800g']` applies to both links until overridden per link via `withTopoBomPick`.
+    let items: Record<string, string> | undefined = { 'aec-800g': 'aec-x' };
+    items = withTopoBomPick(dualAec, items, linkPickKey('west'), 'aec-9w', 'aec-800g');
+    expect(items).toEqual({ 'link:east': 'aec-x', 'link:west': 'aec-9w' });
+    const dualBom = estimateTopoBom(dualLib, dualAec, { items });
+    expect(dualBom.cableBom.map((r) => [r.link, r.itemId, r.unitW, r.qty, r.totalW])).toEqual([
+      ['east', 'aec-x', 14, 4, 56],
+      ['west', 'aec-9w', 18, 4, 72],
+    ]);
+
+    // Switching `west` to passive `dac-800g` ignores stale `'link:west': 'aec-9w'` (`itemId !== 'dac-800g'`).
+    const switched = parseVirtual(dualAec.links.length ? `device_set_groups:
+  a: { role: leaf, count: 2, device_type: switch-64x800g-osfp, ports: { p1: etp{1-2}, p2: etp{3-4} } }
+  b: { role: spine, count: 2, device_type: switch-64x800g-osfp, ports: { p1: etp{1-2}, p2: etp{3-4} } }
+topo:
+  - { name: east, from: { group: a, ports: p1 }, to: { group: b, ports: p1 }, pattern: { type: mesh, per_pair: 1 }, cable: aec-800g }
+  - { name: west, from: { group: a, ports: p2 }, to: { group: b, ports: p2 }, pattern: { type: mesh, per_pair: 1 }, cable: dac-800g }
+` : '');
+    const switchedBom = estimateTopoBom(dualLib, switched, { items });
+    expect(switchedBom.cableBom[1]).toMatchObject({
+      link: 'west',
+      cableId: 'dac-800g',
+      itemId: 'dac-800g--generic',
+      unitW: 0,
+      totalW: 0,
+    });
   });
   it('lists a group without a device type by its role; uneven sets give an upper bound', () => {
     const u = parseVirtual(`device_set_groups:

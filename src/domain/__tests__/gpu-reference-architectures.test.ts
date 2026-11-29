@@ -393,8 +393,12 @@ topo:
         'optic:osfp-800g-2xdr4-ihs': 288,
         'optic:qsfp112-400g-dr4-2km': 64,
         'optic:qsfp28-100g-psm4': 128,
-        'cable:mpo12-smf': 384,
       });
+      expect(bom.cableBom.map((r) => [r.link, r.cableId, r.qty])).toEqual([
+        ['compute-be', 'mpo12-smf', 256],
+        ['compute-fe', 'mpo12-smf', 64],
+        ['compute-ib', 'mpo12-smf', 64],
+      ]);
       expect(bom.lines.filter((l) => l.kind === 'device').every((l) => l.unitW > 0)).toBe(true);
     });
 
@@ -440,9 +444,11 @@ topo:
         'optic:osfp-400g-dr4': 288,
         'optic:qsfp56-200g-fr4': 144,
         'optic:osfp-800g-2xdr4-ihs': 180,
-        'cable:mpo12-smf': 288,
-        'cable:mpo12-4xlc-smf-breakout': 72,
       });
+      expect(bom.cableBom.map((r) => [r.link, r.cableId, r.qty])).toEqual([
+        ['compute-be', 'mpo12-smf', 288],
+        ['compute-fe', 'mpo12-4xlc-smf-breakout', 72],
+      ]);
     });
 
     it('SU 3: 1RU 4x800G single-plane DR4+ (72 trays with osfp-800g-dr4 -> 4x 72x1.6T 2x800G BE leaves + 2x 32x800G FE leaves)', () => {
@@ -487,8 +493,11 @@ topo:
         'optic:qsfp112-400g-dr4-2km': 144,
         'optic:osfp-1600g-2xdr4-ihs': 144,
         'optic:osfp-800g-2xdr4-ihs': 72,
-        'cable:mpo12-smf': 432,
       });
+      expect(bom.cableBom.map((r) => [r.link, r.cableId, r.qty])).toEqual([
+        ['compute-be', 'mpo12-smf', 288],
+        ['compute-fe', 'mpo12-smf', 144],
+      ]);
     });
 
     it('SU 4: 1RU 4x800G dual-plane 2x400G (72 trays -> 8x 64x800G 2x400G BE leaves + 2x 72x1.6T 4x400G FE leaves)', () => {
@@ -534,8 +543,11 @@ topo:
         'optic:qsfp112-400g-dr4-2km': 144,
         'optic:osfp-800g-2xdr4-ihs': 288,
         'optic:osfp-1600g-2xdr4-ihs': 36,
-        'cable:mpo12-smf': 720,
       });
+      expect(bom.cableBom.map((r) => [r.link, r.cableId, r.qty])).toEqual([
+        ['compute-be', 'mpo12-smf', 576],
+        ['compute-fe', 'mpo12-smf', 144],
+      ]);
     });
 
     it('SU 5: 1RU 4x1.6T dual-plane 2x800G (72 trays -> 8x 72x1.6T LC 2x800G BE leaves + 3x 32x800G FE leaves)', () => {
@@ -579,8 +591,11 @@ topo:
         'optic:osfp-1600g-2xdr4': 576,
         'optic:qsfp112-400g-dr4-2km': 144,
         'optic:osfp-800g-2xdr4-ihs': 72,
-        'cable:mpo12-smf': 720,
       });
+      expect(bom.cableBom.map((r) => [r.link, r.cableId, r.qty])).toEqual([
+        ['compute-be', 'mpo12-smf', 576],
+        ['compute-fe', 'mpo12-smf', 144],
+      ]);
     });
 
     it('matches osfp-800g-dr4-ihs on IHS 800G ports and all-4x200g on switch-32x800g-osfp with zero hardware problems', () => {

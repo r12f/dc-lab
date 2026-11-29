@@ -221,7 +221,9 @@ mapping:
         onChange={() => {}}
       />,
     );
-    expect(bomHtml).toContain('Port Connections (672)');
+    expect(bomHtml).toContain('<div class="stat-label">Links</div><div class="stat-value">672</div>');
+    expect(bomHtml).toContain('<h3>Device BOM</h3>');
+    expect(bomHtml).toContain('<h3>Link BOM</h3>');
   });
 
   it('populates missing or empty partition keys and rewrites numeric or boolean scalar partition keys', () => {

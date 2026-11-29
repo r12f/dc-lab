@@ -261,11 +261,11 @@ button.link { width: auto; background: none; border: none; padding: 0; color: va
 .topo-bom { flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-top: 1px solid var(--border); }
 .topo-bom-head { flex: none; display: flex; align-items: center; padding: 0 12px; border-bottom: 1px solid var(--border); }
 .topo-bom-head h2 { font-size: 14px; margin: 0; padding: 8px 0; }
-.topo-bom-head .subtabs { border-bottom: 0; }
 .topo-bom-body { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
-.topo-bom .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.topo-bom .stats { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .topo-bom-hw td { vertical-align: middle; }
 .topo-bom-hw select { width: auto; max-width: 100%; }
+.topo-cable-bom select.bom-pick { min-width: 8.5em; }
 .topo-bom .table td.num { white-space: nowrap; }
 .topo-cable-qty { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.25; }
 .topo-cable-qty small { font-size: 10.5px; color: var(--muted); font-weight: 400; }

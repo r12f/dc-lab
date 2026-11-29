@@ -8,13 +8,16 @@ import type { ItemVariant } from '../items/types';
 import { TOPOLOGY_SCHEMA, parseVirtual } from '../topo/virtual';
 import { topoHardware } from '../topo/hardware';
 import { setDcId, setGroupField, setLinkField } from '../topo/edit';
-import { estimateTopoBom } from '../topo/bom';
+import { estimateTopoBom, linkPickKey, withTopoBomPick, type TopoBomSettings } from '../topo/bom';
+import { lineTotalW } from '../bom/types';
+import { formatPower } from '../units';
 import * as connectionsMod from '../topo/connections';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
 import { useAppStore } from '../../state/store';
+import { exportBomTableCsv } from '../../ui/bom-table';
 import { TopoModule } from '../../features/topo/topo-module';
 import { TopoInspector, insertIdVariable } from '../../features/topo/topo-inspector';
-import { TopoBomPane } from '../../features/topo/topo-bom';
+import { TopoBomPane, deviceBomStem } from '../../features/topo/topo-bom';
 import { TopoConnectionsSection } from '../../features/topo/topo-connections';
 
 function findButtonByText(node: ReactNode, text: string): { disabled?: boolean; onClick?: () => void } | undefined {
@@ -34,10 +37,48 @@ function findButtonByText(node: ReactNode, text: string): { disabled?: boolean; 
   return findButtonByText(props.children, text);
 }
 
-describe('Topo Builder UI: DC/device ID hints, link cable picker, and 2-tab Port Connections pane', () => {
-  const customAec: ItemVariant = {
+interface SelectElementHit {
+  ariaLabel?: string;
+  disabled?: boolean;
+  title?: string;
+  value?: string;
+  onChange?: (e: { target: { value: string } }) => void;
+}
+
+function findSelectByAriaLabel(node: ReactNode, ariaLabel: string): SelectElementHit | undefined {
+  if (!node || typeof node !== 'object') return undefined;
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const hit = findSelectByAriaLabel(child, ariaLabel);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+  if (!isValidElement(node)) return undefined;
+  const props = node.props as {
+    children?: ReactNode;
+    'aria-label'?: string;
+    disabled?: boolean;
+    title?: string;
+    value?: string;
+    onChange?: (e: { target: { value: string } }) => void;
+  };
+  if (node.type === 'select' && props['aria-label'] === ariaLabel) {
+    return {
+      ariaLabel: props['aria-label'],
+      disabled: props.disabled,
+      title: props.title,
+      value: props.value,
+      onChange: props.onChange,
+    };
+  }
+  return findSelectByAriaLabel(props.children, ariaLabel);
+}
+
+describe('Topo Builder UI: DC/device ID hints, link cable picker, and unified Device BOM + Link BOM pane', () => {
+  const customAec6W: ItemVariant = {
     id: 'aec-generic-800g-pn',
-    name: '800G Active Cable PN',
+    name: '800G Active Cable 2m PN',
     target: 'cable',
     itemId: 'aec-800g',
     vendor: 'Generic Optics Co',
@@ -45,19 +86,38 @@ describe('Topo Builder UI: DC/device ID hints, link cable picker, and 2-tab Port
     properties: {},
     specs: { typicalW: 6 },
   };
-  const customMpo: ItemVariant = {
+  const customAec9W: ItemVariant = {
+    id: 'aec-generic-800g-5m-pn',
+    name: '800G Active Cable 5m PN',
+    target: 'cable',
+    itemId: 'aec-800g',
+    vendor: 'Generic Interconnect Co',
+    model: 'CAB-AEC-800G-5M',
+    properties: {},
+    specs: { typicalW: 9 },
+  };
+  const customMpoShort: ItemVariant = {
     id: 'mpo12-patch-pn',
-    name: 'MPO-12 Patch PN',
+    name: 'MPO-12 Patch 5m PN',
     target: 'cable',
     itemId: 'mpo12-smf',
     vendor: 'Generic Fiber Co',
     model: 'FBR-MPO12-SMF-5M',
     properties: {},
   };
+  const customMpoLong: ItemVariant = {
+    id: 'mpo12-patch-30m-pn',
+    name: 'MPO-12 Patch 30m PN',
+    target: 'cable',
+    itemId: 'mpo12-smf',
+    vendor: 'Generic Fiber Co',
+    model: 'FBR-MPO12-SMF-30M',
+    properties: {},
+  };
 
   const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
     ...emptyProject(),
-    variants: [customAec, customMpo],
+    variants: [customAec6W, customAec9W, customMpoShort, customMpoLong],
   });
 
   it('renders DC ID input in TopoModule sidebar header, commits setDcId, and surfaces deviceIdProblems in the editor', () => {
@@ -330,9 +390,11 @@ topo:
     expect(gearSelectRule).toContain('width: 100%');
   });
 
-  it('renders 2 sub-tabs without eager connection expansion, shows only Cable BOM summary inline, and exports Connections CSV on demand', () => {
-    // 576 total links with DC id, custom id_format, hardware types, optics, and link cables.
-    const largeSrc = `topology: cluster-su
+  it('renders unified Estimated BOM From Virtual Topo pane (Hardware per group -> Device BOM -> Link BOM), excludes cables from Device BOM, and supports inline Cable & per-link SKU pickers + CSV exports', () => {
+    // 608 total links across 4 link specs:
+    // - srv-be & srv-fe share `mpo12-smf` with independent per-link PNs
+    // - be-spine & east-west share `aec-800g` initially with `east-west` unset (`no cable`), then set via inline `<select>`
+    const initialSrc = `topology: cluster-su
 dc:
   id: dc9
 device_set_groups:
@@ -371,6 +433,7 @@ device_set_groups:
     device_type: switch-64x800g-osfp
     ports:
       up: osfp{1-8}
+      peer: osfp{9-12}
   spine:
     role: spine
     count: 2
@@ -378,123 +441,233 @@ device_set_groups:
     device_type: switch-64x800g-osfp
     ports:
       down: osfp{1-32}
+      peer: osfp{33-48}
 topo:
   - { name: srv-be, from: { group: srv, key: "\${su}", ports: be }, to: { group: be_sw, key: "\${su}", ports: down }, pattern: { type: mesh, per_pair: 2 }, cable: mpo12-smf }
   - { name: srv-fe, from: { group: srv, key: "\${su}", ports: fe }, to: { group: fe_sw, key: "\${su}", ports: down }, pattern: { type: mesh, per_pair: 2 }, cable: mpo12-smf }
   - { name: be-spine, from: { group: core_leaf, ports: up }, to: { group: spine, ports: down }, pattern: { type: mesh, per_pair: 4 }, cable: aec-800g }
+  - { name: peer-link, from: { group: core_leaf, ports: peer }, to: { group: spine, ports: peer }, pattern: { type: mesh, per_pair: 2 } }
 `;
-    const v = parseVirtual(largeSrc);
+    let currentSrc = initialSrc;
+    let v = parseVirtual(currentSrc);
     expect(v.problems).toEqual([]);
-    const hw = topoHardware(lib, v);
-    const settings = {
+    let hw = topoHardware(lib, v);
+    let settings: TopoBomSettings = {
       items: {
-        'aec-800g': 'aec-generic-800g-pn',
-        'mpo12-smf': 'mpo12-patch-pn',
+        [linkPickKey('srv-be')]: 'mpo12-patch-pn',
+        [linkPickKey('srv-fe')]: 'mpo12-patch-30m-pn',
+        [linkPickKey('be-spine')]: 'aec-generic-800g-pn',
       },
     };
 
     const expandSpy = vi.spyOn(connectionsMod, 'expandTopoConnections');
     try {
-      // Tab 1: Estimated BOM (default) — 2 sub-tabs using `bom.links` (`Port Connections (576)`), zero eager connection expansion.
-      const bomTabHtml = renderToStaticMarkup(
+      const html0 = renderToStaticMarkup(
         <TopoBomPane
           lib={lib}
           topo={v}
           hardware={hw}
+          source={currentSrc}
           settings={settings}
           filename="cluster-su"
           height={320}
           onChange={() => {}}
         />,
       );
-      const subtabsMatch = /<div class="subtabs">(.*?)<\/div>/.exec(bomTabHtml);
-      expect(subtabsMatch).not.toBeNull();
-      const tabButtons = [...subtabsMatch![1].matchAll(/<button[^>]*>(.*?)<\/button>/g)].map((m) => m[1]);
-      expect(tabButtons).toEqual(['Estimated BOM', 'Port Connections (576)']);
-      expect(bomTabHtml).toContain('Hardware per group');
+
+      // 1. Single unified view: header `Estimated BOM From Virtual Topo`, zero sub-tabs (`Port Connections` removed).
+      expect(html0).toContain('<h2>Estimated BOM From Virtual Topo</h2>');
+      expect(html0).not.toContain('class="subtabs"');
+      expect(html0).not.toContain('Port Connections');
       expect(expandSpy).not.toHaveBeenCalled();
 
-      // Tab 2: Port Connections — renders ONLY `Connection summary (Cable BOM)` + CSV export buttons (no inline connections table).
-      const connTabHtml = renderToStaticMarkup(
-        <TopoBomPane
-          lib={lib}
-          topo={v}
-          hardware={hw}
-          settings={settings}
-          filename="cluster-su"
-          height={320}
-          initialTab="connections"
-          onChange={() => {}}
-        />,
-      );
-      expect(expandSpy).not.toHaveBeenCalled();
-      expect(connTabHtml).toContain('Connection summary (Cable BOM)');
-      expect(connTabHtml).toContain('Export Cable BOM CSV');
-      expect(connTabHtml).toContain('Export Connections CSV');
-      expect(connTabHtml).not.toContain('End-to-end port connections');
-      expect(connTabHtml).not.toContain('Filter port connections');
-      expect(connTabHtml).not.toContain('topo-conn-table');
-      expect(connTabHtml).not.toContain('Showing 1–200');
+      // 2. Three stacked sections in exact order: `Hardware per group` -> `Device BOM` -> `Link BOM`.
+      const hwIdx = html0.indexOf('<h3>Hardware per group</h3>');
+      const devIdx = html0.indexOf('<h3>Device BOM</h3>');
+      const linkIdx = html0.indexOf('<h3>Link BOM</h3>');
+      expect(hwIdx).toBeGreaterThan(-1);
+      expect(devIdx).toBeGreaterThan(hwIdx);
+      expect(linkIdx).toBeGreaterThan(devIdx);
 
-      // Cable BOM summary shows picked PNs, derivation notes, and active AEC power (2 ends * 6W = 12W/pcs, 64 * 12W = 768W).
-      expect(connTabHtml).toContain('aria-label="Cable PN for srv-be"');
-      expect(connTabHtml).toContain('Generic Fiber Co FBR-MPO12-SMF-5M');
-      expect(connTabHtml).toContain('Generic Optics Co CAB-AEC-800G-2M');
-      expect(connTabHtml).toContain('srv-be 256');
-      expect(connTabHtml).toContain('be-spine 64');
+      // 3. `Device BOM` excludes cables completely (`>Cable<` category cell never appears inside `Device BOM`).
+      const deviceBomSlice = html0.slice(devIdx, linkIdx);
+      expect(deviceBomSlice).toContain('>Optic<');
+      expect(deviceBomSlice).not.toContain('>Cable<');
+      expect(deviceBomSlice).not.toContain('800G OSFP AEC');
+      expect(deviceBomSlice).not.toContain('MPO-12 SMF');
 
-      // Clicking `Export Connections CSV` expands all 576 connections on demand and downloads `<filename>-connections.csv`.
-      const bom = estimateTopoBom(lib, v, settings);
-      const downloads: { filename: string; text: string; mime?: string }[] = [];
-      const tree = TopoConnectionsSection({
+      // 4. `Link BOM` renders all 4 link specs, including `peer-link` with no `cable` set (`no cable` selected + compatible options).
+      const linkBomSlice = html0.slice(linkIdx);
+      expect(linkBomSlice).toContain('aria-label="Cable for srv-be"');
+      expect(linkBomSlice).toContain('aria-label="Cable for srv-fe"');
+      expect(linkBomSlice).toContain('aria-label="Cable for be-spine"');
+      expect(linkBomSlice).toContain('aria-label="Cable for peer-link"');
+      expect(linkBomSlice).toContain('Generic Fiber Co FBR-MPO12-SMF-5M');
+      expect(linkBomSlice).toContain('Generic Fiber Co FBR-MPO12-SMF-30M');
+      expect(linkBomSlice).toContain('Generic Optics Co CAB-AEC-800G-2M');
+      expect(linkBomSlice).toContain('Export Link BOM CSV');
+      expect(linkBomSlice).toContain('Export Connections CSV');
+
+      // 5. Selecting `aec-800g` on `peer-link` via `<select aria-label="Cable for peer-link">` rewrites `topo[3].cable` in YAML,
+      //    and picking a distinct 9W/end SKU (`aec-generic-800g-5m-pn`) on `peer-link` keeps `be-spine` on its 6W/end SKU.
+      const bom0 = estimateTopoBom(lib, v, settings);
+      // Initial Cables stat = 256 + 256 + 64 + 0 = 576
+      expect(html0).toContain('<div class="stat-label">Cables</div><div class="stat-value">576</div>');
+
+      const connTree0 = TopoConnectionsSection({
         lib,
         topo: v,
         hardware: hw,
-        totalLinks: bom.links,
-        cableBom: bom.cableBom,
+        totalLinks: bom0.links,
+        cableBom: bom0.cableBom,
         filename: 'cluster-su',
-        onPick: () => {},
-        download: (filename, text, mime) => downloads.push({ filename, text, mime }),
+        yamlValid: true,
+        onLinkCable: (idx, cableId) => {
+          currentSrc = setLinkField(currentSrc, idx, ['cable'], cableId);
+        },
+        onPick: (key, itemId, cableId) => {
+          settings = { ...settings, items: withTopoBomPick(v, settings.items, key, itemId, cableId) };
+        },
       });
-      const exportCableBtn = findButtonByText(tree, 'Export Cable BOM CSV');
-      const exportConnBtn = findButtonByText(tree, 'Export Connections CSV');
-      expect(exportCableBtn).toBeDefined();
-      expect(exportConnBtn).toBeDefined();
-      expect(exportConnBtn?.disabled).toBe(false);
 
-      exportCableBtn!.onClick!();
-      expect(downloads).toHaveLength(1);
-      expect(downloads[0].filename).toBe('cluster-su-cable-bom.csv');
-      expect(downloads[0].mime).toBe('text/csv');
-      expect(downloads[0].text).toContain('Generic Optics Co CAB-AEC-800G-2M,64,be-spine 64,12,768');
+      const peerCableSelect = findSelectByAriaLabel(connTree0, 'Cable for peer-link');
+      expect(peerCableSelect).toBeDefined();
+      expect(peerCableSelect?.disabled).toBe(false);
+      expect(peerCableSelect?.value).toBe('');
+      peerCableSelect!.onChange!({ target: { value: 'aec-800g' } });
 
-      exportConnBtn!.onClick!();
-      expect(expandSpy).toHaveBeenCalledTimes(1);
-      expect(downloads).toHaveLength(2);
-      expect(downloads[1].filename).toBe('cluster-su-connections.csv');
-      expect(downloads[1].mime).toBe('text/csv');
-      const csvLines = downloads[1].text.split('\n');
-      expect(csvLines[0]).toMatch(/,Cable,Cable PN$/);
-      expect(csvLines).toHaveLength(577); // header + all 576 connections
-      expect(downloads[1].text).toContain('srv-be,dc9-gpu-001,srv,compute,be,be1,be/1,1x400G,');
-      expect(downloads[1].text).toContain(',dc9-be-sw-01,be_sw,rail-leaf,down,osfp1a,osfp/1 (lane a),2x400G,');
-      expect(downloads[1].text).toContain(',Generic Fiber Co FBR-MPO12-SMF-5M');
-      expect(downloads[1].text).toContain('be-spine,dc9-core-leaf-01,core_leaf,core-leaf,up,osfp5,osfp/5,1x800G,,dc9-spine-02');
-      expect(downloads[1].text).toContain(',800G OSFP AEC,Generic Optics Co CAB-AEC-800G-2M');
+      v = parseVirtual(currentSrc);
+      hw = topoHardware(lib, v);
+      expect(v.links[3]).toMatchObject({ name: 'peer-link', cable: 'aec-800g', links: 32 });
 
-      // When `bom.links === 0`, `Export Connections CSV` is disabled.
-      const emptyTopo = parseVirtual('topology: empty\ndevice_set_groups:\n  a: { role: compute, count: 2, ports: { p: e1 } }\n');
-      const emptyTree = TopoConnectionsSection({
+      // Pick the 9W/end SKU (`18 W/pcs`) on `peer-link` while `be-spine` keeps the 6W/end SKU (`12 W/pcs`).
+      const bom1 = estimateTopoBom(lib, v, settings);
+      const connTree1 = TopoConnectionsSection({
         lib,
-        topo: emptyTopo,
-        totalLinks: 0,
-        cableBom: [],
-        filename: 'empty',
-        onPick: () => {},
-        download: (filename, text, mime) => downloads.push({ filename, text, mime }),
+        topo: v,
+        hardware: hw,
+        totalLinks: bom1.links,
+        cableBom: bom1.cableBom,
+        filename: 'cluster-su',
+        yamlValid: true,
+        onLinkCable: (idx, cableId) => {
+          currentSrc = setLinkField(currentSrc, idx, ['cable'], cableId);
+        },
+        onPick: (key, itemId, cableId) => {
+          settings = { ...settings, items: withTopoBomPick(v, settings.items, key, itemId, cableId) };
+        },
       });
-      const disabledBtn = findButtonByText(emptyTree, 'Export Connections CSV');
-      expect(disabledBtn?.disabled).toBe(true);
+      const peerPnSelect = findSelectByAriaLabel(connTree1, 'Cable PN for peer-link');
+      expect(peerPnSelect).toBeDefined();
+      peerPnSelect!.onChange!({ target: { value: 'aec-generic-800g-5m-pn' } });
+
+      const bom2 = estimateTopoBom(lib, v, settings);
+      expect(bom2.cableBom.find((r) => r.link === 'be-spine')).toMatchObject({
+        itemId: 'aec-generic-800g-pn',
+        vendorModel: 'Generic Optics Co CAB-AEC-800G-2M',
+        qty: 64,
+        unitW: 12,
+        totalW: 768,
+      });
+      expect(bom2.cableBom.find((r) => r.link === 'peer-link')).toMatchObject({
+        itemId: 'aec-generic-800g-5m-pn',
+        vendorModel: 'Generic Interconnect Co CAB-AEC-800G-5M',
+        qty: 32,
+        unitW: 18,
+        totalW: 576,
+      });
+
+      // Verify `StatGrid` `Cables` (256 + 256 + 64 + 32 = 608) and `Typical power` (Device BOM power + 768 + 576, zero double-counting).
+      const expectedDevicePower = bom2.lines.reduce((w, l) => w + lineTotalW(l), 0);
+      const expectedTotalPower = expectedDevicePower + 768 + 576;
+      const html2 = renderToStaticMarkup(
+        <TopoBomPane
+          lib={lib}
+          topo={v}
+          hardware={hw}
+          source={currentSrc}
+          settings={settings}
+          filename="cluster-su"
+          height={320}
+          onChange={() => {}}
+        />,
+      );
+      expect(html2).toContain('<div class="stat-label">Cables</div><div class="stat-value">608</div>');
+      expect(html2).toContain(`<div class="stat-label">Typical power</div><div class="stat-value">${formatPower(expectedTotalPower)}</div>`);
+
+      // 6. Export CSVs: `<filename>-device-bom.csv`, `<filename>-link-bom.csv`, and `<filename>-connections.csv`.
+      const downloads: { filename: string; text: string; mime?: string }[] = [];
+      exportBomTableCsv(deviceBomStem('cluster-su'), bom2.lines, [], (fn, text, mime) =>
+        downloads.push({ filename: fn, text, mime }),
+      );
+      expect(downloads).toHaveLength(1);
+      expect(downloads[0].filename).toBe('cluster-su-device-bom.csv');
+      expect(downloads[0].text).not.toContain(',Cable,');
+
+      const connTree2 = TopoConnectionsSection({
+        lib,
+        topo: v,
+        hardware: hw,
+        totalLinks: bom2.links,
+        cableBom: bom2.cableBom,
+        filename: 'cluster-su',
+        yamlValid: true,
+        onLinkCable: (idx, cableId) => {
+          currentSrc = setLinkField(currentSrc, idx, ['cable'], cableId);
+        },
+        onPick: () => {},
+        download: (fn, text, mime) => downloads.push({ filename: fn, text, mime }),
+      });
+      findButtonByText(connTree2, 'Export Link BOM CSV')!.onClick!();
+      expect(downloads).toHaveLength(2);
+      expect(downloads[1].filename).toBe('cluster-su-link-bom.csv');
+      expect(downloads[1].mime).toBe('text/csv');
+      expect(downloads[1].text).toContain('Generic Fiber Co FBR-MPO12-SMF-5M,256,srv-be 256,0,0');
+      expect(downloads[1].text).toContain('Generic Fiber Co FBR-MPO12-SMF-30M,256,srv-fe 256,0,0');
+      expect(downloads[1].text).toContain('Generic Optics Co CAB-AEC-800G-2M,64,be-spine 64,12,768');
+      expect(downloads[1].text).toContain('Generic Interconnect Co CAB-AEC-800G-5M,32,peer-link 32,18,576');
+
+      expect(expandSpy).not.toHaveBeenCalled();
+      findButtonByText(connTree2, 'Export Connections CSV')!.onClick!();
+      expect(expandSpy).toHaveBeenCalledTimes(1);
+      expect(downloads).toHaveLength(3);
+      expect(downloads[2].filename).toBe('cluster-su-connections.csv');
+      const csvLines = downloads[2].text.split('\n');
+      expect(csvLines[0]).toMatch(/,Cable,Cable PN$/);
+      expect(csvLines).toHaveLength(609); // header + all 608 connections
+      expect(downloads[2].text).toContain('srv-be,dc9-gpu-001,srv,compute,be,be1,be/1,1x400G,');
+      expect(downloads[2].text).toContain(',Generic Fiber Co FBR-MPO12-SMF-5M');
+      expect(downloads[2].text).toContain(',Generic Fiber Co FBR-MPO12-SMF-30M');
+      expect(downloads[2].text).toContain('be-spine,dc9-core-leaf-01,core_leaf,core-leaf,up,osfp5,osfp/5,1x800G,,dc9-spine-02');
+      expect(downloads[2].text).toContain(',800G OSFP AEC,Generic Optics Co CAB-AEC-800G-2M');
+      expect(downloads[2].text).toContain(',800G OSFP AEC,Generic Interconnect Co CAB-AEC-800G-5M');
+
+      // Clearing `peer-link` cable back to `""` (`no cable`) removes `cable:` from `topo[3]` in YAML.
+      findSelectByAriaLabel(connTree2, 'Cable for peer-link')!.onChange!({ target: { value: '' } });
+      expect(parseVirtual(currentSrc).links[3].cable).toBeUndefined();
+
+      // 7. Broken YAML syntax disables every `Cable` `<select>` with `title="Fix the YAML problems first"`,
+      //    and incompatible / unknown cable IDs preserve fallback `<option>` labels in `Link BOM`.
+      const incompatUnknownSrc = setLinkField(setLinkField(initialSrc, 0, ['cable'], 'lc-smf'), 1, ['cable'], 'ghost-cable');
+      const vBadCable = parseVirtual(incompatUnknownSrc);
+      const brokenHtml = renderToStaticMarkup(
+        <TopoBomPane
+          lib={lib}
+          topo={vBadCable}
+          hardware={topoHardware(lib, vBadCable)}
+          source={'topology: broken\ntopo: [ { unclosed\n'}
+          settings={{}}
+          filename="broken"
+          height={260}
+          onChange={() => {}}
+        />,
+      );
+      expect(brokenHtml).toMatch(/<select[^>]*aria-label="Cable for srv-be"[^>]*title="Fix the YAML problems first"[^>]*disabled=""/);
+      expect(brokenHtml).toContain(`${lib.cableMedia.get('lc-smf')!.name} (incompatible)`);
+      expect(brokenHtml).toContain('ghost-cable (unknown)');
+
+      // 8. Empty `topo:` renders `"No links defined."` and disables `Export Connections CSV`.
+      const emptyTopo = parseVirtual('topology: empty\ndevice_set_groups:\n  a: { role: compute, count: 2, ports: { p: e1 } }\n');
       const emptyHtml = renderToStaticMarkup(
         <TopoBomPane
           lib={lib}
@@ -502,10 +675,10 @@ topo:
           settings={{}}
           filename="empty"
           height={240}
-          initialTab="connections"
           onChange={() => {}}
         />,
       );
+      expect(emptyHtml).toContain('No links defined.');
       expect(emptyHtml).toMatch(/<button[^>]*disabled=""[^>]*>Export Connections CSV<\/button>/);
     } finally {
       expandSpy.mockRestore();
