@@ -137,5 +137,26 @@ describe('shell.topbar.tabs L10 / L11 / L12 integration-level groups', () => {
     expect(fileNameRule).toContain('flex: 0 1 auto');
     expect(fileNameRule).toContain('min-width: 48px');
     expect(fileNameRule).toContain('text-overflow: ellipsis');
+
+    const fileDirtyRule = /\.file-dirty\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(fileDirtyRule).toContain('flex: none');
+  });
+
+  it('renders the unsaved • indicator outside the truncating .file-name span and reflects dirty state in title', () => {
+    const initial = useAppStore.getInitialState();
+    const prevFile = initial.file;
+    const prevProject = initial.project;
+    try {
+      Object.assign(initial, {
+        file: { name: 'untitled-project.dclab.json' },
+        project: { ...prevProject, name: 'Modified Cluster' },
+      });
+      const html = renderToStaticMarkup(<TopBar />);
+      expect(html).toContain('<span class="file-name">untitled-project.dclab.json</span>');
+      expect(html).toMatch(/<span class="file-dirty"[^>]*>•<\/span>/);
+      expect(html).toMatch(/class="file-status"[^>]*title="[^"]*untitled-project\.dclab\.json[^"]*unsaved changes[^"]*"/);
+    } finally {
+      Object.assign(initial, { file: prevFile, project: prevProject });
+    }
   });
 });

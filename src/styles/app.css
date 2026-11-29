@@ -143,7 +143,9 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 
 details.card > summary { cursor: pointer; font-weight: 600; }
 .subcard { border-top: 1px dashed var(--border); padding-top: 6px; margin-top: 6px; }
-.file-name { color: var(--tab-unfocused-fg); opacity: .75; font-size: 12px; flex: 0 1 auto; min-width: 48px; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-status { display: inline-flex; align-items: center; gap: 3px; flex: 0 1 auto; min-width: 0; max-width: 148px; color: var(--tab-unfocused-fg); opacity: .75; font-size: 12px; }
+.file-name { flex: 0 1 auto; min-width: 48px; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-dirty { flex: none; }
 .theme-picker { width: 108px; flex: none; }
 * { scrollbar-color: var(--general-subtle) transparent; }
 .tooltip { position: fixed; z-index: 50; pointer-events: none; max-width: 360px; background: var(--panel); color: var(--text);
