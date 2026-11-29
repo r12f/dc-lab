@@ -1,5 +1,7 @@
 import { rackLabel } from './assign';
 import { addDoor } from './doors';
+import { FACILITY_PREFIX, nextFacilityName } from './factory';
+import { clampToRoom } from './geometry';
 import { uniqueId } from '../ids';
 import type { Aisle, CableTray, DcLayout, Facility, RackAssignment, Row } from './types';
 
@@ -11,6 +13,20 @@ function nextRowName(rows: Row[]): string {
   let n = rows.length + 1;
   while (used.has(`Row ${n}`)) n++;
   return `Row ${n}`;
+}
+
+/** Next free sequential name when duplicating a facility ("PDU 1" -> "PDU 2", "UPS" -> "UPS 2"). */
+function nextDuplicateFacilityName(facilities: readonly Facility[], src: Facility): string {
+  const defaultPrefix = FACILITY_PREFIX[src.kind];
+  if (src.name === defaultPrefix || new RegExp(`^${defaultPrefix} \\d+$`).test(src.name)) {
+    return nextFacilityName(facilities, src.kind);
+  }
+  const used = new Set(facilities.map((f) => f.name));
+  const numbered = src.name.match(/^(.*\S)\s+(\d+)$/);
+  const stem = numbered ? numbered[1] : src.name;
+  let n = numbered ? Number(numbered[2]) + 1 : 2;
+  while (used.has(`${stem} ${n}`)) n++;
+  return `${stem} ${n}`;
 }
 
 /**
@@ -97,7 +113,12 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
     } else {
       const src = next.facilities.find((f) => f.id === id);
       if (!src) continue;
-      const copy: Facility = { ...src, id: uniqueId(src.kind, next.facilities.map((f) => f.id)), x: src.x + 200, y: src.y + 200 };
+      const copy: Facility = {
+        ...structuredClone(src),
+        id: uniqueId(src.kind, next.facilities.map((f) => f.id)),
+        name: nextDuplicateFacilityName(next.facilities, src),
+        ...clampToRoom(next, src.x + 200, src.y + 200, src.widthMm, src.depthMm),
+      };
       next = { ...next, facilities: [...next.facilities, copy] };
       created.push(copy.id);
     }
