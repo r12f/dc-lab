@@ -39,7 +39,12 @@ function InfraTable({ lib, designs, layout }: { lib: Library; designs: DesignLoo
  */
 function dcBomTree(lib: Library, designs: DesignLookup, layout: DcLayout): BomNode {
   const { inRack, dc } = buildDcBomGroups(lib, designs, layout);
-  const leaf = (l: BomLine, pickable: boolean): BomNode => ({ key: l.key, label: l.item, line: pickable ? l : { ...l, pickKey: undefined }, children: [] });
+  const leaf = (l: BomLine, pickable: boolean): BomNode => ({
+    key: l.key,
+    label: l.item,
+    line: pickable ? l : { ...l, pickKey: undefined, siKey: undefined },
+    children: [],
+  });
   return {
     key: `dc:${layout.id}`, label: layout.name, children: [
       { key: 'dc:in-rack', label: 'In-rack items', children: inRack.map((l) => leaf(l, false)) },
@@ -68,7 +73,7 @@ export function DcSummaryPanel({ lib, designs, layout, editor }: { lib: Library;
             {m.rows.map((r) => {
               const row = layout.rows.find((x) => x.id === r.rowId);
               return (
-                <tr key={r.rowId} className={r.typicalW > r.budgetW ? 'warn' : ''}>
+                <tr key={r.rowId} className={r.typicalW > r.budgetW || r.hasProblem ? 'warn' : ''}>
                   <td>{row?.name}</td>
                   <td className="num">{`${formatTiles(r.tilesUsed)} / ${row?.tileCount ?? 0}`}</td>
                   <td className="num">{`${formatPower(r.typicalW)} / ${formatPower(r.budgetW)}`}</td>
@@ -83,7 +88,7 @@ export function DcSummaryPanel({ lib, designs, layout, editor }: { lib: Library;
       </Section>
       <Section title="DC BOM">
         <BomTreeTable filename={layout.id} root={dcBomTree(lib, designs, layout)}
-          itemsOf={(id) => lib.variants.of(id)} onPick={editor?.pickBomItem} />
+          itemsOf={(id) => lib.variants.of(id)} onPick={editor?.pickBomItem} onSiAdjustable={editor?.setSiAdjustable} />
       </Section>
     </>
   );

@@ -48,6 +48,7 @@ const noopLayoutEditor: LayoutEditor = {
   moveDoor: () => {},
   setCrossCables: () => {},
   pickBomItem: () => {},
+  setSiAdjustable: () => {},
 };
 
 describe('DC Layout facility Kind transitions, item/link cleanup, and Other inspector rendering', () => {

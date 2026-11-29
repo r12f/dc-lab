@@ -145,4 +145,9 @@ export interface DcLayout {
    * No pick = the item type's Generic item.
    */
   bomItems?: Record<string, string>;
+  /**
+   * "SI may adjust" flags picked in the DC BOM for DC items: `siKey` -> `true`
+   * (`<cable id>@<length m>` for cross-rack cables, item type id for facility items).
+   */
+  bomSiAdjustable?: Record<string, boolean>;
 }

@@ -60,7 +60,11 @@ export function assignmentProblem(
   if (!design) return 'Unknown rack design';
   const n = tileWidthOf(lib, design);
   const end = startTile + n;
-  if (startTile < 0 || end > row.tileCount + EPS) {
+  if (startTile < 0 || startTile >= row.tileCount) {
+    const spanText = n === 1 ? `tile ${formatTiles(startTile + 1)}` : `tiles ${formatTiles(startTile + 1)}–${formatTiles(end)}`;
+    return `Needs ${formatTiles(n)} tiles; outside ${row.name} (${spanText} of ${row.tileCount})`;
+  }
+  if (end > row.tileCount + EPS) {
     return `Needs ${formatTiles(n)} tiles; row has ${formatTiles(row.tileCount - startTile)} from here`;
   }
   for (const other of layout.assignments) {
