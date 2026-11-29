@@ -1,7 +1,14 @@
 import type { StateCreator } from 'zustand';
 import { BUILTIN_CATALOG } from '../catalog';
 import { reconcileDesignPorts } from '../domain/design/cross-rack';
-import { pruneDeviceProfileSettings } from '../domain/device/port-settings';
+import { placedDevice } from '../domain/design/sizing';
+import {
+  pruneDeviceProfileSettings,
+  pruneGroupSettingsMap,
+  prunePortSettingsMap,
+  validPortGroupCounts,
+  validPortGroups,
+} from '../domain/device/port-settings';
 import type { DeviceDefinition } from '../domain/device/types';
 import { genericVariantId, type ItemTarget } from '../domain/items/types';
 import { pruneCrossCables } from '../domain/layout/cross-cables';
@@ -141,7 +148,58 @@ export function cascadeCatalogRemoval(
   if (!target) return nextProject;
 
   const catalogKey = key as CatalogKey;
-  if (builtin[catalogKey].some((b) => b.id === id)) return nextProject;
+  const restoredBuiltin = builtin[catalogKey].find((b) => b.id === id);
+  if (restoredBuiltin) {
+    if (key === 'cableMedia' && !isActiveCable((restoredBuiltin as CableMedia).type)) {
+      let variantsChanged = false;
+      const variants = nextProject.variants.map((v) => {
+        if (v.target !== 'cable' || v.itemId !== id || v.specs?.typicalW === undefined) return v;
+        variantsChanged = true;
+        const { typicalW: _tw, ...restSpecs } = v.specs;
+        void _tw;
+        return { ...v, specs: Object.keys(restSpecs).length ? restSpecs : undefined };
+      });
+      if (variantsChanged) nextProject = { ...nextProject, variants };
+    } else if (key === 'devices') {
+      const existingProfiles = nextProject.builtinProfiles[id];
+      if (existingProfiles) {
+        const pruned = pruneDeviceProfileSettings({ ...(restoredBuiltin as DeviceDefinition), ...existingProfiles }, true);
+        if (pruned.breakoutProfiles !== existingProfiles.breakoutProfiles) {
+          nextProject = {
+            ...nextProject,
+            builtinProfiles: {
+              ...nextProject.builtinProfiles,
+              [id]: { ...existingProfiles, breakoutProfiles: pruned.breakoutProfiles },
+            },
+          };
+        }
+      }
+      if (nextProject.rackDesigns.some((d) => d.placements.some((p) => p.deviceId === id))) {
+        const lib = new Library(builtin, nextProject, nextProject.hiddenBuiltins, nextProject.builtinProperties, nextProject.builtinProfiles);
+        let designsChanged = false;
+        const rackDesigns = nextProject.rackDesigns.map((d) => {
+          let pChanged = false;
+          const placements = d.placements.map((p) => {
+            if (p.deviceId !== id) return p;
+            const dev = placedDevice(lib, d, p);
+            if (!dev) return p;
+            const counts = validPortGroupCounts(dev);
+            const groups = validPortGroups(dev);
+            const gs = pruneGroupSettingsMap(p.groupSettings, counts, groups);
+            const ps = prunePortSettingsMap(p.portSettings, counts, groups);
+            if (!gs.changed && !ps.changed) return p;
+            pChanged = true;
+            return { ...p, groupSettings: gs.next, portSettings: ps.next };
+          });
+          if (!pChanged) return d;
+          designsChanged = true;
+          return { ...d, placements };
+        });
+        if (designsChanged) nextProject = { ...nextProject, rackDesigns };
+      }
+    }
+    return syncLayoutCrossCables(nextProject, undefined, builtin);
+  }
 
   const removedVariantIds = new Set<string>([genericVariantId(id)]);
   for (const v of nextProject.variants) {

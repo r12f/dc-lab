@@ -68,25 +68,55 @@ export function withSetting(map: Record<string, PortSetting>, key: string, setti
   return next;
 }
 
+/** Valid groupId -> PortGroup map for a device (including derived pass-through twins and cordable PSU inlets). */
+export function validPortGroups(device: DeviceDefinition): Map<string, PortGroup> {
+  const expanded = withPassThrough(device);
+  const groups = new Map<string, PortGroup>();
+  for (const g of expanded.ports) groups.set(g.id, g);
+  const inlets = powerInletGroup(expanded);
+  if (inlets) groups.set(PSU_GROUP_ID, inlets);
+  return groups;
+}
+
 /** Valid groupId -> port count map for a device (including derived pass-through twins and cordable PSU inlets). */
 export function validPortGroupCounts(device: DeviceDefinition): Map<string, number> {
-  const expanded = withPassThrough(device);
   const counts = new Map<string, number>();
-  for (const g of expanded.ports) counts.set(g.id, g.count);
-  const inlets = powerInletGroup(expanded);
-  if (inlets) counts.set(PSU_GROUP_ID, inlets.count);
+  for (const [id, g] of validPortGroups(device)) counts.set(id, g.count);
   return counts;
+}
+
+function cleanSettingForGroup(group: PortGroup | undefined, s: PortSetting): PortSetting {
+  if (!group) return s;
+  let next = s;
+  if (next.mode !== undefined && !isModeAllowed(group, next.mode)) {
+    const { mode: _m, ...rest } = next;
+    void _m;
+    next = rest;
+  }
+  if (isEnginePort(group) && next.reach && !(group.reaches ?? []).includes(next.reach)) {
+    const { reach: _r, ...rest } = next;
+    void _r;
+    next = rest;
+  }
+  return next;
 }
 
 /** Prunes entries in a `groupId -> PortSetting` map whose group no longer exists on `counts` or whose setting is empty. */
 export function pruneGroupSettingsMap(
   map: Record<string, PortSetting>,
   counts: ReadonlyMap<string, number>,
+  groups?: ReadonlyMap<string, PortGroup>,
 ): { next: Record<string, PortSetting>; changed: boolean } {
   let changed = false;
   const next: Record<string, PortSetting> = {};
-  for (const [k, s] of Object.entries(map)) {
-    if (!counts.has(k) || Object.keys(s).length === 0) {
+  for (const [k, raw] of Object.entries(map)) {
+    if (!counts.has(k)) {
+      changed = true;
+      continue;
+    }
+    const s = groups ? cleanSettingForGroup(groups.get(k), raw) : raw;
+    if (s !== raw) changed = true;
+    if (Object.keys(s).length === 0) {
       changed = true;
       continue;
     }
@@ -99,13 +129,20 @@ export function pruneGroupSettingsMap(
 export function prunePortSettingsMap(
   map: Record<string, PortSetting>,
   counts: ReadonlyMap<string, number>,
+  groups?: ReadonlyMap<string, PortGroup>,
 ): { next: Record<string, PortSetting>; changed: boolean } {
   let changed = false;
   const next: Record<string, PortSetting> = {};
-  for (const [k, s] of Object.entries(map)) {
+  for (const [k, raw] of Object.entries(map)) {
     const ref = parsePortRef(k);
     const max = ref ? counts.get(ref.groupId) : undefined;
-    if (!ref || max === undefined || ref.index < 1 || ref.index > max || Object.keys(s).length === 0) {
+    if (!ref || max === undefined || ref.index < 1 || ref.index > max) {
+      changed = true;
+      continue;
+    }
+    const s = groups ? cleanSettingForGroup(groups.get(ref.groupId), raw) : raw;
+    if (s !== raw) changed = true;
+    if (Object.keys(s).length === 0) {
       changed = true;
       continue;
     }
@@ -115,13 +152,14 @@ export function prunePortSettingsMap(
 }
 
 /** Prunes `groupDefaults` and per-port `overrides` on `device.breakoutProfiles` after port groups are shrunk or removed. */
-export function pruneDeviceProfileSettings(device: DeviceDefinition): DeviceDefinition {
+export function pruneDeviceProfileSettings(device: DeviceDefinition, enforceModes = false): DeviceDefinition {
   if (!device.breakoutProfiles.length) return device;
+  const groups = enforceModes ? validPortGroups(device) : undefined;
   const counts = validPortGroupCounts(device);
   let profilesChanged = false;
   const breakoutProfiles = device.breakoutProfiles.map((bp) => {
-    const gd = pruneGroupSettingsMap(bp.groupDefaults, counts);
-    const ov = prunePortSettingsMap(bp.overrides, counts);
+    const gd = pruneGroupSettingsMap(bp.groupDefaults, counts, groups);
+    const ov = prunePortSettingsMap(bp.overrides, counts, groups);
     if (!gd.changed && !ov.changed) return bp;
     profilesChanged = true;
     return { ...bp, groupDefaults: gd.next, overrides: ov.next };
