@@ -1,6 +1,7 @@
 import type { Library } from '../library/library';
 import type { CableEndpoint, RackDesign } from '../design/types';
-import { cableGroupsOnFace, drawOrder, formatPortRef, parsePortRef } from '../device/ports';
+import { resolvedPortLegs } from '../design/cross-rack';
+import { cableGroupsOnFace, drawOrder, formatPortRef } from '../device/ports';
 import type { DeviceDefinition, PortGroup } from '../device/types';
 import type { DcLayout } from './types';
 import type { DesignLookup } from './tiles';
@@ -11,10 +12,13 @@ import { CATEGORY_TRAITS } from '../device/categories';
 import { pruneCrossCables } from './cross-cables';
 
 /** A port of a device in a rack of the layout. */
-export interface TracePort { assignmentId: string; placementId: string; portRef: string }
+export interface TracePort { assignmentId: string; placementId: string; portRef: string; connector?: number }
+
+/** A picked port (or individual connector leg on a multi-receptacle port) within a rack side. */
+export interface TracePortPick { placementId: string; portRef: string; connector?: number }
 
 /** One end of a trace: a rack and the ports picked in it (any devices, any ports); none picked = the whole rack. */
-export interface TraceSide { assignmentId: string; ports?: { placementId: string; portRef: string }[] }
+export interface TraceSide { assignmentId: string; ports?: TracePortPick[] }
 
 /** `cable` = in-rack cable, `cross` = cross-rack cable, `pass` = a pass-through panel's front port to its rear twin. */
 export type TraceLinkKind = 'cable' | 'cross' | 'pass';
@@ -35,18 +39,67 @@ export interface TopoTrace {
 }
 
 /**
- * Key of a port in the trace graph. Ports with several connectors (a housing slot with 2x MMC-16) are separate
- * per connector (`~2`): connector A of a pass-through slot only continues to connector A on the other face.
+ * Key of a port in the trace graph. Ports with several connectors (e.g. a 2xDR4+ / 2xFR4 dual-receptacle optic or
+ * a housing slot with 2x MMC-16) are separate per connector (`~1`, `~2`): leg A of a port only carries cables on leg A,
+ * and connector A of a pass-through slot only continues to connector A on the other face.
  */
-export const tracePortKey = (p: TracePort, connector?: number) => `${p.assignmentId}#${p.placementId}#${p.portRef}${connector ? `~${connector}` : ''}`;
+export const tracePortKey = (p: TracePort, connector?: number) => {
+  const c = connector ?? p.connector;
+  return `${p.assignmentId}#${p.placementId}#${p.portRef}${c ? `~${c}` : ''}`;
+};
 
-/** Connector legs of a group that the trace keeps apart (only multi-connector ports). */
-const legsOf = (g: PortGroup | undefined) => ((g?.connectorsPerPort ?? 1) > 1 ? g!.connectorsPerPort! : 0);
 const groupOfRef = (portRef: string) => portRef.split('~')[0].split('/')[0];
+
+/**
+ * Number of physical cable connectors on a placed device's port (0 when the placement/device/port does not exist,
+ * 1 for single-connector / empty-cage ports, 2+ for multi-receptacle optics like 2xDR4+ or multi-connector slots).
+ */
+export function portConnectorCount(lib: Library, design: RackDesign, placementId: string, portRef: string): number {
+  const legs = resolvedPortLegs(lib, design, placementId, portRef);
+  return legs ? Math.max(1, legs.length) : 0;
+}
+
+/** Normalizes and filters picked side ports against the rack design's current placements and per-port connector legs. */
+export function normalizeTracePicks(
+  lib: Library,
+  design: RackDesign | undefined,
+  ports: readonly TracePortPick[] | undefined,
+): TracePortPick[] {
+  if (!design || !ports?.length) return [];
+  const out: TracePortPick[] = [];
+  const seen = new Set<string>();
+  const push = (pick: TracePortPick) => {
+    const k = `${pick.placementId}#${pick.portRef}#${pick.connector ?? ''}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(pick);
+  };
+  for (const p of ports) {
+    const n = portConnectorCount(lib, design, p.placementId, p.portRef);
+    if (n <= 0) continue;
+    if (n === 1) {
+      if (p.connector === undefined || p.connector === 1) push({ placementId: p.placementId, portRef: p.portRef });
+    } else if (p.connector === undefined) {
+      for (let c = 1; c <= n; c++) push({ placementId: p.placementId, portRef: p.portRef, connector: c });
+    } else if (p.connector >= 1 && p.connector <= n) {
+      push({ placementId: p.placementId, portRef: p.portRef, connector: p.connector });
+    }
+  }
+  return out;
+}
 
 export function parseTracePortKey(key: string): TracePort {
   const [assignmentId, placementId, ...rest] = key.split('#');
-  return { assignmentId, placementId, portRef: rest.join('#') };
+  const raw = rest.join('#');
+  const tilde = raw.indexOf('~');
+  if (tilde < 0) return { assignmentId, placementId, portRef: raw };
+  const c = Number(raw.slice(tilde + 1));
+  return {
+    assignmentId,
+    placementId,
+    portRef: raw.slice(0, tilde),
+    ...(Number.isInteger(c) && c >= 1 ? { connector: c } : {}),
+  };
 }
 
 /** Devices with pass-through port groups (fiber housings, RJ45 coupler panels…): port i continues on the other face. */
@@ -74,23 +127,29 @@ export function sidePorts(lib: Library, designs: DesignLookup, layout: DcLayout,
   const a = layout.assignments.find((x) => x.id === side.assignmentId);
   const design = a && designs(a.designId);
   if (!a || !design) return [];
-  // One key per connector of a multi-connector port; skip deleted placements or out-of-range ports.
-  const keys = (placementId: string, portRef: string) => {
-    const pl = design.placements.find((x) => x.id === placementId);
-    const g = pl && lib.devices.get(pl.deviceId)?.ports.find((x) => x.id === groupOfRef(portRef));
-    const parsed = parsePortRef(portRef);
-    if (!pl || !g || !parsed || parsed.index < 1 || parsed.index > g.count) return [];
-    const n = legsOf(g);
+  // One key per connector of a multi-connector port (both multi-connector groups and multi-receptacle optics);
+  // skip deleted placements, deleted devices, or out-of-range ports/connectors.
+  const keys = (placementId: string, portRef: string, connector?: number): string[] => {
+    const n = portConnectorCount(lib, design, placementId, portRef);
+    if (n <= 0) return [];
     const base = { assignmentId: a.id, placementId, portRef };
-    return n ? Array.from({ length: n }, (_, i) => tracePortKey(base, i + 1)) : [tracePortKey(base)];
+    if (n === 1) {
+      return connector === undefined || connector === 1 ? [tracePortKey(base)] : [];
+    }
+    if (connector !== undefined) {
+      return connector >= 1 && connector <= n ? [tracePortKey(base, connector)] : [];
+    }
+    return Array.from({ length: n }, (_, i) => tracePortKey(base, i + 1));
   };
-  if (side.ports?.length) return side.ports.flatMap((x) => keys(x.placementId, x.portRef));
+  if (side.ports?.length) {
+    return [...new Set(side.ports.flatMap((x) => keys(x.placementId, x.portRef, x.connector)))];
+  }
   const out: string[] = [];
   for (const p of design.placements) {
-    const d = lib.devices.get(p.deviceId);
+    const d = placedDevice(lib, design, p);
     if (d) for (const portRef of devicePorts(d, false)) out.push(...keys(p.id, portRef));
   }
-  return out;
+  return [...new Set(out)];
 }
 
 /**
@@ -158,24 +217,28 @@ export function traceGraph(
       adj.set(u, l);
     }
   };
-  // assignment -> placement -> group id -> connectors kept apart (multi-connector groups only).
-  const legs = new Map<string, number>();
-  for (const a of layout.assignments) {
-    for (const p of designs(a.designId)?.placements ?? []) {
-      for (const g of lib.devices.get(p.deviceId)?.ports ?? []) if (legsOf(g)) legs.set(`${a.id}#${p.id}#${g.id}`, legsOf(g));
-    }
-  }
-  const endpointExists = (aid: string, e: CableEndpoint): boolean => {
+  const designFor = (aid: string): RackDesign | undefined => {
     const a = layout.assignments.find((x) => x.id === aid);
-    const d = a && designs(a.designId);
-    const pl = d?.placements.find((p) => p.id === e.placementId);
-    const dev = pl && lib.devices.get(pl.deviceId);
-    const parsed = parsePortRef(e.portRef);
-    const g = dev && parsed ? dev.ports.find((x) => x.id === parsed.groupId) : undefined;
-    return !!g && parsed!.index >= 1 && parsed!.index <= g.count;
+    return a ? designs(a.designId) : undefined;
+  };
+  const legsCache = new Map<string, number>();
+  const portLegsCount = (aid: string, placementId: string, portRef: string): number => {
+    const ck = `${aid}#${placementId}#${portRef}`;
+    let n = legsCache.get(ck);
+    if (n === undefined) {
+      const d = designFor(aid);
+      n = d ? portConnectorCount(lib, d, placementId, portRef) : 0;
+      legsCache.set(ck, n);
+    }
+    return n;
+  };
+  const endpointExists = (aid: string, e: CableEndpoint): boolean => {
+    const n = portLegsCount(aid, e.placementId, e.portRef);
+    if (n <= 0) return false;
+    return e.connector === undefined || (e.connector >= 1 && e.connector <= n);
   };
   const endKey = (aid: string, e: CableEndpoint) => {
-    const multi = legs.has(`${aid}#${e.placementId}#${groupOfRef(e.portRef)}`);
+    const multi = portLegsCount(aid, e.placementId, e.portRef) > 1;
     return tracePortKey({ assignmentId: aid, placementId: e.placementId, portRef: e.portRef }, multi ? e.connector ?? 1 : undefined);
   };
   const cable = (aid: string, from: CableEndpoint[], to: CableEndpoint[], mediaId: string, kind: TraceLinkKind, bid: string, cableId: string) => {
@@ -208,12 +271,15 @@ export function traceGraph(
       const d = lib.devices.get(p.deviceId);
       for (const g of d?.ports ?? []) {
         if (!g.passThrough) continue;
-        // Connector c of port i continues as connector c of port i (multi-connector slots per connector).
-        const cs = legsOf(g) ? Array.from({ length: legsOf(g) }, (_, k) => k + 1) : [undefined];
+        // Connector c of port i continues as connector c of port i (multi-connector slots / optics per connector).
         for (let i = 1; i <= g.count; i++) {
+          const frontRef = formatPortRef({ groupId: g.id, index: i });
+          const rearRef = formatPortRef({ groupId: g.passThrough.rearId, index: i });
+          const n = Math.max(portLegsCount(a.id, p.id, frontRef), portLegsCount(a.id, p.id, rearRef));
+          const cs = n > 1 ? Array.from({ length: n }, (_, k) => k + 1) : [undefined];
           for (const c of cs) {
-            const pa = tracePortKey({ assignmentId: a.id, placementId: p.id, portRef: formatPortRef({ groupId: g.id, index: i }) }, c);
-            const pb = tracePortKey({ assignmentId: a.id, placementId: p.id, portRef: formatPortRef({ groupId: g.passThrough.rearId, index: i }) }, c);
+            const pa = tracePortKey({ assignmentId: a.id, placementId: p.id, portRef: frontRef }, c);
+            const pb = tracePortKey({ assignmentId: a.id, placementId: p.id, portRef: rearRef }, c);
             const bothCabled = cabled.has(pa) && cabled.has(pb);
             const soloBridged =
               (cabled.has(pb) && soloSides.some((s) => s.has(pa) && !s.has(pb))) ||
@@ -236,13 +302,61 @@ export function traceGraph(
  */
 type NodeOf = (portKey: string) => string;
 
-function nodeFn(lib: Library, designs: DesignLookup, layout: DcLayout): NodeOf {
-  // assignment#placement -> port group id -> whether traffic crosses the device through it: DATA ports only. Mgmt,
-  // console and power ports are reached but never transited (else every switch would connect to every other through
-  // the management switch or the PDU feeding them); pass-through groups only continue to their own twin port.
+function pinnedDevicesFor(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  sides: readonly (TraceSide | undefined)[],
+): Set<string> {
+  const pinned = new Set<string>();
+  for (const side of sides) {
+    if (!side?.ports?.length) continue;
+    const a = layout.assignments.find((x) => x.id === side.assignmentId);
+    const design = a && designs(a.designId);
+    if (!a || !design) continue;
+    const pickedKeys = new Set(sidePorts(lib, designs, layout, side));
+    const touchedPlacements = new Set(side.ports.map((p) => p.placementId));
+    for (const pid of touchedPlacements) {
+      const pl = design.placements.find((p) => p.id === pid);
+      const d = pl && placedDevice(lib, design, pl);
+      if (!pl || !d) continue;
+      let hasUnpickedDataLeg = false;
+      for (const face of ['front', 'rear'] as const) {
+        for (const g of cableGroupsOnFace(d, face)) {
+          if (g.role !== 'data' || g.passThrough || g.passThroughOf) continue;
+          for (let i = 1; i <= g.count; i++) {
+            const portRef = formatPortRef({ groupId: g.id, index: i });
+            const n = portConnectorCount(lib, design, pid, portRef);
+            const base = { assignmentId: a.id, placementId: pid, portRef };
+            const keys = n > 1 ? Array.from({ length: n }, (_, k) => tracePortKey(base, k + 1)) : [tracePortKey(base)];
+            if (keys.some((k) => !pickedKeys.has(k))) {
+              hasUnpickedDataLeg = true;
+              break;
+            }
+          }
+          if (hasUnpickedDataLeg) break;
+        }
+        if (hasUnpickedDataLeg) break;
+      }
+      if (hasUnpickedDataLeg) pinned.add(`${a.id}#${pid}`);
+    }
+  }
+  return pinned;
+}
+
+function nodeFn(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  pinnedDevices: ReadonlySet<string> = new Set(),
+): NodeOf {
+  // assignment#placement -> port group id -> whether traffic crosses the device through it: DATA ports only, unless
+  // the user explicitly picked a subset of ports/legs on that device (in which case only the picked legs act as endpoints).
+  // Mgmt, console and power ports are reached but never transited; pass-through groups only continue to their own twin port.
   const transit = new Map<string, Map<string, boolean>>();
   for (const a of layout.assignments) {
     for (const p of designs(a.designId)?.placements ?? []) {
+      if (pinnedDevices.has(`${a.id}#${p.id}`)) continue;
       const d = lib.devices.get(p.deviceId);
       if (!d) continue;
       const m = new Map<string, boolean>();
@@ -333,7 +447,8 @@ export function traceTopology(lib: Library, designs: DesignLookup, layout: DcLay
   if (a.ports?.length) soloSides.push(new Set(start));
   if (b?.ports?.length && end) soloSides.push(new Set(end));
   const adj = traceGraph(lib, designs, layout, soloSides);
-  const nodeOf = nodeFn(lib, designs, layout);
+  const pinned = pinnedDevicesFor(lib, designs, layout, [a, b]);
+  const nodeOf = nodeFn(lib, designs, layout, pinned);
   if (!b || !end) return { start, links: expand(adj, start, nodeOf).links };
   free = new Set([...[...adj.values()].flat().filter((x) => x.link.kind === 'pass').flatMap((x) => [x.link.a, x.link.b]), ...[...start, ...end].map(nodeOf)]);
   const dA = hops(adj, start, nodeOf);
@@ -519,7 +634,8 @@ export function traceDrawing(lib: Library, designs: DesignLookup, layout: DcLayo
     const { assignmentId, placementId } = parseTracePortKey(portKey);
     const a = layout.assignments.find((x) => x.id === assignmentId);
     const d = a && designs(a.designId);
-    return !!d?.placements.some((p) => p.id === placementId);
+    const p = d?.placements.find((x) => x.id === placementId);
+    return !!p && !!lib.devices.get(p.deviceId);
   };
   const liveTrace: TopoTrace = {
     ...trace0,
@@ -563,7 +679,7 @@ export function traceDrawing(lib: Library, designs: DesignLookup, layout: DcLayo
   // Columns: devices crossed from A, measured on the PORT graph (a housing is many independent ports, not one hub —
   // as a device node it would join unrelated paths at no cost). Pass-through ports cost 0, so cables through fiber
   // housings add no level; then each pass-through device takes the column of the device it serves in its own rack.
-  const walkNode = nodeFn(lib, designs, layout);
+  const walkNode = nodeFn(lib, designs, layout, pinnedDevicesFor(lib, designs, layout, [trace.a, trace.b]));
   const passPort = new Set(trace.links.filter((l) => l.kind === 'pass').flatMap((l) => [l.a, l.b]));
   const portAdj = new Map<string, string[]>();
   for (const l of trace.links) { portAdj.set(l.a, [...(portAdj.get(l.a) ?? []), l.b]); portAdj.set(l.b, [...(portAdj.get(l.b) ?? []), l.a]); }
