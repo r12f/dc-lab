@@ -1,7 +1,8 @@
 import type { Library } from '../library/library';
 import { findGroup, parsePortRef } from '../device/ports';
+import { pruneGroupSettingsMap, prunePortSettingsMap, validPortGroupCounts } from '../device/port-settings';
 import { portLegs, type PortLeg } from '../ports/legs';
-import type { CableEndpoint, CableRun, RackDesign } from './types';
+import type { CableEndpoint, CableRun, Placement, RackDesign } from './types';
 import { resolvePlacedPort } from './optics';
 import { placedDevice } from './sizing';
 
@@ -138,20 +139,54 @@ export function reconcileCrossRack(lib: Library, design: RackDesign): CableEndpo
 }
 
 /**
- * Reconciles in-rack `cables` (pruning endpoints on removed ports/PSUs and dropping runs that lost an entire end)
- * and `crossRack` marks after device, port, optic, or cable edits.
+ * Prunes orphaned `breakoutProfileId` (when a breakout profile was deleted or reset to built-in profiles) and stale
+ * `portSettings` / `groupSettings` keys (when ports or port groups were shrunk or removed) on one placement.
+ * Unknown `deviceId` placements are returned unchanged so synthetic unit-test fixtures survive.
+ */
+function reconcilePlacement(lib: Library, design: RackDesign, p: Placement): Placement {
+  const d = placedDevice(lib, design, p);
+  if (!d) return p;
+  const nextProfileId =
+    p.breakoutProfileId !== undefined && d.breakoutProfiles.some((bp) => bp.id === p.breakoutProfileId)
+      ? p.breakoutProfileId
+      : undefined;
+  const counts = validPortGroupCounts(d);
+  const gs = pruneGroupSettingsMap(p.groupSettings, counts);
+  const ps = prunePortSettingsMap(p.portSettings, counts);
+  if (nextProfileId === p.breakoutProfileId && !gs.changed && !ps.changed) return p;
+  const { breakoutProfileId: _prevProfile, ...rest } = p;
+  void _prevProfile;
+  return {
+    ...rest,
+    ...(nextProfileId !== undefined ? { breakoutProfileId: nextProfileId } : {}),
+    groupSettings: gs.next,
+    portSettings: ps.next,
+  };
+}
+
+/**
+ * Reconciles placement profile/port overrides, in-rack `cables` (pruning endpoints on removed ports/PSUs and dropping
+ * runs that lost an entire end), and `crossRack` marks after device, profile, port, optic, or cable edits.
  */
 export function reconcileDesignPorts(lib: Library, design: RackDesign): RackDesign {
+  let placementsChanged = false;
+  const nextPlacements = design.placements.map((p) => {
+    const next = reconcilePlacement(lib, design, p);
+    if (next !== p) placementsChanged = true;
+    return next;
+  });
+  const base = placementsChanged ? { ...design, placements: nextPlacements } : design;
+
   let cablesChanged = false;
   const mapEnds = (eps: CableEndpoint[]): CableEndpoint[] => {
     let endChanged = false;
     const next: CableEndpoint[] = [];
     for (const ep of eps) {
-      if (!isEndpointPortPresent(lib, design, ep)) {
+      if (!isEndpointPortPresent(lib, base, ep)) {
         endChanged = true;
         continue;
       }
-      const c = canonicalEndpoint(lib, design, ep);
+      const c = canonicalEndpoint(lib, base, ep);
       if (c !== ep) endChanged = true;
       next.push(c);
     }
@@ -159,7 +194,7 @@ export function reconcileDesignPorts(lib: Library, design: RackDesign): RackDesi
     return endChanged ? next : eps;
   };
   const nextCables: CableRun[] = [];
-  for (const run of design.cables) {
+  for (const run of base.cables) {
     const from = mapEnds(run.from);
     const to = mapEnds(run.to);
     if ((run.from.length > 0 && from.length === 0) || (run.to.length > 0 && to.length === 0)) {
@@ -168,7 +203,7 @@ export function reconcileDesignPorts(lib: Library, design: RackDesign): RackDesi
     }
     nextCables.push(from === run.from && to === run.to ? run : { ...run, from, to });
   }
-  const withCables = cablesChanged ? { ...design, cables: nextCables } : design;
+  const withCables = cablesChanged ? { ...base, cables: nextCables } : base;
   const nextCross = reconcileCrossRack(lib, withCables);
   if (nextCross === (withCables.crossRack ?? [])) return withCables;
   return { ...withCables, crossRack: nextCross };

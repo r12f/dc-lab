@@ -1,7 +1,7 @@
 import type { BreakoutProfile, DeviceDefinition, PortGroup, PortSetting } from './types';
 import type { Library } from '../library/library';
 import type { OpticDefinition } from '../optics/types';
-import { findGroup, parsePortRef } from './ports';
+import { PSU_GROUP_ID, findGroup, parsePortRef, powerInletGroup, withPassThrough } from './ports';
 import { isModeAllowed, nativeMode } from './breakout';
 import { isEnginePort, pickOptic } from '../ports/optic-match';
 
@@ -66,4 +66,65 @@ export function withSetting(map: Record<string, PortSetting>, key: string, setti
   if (Object.keys(cleaned).length === 0) delete next[key];
   else next[key] = cleaned;
   return next;
+}
+
+/** Valid groupId -> port count map for a device (including derived pass-through twins and cordable PSU inlets). */
+export function validPortGroupCounts(device: DeviceDefinition): Map<string, number> {
+  const expanded = withPassThrough(device);
+  const counts = new Map<string, number>();
+  for (const g of expanded.ports) counts.set(g.id, g.count);
+  const inlets = powerInletGroup(expanded);
+  if (inlets) counts.set(PSU_GROUP_ID, inlets.count);
+  return counts;
+}
+
+/** Prunes entries in a `groupId -> PortSetting` map whose group no longer exists on `counts` or whose setting is empty. */
+export function pruneGroupSettingsMap(
+  map: Record<string, PortSetting>,
+  counts: ReadonlyMap<string, number>,
+): { next: Record<string, PortSetting>; changed: boolean } {
+  let changed = false;
+  const next: Record<string, PortSetting> = {};
+  for (const [k, s] of Object.entries(map)) {
+    if (!counts.has(k) || Object.keys(s).length === 0) {
+      changed = true;
+      continue;
+    }
+    next[k] = s;
+  }
+  return { next: changed ? next : map, changed };
+}
+
+/** Prunes entries in a `portRef -> PortSetting` map whose group/index no longer exists on `counts` or whose setting is empty. */
+export function prunePortSettingsMap(
+  map: Record<string, PortSetting>,
+  counts: ReadonlyMap<string, number>,
+): { next: Record<string, PortSetting>; changed: boolean } {
+  let changed = false;
+  const next: Record<string, PortSetting> = {};
+  for (const [k, s] of Object.entries(map)) {
+    const ref = parsePortRef(k);
+    const max = ref ? counts.get(ref.groupId) : undefined;
+    if (!ref || max === undefined || ref.index < 1 || ref.index > max || Object.keys(s).length === 0) {
+      changed = true;
+      continue;
+    }
+    next[k] = s;
+  }
+  return { next: changed ? next : map, changed };
+}
+
+/** Prunes `groupDefaults` and per-port `overrides` on `device.breakoutProfiles` after port groups are shrunk or removed. */
+export function pruneDeviceProfileSettings(device: DeviceDefinition): DeviceDefinition {
+  if (!device.breakoutProfiles.length) return device;
+  const counts = validPortGroupCounts(device);
+  let profilesChanged = false;
+  const breakoutProfiles = device.breakoutProfiles.map((bp) => {
+    const gd = pruneGroupSettingsMap(bp.groupDefaults, counts);
+    const ov = prunePortSettingsMap(bp.overrides, counts);
+    if (!gd.changed && !ov.changed) return bp;
+    profilesChanged = true;
+    return { ...bp, groupDefaults: gd.next, overrides: ov.next };
+  });
+  return profilesChanged ? { ...device, breakoutProfiles } : device;
 }
