@@ -83,13 +83,21 @@ export function dataPorts(device: DeviceDefinition): DataPorts {
   return getDevicePortsInfo(device).data;
 }
 
+function groupFromPrefix(byGroupId: ReadonlyMap<string, PortGroup>, prefix: string): PortGroup | undefined {
+  const direct = byGroupId.get(prefix);
+  if (direct || !prefix) return direct;
+  const last = prefix.charCodeAt(prefix.length - 1);
+  if (last !== 47 && last !== 46 && last !== 95 && last !== 45) return undefined;
+  return byGroupId.get(prefix.replace(/[/._-]+$/, ''));
+}
+
 function cageFromParsed(
   byGroupId: ReadonlyMap<string, PortGroup>,
   data: DataPorts,
   parsed: { prefix: string; n: number } | undefined,
 ): { ref: string; group: PortGroup } | undefined {
   if (!parsed) return undefined;
-  const own = byGroupId.get(parsed.prefix);
+  const own = groupFromPrefix(byGroupId, parsed.prefix);
   if (own) return parsed.n >= 1 && parsed.n <= own.count ? { ref: `${own.id}/${parsed.n}`, group: own } : undefined;
   return data[parsed.n - 1];
 }
@@ -101,7 +109,7 @@ function cageFromParsed(
 export function cageOf(device: DeviceDefinition, data: DataPorts, name: string): { ref: string; group: PortGroup } | undefined {
   const p = portNumber(name);
   if (!p) return undefined;
-  const own = getDevicePortsInfo(device).byGroupId.get(p.prefix);
+  const own = groupFromPrefix(getDevicePortsInfo(device).byGroupId, p.prefix);
   if (own) return p.n >= 1 && p.n <= own.count ? { ref: `${own.id}/${p.n}`, group: own } : undefined;
   return data[p.n - 1];
 }
@@ -240,12 +248,12 @@ function dacEndProblem(linkName: string, c: CableMedia, cableEnd: CableEnd, side
   if (c.speedGbps) {
     const plugGbps = c.speedGbps / Math.max(1, cableEnd.count);
     if (side.resolvedPorts.length > 0) {
-      const badPort = side.resolvedPorts.find((dp) => modeTotalGbps(dp.mode) !== plugGbps);
+      const badPort = side.resolvedPorts.find((dp) => dp.mode !== '' && modeTotalGbps(dp.mode) !== plugGbps);
       if (badPort) {
         return `${linkName}: ${c.name} runs ${formatGbps(plugGbps)} per plug, ${side.group.name} ${side.end.ports} runs ${badPort.mode}`;
       }
     } else {
-      const badCg = side.cages.find((cg) => plugGbps > cg.speedGbps);
+      const badCg = side.cages.find((cg) => cg.speedGbps > 0 && plugGbps > cg.speedGbps);
       if (badCg) {
         return `${linkName}: ${c.name} runs ${formatGbps(plugGbps)} per plug, ${side.group.name} ${side.end.ports} cages are ${formatGbps(badCg.speedGbps)}`;
       }
@@ -1893,7 +1901,13 @@ function resolveGroup(
     const m = resolvedCage?.parsedMode;
     if (!port || !m) continue;
     if (m.fanout > 1 ? num.lane === undefined || num.lane >= m.fanout : num.lane !== undefined) continue;
-    ports.set(name, { cage: cage.ref, group: cage.group, mode: port.mode, fanout: m.fanout, speedGbps: m.speedGbps });
+    ports.set(name, {
+      cage: cage.ref,
+      group: cage.group,
+      mode: m.speedGbps > 0 ? port.mode : '',
+      fanout: m.fanout,
+      speedGbps: m.speedGbps,
+    });
   }
   return ports;
 }
@@ -1942,9 +1956,16 @@ function closeness(
   return { unset, spare };
 }
 
-/** Speeds of a pool's ports on the device type (empty without one). */
+/** Rated speeds (`> 0` Gbps) of a pool's ports on the device type (empty without one, or when unrated). */
 export function poolSpeeds(g: VGroup, hw: Pick<GroupHardware, 'ports'>, pool: string): number[] {
-  return [...new Set((g.poolNames[pool] ?? []).map((p) => hw.ports.get(p)?.speedGbps).filter((s): s is number => s !== undefined))];
+  const names = g.poolNames[pool];
+  if (!names || names.length === 0) return [];
+  const out: number[] = [];
+  for (let i = 0; i < names.length; i++) {
+    const s = hw.ports.get(names[i])?.speedGbps;
+    if (s !== undefined && s > 0 && !out.includes(s)) out.push(s);
+  }
+  return out;
 }
 
 /**
@@ -1961,7 +1982,7 @@ function chooseFits(v: VirtualTopo, fits: Map<string, Fit[]>): Map<string, Fit> 
     const a = chosen.get(l.from.group); const b = chosen.get(l.to.group);
     if (!a || !b) return true;
     const sa = speed(l.from.group, l.from.ports, a); const sb = speed(l.to.group, l.to.ports, b);
-    return sa.length === 1 && sb.length === 1 && sa[0] === sb[0];
+    return !sa.length || !sb.length || (sa.length === 1 && sb.length === 1 && sa[0] === sb[0]);
   });
   let steps = 0;
   const search = (i: number): boolean => {
@@ -1977,6 +1998,10 @@ function chooseFits(v: VirtualTopo, fits: Map<string, Fit[]>): Map<string, Fit> 
   if (!search(0)) for (const n of names) chosen.set(n, fits.get(n)![0]);
   return chosen;
 }
+
+const DEFAULT_FALLBACK_PROFILES: readonly BreakoutProfile[] = [
+  { id: 'default', name: 'Default', groupDefaults: {}, overrides: {} },
+];
 
 const topoHardwareCache = new WeakMap<VirtualTopo, WeakMap<Library, Map<string, GroupHardware>>>();
 
@@ -2027,7 +2052,8 @@ export function topoHardware(lib: Library, v: VirtualTopo): Map<string, GroupHar
     if (numbers.length) { problems.push(...numbers); continue; }
     const ok: Fit[] = [];
     const missed = new Map<string, string[]>();
-    for (const profile of device.breakoutProfiles) {
+    const profiles = device.breakoutProfiles.length ? device.breakoutProfiles : DEFAULT_FALLBACK_PROFILES;
+    for (const profile of profiles) {
       const cageMap = getProfileCageMap(lib, device, profile, data);
       const ports = resolveGroup(uniquePoolPorts, cageMap);
       const why = misfit(lib, g, ports);
