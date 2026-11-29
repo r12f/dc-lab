@@ -1,7 +1,8 @@
 import type { Library } from '../library/library';
-import type { BomLine } from '../bom/types';
+import { lineTotalW, type BomLine } from '../bom/types';
 import { bomColumns, SI_HEADER, type BomColumn } from '../bom/columns';
-import type { PropertyDef } from '../properties/types';
+import { formatValue, valueOf } from '../properties/properties';
+import type { PropertyDef, PropertyValue } from '../properties/types';
 import type { ItemVariant } from '../items/types';
 import type { CableEnd } from '../optics/types';
 import { traitsOf } from '../device/categories';
@@ -12,6 +13,7 @@ import { expandVirtualLinks } from './expand';
 import { buildLinkReceptacleGraph, orientLinkCable, poolSpeeds, topoHardware, type GroupHardware } from './hardware';
 import { portUse } from './ports';
 import { portNumber, type VGroup, type VLink, type VirtualTopo } from './virtual';
+import { parseYaml, type YamlValue } from './yaml';
 
 /**
  * Procurement picks of a topology's estimated BOM, saved with the topology (`Topology.bom`). The hardware itself
@@ -56,6 +58,106 @@ export function withTopoBomPick(
   }
   if (itemId) next[key] = itemId;
   else delete next[key];
+  return Object.keys(next).length ? next : undefined;
+}
+
+function isYamlMap(v: YamlValue | undefined): v is { [k: string]: YamlValue } {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+/**
+ * Link names of `doc.topo` in YAML order (matching `parseVirtual`'s `link <n>` fallback), or `undefined` when `src`
+ * does not parse cleanly with complete `from`/`to` link objects (so mid-typing edits never discard `link:<name>` picks).
+ */
+export function parseTopoLinkNames(src: string): string[] | undefined {
+  let doc: YamlValue;
+  try {
+    doc = parseYaml(src);
+  } catch {
+    return undefined;
+  }
+  if (doc === undefined || doc === null) return [];
+  if (!isYamlMap(doc)) return undefined;
+  const rawTopo = doc.topo;
+  if (rawTopo === undefined || rawTopo === null) return [];
+  if (!Array.isArray(rawTopo)) return undefined;
+  const names: string[] = [];
+  for (const entry of rawTopo) {
+    if (!isYamlMap(entry) || !isYamlMap(entry.from) || !isYamlMap(entry.to)) {
+      return undefined;
+    }
+    const rawName = entry.name === undefined || entry.name === null ? undefined : String(entry.name);
+    names.push(rawName ?? `link ${names.length + 1}`);
+  }
+  return names;
+}
+
+/**
+ * Reconciles `TopoBomSettings.items` across topology source edits:
+ * - Carries `link:<from>` picks over to `link:<to>` on explicit Link inspector renames or in-place YAML `name:` edits;
+ * - Preserves picks untouched when `nextSource` is temporarily unparseable or incomplete while typing;
+ * - Prunes orphaned `link:<name>` keys when links (or groups owning them) are deleted so newly added links start at `Generic`.
+ */
+export function reconcileTopoBomItems(
+  prevSource: string,
+  nextSource: string,
+  items: Record<string, string> | undefined,
+  explicitRename?: { from: string; to: string },
+): Record<string, string> | undefined {
+  if (!items || Object.keys(items).length === 0) return undefined;
+
+  const next: Record<string, string> = { ...items };
+  const prevNames = parseTopoLinkNames(prevSource);
+  const nextNames = parseTopoLinkNames(nextSource);
+
+  if (explicitRename && explicitRename.from !== explicitRename.to) {
+    const oldKey = linkPickKey(explicitRename.from);
+    const newKey = linkPickKey(explicitRename.to);
+    if (Object.hasOwn(next, oldKey)) {
+      next[newKey] = next[oldKey];
+      if (!nextNames || !nextNames.includes(explicitRename.from)) {
+        delete next[oldKey];
+      }
+    }
+  }
+
+  if (!nextNames) {
+    return Object.keys(next).length ? next : undefined;
+  }
+
+  if (prevNames && prevNames.length === nextNames.length) {
+    const prevSet = new Set(prevNames);
+    const nextSet = new Set(nextNames);
+    const moves: { oldKey: string; newKey: string; val: string }[] = [];
+    for (let i = 0; i < prevNames.length; i += 1) {
+      const fromName = prevNames[i];
+      const toName = nextNames[i];
+      if (fromName === toName) continue;
+      if (!nextSet.has(fromName) && !prevSet.has(toName)) {
+        const oldKey = linkPickKey(fromName);
+        const newKey = linkPickKey(toName);
+        if (Object.hasOwn(next, oldKey)) {
+          moves.push({ oldKey, newKey, val: next[oldKey] });
+        }
+      }
+    }
+    for (const m of moves) {
+      delete next[m.oldKey];
+    }
+    for (const m of moves) {
+      if (!Object.hasOwn(next, m.newKey)) {
+        next[m.newKey] = m.val;
+      }
+    }
+  }
+
+  const activeLinkKeys = new Set(nextNames.map(linkPickKey));
+  for (const k of Object.keys(next)) {
+    if (k.startsWith('link:') && !activeLinkKeys.has(k)) {
+      delete next[k];
+    }
+  }
+
   return Object.keys(next).length ? next : undefined;
 }
 
@@ -116,6 +218,7 @@ export interface CableBomRow {
   pickKey?: string;
   itemId?: string;
   vendorModel: string;
+  properties?: Record<string, PropertyValue>;
   perCable?: number;
   qty: number;
   derivation: string;
@@ -346,6 +449,7 @@ function buildCableBom(
       ...(media ? { pickKey: linkPickKey(l.name) } : {}),
       ...(it ? { itemId: it.id } : {}),
       vendorModel: media ? variantLabel(it) : '',
+      ...(it?.properties ? { properties: it.properties } : {}),
       ...(est ? { perCable: est.perCable } : {}),
       qty,
       derivation: est ? cableDerivation(est) : '',
@@ -408,15 +512,32 @@ function escapeCsvCell(v: string | number): string {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-/** Export per-link `CableBomRow` entries as RFC-4180 CSV. */
-export function cableBomToCsv(lib: Library, rows: readonly CableBomRow[]): string {
-  const out: string[] = [CABLE_BOM_CSV_HEADERS.map(escapeCsvCell).join(',')];
+/** Custom properties shown as columns in `Link BOM` and `Export Link BOM CSV` (`showInBom` + `appliesTo: 'cable'`). */
+export function cableBomPropertyDefs(defs: readonly PropertyDef[]): PropertyDef[] {
+  return defs.filter((d) => d.showInBom && d.appliesTo.includes('cable'));
+}
+
+/** Export per-link `CableBomRow` entries as RFC-4180 CSV, including `Show in BOM` cable custom properties. */
+export function cableBomToCsv(
+  lib: Library,
+  rows: readonly CableBomRow[],
+  defs: readonly PropertyDef[] = [],
+): string {
+  const cableProps = cableBomPropertyDefs(defs);
+  const pnIdx = CABLE_BOM_CSV_HEADERS.indexOf('Vendor / Model (PN)') + 1;
+  const headers = [
+    ...CABLE_BOM_CSV_HEADERS.slice(0, pnIdx),
+    ...cableProps.map((d) => d.name),
+    ...CABLE_BOM_CSV_HEADERS.slice(pnIdx),
+  ];
+  const out: string[] = [headers.map(escapeCsvCell).join(',')];
   for (const r of rows) {
     const fromDevName = r.fromDeviceType ? (lib.devices.get(r.fromDeviceType)?.name ?? r.fromDeviceType) : '';
     const fromOpticName = r.fromOpticId ? (lib.optics.get(r.fromOpticId)?.name ?? r.fromOpticId) : '';
     const toDevName = r.toDeviceType ? (lib.devices.get(r.toDeviceType)?.name ?? r.toDeviceType) : '';
     const toOpticName = r.toOpticId ? (lib.optics.get(r.toOpticId)?.name ?? r.toOpticId) : '';
     const cableName = r.cableId ? (lib.cableMedia.get(r.cableId)?.name ?? r.cableId) : '';
+    const propCells = cableProps.map((d) => (r.cableId ? formatValue(d, valueOf(r, d)) : ''));
     out.push(
       [
         r.link,
@@ -435,6 +556,7 @@ export function cableBomToCsv(lib: Library, rows: readonly CableBomRow[]): strin
         r.links ?? '',
         cableName,
         r.vendorModel,
+        ...propCells,
         r.qty,
         r.derivation,
         r.unitW,
@@ -466,4 +588,20 @@ export function topoBomColumns(defs: readonly PropertyDef[]): BomColumn[] {
     { header: POWER_PCS_HEADER, numeric: true, power: true, cell: (l) => (l.unitW ? l.unitW : '') },
     ...cols.slice(total),
   ];
+}
+
+/** Export `Device BOM` lines as RFC-4180 CSV matching `topoBomColumns` (plain numeric `Qty`, `Power/pcs`, `Total W`). */
+export function deviceBomToCsv(lines: readonly BomLine[], defs: readonly PropertyDef[] = []): string {
+  const cols = topoBomColumns(defs);
+  const rows: (string | number)[][] = [
+    cols.map((c) => c.header),
+    ...lines.map((l) =>
+      cols.map((c) => {
+        if (c.header === 'Qty') return l.qty;
+        if (c.power) return c.header === 'Total W' ? lineTotalW(l) : l.unitW;
+        return c.cell(l);
+      }),
+    ),
+  ];
+  return rows.map((r) => r.map(escapeCsvCell).join(',')).join('\n');
 }

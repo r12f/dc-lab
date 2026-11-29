@@ -1,7 +1,9 @@
 import type { Library } from '../../domain/library/library';
 import { GENERIC_SUFFIX } from '../../domain/items/types';
 import { variantLabel } from '../../domain/items/variants';
-import { cableBomToCsv, type CableBomRow } from '../../domain/topo/bom';
+import { formatValue, valueOf } from '../../domain/properties/properties';
+import type { PropertyDef } from '../../domain/properties/types';
+import { cableBomPropertyDefs, cableBomToCsv, type CableBomRow } from '../../domain/topo/bom';
 import { connectionsToCsv, expandTopoConnections } from '../../domain/topo/connections';
 import { topoDeviceIdMap } from '../../domain/topo/devices';
 import { compatibleLinkCables, topoHardware, type GroupHardware } from '../../domain/topo/hardware';
@@ -25,6 +27,7 @@ export interface TopoConnectionsProps {
   totalLinks?: number;
   cableBom: readonly CableBomRow[];
   filename: string;
+  defs?: readonly PropertyDef[];
   /** Whether the current YAML text parses cleanly (`false` disables the inline `Cable` `<select>`). */
   yamlValid?: boolean;
   /** Callback when the user changes a link spec's `Cable` (`CableMedia` id, or `undefined` for `no cable`). */
@@ -41,18 +44,20 @@ export function TopoConnectionsSection({
   totalLinks,
   cableBom,
   filename,
+  defs = [],
   yamlValid = true,
   onLinkCable,
   onPick,
   download = downloadText,
 }: TopoConnectionsProps) {
+  const cableProps = cableBomPropertyDefs(defs);
   const resolvedHw = hardware ?? topoHardware(lib, topo);
   const linkByIndex = new Map(topo.links.map((l) => [l.index, l]));
   const linkCount = totalLinks ?? topo.links.reduce((n, l) => n + (l.links ?? 0), 0);
   const opticLabel = (id?: string) => (id ? (lib.optics.get(id)?.name ?? `${id} (unknown)`) : 'not set');
 
   const handleExportLinkBom = () => {
-    download(`${filename}-link-bom.csv`, cableBomToCsv(lib, cableBom), 'text/csv');
+    download(`${filename}-link-bom.csv`, cableBomToCsv(lib, cableBom, defs), 'text/csv');
   };
 
   const handleExportConnections = () => {
@@ -78,6 +83,9 @@ export function TopoConnectionsSection({
               <th className="num">Links</th>
               <th>Cable</th>
               <th>Vendor / Model (PN)</th>
+              {cableProps.map((def) => (
+                <th key={def.id}>{def.name}</th>
+              ))}
               <th className="num">Qty</th>
               <th className="num">Power/pcs</th>
               <th className="num">Total W</th>
@@ -148,6 +156,9 @@ export function TopoConnectionsSection({
                       <span className="muted">{r.vendorModel}</span>
                     )}
                   </td>
+                  {cableProps.map((def) => (
+                    <td key={def.id}>{r.cableId ? formatValue(def, valueOf(r, def)) : ''}</td>
+                  ))}
                   <td className="num">
                     {r.cableId ? (
                       <div className="topo-cable-qty">
@@ -161,7 +172,7 @@ export function TopoConnectionsSection({
                 </tr>
               );
             }) : (
-              <tr><td colSpan={13} className="muted">No links defined.</td></tr>
+              <tr><td colSpan={13 + cableProps.length} className="muted">No links defined.</td></tr>
             )}
           </tbody>
         </table>

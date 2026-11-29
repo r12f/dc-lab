@@ -352,7 +352,7 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
     picked per line, Generic by default), custom properties, Qty, Derivation (`t0 512 + t1 256`, `t1 down 256 × 64`),
     Power/pcs, Total W (Qty x Power/pcs). Export CSV (`<filename>-device-bom.csv`);
   - **Link BOM**: one row per `topo:` link spec in `topo` order (`Link`, `From`, `From Mode`, `From Optic`, `To`,
-    `To Mode`, `To Optic`, `Links`, `Cable`, `Vendor / Model (PN)`, `Qty`, `Power/pcs`, `Total W`). `Cable` is picked
+    `To Mode`, `To Optic`, `Links`, `Cable`, `Vendor / Model (PN)`, custom properties, `Qty`, `Power/pcs`, `Total W`). `Cable` is picked
     inline (`no cable` plus compatible cables from Optics & Cables, rewriting `topo[].cable` in YAML; disabled while
     the YAML does not parse), and `Vendor / Model (PN)` is picked per link spec (`link:<link name>`, falling back to
     `items[<cableId>]`). Qty = links / the links one cable carries at its oriented end = its connectors there x the
