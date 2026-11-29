@@ -4,7 +4,9 @@ import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, CableRoute, Placement, RackDesign } from '../../domain/design/types';
 import type { DeviceDefinition, PortFace, PortGroup } from '../../domain/device/types';
 import { applicableCables, deviceFaceSeenFrom, endpointKey, planCable, splitSelection, usedConnectors } from '../../domain/design/cable-assign';
+import { estimateLengthM } from '../../domain/design/cabling';
 import { endpointLabel } from '../../domain/design/connectors';
+import { designIssues } from '../../domain/design/issues';
 import { resolvePlacedPort } from '../../domain/design/optics';
 import { cableGroupsOnFace, drawOrder, faceRows, formatPortRef, groupCols, portCell, portName } from '../../domain/device/ports';
 import { portLegs, type PortLeg } from '../../domain/ports/legs';
@@ -194,7 +196,8 @@ export function computeCablingLayout(lib: Library, design: RackDesign, faces: re
   const showRear = faces.includes('rear');
   const used = usedConnectors(design, lib);
   const cross = crossRackKeys(design, lib);
-  const runColor = new Map(design.cables.map((c) => [c.id, lib.cableMedia.get(c.mediaId)?.color ?? paint.inkMuted]));
+  const faultyRuns = designIssues(lib, design).cables;
+  const runColor = new Map(design.cables.map((c) => [c.id, faultyRuns.has(c.id) ? paint.danger : lib.cableMedia.get(c.mediaId)?.color ?? paint.inkMuted]));
   // FRONT | REAR with the PDU bays (rear side): left side PDUs | rear devices | right side PDUs.
   // Rack devices line up across front and rear (same row); each box shrinks to its own ports.
   const shift = (d: DeviceLayout, dx: number) => {
@@ -394,6 +397,12 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
   const cables = applicableCables(lib, design, a, b);
   const media = cables.find((c) => c.id === mediaId) ?? cables[0];
   const plan = activeSelection.length && media ? planCable(lib, design, a, b, media.id, route) : undefined;
+  const plannedMaxLen = plan && !plan.error && media?.maxLengthM
+    ? Math.max(0, ...plan.runs.map((r) => estimateLengthM(lib, design, r) ?? 0))
+    : 0;
+  const planOverLength = media?.maxLengthM && plannedMaxLen > media.maxLengthM
+    ? `${media.name} length ${plannedMaxLen} m exceeds max ${media.maxLengthM} m`
+    : undefined;
   const aIds = new Set(a.map((e) => e.placementId));
   const bIds = new Set(b.map((e) => e.placementId));
   const sideOf = (id: string) => (aIds.has(id) ? 'A' : bIds.has(id) ? 'B' : undefined);
@@ -480,6 +489,7 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
         </Button>
         <Button disabled={!activeSelection.length} onClick={() => setSelection([])}>Clear</Button>
         {plan?.error && <span className="warn">{plan.error}</span>}
+        {!plan?.error && planOverLength && <span className="warn">{planOverLength}</span>}
         {message && <span className="muted">{message}</span>}
         <span className="muted">{`${cross.size} cross-rack`}</span>
         {hover && <span className="muted">{hover}</span>}

@@ -3,7 +3,7 @@ import { computeRackMetrics, type RackMetrics } from '../design/metrics';
 import { buildRackBom } from '../bom/rack-bom';
 import { BomBuilder } from '../bom/bom-builder';
 import { categoryPickerLabel } from '../device/categories';
-import { crossCableItem, crossCablePowerByAssignment, crossPairKey, crossPairLengths, crossWiredPortCablesByAssignment, pruneCrossCables } from './cross-cables';
+import { crossCableItem, crossCablePowerByAssignment, crossCableWarnings, crossPairKey, crossPairLengths, crossWiredPortCablesByAssignment, pruneCrossCables } from './cross-cables';
 import { cableAssemblyPowerW, deviceTypicalW, variantLabel, withItemSpecs } from '../items/variants';
 import type { BomLine } from '../bom/types';
 import type { DcLayout } from './types';
@@ -82,6 +82,7 @@ export function computeDcMetrics(lib: Library, designs: DesignLookup, layout: Dc
   }
   m.warnings.push(...loads.warnings);
   m.warnings.push(...infraWarnings(lib, designs, layout));
+  m.warnings.push(...crossCableWarnings(lib, designs, layout));
   return m;
 }
 

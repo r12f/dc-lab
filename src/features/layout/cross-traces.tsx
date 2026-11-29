@@ -40,7 +40,7 @@ export function CrossTraces({ lib, designs, layout, plan, highlight, onHover }: 
   if (!traces.length) return null;
   const byKey = new Map(traces.map((t) => [t.key, t]));
   const drawn = traces.map((t, i) => ({
-    t, color: TRACE_COLORS[i % TRACE_COLORS.length], points: t.points,
+    t, color: t.hasOverLength ? paint.danger : TRACE_COLORS[i % TRACE_COLORS.length], points: t.points,
     strong: over === t.key || !highlight?.length || (highlight.includes(t.a.id) && highlight.includes(t.b.id)),
   }));
   const bundles = traceBundles(traces).filter((b) => Math.abs(b.a.x - b.b.x) + Math.abs(b.a.y - b.b.y) >= MIN_RUN);
@@ -65,7 +65,7 @@ export function CrossTraces({ lib, designs, layout, plan, highlight, onHover }: 
       ))}
       {drawn.map(({ t, points }) => (
         <polyline key={`h${t.key}`} data-export="skip" points={str(points)} fill="none" stroke="transparent" strokeWidth={80}
-          {...hover(t.key, `${t.a.label} ↔ ${t.b.label}: ${summary([t])}`)} />
+          {...hover(t.key, `${t.a.label} ↔ ${t.b.label}: ${summary([t])}${t.hasOverLength ? ' · ⚠ exceeds max length' : ''}`)} />
       ))}
       {bundles.map((b, i) => {
         const x = (b.a.x + b.b.x) / 2;
