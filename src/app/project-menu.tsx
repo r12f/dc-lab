@@ -33,7 +33,7 @@ export function ProjectMenu() {
   return (
     <div className="project-menu">
       <input className="project-name" value={name} onChange={(e) => renameProject(e.target.value)} title="Project name" />
-      <span className="file-name" title={pf.file ? 'Save writes to this file' : 'Not saved to a file yet'}>
+      <span className="file-name" title={pf.file ? `${pf.file.name} — Save writes to this file` : 'Not saved to a file yet'}>
         {`${pf.file?.name ?? 'unsaved'}${pf.dirty ? ' •' : ''}`}
       </span>
       <Button onClick={pf.newProject}>New</Button>

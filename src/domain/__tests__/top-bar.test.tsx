@@ -108,4 +108,34 @@ describe('shell.topbar.tabs L10 / L11 / L12 integration-level groups', () => {
       Object.assign(initial, { tab: prevTab });
     }
   });
+
+  it('keeps .tab-level un-dimmed and lets .project-menu / .file-name shrink at 1280px without overflowing', async () => {
+    const fsMod = (await import(/* @vite-ignore */ `${'node:'}fs/promises`)) as {
+      readFile(path: URL, encoding: 'utf8'): Promise<string>;
+    };
+    const css = await fsMod.readFile(new URL('../../styles/app.css', import.meta.url), 'utf8');
+
+    const tabLevelRule = /\.tab-level\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(tabLevelRule).toContain('color: var(--tab-unfocused-fg)');
+    expect(tabLevelRule).not.toMatch(/opacity\s*:\s*0?\.[0-9]+/);
+
+    const activeTabLevelRule = /\.tab-group\.has-active\s+\.tab-level\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(activeTabLevelRule).toContain('color-mix');
+
+    const projectMenuRule = /\.project-menu\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(projectMenuRule).toContain('flex: 0 1 auto');
+    expect(projectMenuRule).toContain('min-width: 0');
+
+    const projectMenuBtnRule = /\.project-menu\s+\.btn\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    const splitBtnRule = /\.split-btn\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    const projectNameRule = /\.project-name\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(projectMenuBtnRule).toContain('flex: none');
+    expect(splitBtnRule).toContain('flex: none');
+    expect(projectNameRule).toContain('flex: none');
+
+    const fileNameRule = /\.file-name\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(fileNameRule).toContain('flex: 0 1 auto');
+    expect(fileNameRule).toContain('min-width: 48px');
+    expect(fileNameRule).toContain('text-overflow: ellipsis');
+  });
 });
