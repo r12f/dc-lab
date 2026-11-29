@@ -135,8 +135,13 @@ export function rackPortLayout(lib: Library, design: RackDesign): RackPortDevice
   return out;
 }
 
-/** Port graph of the whole layout: in-rack cables, cross-rack cables and pass-through panels. */
-export function traceGraph(lib: Library, designs: DesignLookup, layout: DcLayout): Adj {
+/** Port graph of the whole layout: in-rack cables, cross-rack cables and active pass-through twins. */
+export function traceGraph(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  soloSides: readonly ReadonlySet<string>[] = [],
+): Adj {
   const adj: Adj = new Map();
   const seen = new Set<string>();
   const add = (link: TraceLink) => {
@@ -174,7 +179,18 @@ export function traceGraph(lib: Library, designs: DesignLookup, layout: DcLayout
     const design: RackDesign | undefined = designs(a.designId);
     if (!design) continue;
     for (const run of design.cables) cable(a.id, run.from, run.to, run.mediaId, 'cable', a.id, `${a.id}/${run.id}`);
-    // Pass-through groups (from the device model): port i of the group continues as port i of its other face.
+  }
+  for (const c of layout.crossCables ?? []) {
+    const ia = c.from[0]?.assignmentId;
+    const ib = c.to[0]?.assignmentId;
+    if (ia && ib) cable(ia, c.from, c.to, c.mediaId, 'cross', ib, `x/${c.id}`);
+  }
+  const cabled = new Set(adj.keys());
+  for (const a of layout.assignments) {
+    const design: RackDesign | undefined = designs(a.designId);
+    if (!design) continue;
+    // Pass-through groups (from the device model): port i continues as port i of its other face when cabled on both
+    // faces (or when one face was explicitly picked alone and its twin face has a physical cable).
     for (const p of design.placements) {
       const d = lib.devices.get(p.deviceId);
       for (const g of d?.ports ?? []) {
@@ -183,17 +199,19 @@ export function traceGraph(lib: Library, designs: DesignLookup, layout: DcLayout
         const cs = legsOf(g) ? Array.from({ length: legsOf(g) }, (_, k) => k + 1) : [undefined];
         for (let i = 1; i <= g.count; i++) {
           for (const c of cs) {
-            add({ kind: 'pass', a: tracePortKey({ assignmentId: a.id, placementId: p.id, portRef: formatPortRef({ groupId: g.id, index: i }) }, c),
-              b: tracePortKey({ assignmentId: a.id, placementId: p.id, portRef: formatPortRef({ groupId: g.passThrough.rearId, index: i }) }, c) });
+            const pa = tracePortKey({ assignmentId: a.id, placementId: p.id, portRef: formatPortRef({ groupId: g.id, index: i }) }, c);
+            const pb = tracePortKey({ assignmentId: a.id, placementId: p.id, portRef: formatPortRef({ groupId: g.passThrough.rearId, index: i }) }, c);
+            const bothCabled = cabled.has(pa) && cabled.has(pb);
+            const soloBridged =
+              (cabled.has(pb) && soloSides.some((s) => s.has(pa) && !s.has(pb))) ||
+              (cabled.has(pa) && soloSides.some((s) => s.has(pb) && !s.has(pa)));
+            if (bothCabled || soloBridged) {
+              add({ kind: 'pass', a: pa, b: pb });
+            }
           }
         }
       }
     }
-  }
-  for (const c of layout.crossCables ?? []) {
-    const ia = c.from[0]?.assignmentId;
-    const ib = c.to[0]?.assignmentId;
-    if (ia && ib) cable(ia, c.from, c.to, c.mediaId, 'cross', ib, `x/${c.id}`);
   }
   return adj;
 }
@@ -296,11 +314,14 @@ function hops(adj: Adj, start: string[], nodeOf: NodeOf): Map<string, number> {
  * kept when the devices from A up to one end plus from the other end on to B equal the A-to-B distance.
  */
 export function traceTopology(lib: Library, designs: DesignLookup, layout: DcLayout, a: TraceSide, b?: TraceSide): { start: string[]; links: TraceLink[] } {
-  const adj = traceGraph(lib, designs, layout);
-  const nodeOf = nodeFn(lib, designs, layout);
   const start = sidePorts(lib, designs, layout, a);
-  if (!b) return { start, links: expand(adj, start, nodeOf).links };
-  const end = sidePorts(lib, designs, layout, b);
+  const end = b ? sidePorts(lib, designs, layout, b) : undefined;
+  const soloSides: ReadonlySet<string>[] = [];
+  if (a.ports?.length) soloSides.push(new Set(start));
+  if (b?.ports?.length && end) soloSides.push(new Set(end));
+  const adj = traceGraph(lib, designs, layout, soloSides);
+  const nodeOf = nodeFn(lib, designs, layout);
+  if (!b || !end) return { start, links: expand(adj, start, nodeOf).links };
   free = new Set([...[...adj.values()].flat().filter((x) => x.link.kind === 'pass').flatMap((x) => [x.link.a, x.link.b]), ...[...start, ...end].map(nodeOf)]);
   const dA = hops(adj, start, nodeOf);
   const dB = hops(adj, end, nodeOf);
@@ -376,14 +397,46 @@ export const TRACE_COLLAPSE_OVER = 8;
 
 const deviceKey = (portKey: string) => { const p = parseTracePortKey(portKey); return `${p.assignmentId}#${p.placementId}`; };
 
+function passGroupLookup(lib: Library, designs?: DesignLookup, layout?: DcLayout): (portKey: string) => boolean {
+  if (!designs || !layout) return () => false;
+  const byDev = new Map<string, Set<string>>();
+  for (const a of layout.assignments) {
+    for (const p of designs(a.designId)?.placements ?? []) {
+      const d = lib.devices.get(p.deviceId);
+      if (!d) continue;
+      const groups = new Set(d.ports.filter((g) => g.passThrough || g.passThroughOf).map((g) => g.id));
+      if (groups.size) byDev.set(`${a.id}#${p.id}`, groups);
+    }
+  }
+  return (portKey: string) => {
+    const p = parseTracePortKey(portKey);
+    return byDev.get(`${p.assignmentId}#${p.placementId}`)?.has(groupOfRef(p.portRef)) ?? false;
+  };
+}
+
 /**
  * Links with the pass-through devices (fiber housings, patch panels) taken out: every chain of pass-through ports
  * (front ↔ rear twins, trunks between housings) is followed, and the ports at its two ends — a switch / server port on
  * each side — get one direct link. Its type names the cables of the chain ("Y cable → trunk → Y cable"), cross-rack
  * when any part was. Links that touch no pass-through port are kept as they are.
  */
-export function bypassPassThrough(lib: Library, links: TraceLink[]): TraceLink[] {
-  const pass = new Set(links.filter((l) => l.kind === 'pass').flatMap((l) => [l.a, l.b]));
+export function bypassPassThrough(
+  lib: Library,
+  links: TraceLink[],
+  designs?: DesignLookup,
+  layout?: DcLayout,
+): TraceLink[] {
+  const isModelPass = passGroupLookup(lib, designs, layout);
+  const pass = new Set<string>();
+  for (const l of links) {
+    if (l.kind === 'pass') {
+      pass.add(l.a);
+      pass.add(l.b);
+      continue;
+    }
+    if (isModelPass(l.a)) pass.add(l.a);
+    if (isModelPass(l.b)) pass.add(l.b);
+  }
   if (!pass.size) return links;
   // Union-find over pass-through ports joined by any link between two of them.
   const parent = new Map<string, string>();
@@ -449,14 +502,24 @@ function summary(nodes: TraceNode[]): string {
 export function traceDrawing(lib: Library, designs: DesignLookup, layout: DcLayout, trace0: TopoTrace, collapsed: ReadonlySet<string> = new Set(), hidePass = false): TraceDrawing {
   const G = TRACE_GEOM;
   // Hiding pass-through devices: their chains become direct links; their ports are not drawn (nor start / end there).
-  const passPorts = hidePass ? new Set(trace0.links.filter((l) => l.kind === 'pass').flatMap((l) => [l.a, l.b])) : new Set<string>();
-  const trace = hidePass ? { ...trace0, links: bypassPassThrough(lib, trace0.links), start: trace0.start.filter((k) => !passPorts.has(k)) } : trace0;
+  const isModelPass = passGroupLookup(lib, designs, layout);
+  const explicitPass = hidePass
+    ? new Set(trace0.links.filter((l) => l.kind === 'pass').flatMap((l) => [l.a, l.b]))
+    : new Set<string>();
+  const isPassPort = (k: string) => explicitPass.has(k) || isModelPass(k);
+  const trace = hidePass
+    ? {
+        ...trace0,
+        links: bypassPassThrough(lib, trace0.links, designs, layout),
+        start: trace0.start.filter((k) => !isPassPort(k)),
+      }
+    : trace0;
   const ports = new Map<string, Set<string>>();
   const touch = (k: string) => { const d = deviceKey(k); const s = ports.get(d) ?? new Set(); s.add(k); ports.set(d, s); };
   for (const l of trace.links) { touch(l.a); touch(l.b); }
+  if (!ports.size) return { nodes: [], edges: [], racks: [], width: 360, height: G.margin * 2 };
   const startDevs = new Set(trace.start.map(deviceKey).filter((d) => ports.has(d)));
-  if (!ports.size) for (const k of trace.start) { touch(k); startDevs.add(deviceKey(k)); }
-  const bSide = trace.b ? new Set(sidePorts(lib, designs, layout, trace.b).filter((k) => !passPorts.has(k)).map(deviceKey)) : new Set<string>();
+  const bSide = trace.b ? new Set(sidePorts(lib, designs, layout, trace.b).filter((k) => !(hidePass && isPassPort(k))).map(deviceKey)) : new Set<string>();
   // Device-level edges (links inside one device, e.g. pass-through, are not drawn).
   const devEdges = new Map<string, { a: string; b: string; mediaId: string; ends: [Set<string>, Set<string>]; cables: Set<string>; kinds: TraceLinkKind[] }>();
   for (const l of trace.links) {
