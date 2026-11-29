@@ -4,6 +4,7 @@ import type { DcLayout, Rect, Row } from '../../domain/layout/types';
 import { formatTiles, tilesUsed, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
 import { tileRect } from '../../domain/layout/floor-plan';
 import { computeRackMetrics } from '../../domain/design/metrics';
+import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
 import { formatPower } from '../../domain/units';
 import { clickTile, isSelected, isTileSelected, type LayoutSelection } from './selection';
 import { LAYOUT_PAINT, paint } from '../../theme/paint';
@@ -49,6 +50,7 @@ export function RowDrawing({ lib, designs, layout, row, rect, powerW, selection,
   const tiles = Array.from({ length: row.tileCount }, (_, i) => i);
   const itDesigns = [...new Set(layout.assignments.filter((x) => assignmentRole(lib, designs, x) === 'it').map((x) => x.designId))].sort();
   const assignments = layout.assignments.filter((a) => a.rowId === row.id);
+  const crossPower = assignments.length ? crossCablePowerByAssignment(lib, designs, layout) : undefined;
   const length = row.tileCount * row.tileWidthMm;
   const frontX = row.frontFacing === 'east' ? rect.x + rect.widthMm : rect.x;
   const rowSelected = isSelected(selection, 'row', row.id);
@@ -105,7 +107,7 @@ export function RowDrawing({ lib, designs, layout, row, rect, powerW, selection,
       {assignments.map((a) => {
         const design = designs(a.designId);
         const r = tileRect(rect, row, a.startTile, tileWidthOf(lib, design));
-        const power = design ? computeRackMetrics(lib, design).typicalW : 0;
+        const power = design ? computeRackMetrics(lib, design).typicalW + (crossPower?.get(a.id) ?? 0) : 0;
         const sel = isSelected(selection, 'assignment', a.id);
         const role = assignmentRole(lib, designs, a);
         // IT racks: one colour per rack design (by the design's order among the layout's IT designs).

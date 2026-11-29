@@ -2,6 +2,7 @@ import type { Library } from '../library/library';
 import { computeRackMetrics, type RackMetrics } from '../design/metrics';
 import type { DcLayout, Facility } from './types';
 import type { DesignLookup } from './tiles';
+import { crossCablePowerByAssignment } from './cross-cables';
 import { assignmentRole } from './infra';
 
 /**
@@ -50,12 +51,14 @@ export function computeFacilityLoads(lib: Library, designs: DesignLookup, l: DcL
   };
   const rowDemandKw = new Map<string, number>();
   const rowChillerKw = new Map<string, number>();
+  const crossPower = crossCablePowerByAssignment(lib, designs, l);
   for (const r of l.rows) { rowDemandKw.set(r.id, 0); rowChillerKw.set(r.id, 0); }
   for (const a of l.assignments) {
     const role = assignmentRole(lib, designs, a);
     const m = metrics(a.designId);
     if (!m || role === 'power' || !rowDemandKw.has(a.rowId)) continue;
-    rowDemandKw.set(a.rowId, rowDemandKw.get(a.rowId)! + m.maxW / 1000);
+    const crossW = crossPower.get(a.id) ?? 0;
+    rowDemandKw.set(a.rowId, rowDemandKw.get(a.rowId)! + (m.maxW + crossW) / 1000);
     if (role === 'chiller') rowChillerKw.set(a.rowId, rowChillerKw.get(a.rowId)! + m.coolingCapacityKw);
   }
   const aisleHeatKw = new Map<string, number>();

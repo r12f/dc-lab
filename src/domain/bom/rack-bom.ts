@@ -4,7 +4,7 @@ import type { RackDesign } from '../design/types';
 import { portItemCounts } from '../design/optics';
 import { RACK_KINDS } from '../rack/types';
 import { effectiveLengthM } from '../design/cabling';
-import { cablePowerWPerEnd, opticPowerW, variantLabel } from '../items/variants';
+import { cableAssemblyPowerW, cablePowerWPerEnd, opticPowerW, variantLabel } from '../items/variants';
 import { BomBuilder } from './bom-builder';
 import type { BomLine } from './types';
 import { memoByDesign } from '../design/memo';
@@ -40,7 +40,7 @@ function computeBuildRackBom(lib: Library, design: RackDesign): BomLine[] {
     const n = repeatCount(d, p.repeat);
     bom.add({ key: `device:${d.id}`, kind: 'device', item: d.name, category: traitsOf(d.category).label, ...pick(d.id, v),
       vendorModel: variantLabel(v), qty: n, unitW: d.power.typicalW / n, notes: [n > 1 ? `${p.label} x${n}` : p.label], properties: v?.properties });
-    const counts = portItemCounts(lib, d, p);
+    const counts = portItemCounts(lib, d, p, design);
     for (const [cableId, n] of counts.cables) {
       const media = lib.cableMedia.get(cableId);
       const cv = item(cableId);
@@ -65,7 +65,7 @@ function computeBuildRackBom(lib: Library, design: RackDesign): BomLine[] {
     // Runs with an item fixed in the cabling view are their own line (no BOM pick).
     const lineKey = fixed ? `${lenKey}#${cv?.id}` : lenKey;
     bom.add({ key: `cable:${lineKey}`, kind: 'cable', item: `${media?.name ?? c.mediaId} ${len} m`,
-      category: 'Cable', ...pick(c.mediaId, cv, fixed ? undefined : lenKey, lineKey), itemFixed: fixed || undefined, ...(fixed ? { pickKey: undefined } : {}), vendorModel: variantLabel(cv), qty: c.quantity, unitW: 0,
+      category: 'Cable', ...pick(c.mediaId, cv, fixed ? undefined : lenKey, lineKey), itemFixed: fixed || undefined, ...(fixed ? { pickKey: undefined } : {}), vendorModel: variantLabel(cv), qty: c.quantity, unitW: cableAssemblyPowerW(cv, media),
       lengthM: len * c.quantity, notes: [], properties: cv?.properties });
   }
   return bom.build();

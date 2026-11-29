@@ -1,5 +1,7 @@
 # DC Lab — Overview
 
+> **Frontend UI Map / 前端界面定位字典**: see **[ui-map.md](ui-map.md)** for the bilingual chat shorthand (`topo.左下.port pools`, `顶栏.文件栏`) and canonical 1-to-1 UI path reference (`topo.left-bottom.port-pools`, `shell.topbar.project`) across `TopBar` and all six modules.
+
 DC Lab is a browser-based prototyping tool for data center hardware design.
 It is organized as six modules that build on each other:
 

@@ -4,7 +4,7 @@ import type { Placement, RackDesign } from '../design/types';
 import { portItemCounts } from '../design/optics';
 import { RACK_KINDS } from '../rack/types';
 import { effectiveLengthM } from '../design/cabling';
-import { cablePowerWPerEnd, opticPowerW, variantLabel } from '../items/variants';
+import { cableAssemblyPowerW, cablePowerWPerEnd, opticPowerW, variantLabel } from '../items/variants';
 import { BomBuilder } from './bom-builder';
 import type { BomLine } from './types';
 import { memoByDesign } from '../design/memo';
@@ -60,7 +60,7 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
       }
       g.line.qty += n;
       g.line.notes.push(n > 1 ? `${p.label} x${n}` : p.label);
-      const counts = portItemCounts(lib, d, p);
+      const counts = portItemCounts(lib, d, p, design);
       for (const [opticId, n] of counts.optics) {
         const o = lib.optics.get(opticId);
         if (!o) continue;
@@ -109,7 +109,7 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
     // Runs with an item fixed in the cabling view are their own line (no BOM pick).
     const lineKey = fixed ? `${lenKey}#${cv?.id}` : lenKey;
     cables.add({ key: `cable:${lineKey}`, kind: 'cable', item: `${media?.name ?? c.mediaId} ${len} m`,
-      category: 'Cable', ...pick(c.mediaId, cv, fixed ? undefined : lenKey, lineKey), itemFixed: fixed || undefined, ...(fixed ? { pickKey: undefined } : {}), vendorModel: variantLabel(cv), qty: c.quantity, unitW: 0,
+      category: 'Cable', ...pick(c.mediaId, cv, fixed ? undefined : lenKey, lineKey), itemFixed: fixed || undefined, ...(fixed ? { pickKey: undefined } : {}), vendorModel: variantLabel(cv), qty: c.quantity, unitW: cableAssemblyPowerW(cv, media),
       lengthM: len * c.quantity, notes: [], properties: cv?.properties });
   }
   const cableLines = cables.build();
