@@ -1,6 +1,8 @@
 import type { StateCreator } from 'zustand';
 import { BUILTIN_CATALOG } from '../catalog';
 import { reconcileDesignPorts } from '../domain/design/cross-rack';
+import { pruneDeviceProfileSettings } from '../domain/device/port-settings';
+import type { DeviceDefinition } from '../domain/device/types';
 import { genericVariantId, type ItemTarget } from '../domain/items/types';
 import { pruneCrossCables } from '../domain/layout/cross-cables';
 import type { DesignLookup } from '../domain/layout/tiles';
@@ -313,7 +315,12 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
   renameProject: (name) => set((s) => ({ project: { ...s.project, name } })),
   upsert: (key, item) =>
     set((s) => {
-      const normalized = key === 'cableMedia' ? (normalizeCableForType(item as CableMedia) as ItemOf<typeof key>) : item;
+      const normalized =
+        key === 'cableMedia'
+          ? (normalizeCableForType(item as CableMedia) as ItemOf<typeof key>)
+          : key === 'devices'
+            ? (pruneDeviceProfileSettings(item as DeviceDefinition) as ItemOf<typeof key>)
+            : item;
       const list = s.project[key] as { id: string }[];
       const exists = list.some((i) => i.id === normalized.id);
       const nextList = exists ? list.map((i) => (i.id === normalized.id ? normalized : i)) : [...list, normalized];
@@ -351,7 +358,11 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
   update: (key, id, fn) =>
     set((s) => {
       const list = s.project[key] as { id: string }[];
-      const nextList = list.map((i) => (i.id === id ? (fn as (x: unknown) => { id: string })(i) : i));
+      const nextList = list.map((i) => {
+        if (i.id !== id) return i;
+        const updated = (fn as (x: unknown) => { id: string })(i);
+        return key === 'devices' ? pruneDeviceProfileSettings(updated as DeviceDefinition) : updated;
+      });
       const nextProject = { ...s.project, [key]: nextList };
       return { project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject };
     }),
