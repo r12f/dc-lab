@@ -5,7 +5,7 @@ import type { PropertyDef } from '../properties/types';
 import type { ItemVariant } from '../items/types';
 import type { CableEnd } from '../optics/types';
 import { traitsOf } from '../device/categories';
-import { cablePowerWPerEnd, opticPowerW, variantLabel, withItemSpecs } from '../items/variants';
+import { cableAssemblyPowerW, opticPowerW, variantLabel, withItemSpecs } from '../items/variants';
 import { cablesPerPort } from '../ports/optic-match';
 import { orientLinkCable, poolSpeeds, topoHardware, type GroupHardware } from './hardware';
 import { portUse } from './ports';
@@ -239,7 +239,7 @@ function buildCableBom(
     const est = estByLinkIdx.get(l.index);
     const media = l.cable ? lib.cableMedia.get(l.cable) : undefined;
     const it = media ? itemFor(lib, s, media.id) : undefined;
-    const unitW = media ? cablePowerWPerEnd(it, media) * (media.ends.a.count + media.ends.b.count) : 0;
+    const unitW = cableAssemblyPowerW(it, media);
     const qty = est?.qty ?? 0;
 
     return {
@@ -317,7 +317,7 @@ export function estimateTopoBom(lib: Library, v: VirtualTopo, s: TopoBomSettings
     const it = itemFor(lib, s, m.id);
     // Active cables (AEC / AOC) draw power at every plug.
     add({ key: `cable:${m.id}`, kind: 'cable', item: m.name, category: 'Cable', itemTypeId: m.id, pickKey: m.id, itemId: it?.id,
-      vendorModel: variantLabel(it), qty: 0, unitW: cablePowerWPerEnd(it, m) * (m.ends.a.count + m.ends.b.count), notes: [], properties: it?.properties },
+      vendorModel: variantLabel(it), qty: 0, unitW: cableAssemblyPowerW(it, m), notes: [], properties: it?.properties },
     c.qty, cableDerivation(c));
   }
   for (const { line, parts } of merged.values()) line.notes = [parts.join(' + ')];

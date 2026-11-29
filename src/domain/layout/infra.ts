@@ -3,6 +3,7 @@ import { computeRackMetrics, type RackMetrics } from '../design/metrics';
 import { rackRole, type RackRole } from '../rack/types';
 import { formatPower } from '../units';
 import type { DcLayout, RackAssignment } from './types';
+import { crossCablePowerByAssignment } from './cross-cables';
 import { spanOf, type DesignLookup } from './tiles';
 
 const EPS = 1e-9;
@@ -92,10 +93,11 @@ export function infraGroups(lib: Library, designs: DesignLookup, layout: DcLayou
     for (const it of served.get(a.id)!) if (!g.itIds.includes(it.id)) g.itIds.push(it.id);
     groups.set(root, g);
   }
+  const crossPower = crossCablePowerByAssignment(lib, designs, layout);
   for (const g of groups.values()) {
     g.loadKw = g.itIds.reduce((n, id) => {
       const a = layout.assignments.find((x) => x.id === id);
-      return n + (a ? (m(a)?.maxW ?? 0) / 1000 : 0);
+      return n + (a ? ((m(a)?.maxW ?? 0) + (crossPower.get(a.id) ?? 0)) / 1000 : 0);
     }, 0);
     g.ok = g.capacityKw >= g.loadKw;
   }
