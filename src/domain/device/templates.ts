@@ -47,7 +47,7 @@ export const DEVICE_TEMPLATES: DeviceTemplate[] = [
       name: 'New CPO switch', category: 'switch', height: { units: 4, system: 'RU' }, psus: { count: 4, inlet: 'C20', ratedW: 3000 },
       power: { typicalW: 2600, maxW: 3200 },
       ports: [
-        group('data', 'MMC-16', 'data', 'MMC-16', 128, 800, { lanes: 8, rows: 4, breakoutModes: ['2x400G', '8x100G'], opticalEngine: 'cpo', reaches: ['DR8', '2xDR4'] }),
+        group('data', 'MMC-16', 'data', 'MMC-16', 128, 800, { lanes: 8, rows: 4, breakoutModes: ['2x400G', '8x100G'], opticalEngine: 'cpo', reaches: ['DR8', '2xDR4'], cableGender: 'male' }),
         group('els', 'ELSFP', 'laser', 'ELSFP', 16, 0, { rows: 2 }),
         ...mgmtAndConsole(),
       ],
@@ -58,7 +58,7 @@ export const DEVICE_TEMPLATES: DeviceTemplate[] = [
     build: (id) => base(id, {
       name: 'New NPO switch', category: 'switch', height: { units: 2, system: 'RU' }, psus: { count: 2, inlet: 'C20', ratedW: 3000 },
       ports: [
-        group('data', 'MMC', 'data', 'MMC', 64, 800, { lanes: 8, rows: 2, breakoutModes: ['2x400G', '8x100G'], opticalEngine: 'npo', reaches: ['DR8', '2xFR4'] }),
+        group('data', 'MMC', 'data', 'MMC', 64, 800, { lanes: 8, rows: 2, breakoutModes: ['2x400G', '8x100G'], opticalEngine: 'npo', reaches: ['DR8', '2xFR4'], cableGender: 'male' }),
         ...mgmtAndConsole(),
       ],
     }),

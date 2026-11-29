@@ -38,6 +38,8 @@ export interface DevicePort {
   group: PortGroup;
   /** Breakout mode of the cage under the matched profile ("2x400G"). */
   mode: string;
+  /** Effective optical reach under the matched profile (e.g. "2xDR4" or "SR8" on CPO/NPO engine ports). */
+  reach?: string;
   /** Ways the cage is broken out, and the speed of each. */
   fanout: number;
   speedGbps: number;
@@ -262,6 +264,13 @@ function dacEndProblem(linkName: string, c: CableMedia, cableEnd: CableEnd, side
   return undefined;
 }
 
+function enginePortFiberType(dp: Pick<DevicePort, 'group' | 'reach'>): CableMedia['type'] | undefined {
+  if (dp.reach) return fiberTypeFor(dp.reach);
+  if (!dp.group.opticalEngine || !dp.group.reaches?.length) return undefined;
+  const types = [...new Set(dp.group.reaches.map(fiberTypeFor).filter((t): t is CableMedia['type'] => !!t))];
+  return types.length === 1 ? types[0] : undefined;
+}
+
 function patchEndProblem(
   lib: Library,
   linkName: string,
@@ -308,8 +317,15 @@ function patchEndProblem(
       return ok ? undefined : `${linkName}: ${c.name} does not fit ${side.group.name} ${side.end.ports}`;
     }
     if (side.cages.every((cg) => isEnginePort(cg))) {
+      const fiberOk =
+        !c.type.startsWith('fiber') ||
+        side.resolvedPorts.every((dp) => {
+          const reqFiber = enginePortFiberType(dp);
+          return !reqFiber || c.type === reqFiber;
+        });
       const ok =
         !copperPatch &&
+        fiberOk &&
         side.cages.every(
           (cg) =>
             connectorsMate(cableEnd.connector, cg.formFactor) &&
@@ -1905,6 +1921,7 @@ function resolveGroup(
       cage: cage.ref,
       group: cage.group,
       mode: m.speedGbps > 0 ? port.mode : '',
+      ...(port.reach ? { reach: port.reach } : {}),
       fanout: m.fanout,
       speedGbps: m.speedGbps,
     });
