@@ -128,12 +128,14 @@ export function expandTopoConnections(
       const pair = pairs[i];
       const fromDp = pair.fromPoolPort ? fromHw?.ports.get(pair.fromPoolPort) : undefined;
       const toDp = pair.toPoolPort ? toHw?.ports.get(pair.toPoolPort) : undefined;
+      const fromSpeed = fromDp && fromDp.speedGbps > 0 ? fromDp.speedGbps : undefined;
+      const toSpeed = toDp && toDp.speedGbps > 0 ? toDp.speedGbps : undefined;
       const speedGbps =
-        fromDp && toDp
-          ? fromDp.speedGbps === toDp.speedGbps
-            ? fromDp.speedGbps
+        fromSpeed !== undefined && toSpeed !== undefined
+          ? fromSpeed === toSpeed
+            ? fromSpeed
             : undefined
-          : (fromDp?.speedGbps ?? toDp?.speedGbps);
+          : (fromSpeed ?? toSpeed);
 
       connections.push({
         index: connections.length + 1,

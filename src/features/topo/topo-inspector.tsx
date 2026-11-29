@@ -5,7 +5,7 @@ import { flowYaml, type EditOptions, type YamlPath } from '../../domain/topo/yam
 import { deleteGroup, deleteLink, linksOfGroup, renameGroup, renamePartition, renamePool, setGroupField, setLinkField, topoDoc } from '../../domain/topo/edit';
 import { buildGroupDevices, DEFAULT_ID_FORMAT, previewGroupIds, supportedIdVariables } from '../../domain/topo/devices';
 import { compatibleLinkCables, poolCageGroups, type GroupHardware } from '../../domain/topo/hardware';
-import { opticFitsCage } from '../../domain/ports/optic-match';
+import { isEnginePort, opticFitsCage } from '../../domain/ports/optic-match';
 import { categoryPickerLabel, DEVICE_CATEGORIES } from '../../domain/device/categories';
 import type { DeviceCategory } from '../../domain/device/types';
 import type { VirtualTopo } from '../../domain/topo/virtual';
@@ -168,7 +168,7 @@ function GroupPanel({ lib, source, virtual, hardware, onSource, onPartitionRenam
   const cagesOf = (pool: string) => (device && vg ? poolCageGroups(device, vg, pool) : []);
   const opticsFor = (pool: string) => {
     const cg = cagesOf(pool);
-    return byName(lib.optics.items().filter((o) => cg.every((c) => opticFitsCage(c, o) && o.speedGbps <= c.speedGbps)));
+    return byName(lib.optics.items().filter((o) => cg.every((c) => !isEnginePort(c) && opticFitsCage(c, o) && o.speedGbps <= c.speedGbps)));
   };
   const remove = () => {
     const n = linksOfGroup(source, name).length;
