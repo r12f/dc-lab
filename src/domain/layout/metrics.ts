@@ -122,7 +122,7 @@ export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout
     for (const l of buildRackBom(lib, d)) {
       const scaledQty = l.qty * n;
       const qty = l.key.startsWith('portcable:') && l.itemTypeId
-        ? scaledQty - (deducted?.get(l.itemTypeId) ?? 0)
+        ? Math.ceil(scaledQty - (deducted?.get(l.itemTypeId) ?? 0) - 1e-9)
         : scaledQty;
       if (qty <= 0) continue;
       const mergeKey = `${l.key}\0${l.itemId ?? ''}\0${l.siAdjustable ? '1' : '0'}`;

@@ -7,7 +7,8 @@ import { findProfile } from '../device/breakout';
 import { resolvePort, type ResolvedPort } from '../device/port-settings';
 import type { Placement, RackDesign } from './types';
 import { placedDevice, repeatCount } from './sizing';
-import { cablesPerPort } from '../ports/optic-match';
+import { isDirectAttach } from '../optics/cable-types';
+import { cablesPerPort, directAttachEndCount } from '../ports/optic-match';
 
 /** Effective setting of one port of a placed device (instance > profile). */
 export function resolvePlacedPort(lib: Library, device: DeviceDefinition, placement: Placement, portRef: string): ResolvedPort | undefined {
@@ -20,7 +21,26 @@ export function resolvePlacedPort(lib: Library, device: DeviceDefinition, placem
 
 export interface PortItemCounts {
   optics: Map<string, number>;
+  /** Unwired cable count per cableId (may be fractional per port for breakout DACs, e.g. 0.5 per 200G leg of a 2x200G DAC). */
   cables: Map<string, number>;
+  /** Unwired physical plug count per cableId (for per-plug active cable power). */
+  cablePlugs: Map<string, number>;
+}
+
+function unwiredPortCableShare(
+  lib: Library,
+  r: ResolvedPort,
+  copies: number,
+  wiredLegs: number,
+): { unwiredPlugs: number; cablesPerPlug: number } {
+  const media = r.cableId ? lib.cableMedia.get(r.cableId) : undefined;
+  if (!r.optic && media && isDirectAttach(media.type)) {
+    const unwiredPlugs = Math.max(0, copies - wiredLegs);
+    const cablesPerPlug = 1 / directAttachEndCount(media, r.group, r.mode);
+    return { unwiredPlugs, cablesPerPlug };
+  }
+  const unwiredPlugs = Math.max(0, copies * cablesPerPort(r.group, r.optic) - wiredLegs);
+  return { unwiredPlugs, cablesPerPlug: 1 };
 }
 
 function wiredLegsByPort(design: RackDesign | undefined, placementId: string): Map<string, number> {
@@ -49,23 +69,27 @@ export function portItemCounts(
 ): PortItemCounts {
   const optics = new Map<string, number>();
   const cables = new Map<string, number>();
+  const cablePlugs = new Map<string, number>();
   const copies = repeatCount(device, placement.repeat);
   const wired = wiredLegsByPort(design, placement.id);
   for (const ref of allPortRefs(device)) {
     const r = resolvePlacedPort(lib, device, placement, ref);
     if (r?.optic) optics.set(r.optic.id, (optics.get(r.optic.id) ?? 0) + copies);
     if (r?.cableId) {
-      const unwired = Math.max(0, copies * cablesPerPort(r.group, r.optic) - (wired.get(ref) ?? 0));
-      if (unwired > 0) cables.set(r.cableId, (cables.get(r.cableId) ?? 0) + unwired);
+      const { unwiredPlugs, cablesPerPlug } = unwiredPortCableShare(lib, r, copies, wired.get(ref) ?? 0);
+      if (unwiredPlugs > 0) {
+        cables.set(r.cableId, (cables.get(r.cableId) ?? 0) + unwiredPlugs * cablesPerPlug);
+        cablePlugs.set(r.cableId, (cablePlugs.get(r.cableId) ?? 0) + unwiredPlugs);
+      }
     }
   }
-  return { optics, cables };
+  return { optics, cables, cablePlugs };
 }
 
 /** Power drawn by active direct-attach cable ends (AEC retimers, AOC optics) plugged into the placement's ports. */
 export function activeCableW(lib: Library, design: RackDesign, device: DeviceDefinition, placement: Placement): number {
   let w = 0;
-  for (const [cableId, n] of portItemCounts(lib, device, placement, design).cables) {
+  for (const [cableId, n] of portItemCounts(lib, device, placement, design).cablePlugs) {
     w += cablePowerWPerEnd(bomItem(lib, design, cableId), lib.cableMedia.get(cableId)) * n;
   }
   return w;
@@ -76,13 +100,13 @@ export function opticCounts(lib: Library, device: DeviceDefinition, placement: P
   return portItemCounts(lib, device, placement).optics;
 }
 
-/** Port-attached cable id and remaining unwired leg count (after in-rack `design.cables`) for one placed port. */
+/** Port-attached cable id and remaining unwired leg/cable share (after in-rack `design.cables`) for one placed port. */
 export function unwiredPortCableLegs(
   lib: Library,
   design: RackDesign,
   placementId: string,
   portRef: string,
-): { cableId: string; unwired: number } | undefined {
+): { cableId: string; unwired: number; unwiredPlugs: number; cablesPerPlug: number } | undefined {
   const p = design.placements.find((x) => x.id === placementId);
   const dev = p && placedDevice(lib, design, p);
   if (!p || !dev) return undefined;
@@ -90,6 +114,8 @@ export function unwiredPortCableLegs(
   if (!resolved?.cableId) return undefined;
   const copies = repeatCount(dev, p.repeat);
   const wired = wiredLegsByPort(design, p.id).get(portRef) ?? 0;
-  const unwired = Math.max(0, copies * cablesPerPort(resolved.group, resolved.optic) - wired);
-  return unwired > 0 ? { cableId: resolved.cableId, unwired } : undefined;
+  const { unwiredPlugs, cablesPerPlug } = unwiredPortCableShare(lib, resolved, copies, wired);
+  return unwiredPlugs > 0
+    ? { cableId: resolved.cableId, unwired: unwiredPlugs * cablesPerPlug, unwiredPlugs, cablesPerPlug }
+    : undefined;
 }

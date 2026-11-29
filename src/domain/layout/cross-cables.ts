@@ -357,18 +357,19 @@ export function crossCableItem(lib: Library, layout: DcLayout, mediaId: string, 
  * (`assignmentId -> (cableId -> legCount)`). Shared by `buildDcBom` and `crossCablePowerByAssignment` so cross-rack
  * runs never double-count port-level `cableId` settings in BOM quantities or watts.
  */
-export function crossWiredPortCablesByAssignment(
+function crossWiredPortUsage(
   lib: Library,
   designs: DesignLookup,
   layout: DcLayout,
-): Map<string, Map<string, number>> {
+): { cables: Map<string, Map<string, number>>; plugs: Map<string, Map<string, number>> } {
   const pruned = pruneCrossCables(designs, layout);
-  const cables = pruned.crossCables ?? [];
-  const out = new Map<string, Map<string, number>>();
-  if (!cables.length) return out;
+  const cross = pruned.crossCables ?? [];
+  const cablesOut = new Map<string, Map<string, number>>();
+  const plugsOut = new Map<string, Map<string, number>>();
+  if (!cross.length) return { cables: cablesOut, plugs: plugsOut };
   const lengths = crossPairLengths(lib, designs, pruned);
   const byAssignmentPort = new Map<string, Map<string, number>>();
-  for (const c of cables) {
+  for (const c of cross) {
     if (!lengths.has(crossPairKey(c)) || !lib.cableMedia.get(c.mediaId)) continue;
     for (const e of [...c.from, ...c.to]) {
       if (!e.portRef) continue;
@@ -386,18 +387,30 @@ export function crossWiredPortCablesByAssignment(
     const design = a && designs(a.designId);
     if (!design) continue;
     const byCable = new Map<string, number>();
+    const byPlug = new Map<string, number>();
     for (const [pk, crossLegs] of ports) {
       const sep = pk.indexOf('#');
       const placementId = pk.slice(0, sep);
       const portRef = pk.slice(sep + 1);
       const info = unwiredPortCableLegs(lib, design, placementId, portRef);
       if (!info) continue;
-      const replaced = Math.min(info.unwired, crossLegs);
-      if (replaced > 0) byCable.set(info.cableId, (byCable.get(info.cableId) ?? 0) + replaced);
+      const replacedPlugs = Math.min(info.unwiredPlugs, crossLegs);
+      const replacedCables = replacedPlugs * info.cablesPerPlug;
+      if (replacedCables > 0) byCable.set(info.cableId, (byCable.get(info.cableId) ?? 0) + replacedCables);
+      if (replacedPlugs > 0) byPlug.set(info.cableId, (byPlug.get(info.cableId) ?? 0) + replacedPlugs);
     }
-    if (byCable.size) out.set(assignmentId, byCable);
+    if (byCable.size) cablesOut.set(assignmentId, byCable);
+    if (byPlug.size) plugsOut.set(assignmentId, byPlug);
   }
-  return out;
+  return { cables: cablesOut, plugs: plugsOut };
+}
+
+export function crossWiredPortCablesByAssignment(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+): Map<string, Map<string, number>> {
+  return crossWiredPortUsage(lib, designs, layout).cables;
 }
 
 /**
@@ -433,13 +446,13 @@ export function crossCablePowerByAssignment(
     addSide(c.from, media.ends.a.count);
     addSide(c.to, media.ends.b.count);
   }
-  for (const [assignmentId, byCable] of crossWiredPortCablesByAssignment(lib, designs, layout)) {
+  for (const [assignmentId, byPlug] of crossWiredPortUsage(lib, designs, pruned).plugs) {
     const a = pruned.assignments.find((x) => x.id === assignmentId);
     const design = a && designs(a.designId);
     if (!design) continue;
     let subtractW = 0;
-    for (const [cableId, legs] of byCable) {
-      subtractW += cablePowerWPerEnd(bomItem(lib, design, cableId), lib.cableMedia.get(cableId)) * legs;
+    for (const [cableId, plugs] of byPlug) {
+      subtractW += cablePowerWPerEnd(bomItem(lib, design, cableId), lib.cableMedia.get(cableId)) * plugs;
     }
     if (subtractW !== 0) {
       const next = (out.get(assignmentId) ?? 0) - subtractW;

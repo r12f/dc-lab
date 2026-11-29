@@ -42,7 +42,7 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
     ({ itemTypeId, pickKey, itemId: v?.id, siKey, siAdjustable: !!design.bomSiAdjustable?.[siKey] });
 
   const devicesIn = (placements: Placement[], scope: string): BomNode[] => {
-    const groups = new Map<string, { line: BomLine; parts: BomBuilder }>();
+    const groups = new Map<string, { line: BomLine; parts: BomBuilder; partPlugs: Map<string, number> }>();
     for (const p of placements) {
       const d = placedDevice(lib, design, p);
       if (!d || traitsOf(d.category).filler === 'reserved') continue;
@@ -55,6 +55,7 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
           line: { key, kind: 'device', item: d.name, category: traitsOf(d.category).label, ...pick(d.id, v), vendorModel: variantLabel(v),
             qty: 0, unitW: d.power.typicalW / n, notes: [], properties: v?.properties },
           parts: new BomBuilder(),
+          partPlugs: new Map(),
         };
         groups.set(key, g);
       }
@@ -71,15 +72,22 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
       for (const [cableId, n] of counts.cables) {
         const media = lib.cableMedia.get(cableId);
         const cv = item(cableId);
+        g.partPlugs.set(cableId, (g.partPlugs.get(cableId) ?? 0) + (counts.cablePlugs.get(cableId) ?? n));
         g.parts.add({ key: `${key}:cable:${cableId}`, kind: 'cable', item: media?.name ?? cableId, category: 'Cable', ...pick(cableId, cv),
           vendorModel: variantLabel(cv), qty: n, unitW: cablePowerWPerEnd(cv, media), notes: ['port-attached'], properties: cv?.properties });
       }
     }
     return [...groups.values()]
       .sort((a, b) => a.line.item.localeCompare(b.line.item))
-      .map(({ line, parts }) => ({
+      .map(({ line, parts, partPlugs }) => ({
         key: line.key, label: line.item, line,
-        children: parts.build().map((l) => ({ key: l.key, label: l.item, line: l, children: [] })),
+        children: parts.build().map((l) => {
+          if (!l.notes.includes('port-attached')) return { key: l.key, label: l.item, line: l, children: [] };
+          const qty = Math.ceil(l.qty - 1e-9);
+          const plugs = l.itemTypeId ? (partPlugs.get(l.itemTypeId) ?? qty) : qty;
+          const unitW = l.unitW && qty > 0 ? (plugs * l.unitW) / qty : l.unitW;
+          return { key: l.key, label: l.item, line: { ...l, qty, unitW }, children: [] };
+        }),
       }));
   };
 
