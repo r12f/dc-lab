@@ -46,7 +46,7 @@ export function DesignInspector({ lib, design, editor, placementId, onSelectPlac
       />
       {tab === 'summary' && <RackSummaryPanel lib={lib} design={design} onPick={editor.pickBomItem} onSiAdjustable={editor.setSiAdjustable} />}
       {tab === 'placement' && (placement ? (
-        <PlacementPanel lib={lib} placement={placement} templateId={design.templateId} editor={editor}
+        <PlacementPanel key={placement.id} lib={lib} placement={placement} templateId={design.templateId} editor={editor}
           onRemoved={() => onSelectPlacement(undefined)} onError={onError} />
       ) : (
         <>

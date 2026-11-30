@@ -42,8 +42,8 @@ export function resolvePort(
   instance?: InstanceSettings,
 ): ResolvedPort | undefined {
   const ref = parsePortRef(portRef);
-  const group = ref && findGroup(device, ref.groupId);
-  if (!group) return undefined;
+  const group = ref && ref.index >= 1 ? findGroup(device, ref.groupId) : undefined;
+  if (!ref || !group || ref.index > group.count) return undefined;
   const layers = [instance?.port, instance?.group, profile?.overrides[portRef], profile?.groupDefaults[group.id]];
   const mode = layers.map((l) => l?.mode).find((m): m is string => !!m && isModeAllowed(group, m)) ?? nativeMode(group);
   const reach = pick(layers, 'reach') || undefined;

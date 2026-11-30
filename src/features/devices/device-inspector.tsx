@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { ItemTabs } from '../items/item-tabs';
 import type { DeviceDefinition } from '../../domain/device/types';
+import { effectiveCatalogProperties } from '../../domain/items/variants';
 import type { Library } from '../../domain/library/library';
 import { serializeDevice } from '../../domain/project/serializer';
 import { validateDevice } from '../../domain/device/validate';
@@ -58,7 +59,7 @@ function ItemTypeBody(props: Props) {
         <PortGroupsEditor device={device} onChange={onChange} />
       </fieldset>
       <BreakoutProfilesEditor {...props} />
-      <Button onClick={() => downloadText(`${device.id}.json`, serializeDevice(device))}>
+      <Button onClick={() => downloadText(`${device.id}.json`, serializeDevice(device, effectiveCatalogProperties(props.lib.variants, device.id)))}>
         Export device JSON
       </Button>
     </>

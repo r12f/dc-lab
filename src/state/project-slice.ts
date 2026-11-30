@@ -569,12 +569,29 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
       ),
     })),
   setBuiltinProperty: (itemId, propertyId, value) =>
-    set((s) => ({
-      project: {
-        ...s.project,
-        builtinProperties: { ...s.project.builtinProperties, [itemId]: withValue(s.project.builtinProperties[itemId], propertyId, value) },
-      },
-    })),
+    set((s) => {
+      const nextBuiltin: Project['builtinProperties'] = { ...s.project.builtinProperties };
+      const updated = withValue(nextBuiltin[itemId], propertyId, value);
+      if (Object.keys(updated).length > 0) nextBuiltin[itemId] = updated;
+      else delete nextBuiltin[itemId];
+
+      // If writing to `<baseId>--generic`, clear any legacy duplicate key on `<baseId>` so edits/clears never split-brain.
+      if (itemId.endsWith(GENERIC_SUFFIX)) {
+        const baseId = itemId.slice(0, -GENERIC_SUFFIX.length);
+        if (nextBuiltin[baseId] && propertyId in nextBuiltin[baseId]) {
+          const cleanedBase = withValue(nextBuiltin[baseId], propertyId, undefined);
+          if (Object.keys(cleanedBase).length > 0) nextBuiltin[baseId] = cleanedBase;
+          else delete nextBuiltin[baseId];
+        }
+      }
+
+      return {
+        project: {
+          ...s.project,
+          builtinProperties: nextBuiltin,
+        },
+      };
+    }),
   setBuiltinProfiles: (deviceId, profiles) =>
     set((s) => {
       const next = { ...s.project.builtinProfiles };

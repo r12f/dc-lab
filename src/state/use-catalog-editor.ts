@@ -1,11 +1,82 @@
 import type { CatalogItem } from '../domain/catalog-item';
-import type { ItemCollection } from '../domain/library/library';
+import { withoutPassThroughTwins } from '../domain/device/ports';
 import { slugify, uniqueId } from '../domain/ids';
+import { genericVariantId, type ItemTarget, type ItemVariant } from '../domain/items/types';
+import type { ItemCollection } from '../domain/library/library';
+import type { Project } from '../domain/project/types';
+import type { PropertyValue } from '../domain/properties/types';
 import { useAppStore } from './store';
 import type { ModuleTab } from './ui-slice';
-import { withoutPassThroughTwins } from '../domain/device/ports';
 
 type CatalogKey = 'devices' | 'racks' | 'optics' | 'cableMedia';
+
+const KEY_TO_TARGET: Record<CatalogKey, ItemTarget> = {
+  devices: 'device',
+  racks: 'rack',
+  optics: 'optic',
+  cableMedia: 'cable',
+};
+
+/**
+ * Copies the `Generic` item's effective custom properties / specs (including `builtinProperties` on built-ins)
+ * and any vendor `ItemVariant`s from `src` onto `copy`.
+ */
+export function duplicateCatalogItemVariants(
+  project: Project,
+  upsertVariant: (v: ItemVariant) => void,
+  target: ItemTarget,
+  src: { id: string; name: string; properties?: Record<string, PropertyValue> },
+  copy: { id: string; name: string },
+): void {
+  const srcGid = genericVariantId(src.id);
+  const copyGid = genericVariantId(copy.id);
+  const savedGeneric = project.variants.find((v) => v.id === srcGid && v.itemId === src.id);
+  const effectiveGenericProps: Record<string, PropertyValue> = savedGeneric
+    ? { ...src.properties, ...savedGeneric.properties }
+    : { ...src.properties, ...project.builtinProperties[src.id], ...project.builtinProperties[srcGid] };
+
+  const usedIds = new Set<string>(project.variants.map((v) => v.id));
+  usedIds.add(copyGid);
+
+  if (savedGeneric || Object.keys(effectiveGenericProps).length > 0) {
+    const base = savedGeneric
+      ? structuredClone(savedGeneric)
+      : {
+          id: copyGid,
+          name: `Generic ${copy.name}`,
+          target,
+          itemId: copy.id,
+          vendor: 'Generic',
+          model: copy.name,
+        };
+    const isDefaultGenericModel = base.vendor === 'Generic' && base.model === src.name;
+    const nextModel = isDefaultGenericModel ? copy.name : base.model;
+    const nextName = [base.vendor, nextModel].filter(Boolean).join(' ') || copyGid;
+    upsertVariant({
+      ...base,
+      id: copyGid,
+      itemId: copy.id,
+      target,
+      model: nextModel,
+      name: nextName,
+      properties: structuredClone(effectiveGenericProps),
+    });
+  }
+
+  for (const v of project.variants) {
+    if (v.itemId !== src.id || v.id === srcGid) continue;
+    const nextId = uniqueId(slugify(`${copy.id}-item`), [...usedIds]);
+    usedIds.add(nextId);
+    const cloned = structuredClone(v);
+    upsertVariant({
+      ...cloned,
+      id: nextId,
+      itemId: copy.id,
+      target,
+      name: [cloned.vendor, cloned.model].filter(Boolean).join(' ') || nextId,
+    });
+  }
+}
 
 /**
  * Selection + CRUD for a catalog kind (built-in shadowed by project items).
@@ -32,8 +103,27 @@ export function useCatalogEditor<T extends CatalogItem>(key: CatalogKey, tab: Mo
   const duplicate = (id: string) => {
     const src = collection.get(id);
     if (!src) return;
-    const copy = { ...structuredClone(key === 'devices' ? withoutPassThroughTwins(src as never) as T : src), id: uniqueId(slugify(`${src.id}-copy`), collection.ids()), name: `${src.name} (copy)` };
+    const project = useAppStore.getState().project;
+    const withProfiles =
+      key === 'devices' && project.builtinProfiles[id]
+        ? ({ ...src, ...project.builtinProfiles[id] } as T)
+        : src;
+    const cloned = structuredClone(key === 'devices' ? (withoutPassThroughTwins(withProfiles as never) as T) : withProfiles);
+    const srcProps = (cloned as T & { properties?: Record<string, PropertyValue> }).properties;
+    delete (cloned as T & { properties?: Record<string, PropertyValue> }).properties;
+    const copy: T = {
+      ...cloned,
+      id: uniqueId(slugify(`${src.id}-copy`), collection.ids()),
+      name: `${src.name} (copy)`,
+    };
     save(copy);
+    duplicateCatalogItemVariants(
+      useAppStore.getState().project,
+      (v) => upsert('variants', v),
+      KEY_TO_TARGET[key],
+      { id: src.id, name: src.name, properties: srcProps },
+      copy,
+    );
     select(tab, copy.id);
   };
   const del = (id: string) => {
@@ -42,5 +132,15 @@ export function useCatalogEditor<T extends CatalogItem>(key: CatalogKey, tab: Mo
     remove(key, id);
     select(tab, undefined);
   };
-  return { selected, selectedId, readOnly, canDelete: (id: string) => collection.sourceOf(id) === 'project', select: (id: string | undefined) => select(tab, id), save, create, duplicate, del };
+  return {
+    selected,
+    selectedId,
+    readOnly,
+    canDelete: (id: string) => collection.sourceOf(id) === 'project',
+    select: (id: string | undefined) => select(tab, id),
+    save,
+    create,
+    duplicate,
+    del,
+  };
 }
