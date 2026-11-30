@@ -60,7 +60,15 @@ function ItemTypeBody(props: Props) {
         <PortGroupsEditor device={device} onChange={onChange} />
       </fieldset>
       <BreakoutProfilesEditor {...props} />
-      <Button onClick={() => downloadText(`${device.id}.json`, serializeDevice(device, effectiveCatalogProperties(props.lib.variants, device.id), useAppStore.getState().project.propertyDefs))}>
+      <Button
+        onClick={() => {
+          const { propertyDefs } = useAppStore.getState().project;
+          downloadText(
+            `${device.id}.json`,
+            serializeDevice(device, effectiveCatalogProperties(props.lib.variants, device.id), propertyDefs, props.lib.variants.of(device.id)),
+          );
+        }}
+      >
         Export device JSON
       </Button>
     </>

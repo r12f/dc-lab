@@ -33,7 +33,19 @@ export class VariantIndex {
       const list: VariantSource[] = [];
       if (own) {
         const mergedProps = t.properties ? { ...t.properties, ...own.properties } : own.properties;
-        list.push({ variant: mergedProps === own.properties ? own : { ...own, properties: mergedProps }, synthesized: false });
+        const defaultGeneric = !own.vendor || own.vendor === 'Generic';
+        const vendor = defaultGeneric ? 'Generic' : own.vendor;
+        const model = defaultGeneric ? t.name : own.model;
+        const name = defaultGeneric ? `Generic ${t.name}` : own.name;
+        const needsClone =
+          mergedProps !== own.properties ||
+          vendor !== own.vendor ||
+          model !== own.model ||
+          name !== own.name;
+        list.push({
+          variant: needsClone ? { ...own, vendor, model, name, properties: mergedProps } : own,
+          synthesized: false,
+        });
       } else if (!hidden.has(gid)) {
         // Older projects keyed values of built-in items by the item type id.
         const properties = { ...t.properties, ...builtinProperties[t.id], ...builtinProperties[gid] };

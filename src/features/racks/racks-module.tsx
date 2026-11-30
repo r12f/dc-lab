@@ -48,7 +48,13 @@ export function RacksModule() {
     <ModuleLayout
       sidebar={<Sidebar title="Rack templates" items={items} filterable selectedId={selKey} onSelect={(id) => { if (fromItemKey(id)) select('racks', id); else ed.select(id); setElementId(undefined); }}
         onNew={() => ed.create('new-rack', newRack)}
-        onDuplicate={(id) => (variant ? chooseItem(variants.duplicate(variant)) : ed.duplicate(id))}
+        onDuplicate={(id) => {
+          if (variant) {
+            if (!variants.canDuplicate(variant)) return;
+            chooseItem(variants.duplicate(variant));
+          } else ed.duplicate(id);
+        }}
+        canDuplicate={() => (variant ? variants.canDuplicate(variant) : true)}
         onDelete={(id) => { if (variant && rack) { variants.del(variant); ed.select(rack.id); } else ed.del(id); }}
         canDelete={(id) => (variant ? variants.canDelete(variant) : ed.canDelete(id))} />}
       canvas={rack ? (

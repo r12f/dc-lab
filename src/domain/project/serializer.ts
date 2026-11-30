@@ -4,7 +4,7 @@ import { RACK_SCHEMA, type RackTemplate } from '../rack/types';
 import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
 import { DESIGN_SCHEMA } from '../design/types';
 import { LAYOUT_SCHEMA } from '../layout/types';
-import { ITEM_SCHEMA } from '../items/types';
+import { isGenericVariant, ITEM_SCHEMA, type ItemVariant } from '../items/types';
 import { normalizePropertyDef } from '../properties/properties';
 import type { PropertyDef, PropertyTarget, PropertyType, PropertyValue } from '../properties/types';
 import { TOPOLOGY_SCHEMA } from '../topo/virtual';
@@ -12,13 +12,45 @@ import { migrateProjectJson } from './migrate';
 import { emptyProject, PROJECT_SCHEMA, type Project } from './types';
 
 function referencedPropertyDefs(
-  effProps: Record<string, PropertyValue> | undefined,
+  propMaps: readonly (Record<string, PropertyValue> | undefined)[],
   propertyDefs: readonly PropertyDef[] | undefined,
 ): PropertyDef[] {
-  if (!effProps || !propertyDefs || propertyDefs.length === 0) return [];
+  if (!propertyDefs || propertyDefs.length === 0) return [];
+  const usedIds = new Set<string>();
+  for (const m of propMaps) {
+    if (!m) continue;
+    for (const k of Object.keys(m)) usedIds.add(k);
+  }
+  if (usedIds.size === 0) return [];
   return propertyDefs
-    .filter((d) => Object.prototype.hasOwnProperty.call(effProps, d.id))
+    .filter((d) => usedIds.has(d.id))
     .map(normalizePropertyDef);
+}
+
+function cleanExportedVariants(
+  itemId: string,
+  effProps: Record<string, PropertyValue> | undefined,
+  variants: readonly ItemVariant[] | undefined,
+): Omit<ItemVariant, 'schema'>[] {
+  if (!variants || variants.length === 0) return [];
+  const out: Omit<ItemVariant, 'schema'>[] = [];
+  for (const v of variants) {
+    if (v.itemId !== itemId) continue;
+    if (isGenericVariant(v)) {
+      if (!v.specs || Object.keys(v.specs).length === 0) continue;
+      const { schema: _s, ...rest } = v;
+      void _s;
+      out.push({
+        ...rest,
+        ...(effProps && Object.keys(effProps).length > 0 ? { properties: effProps } : {}),
+      });
+      continue;
+    }
+    const { schema: _s, ...rest } = v;
+    void _s;
+    out.push(rest);
+  }
+  return out;
 }
 
 export function serializeProject(project: Project): string {
@@ -28,27 +60,35 @@ export function serializeProject(project: Project): string {
   return JSON.stringify(devices === project.devices ? project : { ...project, devices }, null, 2);
 }
 
-/** Serializes a standalone catalog item (`dc-lab/optic@1`, `dc-lab/cable@1`, etc.), including effective custom properties and their definitions. */
+/** Serializes a standalone catalog item (`dc-lab/optic@1`, `dc-lab/cable@1`, etc.), including effective custom properties, child vendor `variants`, and their property definitions. */
 export function serializeCatalogItem<T extends { id: string; properties?: Record<string, PropertyValue> }>(
   schema: string,
   item: T,
   properties?: Record<string, PropertyValue>,
   propertyDefs?: readonly PropertyDef[],
+  variants?: readonly ItemVariant[],
 ): string {
-  const { schema: _s, properties: ownProps, propertyDefs: _pd, ...rest } = item as T & {
+  const { schema: _s, properties: ownProps, propertyDefs: _pd, variants: _v, ...rest } = item as T & {
     schema?: string;
     propertyDefs?: unknown;
+    variants?: unknown;
   };
   void _s;
   void _pd;
+  void _v;
   const effProps = properties ?? ownProps;
   const hasProps = !!effProps && Object.keys(effProps).length > 0;
-  const usedDefs = hasProps ? referencedPropertyDefs(effProps, propertyDefs) : [];
+  const exportedVariants = cleanExportedVariants(item.id, hasProps ? effProps : undefined, variants);
+  const usedDefs = referencedPropertyDefs(
+    [hasProps ? effProps : undefined, ...exportedVariants.map((v) => v.properties)],
+    propertyDefs,
+  );
   return JSON.stringify(
     {
       schema,
       ...rest,
       ...(hasProps ? { properties: effProps } : {}),
+      ...(exportedVariants.length > 0 ? { variants: exportedVariants } : {}),
       ...(usedDefs.length > 0 ? { propertyDefs: usedDefs } : {}),
     },
     null,
@@ -56,22 +96,24 @@ export function serializeCatalogItem<T extends { id: string; properties?: Record
   );
 }
 
-/** Serializes a single device definition (`dc-lab/device@1`), omitting runtime-derived `passThroughOf` twin port groups and including effective custom properties. */
+/** Serializes a single device definition (`dc-lab/device@1`), omitting runtime-derived `passThroughOf` twin port groups and including effective custom properties and vendor items. */
 export function serializeDevice(
   device: DeviceDefinition,
   properties?: Record<string, PropertyValue>,
   propertyDefs?: readonly PropertyDef[],
+  variants?: readonly ItemVariant[],
 ): string {
-  return serializeCatalogItem(DEVICE_SCHEMA, withoutPassThroughTwins(device), properties, propertyDefs);
+  return serializeCatalogItem(DEVICE_SCHEMA, withoutPassThroughTwins(device), properties, propertyDefs, variants);
 }
 
-/** Serializes a single rack template (`dc-lab/rack@1`), including effective custom properties when present. */
+/** Serializes a single rack template (`dc-lab/rack@1`), including effective custom properties and vendor items when present. */
 export function serializeRack(
   rack: RackTemplate,
   properties?: Record<string, PropertyValue>,
   propertyDefs?: readonly PropertyDef[],
+  variants?: readonly ItemVariant[],
 ): string {
-  return serializeCatalogItem(RACK_SCHEMA, rack, properties, propertyDefs);
+  return serializeCatalogItem(RACK_SCHEMA, rack, properties, propertyDefs, variants);
 }
 
 type ListKey = 'devices' | 'racks' | 'optics' | 'cableMedia' | 'variants' | 'rackDesigns' | 'layouts' | 'topologies';
@@ -187,10 +229,11 @@ export function parseOpenedFile(text: string): ParsedOpenedFile {
   if (obj.schema === PROJECT_SCHEMA) return { project: normalizeProject(obj), kind: 'project' };
   const key = typeof obj.schema === 'string' ? ITEM_SCHEMAS[obj.schema] : undefined;
   if (!key) throw new Error(`Unrecognised file schema "${String(obj.schema)}"`);
-  const { propertyDefs: rawPropertyDefs, ...restObj } = obj;
+  const { propertyDefs: rawPropertyDefs, variants: rawVariants, ...restObj } = obj;
   const entityObj = restObj.schema === LEGACY_DESIGN_SCHEMA ? { ...restObj, schema: DESIGN_SCHEMA } : restObj;
   const normalized = normalizeProject({
     [key]: [entityObj],
+    ...(key !== 'variants' && Array.isArray(rawVariants) ? { variants: rawVariants } : {}),
     ...(Array.isArray(rawPropertyDefs) ? { propertyDefs: rawPropertyDefs } : {}),
   });
   const project = ensureOpenedItemPropertyDefs(normalized);
