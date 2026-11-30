@@ -57,13 +57,15 @@ export function CableInspector({ cable: c, readOnly, onChange, onDuplicate }: Pr
         <CableEndFields title="A end" end={c.ends.a} fiber={fiber} onChange={(a) => set({ ends: { ...c.ends, a } })} />
         <CableEndFields title="B end" end={c.ends.b} fiber={fiber} onChange={(b) => set({ ends: { ...c.ends, b } })} />
         <Section title="Mapping">
-          <div className="row2">
-            <SelectField<FiberMapping> label="Fiber mapping" value={c.mapping} options={mappingOptions} onChange={(mapping) => set({ mapping })} />
-            {multi && (
-              <SelectField<'' | Polarity> label="Polarity" value={c.polarity ?? ''} options={polarityOptions}
-                onChange={(p) => set({ polarity: p || undefined })} />
-            )}
-          </div>
+          {fiber && (
+            <div className="row2">
+              <SelectField<FiberMapping> label="Fiber mapping" value={c.mapping} options={mappingOptions} onChange={(mapping) => set({ mapping })} />
+              {multi && (
+                <SelectField<'' | Polarity> label="Polarity" value={c.polarity ?? ''} options={polarityOptions}
+                  onChange={(p) => set({ polarity: p || undefined })} />
+              )}
+            </div>
+          )}
           <p className="muted">{fiber
             ? `${cableSummary(c)} · ${fm.links.length}F connected`
               + `${fm.unusedA ? ` · ${fm.unusedA}F unused on A` : ''}${fm.unusedB ? ` · ${fm.unusedB}F unused on B` : ''}`

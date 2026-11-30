@@ -315,3 +315,14 @@ button.link { width: auto; background: none; border: none; padding: 0; color: va
 .topo-insp-gear select { min-width: 0; width: 100%; font-size: 12px; padding: 2px 4px; }
 .topo-menu-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 3px 0; }
 .topo-menu-row select { width: auto; }
+.row4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.modal-backdrop { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 16px; background: rgba(0, 0, 0, .48); }
+.modal-dialog { width: min(680px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column;
+  background: var(--panel); color: var(--dialog-text, var(--text)); border: 1px solid var(--dialog-border, var(--border));
+  border-radius: 8px; box-shadow: 0 14px 40px rgba(0, 0, 0, .4); overflow: hidden; }
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.modal-head h2 { margin: 0; font-size: 15px; }
+.modal-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.modal-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--border); background: var(--surface-panel-alt); }
+.modal-overwrite-warn { padding: 8px 10px; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border)); background: color-mix(in srgb, var(--danger) 10%, var(--panel)); display: flex; flex-direction: column; gap: 6px; }
+.modal-overwrite-warn .warn { margin: 0; }

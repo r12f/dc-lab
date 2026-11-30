@@ -75,19 +75,24 @@ export function rowHotAisle(l: DcLayout, rowId: string): string | undefined {
   return l.aisles.find((a) => a.id === id && a.kind === 'hot' && !a.cross)?.id;
 }
 
-export function computeFacilityLoads(lib: Library, designs: DesignLookup, l: DcLayout): FacilityLoads {
-  const cache = new Map<string, RackMetrics | undefined>();
-  const metrics = (designId: string) => {
-    if (!cache.has(designId)) { const d = designs(designId); cache.set(designId, d && computeRackMetrics(lib, d)); }
-    return cache.get(designId);
+export function computeFacilityLoads(lib: Library, rawDesigns: DesignLookup, l: DcLayout): FacilityLoads {
+  const designs = (id: string) => rawDesigns(id);
+  const cache = new Map<string, { m: RackMetrics | undefined; role: ReturnType<typeof assignmentRole> }>();
+  const infoOf = (a: DcLayout['assignments'][number]) => {
+    let entry = cache.get(a.designId);
+    if (!entry) {
+      const d = designs(a.designId);
+      entry = { m: d && computeRackMetrics(lib, d), role: assignmentRole(lib, () => d, a) };
+      cache.set(a.designId, entry);
+    }
+    return entry;
   };
   const rowDemandKw = new Map<string, number>();
   const rowChillerKw = new Map<string, number>();
   const crossPower = crossCablePowerByAssignment(lib, designs, l);
   for (const r of l.rows) { rowDemandKw.set(r.id, 0); rowChillerKw.set(r.id, 0); }
   for (const a of l.assignments) {
-    const role = assignmentRole(lib, designs, a);
-    const m = metrics(a.designId);
+    const { m, role } = infoOf(a);
     if (!m || role === 'power' || !rowDemandKw.has(a.rowId)) continue;
     const crossW = crossPower.get(a.id) ?? 0;
     rowDemandKw.set(a.rowId, rowDemandKw.get(a.rowId)! + (m.maxW + crossW) / 1000);
@@ -95,9 +100,17 @@ export function computeFacilityLoads(lib: Library, designs: DesignLookup, l: DcL
   }
   const aisleHeatKw = new Map<string, number>();
   const aisleChillerKw = new Map<string, number>();
-  for (const a of l.aisles.filter((x) => x.kind === 'hot')) { aisleHeatKw.set(a.id, 0); aisleChillerKw.set(a.id, 0); }
+  const hotNonCrossIds = new Set<string>();
+  for (const a of l.aisles.filter((x) => x.kind === 'hot')) {
+    aisleHeatKw.set(a.id, 0);
+    aisleChillerKw.set(a.id, 0);
+    if (!a.cross) hotNonCrossIds.add(a.id);
+  }
+  const seqIdx = new Map(l.sequence.map((id, idx) => [id, idx]));
   for (const r of l.rows) {
-    const hot = rowHotAisle(l, r.id);
+    const idx = seqIdx.get(r.id);
+    const neighborId = idx !== undefined ? l.sequence[r.frontFacing === 'east' ? idx - 1 : idx + 1] : undefined;
+    const hot = neighborId && hotNonCrossIds.has(neighborId) ? neighborId : undefined;
     if (!hot) continue;
     aisleHeatKw.set(hot, aisleHeatKw.get(hot)! + rowDemandKw.get(r.id)!);
     aisleChillerKw.set(hot, aisleChillerKw.get(hot)! + rowChillerKw.get(r.id)!);

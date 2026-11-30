@@ -2,7 +2,17 @@
  * Connector families: connectors that physically mate. MPO-8/12 share the 12-position ferrule;
  * "MMC" and "MMC-16" are the same 16-fiber connector.
  */
-const FAMILY: Record<string, string> = { 'MPO-8': 'MPO-12', MPO: 'MPO-12', MMC: 'MMC-16' };
+const FAMILY: Record<string, string> = {
+  'MPO-8': 'MPO-12',
+  MPO: 'MPO-12',
+  MTP: 'MPO-12',
+  'MTP-8': 'MPO-12',
+  'MTP-12': 'MPO-12',
+  'MTP-16': 'MPO-16',
+  'MTP-24': 'MPO-24',
+  MMC: 'MMC-16',
+  'LC DUPLEX': 'LC',
+};
 
 export function connectorFamily(connector: string): string {
   const c = connector.trim().toUpperCase();
@@ -26,7 +36,7 @@ export function connectorsMate(a: string, b: string): boolean {
 
 /** Multi-fiber connectors carry a gender (pins) and polarity. */
 export function isMultiFiber(connector: string): boolean {
-  return /^(MPO|MMC)/i.test(connector.trim());
+  return /^(MPO|MTP|MMC)(?:$|-)/i.test(connector.trim());
 }
 
 /**
@@ -46,18 +56,19 @@ export function matingGender(gender?: 'male' | 'female'): 'male' | 'female' | un
   return gender && (gender === 'male' ? 'female' : 'male');
 }
 
-/** A cable end fits a port expecting `expected`; unknown gender on either side is not judged. */
-export function genderFits(end?: 'male' | 'female', expected?: 'male' | 'female'): boolean {
+/** A cable end fits a port expecting `expected`; non-multi-fiber connectors are genderless, and unknown gender on either side is not judged. */
+export function genderFits(end?: 'male' | 'female', expected?: 'male' | 'female', connector?: string): boolean {
+  if (connector !== undefined && !isMultiFiber(connector)) return true;
   return !end || !expected || end === expected;
 }
 
-/** Fibers a connector holds when not stated: MPO-8 -> 8, MPO-12 -> 12, MMC -> 16, LC/SN/CS -> 2. */
+/** Fibers a connector holds when not stated: MPO/MTP-8 -> 8, MPO/MTP-12 -> 12, MMC -> 16, LC/MDC/SN/CS/SC/FC/ST -> 2. */
 export function defaultFibers(connector: string): number | undefined {
   const c = connector.trim().toUpperCase();
   const n = /-(\d+)$/.exec(c)?.[1];
   if (n) return Number(n);
   if (c === 'MMC') return 16;
-  if (c === 'MPO') return 12;
-  if (['LC', 'SN', 'CS', 'SC'].includes(c)) return 2;
+  if (c === 'MPO' || c === 'MTP') return 12;
+  if (['LC', 'LC DUPLEX', 'MDC', 'SN', 'CS', 'SC', 'FC', 'ST'].includes(c)) return 2;
   return undefined;
 }

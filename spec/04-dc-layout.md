@@ -236,3 +236,7 @@ for problems.
   between the ports at its ends (e.g. switch ↔ switch), typed `via <cables of the chain>`, solid when any part is
   cross-rack. Only ends on opposite sides of a panel are linked: the two servers on the legs of one Y cable into the
   same housing port are not linked to each other. **Export SVG** exports the shown trace.
+
+## Generating a DC Layout from Topo Builder
+
+- Clicking **Generate Layout** in the **Topo Builder** canvas toolbar opens a preview dialog (`Layout name`, `Row blocks`, `Rows / block`, `Tiles / row`, `Row power (kW)`), matches each `device_set_group` to its `RackDesign` (supporting shared multi-tier ToR racks and automatic in-row CDU / power sidecar insertion), places pods and spines across alternating hot/cold row blocks with overhead and cross-row cable trays to minimize cross-rack cable length, writes `dc:`, `device_labels:`, and `mapping:` back into the topology YAML, and opens the new floor plan in **DC Layout**.

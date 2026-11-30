@@ -1,9 +1,9 @@
 import type { PointerEvent } from 'react';
 import type { Library } from '../../domain/library/library';
-import type { DcLayout, Rect, Row } from '../../domain/layout/types';
+import type { DcLayout, RackAssignment, Rect, Row } from '../../domain/layout/types';
 import { assignmentProblem, formatTiles, tilesUsed, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
 import { tileRect } from '../../domain/layout/floor-plan';
-import { computeRackMetrics } from '../../domain/design/metrics';
+import { computeRackMetrics, type RackMetrics } from '../../domain/design/metrics';
 import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
 import { formatPower } from '../../domain/units';
 import { clickTile, isSelected, isTileSelected, type LayoutSelection } from './selection';
@@ -24,6 +24,16 @@ interface Props {
   rect: Rect;
   /** Live power of the row (typical W). */
   powerW: number;
+  /** Pre-indexed assignments for this row (avoids O(rows × racks) filtering). */
+  rowAssignments?: readonly RackAssignment[];
+  /** Pre-indexed IT design order map (designId -> palette index). */
+  itDesignIndex?: ReadonlyMap<string, number>;
+  /** Pre-computed cross-cable power map (assignmentId -> W). */
+  crossPowerMap?: ReadonlyMap<string, number>;
+  /** Pre-computed rack metrics cache by designId. */
+  designMetrics?: ReadonlyMap<string, RackMetrics>;
+  /** Pre-computed set of rack IDs served by the currently selected infra rack, plus its role. */
+  selectedInfraServed?: { infraId: string; role: 'power' | 'cdu' | 'chiller'; ids: ReadonlySet<string> };
   selection?: LayoutSelection;
   onSelect(sel: LayoutSelection | undefined): void;
   onHeaderPointerDown(e: PointerEvent<SVGElement>): void;
@@ -46,16 +56,47 @@ const kw = (w: number) => String(Math.round(w / 100) / 10);
  * One vertical row: header (name + power / budget, drag handle), tiles from north to south,
  * a front-side marker and assigned racks.
  */
-export function RowDrawing({ lib, designs, layout, row, rect, powerW, selection, onSelect, onHeaderPointerDown, onRackPointerDown, onRackHover, showHeader = true, onDropRack }: Props) {
+export function RowDrawing({
+  lib,
+  designs,
+  layout,
+  row,
+  rect,
+  powerW,
+  rowAssignments,
+  itDesignIndex,
+  crossPowerMap,
+  designMetrics,
+  selectedInfraServed,
+  selection,
+  onSelect,
+  onHeaderPointerDown,
+  onRackPointerDown,
+  onRackHover,
+  showHeader = true,
+  onDropRack,
+}: Props) {
   const tiles = Array.from({ length: row.tileCount }, (_, i) => i);
-  const itDesigns = [...new Set(layout.assignments.filter((x) => assignmentRole(lib, designs, x) === 'it').map((x) => x.designId))].sort();
-  const assignments = layout.assignments.filter((a) => a.rowId === row.id);
-  const crossPower = assignments.length ? crossCablePowerByAssignment(lib, designs, layout) : undefined;
+  const resolvedItIndex =
+    itDesignIndex ??
+    new Map(
+      [...new Set(layout.assignments.filter((x) => assignmentRole(lib, designs, x) === 'it').map((x) => x.designId))]
+        .sort()
+        .map((id, idx) => [id, idx]),
+    );
+  const assignments = rowAssignments ?? layout.assignments.filter((a) => a.rowId === row.id);
+  const crossPower = crossPowerMap ?? (assignments.length ? crossCablePowerByAssignment(lib, designs, layout) : undefined);
   const length = row.tileCount * row.tileWidthMm;
   const frontX = row.frontFacing === 'east' ? rect.x + rect.widthMm : rect.x;
   const rowSelected = isSelected(selection, 'row', row.id);
   const used = formatTiles(tilesUsed(lib, designs, assignments));
-  const rowTileProblem = assignments.some((a) => !!assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id));
+  const problemsById = new Map<string, string | undefined>();
+  let rowTileProblem = false;
+  for (const a of assignments) {
+    const prob = assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id, assignments);
+    problemsById.set(a.id, prob);
+    if (prob) rowTileProblem = true;
+  }
   const budgetW = row.powerBudgetKw * 1000;
   const over = powerW > budgetW;
   const cx = rect.x + rect.widthMm / 2;
@@ -67,6 +108,22 @@ export function RowDrawing({ lib, designs, layout, row, rect, powerW, selection,
   const tilesLine = `${used}/${row.tileCount} tiles`;
   /** Largest font (≤ cap) at which `text` fits the header width. */
   const fit = (text: string, cap: number) => Math.min(cap, headW / Math.max(1, text.length * 0.58));
+
+  const fallbackServed = (() => {
+    if (selectedInfraServed !== undefined) return selectedInfraServed;
+    const selInfra =
+      selection?.kind === 'assignment' && selection.ids.length === 1
+        ? layout.assignments.find((x) => x.id === selection.ids[0])
+        : undefined;
+    if (!selInfra) return undefined;
+    const selRole = assignmentRole(lib, designs, selInfra);
+    if (selRole === 'it') return undefined;
+    return {
+      infraId: selInfra.id,
+      role: selRole,
+      ids: new Set(servedRacks(lib, designs, layout, selInfra).map((x) => x.id)),
+    };
+  })();
 
   return (
     <g>
@@ -107,18 +164,17 @@ export function RowDrawing({ lib, designs, layout, row, rect, powerW, selection,
       <line x1={frontX} x2={frontX} y1={rect.y} y2={rect.y + length} stroke={paint.accent} strokeWidth={50} />
       {assignments.map((a) => {
         const design = designs(a.designId);
-        const problem = assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id);
+        const problem = problemsById.get(a.id);
         const r = tileRect(rect, row, a.startTile, tileWidthOf(lib, design));
-        const power = design ? computeRackMetrics(lib, design).typicalW + (crossPower?.get(a.id) ?? 0) : 0;
+        const rackM = design ? (designMetrics?.get(a.designId) ?? computeRackMetrics(lib, design)) : undefined;
+        const power = rackM ? rackM.typicalW + (crossPower?.get(a.id) ?? 0) : 0;
         const sel = isSelected(selection, 'assignment', a.id);
         const role = assignmentRole(lib, designs, a);
         // IT racks: one colour per rack design (by the design's order among the layout's IT designs).
-        const look = role === 'it' ? LAYOUT_PAINT.itRack(itDesigns.indexOf(a.designId)) : LAYOUT_PAINT.rack[role];
+        const look = role === 'it' ? LAYOUT_PAINT.itRack(resolvedItIndex.get(a.designId) ?? 0) : LAYOUT_PAINT.rack[role];
         // Racks served by the selected power / CDU rack get a dashed ring in that rack's color.
-        const selInfra = selection?.kind === 'assignment' && selection.ids.length === 1 ? layout.assignments.find((x) => x.id === selection.ids[0]) : undefined;
-        const servedBySel = !!selInfra && selInfra.id !== a.id && assignmentRole(lib, designs, selInfra) !== 'it'
-          && servedRacks(lib, designs, layout, selInfra).some((x) => x.id === a.id);
-        const selRole = selInfra ? assignmentRole(lib, designs, selInfra) : 'it';
+        const servedBySel = !!fallbackServed && fallbackServed.infraId !== a.id && fallbackServed.ids.has(a.id);
+        const selRole = fallbackServed ? fallbackServed.role : 'it';
         // Three lines — design abbreviation (large), rack label, power — fit the rack as seen on screen.
         const sb = screen(r.widthMm, r.depthMm);
         const font = Math.min(150, (sb.h - 60) / 4.2, (sb.w - 60) / 6);

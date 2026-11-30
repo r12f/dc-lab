@@ -116,13 +116,13 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
           issues.push(`${label} runs at ${formatGbps(leg.portGbps)}, cable end is ${formatGbps(plugGbps)}`);
         }
       }
-      if (!genderFits(end.gender, leg.cableGender)) {
+      if (!genderFits(end.gender, leg.cableGender, end.connector)) {
         issues.push(`${label}: ${end.gender} cable end, port takes ${leg.cableGender} ${leg.connector}`);
       }
       return;
     }
     if (!connectorsMate(leg.connector, end.connector)) issues.push(`${label} is ${leg.connector}, cable end is ${end.connector}`);
-    if (!genderFits(end.gender, leg.cableGender)) {
+    if (!genderFits(end.gender, leg.cableGender, end.connector)) {
       issues.push(`${label}: ${end.gender} cable end, port takes ${leg.cableGender} ${leg.connector}`);
     }
     const expectedFiber = fiberTypeFor(leg.reach);

@@ -69,7 +69,7 @@ export function CableDrawing({ ref, cable: c }: Props) {
     isActiveCable(c.type) && c.powerWPerEnd ? `${c.powerWPerEnd} W per end` : '',
     c.maxLengthM ? `≤ ${c.maxLengthM} m` : '',
     `A ${describeEnd(c.ends.a)} → B ${describeEnd(c.ends.b)}`,
-    c.mapping,
+    isFiber(c.type) ? c.mapping : '',
     isFiber(c.type) && c.polarity ? `polarity ${c.polarity}` : '',
   ].filter(Boolean).join(' · ');
   const lines = conductorPairs(c, fm.pairs)

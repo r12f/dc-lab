@@ -258,7 +258,7 @@ export function endpointLeg(lib: Library, design: RackDesign, ep: CableEndpoint)
 export function endFits(media: CableMedia, side: 'a' | 'b', leg: PortLeg | undefined): boolean {
   if (!leg) return false;
   const end = media.ends[side];
-  if (!genderFits(end.gender, leg.cableGender)) return false;
+  if (!genderFits(end.gender, leg.cableGender, end.connector)) return false;
   if (isDirectAttach(media.type)) return directAttachEndFits(media, side, leg.connector, leg.portGbps);
   if (!connectorsMate(end.connector, leg.connector)) return false;
   const fiber = fiberTypeFor(leg.reach);
