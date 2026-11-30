@@ -3,7 +3,8 @@ import type { Library } from '../library/library';
 import type { OpticDefinition } from '../optics/types';
 import { PSU_GROUP_ID, findGroup, parsePortRef, powerInletGroup, supportsBreakoutModes, supportsProfileSettings, withPassThrough } from './ports';
 import { isModeAllowed, nativeMode } from './breakout';
-import { isEnginePort, pickOptic } from '../ports/optic-match';
+import { ROLE_TRAITS } from './roles';
+import { isEnginePort, pickOptic, portCableFits } from '../ports/optic-match';
 
 export interface ResolvedPort {
   group: PortGroup;
@@ -45,17 +46,24 @@ export function resolvePort(
   const group = ref && ref.index >= 1 ? findGroup(device, ref.groupId) : undefined;
   if (!ref || !group || ref.index > group.count) return undefined;
   const layers = [instance?.port, instance?.group, profile?.overrides[portRef], profile?.groupDefaults[group.id]];
-  const mode = layers.map((l) => l?.mode).find((m): m is string => !!m && isModeAllowed(group, m)) ?? nativeMode(group);
-  const reach = pick(layers, 'reach') || undefined;
-  const opticId = pick(layers, 'opticId') || undefined;
+  const hasBreakout = supportsBreakoutModes(group) && !group.passThroughOf;
+  const mode = hasBreakout
+    ? (layers.map((l) => l?.mode).find((m): m is string => !!m && isModeAllowed(group, m)) ?? nativeMode(group))
+    : nativeMode(group);
+  const reach = hasBreakout ? (pick(layers, 'reach') || undefined) : undefined;
+  const opticId = hasBreakout || group.role === 'laser' ? (pick(layers, 'opticId') || undefined) : undefined;
   const optic = isEnginePort(group) ? undefined : pickOptic(lib, group, mode, reach, opticId);
+  const effectiveReach = group.role === 'laser' ? undefined : reach ?? optic?.reach;
+  const rawCableId = ROLE_TRAITS[group.role].pluggable ? (pick(layers, 'cableId') || undefined) : undefined;
+  const cableMedia = rawCableId ? lib.cableMedia.get(rawCableId) : undefined;
+  const cableId = cableMedia && portCableFits(group, cableMedia, optic, effectiveReach, mode) ? rawCableId : undefined;
   return {
     group,
     mode,
-    reach: group.role === 'laser' ? undefined : reach ?? optic?.reach,
+    reach: effectiveReach,
     optic,
     autoOptic: !!optic && optic.id !== opticId,
-    cableId: pick(layers, 'cableId') || undefined,
+    cableId,
   };
 }
 

@@ -232,20 +232,43 @@ export function fiberTypeFor(reach: string | undefined): 'fiber-sm' | 'fiber-mm'
   return /SR|VR/i.test(r) ? 'fiber-mm' : 'fiber-sm';
 }
 
-/** Cables whose connector matches the port/module and whose fiber type matches the reach (and pigtail fiber when attached). */
-export function compatibleCables(lib: Library, group: PortGroup, optic?: OpticDefinition, reach?: string, mode?: string): CableMedia[] {
-  if (group.role === 'laser') return [];
+/** True when `cable` fits a port with `(group, optic, reach, mode)` (connector, gender, fiber type, or direct-attach cage/speed/kind). */
+export function portCableFits(
+  group: PortGroup,
+  cable: CableMedia,
+  optic?: OpticDefinition,
+  reach?: string,
+  mode?: string,
+): boolean {
+  if (group.role === 'laser') return false;
   // Empty cage: only direct-attach cables plug in (of the reach's kind when one is set).
-  if (!optic && !isEnginePort(group) && !connectorForReach(reach)) return directAttachCables(lib, group, mode ?? `1x${group.speedGbps}G`, reach);
+  if (!optic && formFactorSpec(group.formFactor).kind === 'cage' && !isEnginePort(group) && !connectorForReach(reach)) {
+    if (!isDirectAttach(cable.type)) return false;
+    const type = directAttachType(reach);
+    if (type && cable.type !== type) return false;
+    const total = modeTotalGbps(mode ?? `1x${group.speedGbps}G`);
+    return (
+      directAttachEndFits(cable, 'a', group.formFactor, total) ||
+      directAttachEndFits(cable, 'b', group.formFactor, total)
+    );
+  }
+  if (cable.type === 'power' || isDirectAttach(cable.type)) return false;
   const connector = cableConnector(group, optic, reach);
   const reachFiber = fiberTypeFor(optic?.reach ?? reach);
   const pigtailFiber = optic?.packaging === 'pigtail' ? optic.pigtail?.fiberType : undefined;
   const gender = expectedCableGender(group, optic);
   // An end fits when its connector mates and it is the gender the port takes.
-  const endFits = (e: CableMedia['ends']['a']) => !connector || (connectorsMate(e.connector, connector) && genderFits(e.gender, gender, e.connector));
-  return lib.cableMedia.items().filter((c) =>
-    c.type !== 'power' && !isDirectAttach(c.type)
-    && (endFits(c.ends.a) || endFits(c.ends.b))
-    && (!reachFiber || !c.type.startsWith('fiber') || c.type === reachFiber)
-    && (!pigtailFiber || !c.type.startsWith('fiber') || c.type === pigtailFiber));
+  const endFits = (e: CableMedia['ends']['a']) =>
+    !connector || (connectorsMate(e.connector, connector) && genderFits(e.gender, gender, e.connector));
+  return (
+    (endFits(cable.ends.a) || endFits(cable.ends.b)) &&
+    (!reachFiber || !cable.type.startsWith('fiber') || cable.type === reachFiber) &&
+    (!pigtailFiber || !cable.type.startsWith('fiber') || cable.type === pigtailFiber)
+  );
+}
+
+/** Cables whose connector matches the port/module and whose fiber type matches the reach (and pigtail fiber when attached). */
+export function compatibleCables(lib: Library, group: PortGroup, optic?: OpticDefinition, reach?: string, mode?: string): CableMedia[] {
+  if (group.role === 'laser') return [];
+  return lib.cableMedia.items().filter((c) => portCableFits(group, c, optic, reach, mode));
 }

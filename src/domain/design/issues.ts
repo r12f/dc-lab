@@ -1,6 +1,7 @@
 import type { Library } from '../library/library';
 import type { RackDesign } from './types';
-import { placementProblem } from './placement';
+import { isUnmountedPlacement, placementProblem } from './placement';
+import { placementPortCableProblems } from './optics';
 import { cableIssues, endpointLabel } from './connectors';
 import { computeRackMetrics, rackPowerWarnings, type RackMetrics } from './metrics';
 import { memoByDesign } from './memo';
@@ -75,7 +76,12 @@ function computeDesignIssues(lib: Library, design: RackDesign): DesignIssues {
       : hasRack
         ? placementProblem(lib, design, d, p.mount, p.id)
         : undefined;
-    if (problem) placements.set(p.id, [problem]);
+    const portProblems =
+      d && (!hasRack || !isUnmountedPlacement(lib, design, p))
+        ? placementPortCableProblems(lib, d, p)
+        : [];
+    const allProblems = [...(problem ? [problem] : []), ...portProblems];
+    if (allProblems.length > 0) placements.set(p.id, allProblems);
   }
   const cables = new Map<string, string[]>();
   for (const c of design.cables) {
