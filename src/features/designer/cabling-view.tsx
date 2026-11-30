@@ -266,7 +266,14 @@ export function computeCablingLayout(lib: Library, design: RackDesign, faces: re
         exitY: l.y + l.h + 2 });
     }
   }
-  const lines = routeCablingLines(design.cables, anchors, endpointKey, channels, BAND_Y);
+  const lines = routeCablingLines(
+    design.cables,
+    anchors,
+    endpointKey,
+    channels,
+    BAND_Y,
+    (r) => lib.cableMedia.get(r.mediaId)?.mapping === 'shuffle',
+  );
   // Tall enough for every device and every routed line (lines below the last device turn in the gap under it).
   const height = Math.max(y, SECTION_H + 30, ...devices.map((d) => d.y + d.h + ROW_GAP),
     ...lines.flatMap((l) => l.points.map(([, py]) => py + 6)));
@@ -389,10 +396,16 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
   const selected = new Set(activeSelection.map(endpointKey));
   const focus = focusedRuns(design.cables, used, selected, selectedCableId);
 
-  // A/B split by device, each side in faceplate order so repeats pair 1↔1, 2↔2…
-  const byFaceplate = (eps: CableEndpoint[]) => [...eps].sort((x, z) =>
-    x.placementId === z.placementId ? (legOrder.get(endpointKey(x)) ?? 0) - (legOrder.get(endpointKey(z)) ?? 0) : 0);
-  const split = splitSelection(activeSelection);
+  // A/B split by device, each placement's connectors sorted in faceplate order so repeats pair 1↔1, 2↔2…
+  const byFaceplate = (eps: CableEndpoint[]) => {
+    const pOrder = new Map<string, number>();
+    for (const ep of eps) if (!pOrder.has(ep.placementId)) pOrder.set(ep.placementId, pOrder.size);
+    return [...eps].sort((x, z) =>
+      (pOrder.get(x.placementId)! - pOrder.get(z.placementId)!)
+      || ((legOrder.get(endpointKey(x)) ?? 0) - (legOrder.get(endpointKey(z)) ?? 0)),
+    );
+  };
+  const split = splitSelection(activeSelection, lib, design);
   const a = byFaceplate(split.a);
   const b = byFaceplate(split.b);
   const cables = applicableCables(lib, design, a, b);
@@ -500,7 +513,7 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
         <span className="muted">{`${cross.size} cross-rack`}</span>
         {hover && <span className="muted">{hover}</span>}
       </div>
-      <p className="muted">Front and rear side by side (power inlets and PDU outlets included). Press on a connector and drag to select several; drag from a selected one to deselect. A = first device selected, B = the others; the cable repeats in port order. Click a cabled connector to open its run.</p>
+      <p className="muted">Front and rear side by side (power inlets and PDU outlets included). Press on a connector and drag to select several; drag from a selected one to deselect. Selected devices are split into [A] and [B]; the cable repeats in port order. Click a cabled connector to open its run.</p>
       <svg ref={ref} viewBox={`0 0 ${width} ${height}`} width={width} className="drawing" style={{ touchAction: 'none' }}>
         {/* Clicking empty space clears the highlighted run and the connector selection. */}
         <rect width={width} height={height} fill={paint.paper} onPointerDown={() => { onSelectCable(undefined); setSelection([]); }} />
