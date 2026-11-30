@@ -1,6 +1,6 @@
-import { genderedConnector } from './connectors';
+import { isFiber, isFiberShuffle } from './cable-types';
+import { defaultFibers, genderedConnector } from './connectors';
 import type { CableEnd, CableMedia } from './types';
-import { defaultFibers } from './connectors';
 
 /** One fiber path: A connector/fiber -> B connector/fiber (all 1-based). */
 export interface FiberLink {
@@ -37,7 +37,8 @@ export function fiberMap(c: CableMedia): FiberSummary {
   const totalA = a.count * fa;
   const totalB = b.count * fb;
   const links: FiberLink[] = [];
-  if (c.mapping === 'shuffle' && a.count > 0 && b.count > 0) {
+  const shuffle = isFiberShuffle(c);
+  if (shuffle && a.count > 0 && b.count > 0) {
     const group = Math.min(Math.floor(fa / b.count), Math.floor(fb / a.count));
     for (let i = 0; i < a.count; i++) {
       for (let j = 0; j < b.count; j++) {
@@ -70,7 +71,8 @@ export function cableSummary(c: CableMedia): string {
   const ca = genderedConnector(a.connector, a.gender);
   const cb = genderedConnector(b.connector, b.gender);
   const same = a.count === b.count && ca === cb;
-  if (same && a.count === 1 && c.mapping === 'straight') return ca;
+  const shuffle = isFiberShuffle(c);
+  if (same && a.count === 1 && (!isFiber(c.type) || c.mapping === 'straight')) return ca;
   const arrow = `${a.count}x ${ca} → ${b.count}x ${cb}`;
-  return c.mapping === 'shuffle' ? `${arrow} shuffle` : arrow;
+  return shuffle ? `${arrow} shuffle` : arrow;
 }

@@ -202,9 +202,9 @@ export function portConnectors(group: PortGroup, optic?: OpticDefinition): PortC
  * female end; a pigtail leg takes the opposite of its own gender.
  */
 export function expectedCableGender(group: PortGroup, optic?: OpticDefinition): ConnectorGender | undefined {
-  if (isEnginePort(group)) return group.cableGender;
+  if (isEnginePort(group)) return isMultiFiber(group.formFactor) ? group.cableGender : undefined;
   if (!optic) return undefined;
-  if (optic.packaging === 'pigtail') return matingGender(optic.pigtail?.gender);
+  if (optic.packaging === 'pigtail') return isMultiFiber(optic.fiberConnector.replace(/^\d+x\s*/i, '')) ? matingGender(optic.pigtail?.gender) : undefined;
   return isMultiFiber(optic.fiberConnector.replace(/^\d+x\s*/i, '')) ? matingGender(MODULE_FACE_GENDER) : undefined;
 }
 
@@ -235,7 +235,7 @@ export function compatibleCables(lib: Library, group: PortGroup, optic?: OpticDe
   const pigtailFiber = optic?.packaging === 'pigtail' ? optic.pigtail?.fiberType : undefined;
   const gender = expectedCableGender(group, optic);
   // An end fits when its connector mates and it is the gender the port takes.
-  const endFits = (e: CableMedia['ends']['a']) => !connector || (connectorsMate(e.connector, connector) && genderFits(e.gender, gender));
+  const endFits = (e: CableMedia['ends']['a']) => !connector || (connectorsMate(e.connector, connector) && genderFits(e.gender, gender, e.connector));
   return lib.cableMedia.items().filter((c) =>
     c.type !== 'power' && !isDirectAttach(c.type)
     && (endFits(c.ends.a) || endFits(c.ends.b))

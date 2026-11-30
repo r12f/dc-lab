@@ -1,3 +1,6 @@
+import { isFiber } from '../optics/cable-types';
+import { isMultiFiber } from '../optics/connectors';
+import type { CableType } from '../optics/types';
 import { migrateSideKind } from '../rack/side-elements';
 import { abbrFromName, cleanAbbr } from '../design/abbr';
 import type { PortRole } from '../device/types';
@@ -407,18 +410,48 @@ function migrateRenames(p: Json): Json {
   };
 }
 
-/** Old cable `{ connector, breakout? }` -> `{ ends: { a, b }, mapping }`. */
+/** Old cable `{ connector, breakout? }` -> `{ ends: { a, b }, mapping }`, plus normalizing non-fiber mapping and non-multi-fiber gender. */
 export function migrateCable(c: Json): Json {
-  if (c.ends) return c;
+  const fiber = typeof c.type === 'string' && isFiber(c.type as CableType);
+  const cleanEnd = (raw: unknown): Json => {
+    const e = isPlainObj(raw) ? { ...raw } : {};
+    if (!fiber) {
+      delete e.fibers;
+      delete e.gender;
+    } else if (!isMultiFiber(String(e.connector ?? ''))) {
+      delete e.gender;
+    }
+    return e;
+  };
+  if (c.ends) {
+    const ends = isPlainObj(c.ends) ? c.ends : {};
+    const out: Json = {
+      ...c,
+      mapping: fiber ? (c.mapping ?? 'straight') : 'straight',
+      ends: { a: cleanEnd(ends.a), b: cleanEnd(ends.b) },
+    };
+    if (!fiber) {
+      delete out.fiberCount;
+      delete out.polarity;
+    }
+    return out;
+  }
   const { connector, breakout, ...rest } = c;
   const bo = breakout as Json | undefined;
   const conn = String(connector ?? '');
-  const fibers = c.fiberCount === undefined ? undefined : Number(c.fiberCount);
-  const a = { count: 1, connector: conn, ...(fibers ? { fibers } : {}) };
-  const b = bo
-    ? { count: Number(bo.count ?? 1), connector: String(bo.connector ?? conn), ...(fibers ? { fibers: Math.floor(fibers / Number(bo.count ?? 1)) } : {}) }
-    : { ...a };
-  return { ...rest, ends: { a, b }, mapping: 'straight' };
+  const fibers = fiber && c.fiberCount !== undefined ? Number(c.fiberCount) : undefined;
+  const a = cleanEnd({ count: 1, connector: conn, ...(fibers ? { fibers } : {}) });
+  const b = cleanEnd(
+    bo
+      ? { count: Number(bo.count ?? 1), connector: String(bo.connector ?? conn), ...(fibers ? { fibers: Math.floor(fibers / Number(bo.count ?? 1)) } : {}) }
+      : { ...a },
+  );
+  const out: Json = { ...rest, ends: { a, b }, mapping: 'straight' };
+  if (!fiber) {
+    delete out.fiberCount;
+    delete out.polarity;
+  }
+  return out;
 }
 
 /**
