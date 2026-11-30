@@ -45,8 +45,10 @@ south (down), units are millimetres.
 - A cross aisle is never a row's rear (hot) aisle for cooling loads; the hot-aisle lists leave cross aisles out.
 - New rows and aisles are appended at the east end of the sequence, so adding row, aisle, row… builds a
   hot/cold aisle sequence. A new tray goes over the selected aisle, else the first aisle.
-- Warnings: a row block wider than the rack area; a row longer than the rack area (one block) or blocks and cross
-  aisles deeper than it; a facility overlapping the rack area; a tray over nothing.
+- Warnings: the rack area extending outside the room; a row block wider than the rack area; a row longer than the rack
+  area (one block) or blocks and cross aisles deeper than it; a facility overlapping the rack area or extending outside
+  the room; a door extending outside its wall; a tray over nothing or a floating tray extending outside the room.
+  Resizing the room re-clamps wall-mounted doors, floor facilities, and floating trays to the room bounds.
 
 ## Rules
 

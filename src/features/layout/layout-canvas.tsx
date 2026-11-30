@@ -10,6 +10,7 @@ import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
 import { assignmentRole, buildAssignmentIndex, servedRacks } from '../../domain/layout/infra';
 import { computeFacilityLoads, facilityCapacityKw } from '../../domain/layout/facility-load';
 import { computeFloorPlan, tileRect, trayRect } from '../../domain/layout/floor-plan';
+import { rectOutsideRoom } from '../../domain/layout/geometry';
 import { tileWidthOf } from '../../domain/layout/tiles';
 import { clickSelect, isSelected, type DragKind, type ElementKind, type LayoutSelection } from './selection';
 import type { LayoutEditor } from './use-layout-editor';
@@ -63,6 +64,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
   const [hover, setHover] = useState<{ id: string; box: DOMRect }>();
   const { widthMm, depthMm } = layout.room;
   const ws = layout.whitespace;
+  const wsOut = rectOutsideRoom(layout.room, ws);
   const rotation = layout.viewRotation ?? 0;
   const view = viewSize(rotation, widthMm, depthMm);
   // Fixed drawing scale (100 % = 0.1 px/mm); the canvas zoom fits it to the pane (fitKey in the module).
@@ -152,9 +154,9 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
         <g data-plan="" transform={planTransform(rotation, widthMm, depthMm) || undefined}>
         <rect x={0} y={0} width={widthMm} height={depthMm} fill={paint.slot} stroke={paint.ink} strokeWidth={40}
           onClick={() => onSelect(undefined)} />
-        <rect x={ws.x} y={ws.y} width={ws.widthMm} height={ws.depthMm} fill="none" stroke={paint.inkMuted}
+        <rect x={ws.x} y={ws.y} width={ws.widthMm} height={ws.depthMm} fill="none" stroke={wsOut ? paint.danger : paint.inkMuted}
           strokeWidth={30} strokeDasharray="200 120" pointerEvents="none" />
-        <text x={ws.x + 80} y={ws.y + ws.depthMm + 260} fontSize={200} fill={paint.inkMuted} pointerEvents="none"
+        <text x={ws.x + 80} y={ws.y + ws.depthMm + 260} fontSize={200} fill={wsOut ? paint.danger : paint.inkMuted} pointerEvents="none"
           transform={labelTransform(rotation, ws.x + 80, ws.y + ws.depthMm + 260, 'along', 0)}>
           {`Rack area ${ws.widthMm / 1000} × ${ws.depthMm / 1000} m · used ${plan.usedWidthMm / 1000} m`}
         </text>

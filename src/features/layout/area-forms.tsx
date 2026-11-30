@@ -60,7 +60,7 @@ export function TrayForm({ trays, layout, editor }: { trays: CableTray[]; layout
           <BatchSelect<CableTray['kind']> label="Floating tray" value={common(trays, 'kind')}
             options={[{ value: 'data', label: 'Data' }, { value: 'power', label: 'Power' }]} onChange={(kind) => set({ kind })} />
           <BatchNumber label="Width mm" value={common(trays, 'widthMm')} min={50} onChange={(widthMm) => set({ widthMm })} />
-          {one && <BatchNumber label="Y mm (north edge)" value={one.y} onChange={(y) => editor.moveFloatingTray(one.id, y)} />}
+          {one && <BatchNumber label="Y mm (north edge)" value={one.y} min={0} max={Math.max(0, layout.room.depthMm - one.widthMm)} onChange={(y) => editor.moveFloatingTray(one.id, y)} />}
         </div>
         {one && (
           <div className="row2">
@@ -98,7 +98,7 @@ const facilityKinds: { value: FacilityKind; label: string }[] = [
   { value: 'pdu', label: 'PDU / power' }, { value: 'cooling', label: 'Cooling (CRAH/CDU)' }, { value: 'other', label: 'Other' },
 ];
 
-export function FacilityForm({ lib, facilities, editor }: { lib: Library; facilities: Facility[]; editor: LayoutEditor }) {
+export function FacilityForm({ lib, facilities, layout, editor }: { lib: Library; facilities: Facility[]; layout?: DcLayout; editor: LayoutEditor }) {
   const set = (patch: Partial<Facility>) => editor.updateElements<Facility>('facilities', ids(facilities), patch);
   const one = facilities.length === 1 ? facilities[0] : undefined;
   const kind = common(facilities, 'kind');
@@ -109,6 +109,8 @@ export function FacilityForm({ lib, facilities, editor }: { lib: Library; facili
   const itemMax = one ? facilityCapacityKw(lib, { ...one, capacityKw: undefined }) : undefined;
   const capacityMixed = isMixed(facilities, 'capacityKw');
   const sharedCapacity = common(facilities, 'capacityKw');
+  const maxX = layout && one ? Math.max(0, layout.room.widthMm - one.widthMm) : undefined;
+  const maxY = layout && one ? Math.max(0, layout.room.depthMm - one.depthMm) : undefined;
   return (
     <>
       <div className="row2">
@@ -117,8 +119,8 @@ export function FacilityForm({ lib, facilities, editor }: { lib: Library; facili
       </div>
       {one && (
         <div className="row2">
-          <BatchNumber label="X mm" value={one.x} min={0} onChange={(x) => set({ x })} />
-          <BatchNumber label="Y mm" value={one.y} min={0} onChange={(y) => set({ y })} />
+          <BatchNumber label="X mm" value={one.x} min={0} max={maxX} onChange={(x) => set({ x })} />
+          <BatchNumber label="Y mm" value={one.y} min={0} max={maxY} onChange={(y) => set({ y })} />
         </div>
       )}
       <div className="row3">
