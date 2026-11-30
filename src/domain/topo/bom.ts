@@ -8,7 +8,17 @@ import { findProfile } from '../device/breakout';
 import { traitsOf } from '../device/categories';
 import { resolvePort } from '../device/port-settings';
 import { cableAssemblyPowerW, opticPowerW, variantLabel, withItemSpecs } from '../items/variants';
-import { planLinkCables, poolSpeeds, topoHardware, type GroupHardware } from './hardware';
+import {
+  canResolvePoolPorts,
+  cageOf,
+  dataPorts,
+  isTopoGroupDevice,
+  planLinkCables,
+  poolSpeeds,
+  resolveValidPoolOptic,
+  topoHardware,
+  type GroupHardware,
+} from './hardware';
 import { portUse } from './ports';
 import { portNumber, type VGroup, type VLink, type VirtualTopo } from './virtual';
 import { parseYaml, type YamlValue } from './yaml';
@@ -344,31 +354,50 @@ function poolExact(v: VirtualTopo, g: VGroup, pool: string, ports: number): bool
   return taken === g.count * ports;
 }
 
-/** The cage a pool port sits in: its device port, else (no device type or no fitting profile) its name without the lane. */
-function cageKey(hw: GroupHardware, name: string): string | undefined {
-  const p = portNumber(name);
-  return hw.ports.get(name)?.cage ?? (p && `${p.prefix}${p.n}`);
+/** The cage a pool port sits in: its device port on `hw.device`, or (when no `device_type` is configured) its name without the lane. */
+function cageKey(
+  g: VGroup,
+  hw: GroupHardware,
+  data: ReturnType<typeof dataPorts> | undefined,
+  name: string,
+): string | undefined {
+  if (!g.deviceType) {
+    const p = portNumber(name);
+    return p && `${p.prefix}${p.n}`;
+  }
+  const resolved = hw.ports.get(name)?.cage;
+  if (resolved) return resolved;
+  if (!hw.device || !data) return undefined;
+  return cageOf(hw.device, data, name)?.ref;
 }
 
 /** Pools of a group in pool order: the ports one device uses, the cages they sit in, the optic in them. */
 function estimateGroup(lib: Library, v: VirtualTopo, g: VGroup, hw: GroupHardware): GroupEstimate {
   const use = portUse(g, v);
   const counted = new Set<string>();
+  const validDevice = hw.device && isTopoGroupDevice(hw.device) ? hw.device : undefined;
+  const data = validDevice ? dataPorts(validDevice) : undefined;
   const pools = Object.entries(g.poolNames).map(([pool, names]): PoolEstimate => {
     const used = names.filter((p) => use.owner.has(p));
+    const portsResolve = canResolvePoolPorts(lib, g, pool, hw);
     let cages = 0;
-    for (const p of used) {
-      const c = cageKey(hw, p);
-      if (c === undefined || counted.has(c)) continue;
-      counted.add(c);
-      cages++;
+    if (portsResolve) {
+      for (const p of used) {
+        const c = cageKey(g, hw, data, p);
+        if (c === undefined || counted.has(c)) continue;
+        counted.add(c);
+        cages++;
+      }
     }
     const speeds = poolSpeeds(g, hw, pool);
-    const opticId = g.poolOptics[pool];
+    const validOptic = portsResolve ? resolveValidPoolOptic(lib, g, pool, hw) : undefined;
     return {
-      pool, ports: used.length, ...(speeds.length === 1 ? { speedGbps: speeds[0] } : {}), cages,
+      pool,
+      ports: used.length,
+      ...(speeds.length === 1 ? { speedGbps: speeds[0] } : {}),
+      cages,
       exact: poolExact(v, g, pool, used.length),
-      optics: opticId && lib.optics.get(opticId) && cages ? [{ opticId, perDevice: cages, total: cages * g.count }] : [],
+      optics: validOptic && cages ? [{ opticId: validOptic.id, perDevice: cages, total: cages * g.count }] : [],
     };
   });
   const lasers: LaserEstimate[] = [];

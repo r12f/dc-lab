@@ -6,7 +6,7 @@ import type { CableMedia } from '../../domain/optics/types';
 import { formatValue, valueOf } from '../../domain/properties/properties';
 import type { PropertyDef } from '../../domain/properties/types';
 import { cableBomPropertyDefs, type CableBomRow } from '../../domain/topo/bom';
-import { compatibleLinkCables, topoHardware, type GroupHardware } from '../../domain/topo/hardware';
+import { compatibleLinkCables, isPoolOpticValid, topoHardware, type GroupHardware } from '../../domain/topo/hardware';
 import type { VirtualTopo } from '../../domain/topo/virtual';
 import { formatPower } from '../../domain/units';
 import { Section } from '../../ui/fields';
@@ -61,15 +61,24 @@ export interface TopoConnectionsProps {
 function renderTopoConnections(
   {
     lib,
+    topo,
     cableBom,
     yamlValid = true,
     onLinkCable,
     onPick,
   }: TopoConnectionsProps,
+  resolvedHw: ReadonlyMap<string, GroupHardware>,
   compatibleByLink: ReadonlyMap<number, readonly CableMedia[]>,
   cableProps: readonly PropertyDef[],
 ) {
-  const opticLabel = (id?: string) => (id ? (lib.optics.get(id)?.name ?? `${id} (unknown)`) : 'not set');
+  const groupByName = new Map(topo.groups.map((g) => [g.name, g]));
+  const opticLabel = (groupName: string, pool: string, id?: string) => {
+    if (!id) return 'not set';
+    const o = lib.optics.get(id);
+    if (!o) return `${id} (unknown)`;
+    const g = groupByName.get(groupName);
+    return !g || isPoolOpticValid(lib, g, pool, resolvedHw.get(groupName)) ? o.name : `${o.name} (incompatible)`;
+  };
 
   return (
     <Section title="Link BOM">
@@ -111,10 +120,10 @@ function renderTopoConnections(
                   <td>{r.link}</td>
                   <td>{endpointSummary(lib, r.fromGroup, r.fromDeviceType, r.fromPool)}</td>
                   <td>{r.fromMode}</td>
-                  <td className={r.fromOpticId ? undefined : 'muted'}>{opticLabel(r.fromOpticId)}</td>
+                  <td className={r.fromOpticId ? undefined : 'muted'}>{opticLabel(r.fromGroup, r.fromPool, r.fromOpticId)}</td>
                   <td>{endpointSummary(lib, r.toGroup, r.toDeviceType, r.toPool)}</td>
                   <td>{r.toMode}</td>
-                  <td className={r.toOpticId ? undefined : 'muted'}>{opticLabel(r.toOpticId)}</td>
+                  <td className={r.toOpticId ? undefined : 'muted'}>{opticLabel(r.toGroup, r.toPool, r.toOpticId)}</td>
                   <td className="num">{r.links !== undefined ? fmt(r.links) : ''}</td>
                   <td>
                     <select
@@ -190,7 +199,7 @@ export const MemoTopoConnectionsSection = memo(function MemoTopoConnectionsSecti
   const resolvedHw = useMemo(() => hardware ?? topoHardware(lib, topo), [hardware, lib, topo]);
   const compatibleByLink = useMemo(() => getCompatibleCablesByLink(lib, topo, resolvedHw), [lib, topo, resolvedHw]);
   const cableProps = useMemo(() => cableBomPropertyDefs(defs), [defs]);
-  return renderTopoConnections(props, compatibleByLink, cableProps);
+  return renderTopoConnections(props, resolvedHw, compatibleByLink, cableProps);
 });
 
 /** Direct-callable and JSX-renderable `Link BOM` section (also memoizes compatible cables per `(lib, topo, hardware)`). */
@@ -199,5 +208,5 @@ export function TopoConnectionsSection(props: TopoConnectionsProps) {
   const resolvedHw = hardware ?? topoHardware(lib, topo);
   const compatibleByLink = getCompatibleCablesByLink(lib, topo, resolvedHw);
   const cableProps = cableBomPropertyDefs(defs);
-  return renderTopoConnections(props, compatibleByLink, cableProps);
+  return renderTopoConnections(props, resolvedHw, compatibleByLink, cableProps);
 }
