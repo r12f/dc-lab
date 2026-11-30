@@ -1,3 +1,4 @@
+import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
@@ -5,6 +6,7 @@ import { DESIGN_SCHEMA, type RackDesign } from '../design/types';
 import { Library } from '../library/library';
 import { emptyProject, type Project } from '../project/types';
 import {
+  deleteGroup,
   renameGroup,
   renamePartition,
   setDcField,
@@ -16,7 +18,12 @@ import {
 } from '../topo/edit';
 import { hardwareProblems, rackDesignProblems, topoHardware } from '../topo/hardware';
 import { DC_KEYS, GROUP_KEYS, TOPOLOGY_SCHEMA, parseVirtual, type DcSpec } from '../topo/virtual';
-import { TopoInspector, compatibleGroupRackDesigns } from '../../features/topo/topo-inspector';
+import {
+  TopoInspector,
+  compatibleGroupRackDesigns,
+  formatDcSpecSummary,
+  type TopoSelection,
+} from '../../features/topo/topo-inspector';
 import { TopoModule } from '../../features/topo/topo-module';
 import { useAppStore } from '../../state/store';
 
@@ -432,8 +439,18 @@ device_set_groups:
       useAppStore.setState({ project: nextProject, selected: nextSelected });
 
       const moduleHtml = renderToStaticMarkup(<TopoModule />);
-      expect(moduleHtml).toContain('aria-label="Topology name"');
+      // `topo.left-top.meta` (`div.pad.topo-name`) holds ONLY `Topology name` (no duplicate `dc` inputs):
+      const metaMatch = /<div class="pad topo-name">([\s\S]*?)<\/div>/.exec(moduleHtml);
+      expect(metaMatch).not.toBeNull();
+      expect(metaMatch![1]).toContain('aria-label="Topology name"');
+      expect(metaMatch![1]).not.toContain('DC id');
+      expect(metaMatch![1]).not.toContain('Row blocks');
+      expect(moduleHtml).not.toContain('topo-dc-grid');
+
+      // `topo.left-bottom.dc-spec` (`TopoInspector` when `selection === undefined`) renders `DC spec` + derived summary:
+      expect(moduleHtml).toContain('<h3>DC spec</h3>');
       expect(moduleHtml).toContain('aria-label="DC id"');
+      expect(moduleHtml).toContain('value="dc-north"');
       expect(moduleHtml).toContain('aria-label="Row blocks"');
       expect(moduleHtml).toContain('value="2"');
       expect(moduleHtml).toContain('aria-label="Rows / block"');
@@ -442,8 +459,14 @@ device_set_groups:
       expect(moduleHtml).toContain('value="14"');
       expect(moduleHtml).toContain('aria-label="Row power (kW)"');
       expect(moduleHtml).toContain('value="250"');
+      expect(moduleHtml).toContain('Hall summary: 12 rows · 168 rack tiles · 3,000 kW hall power budget');
+      expect(formatDcSpecSummary(undefined)).toBeUndefined();
+      expect(formatDcSpecSummary({ id: 'dc-only' })).toBeUndefined();
+      expect(formatDcSpecSummary({ rowBlocks: 3, tilesPerRow: 16, rowPowerKw: 180.5 })).toBe(
+        '3 row blocks · 16 tiles/row · 180.5 kW/row',
+      );
 
-      // Render `TopoInspector` (`GroupPanel`) for `t0` and verify `Rack design` options + fallback labels:
+      // Render `TopoInspector` (`GroupPanel`) for `t0` and verify `Rack design` options + deselect button:
       const v = parseVirtual(topoSrc);
       const hw = topoHardware(lib, v);
       const groupHtml = renderToStaticMarkup(
@@ -458,6 +481,9 @@ device_set_groups:
           onSource={() => {}}
         />,
       );
+      expect(groupHtml).toContain('<h3>Device set group</h3>');
+      expect(groupHtml).toContain('aria-label="Deselect"');
+      expect(groupHtml).not.toContain('<h3>DC spec</h3>');
       expect(groupHtml).toContain('aria-label="Rack design"');
       expect(groupHtml).toContain('>Auto (match from Rack Designer)</option>');
       expect(groupHtml).toContain('>Co-located SU Rack (1 placement)</option>');
@@ -483,6 +509,339 @@ device_set_groups:
     } finally {
       Object.assign(initial, { project: prevProject, selected: prevSelected });
       useAppStore.setState({ project: prevProject, selected: prevSelected });
+    }
+  });
+
+  it('switches TopoInspector between DC spec and GroupPanel/LinkPanel, commits dc edits, and returns to DC spec on Deselect, Escape, or stale selection', async () => {
+    class FakeIFrameElement {}
+    type Listener = (ev: Record<string, unknown>) => void;
+    class FakeNode {
+      readonly nodeType: number;
+      readonly nodeName: string;
+      ownerDocument: FakeDocument;
+      parentNode: FakeNode | null = null;
+      childNodes: FakeNode[] = [];
+      private listeners = new Map<string, { fn: Listener; capture: boolean }[]>();
+      constructor(nodeType: number, nodeName: string, ownerDocument: FakeDocument) {
+        this.nodeType = nodeType;
+        this.nodeName = nodeName;
+        this.ownerDocument = ownerDocument;
+      }
+      get firstChild(): FakeNode | null {
+        return this.childNodes[0] ?? null;
+      }
+      get nextSibling(): FakeNode | null {
+        if (!this.parentNode) return null;
+        const idx = this.parentNode.childNodes.indexOf(this);
+        return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+      }
+      get textContent(): string {
+        return this.childNodes.map((c) => c.textContent).join('');
+      }
+      set textContent(v: string) {
+        for (const c of this.childNodes) c.parentNode = null;
+        this.childNodes = v ? [new FakeText(String(v), this.ownerDocument)] : [];
+        for (const c of this.childNodes) c.parentNode = this;
+      }
+      appendChild<T extends FakeNode>(child: T): T {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.childNodes.push(child);
+        return child;
+      }
+      insertBefore<T extends FakeNode>(child: T, ref: FakeNode | null): T {
+        if (!ref) return this.appendChild(child);
+        if (child.parentNode) child.parentNode.removeChild(child);
+        const idx = this.childNodes.indexOf(ref);
+        child.parentNode = this;
+        if (idx < 0) this.childNodes.push(child);
+        else this.childNodes.splice(idx, 0, child);
+        return child;
+      }
+      removeChild<T extends FakeNode>(child: T): T {
+        const idx = this.childNodes.indexOf(child);
+        if (idx >= 0) {
+          this.childNodes.splice(idx, 1);
+          child.parentNode = null;
+        }
+        return child;
+      }
+      addEventListener(type: string, fn: Listener, opts?: boolean | { capture?: boolean }): void {
+        const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+        const list = this.listeners.get(type) ?? [];
+        list.push({ fn, capture });
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: Listener, opts?: boolean | { capture?: boolean }): void {
+        const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+        const list = this.listeners.get(type);
+        if (!list) return;
+        const idx = list.findIndex((l) => l.fn === fn && l.capture === capture);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      invokeListeners(type: string, capture: boolean, ev: Record<string, unknown>): void {
+        for (const entry of [...(this.listeners.get(type) ?? [])]) {
+          if (entry.capture === capture) entry.fn(ev);
+        }
+      }
+      dispatch(type: string, extra: Record<string, unknown> = {}): void {
+        const chain: FakeNode[] = [];
+        for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) chain.push(cur);
+        let stopped = false;
+        const ev: Record<string, unknown> = {
+          type,
+          bubbles: extra.bubbles ?? true,
+          cancelable: true,
+          defaultPrevented: false,
+          target: this,
+          srcElement: this,
+          currentTarget: null,
+          preventDefault() {
+            this.defaultPrevented = true;
+          },
+          stopPropagation() {
+            stopped = true;
+          },
+          ...extra,
+        };
+        for (let i = chain.length - 1; i >= 0 && !stopped; i -= 1) {
+          ev.currentTarget = chain[i];
+          chain[i].invokeListeners(type, true, ev);
+        }
+        for (let i = 0; i < chain.length && !stopped; i += 1) {
+          ev.currentTarget = chain[i];
+          chain[i].invokeListeners(type, false, ev);
+        }
+      }
+    }
+    class FakeText extends FakeNode {
+      nodeValue: string;
+      constructor(value: string, ownerDocument: FakeDocument) {
+        super(3, '#text', ownerDocument);
+        this.nodeValue = value;
+      }
+      override get textContent(): string {
+        return this.nodeValue;
+      }
+      override set textContent(v: string) {
+        this.nodeValue = String(v);
+      }
+    }
+    class FakeElement extends FakeNode {
+      readonly tagName: string;
+      className = '';
+      type = '';
+      oninput: unknown = null;
+      onchange: unknown = null;
+      disabled = false;
+      selected = false;
+      private _value = '';
+      readonly style: Record<string, unknown> = { setProperty: () => {}, removeProperty: () => '' };
+      private attrs = new Map<string, string>();
+      constructor(tag: string, ownerDocument: FakeDocument) {
+        const norm = tag.toUpperCase();
+        super(1, norm, ownerDocument);
+        this.tagName = norm;
+        this.type = norm === 'INPUT' ? 'text' : '';
+      }
+      get value(): string {
+        return this._value;
+      }
+      set value(v: string) {
+        this._value = String(v);
+      }
+      get options(): FakeElement[] {
+        return this.childNodes.filter((c): c is FakeElement => c instanceof FakeElement && c.tagName === 'OPTION');
+      }
+      setAttribute(name: string, v: string): void {
+        const s = String(v);
+        this.attrs.set(name, s);
+        if (name === 'class') this.className = s;
+        else if (name === 'value') this._value = s;
+      }
+      getAttribute(name: string): string | null {
+        return this.attrs.get(name) ?? null;
+      }
+      removeAttribute(name: string): void {
+        this.attrs.delete(name);
+      }
+      queryAll(pred: (el: FakeElement) => boolean): FakeElement[] {
+        const out: FakeElement[] = [];
+        const walk = (n: FakeNode) => {
+          if (n instanceof FakeElement && pred(n)) out.push(n);
+          for (const c of n.childNodes) walk(c);
+        };
+        walk(this);
+        return out;
+      }
+    }
+    class FakeDocument extends FakeNode {
+      readonly body: FakeElement;
+      readonly documentElement: FakeElement;
+      activeElement: FakeElement | null = null;
+      oninput: unknown = null;
+      onchange: unknown = null;
+      readonly winListeners = new Map<string, Listener[]>();
+      readonly defaultView: Record<string, unknown>;
+      constructor() {
+        super(9, '#document', null as unknown as FakeDocument);
+        this.ownerDocument = this;
+        this.documentElement = new FakeElement('html', this);
+        this.body = new FakeElement('body', this);
+        this.documentElement.appendChild(this.body);
+        this.appendChild(this.documentElement);
+        this.defaultView = {
+          document: this,
+          HTMLElement: FakeElement,
+          HTMLInputElement: FakeElement,
+          HTMLIFrameElement: FakeIFrameElement,
+          addEventListener: (type: string, fn: Listener) => {
+            const l = this.winListeners.get(type) ?? [];
+            l.push(fn);
+            this.winListeners.set(type, l);
+          },
+          removeEventListener: (type: string, fn: Listener) => {
+            const l = this.winListeners.get(type);
+            if (!l) return;
+            const i = l.indexOf(fn);
+            if (i >= 0) l.splice(i, 1);
+          },
+        };
+      }
+      createElement(tag: string): FakeElement {
+        return new FakeElement(tag, this);
+      }
+      createElementNS(_ns: string, tag: string): FakeElement {
+        return new FakeElement(tag, this);
+      }
+      createTextNode(text: string): FakeText {
+        return new FakeText(text, this);
+      }
+    }
+
+    const g = globalThis as Record<string, unknown>;
+    const doc = new FakeDocument();
+    g.IS_REACT_ACT_ENVIRONMENT = true;
+    g.document = doc;
+    g.window = doc.defaultView;
+    g.HTMLElement = FakeElement;
+    g.HTMLInputElement = FakeElement;
+    g.HTMLIFrameElement = FakeIFrameElement;
+
+    const { createRoot } = await import('react-dom/client');
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+
+    let liveSource = COMMENTED_TOPO.replace(/^topology: pod-east$/m, '');
+    let liveSel: TopoSelection | undefined = undefined;
+
+    const renderNow = () => {
+      const v = parseVirtual(liveSource);
+      const hw = topoHardware(lib, v);
+      root.render(
+        <TopoInspector
+          lib={lib}
+          topoName="Fallback Topo Name"
+          source={liveSource}
+          virtual={v}
+          hardware={hw}
+          selection={liveSel}
+          onSelect={(next) => {
+            liveSel = next;
+            renderNow();
+          }}
+          onSource={(next) => {
+            liveSource = next;
+            renderNow();
+          }}
+        />,
+      );
+    };
+
+    try {
+      act(() => renderNow());
+
+      // 1. Idle state (`selection === undefined`) shows `DC spec`, placeholder falls back to `topoName` when `virtual.name` is empty:
+      const dcIdInput = () => container.queryAll((el) => el.getAttribute('aria-label') === 'DC id')[0]!;
+      expect(container.textContent).toContain('DC spec');
+      expect(dcIdInput().getAttribute('placeholder')).toBe('Fallback Topo Name');
+
+      const nativeValueSetter = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!;
+      const commitDraft = (ariaLabel: string, nextVal: string) => {
+        const input = container.queryAll((el) => el.getAttribute('aria-label') === ariaLabel)[0]!;
+        doc.activeElement = input;
+        act(() => {
+          nativeValueSetter.call(input, nextVal);
+          input.dispatch('input', { bubbles: true });
+        });
+        doc.activeElement = null;
+        act(() => {
+          input.dispatch('focusout', { bubbles: true });
+        });
+      };
+
+      commitDraft('DC id', 'dc-south-1');
+      commitDraft('Row blocks', '3');
+      commitDraft('Rows / block', '4');
+      commitDraft('Tiles / row', '16');
+      commitDraft('Row power (kW)', '220.5');
+
+      expect(parseVirtual(liveSource).dc).toEqual({
+        id: 'dc-south-1',
+        rowBlocks: 3,
+        rowsPerBlock: 4,
+        tilesPerRow: 16,
+        rowPowerKw: 220.5,
+      });
+      expect(container.textContent).toContain('Hall summary: 12 rows · 192 rack tiles · 2,646 kW hall power budget');
+
+      // 2. Selecting a group switches `TopoInspector` to `GroupPanel`; clicking `Deselect` (`✕`) returns to `DC spec`:
+      liveSel = { kind: 'group', name: 'server' };
+      act(() => renderNow());
+      expect(container.textContent).toContain('Device set group');
+      expect(container.textContent).not.toContain('DC spec');
+
+      const deselectGroupBtn = container.queryAll((el) => el.getAttribute('aria-label') === 'Deselect')[0]!;
+      act(() => {
+        deselectGroupBtn.dispatch('click', { bubbles: true });
+      });
+      expect(liveSel).toBeUndefined();
+      expect(container.textContent).toContain('DC spec');
+
+      // 3. Selecting a link switches `TopoInspector` to `LinkPanel`; pressing `Escape` returns to `DC spec`:
+      liveSel = { kind: 'link', index: 0 };
+      act(() => renderNow());
+      expect(container.textContent).toContain('Link');
+      expect(container.textContent).not.toContain('DC spec');
+
+      act(() => {
+        for (const fn of doc.winListeners.get('keydown') ?? []) {
+          fn({ key: 'Escape', target: doc.body });
+        }
+      });
+      expect(liveSel).toBeUndefined();
+      expect(container.textContent).toContain('DC spec');
+
+      // 4. Deleting the currently selected group in YAML auto-clears stale `selection` via `onSelect(undefined)` and shows `DC spec`:
+      liveSel = { kind: 'group', name: 't0' };
+      act(() => renderNow());
+      expect(container.textContent).toContain('Device set group');
+
+      liveSource = deleteGroup(liveSource, 't0');
+      act(() => renderNow());
+      expect(liveSel).toBeUndefined();
+      expect(container.textContent).toContain('DC spec');
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      delete g.document;
+      delete g.window;
+      delete g.HTMLElement;
+      delete g.HTMLInputElement;
+      delete g.HTMLIFrameElement;
+      delete g.IS_REACT_ACT_ENVIRONMENT;
     }
   });
 });

@@ -2,7 +2,7 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, type CSSPropertie
 import type { Library } from '../../domain/library/library';
 import { parseInlineYaml, type YamlValue } from '../../domain/topo/yaml';
 import { flowYaml, type EditOptions, type YamlPath } from '../../domain/topo/yaml-edit';
-import { deleteGroup, deleteLink, linksOfGroup, renameGroup, renamePartition, renamePool, setGroupField, setLinkField, topoDoc } from '../../domain/topo/edit';
+import { deleteGroup, deleteLink, linksOfGroup, renameGroup, renamePartition, renamePool, setDcField, setDcId, setGroupField, setLinkField, topoDoc } from '../../domain/topo/edit';
 import { createGroupIdPreviewer, DEFAULT_ID_FORMAT, supportedIdVariables } from '../../domain/topo/devices';
 import { compatibleLinkCables, poolCageGroups, type GroupHardware } from '../../domain/topo/hardware';
 import { isEnginePort, opticFitsCage } from '../../domain/ports/optic-match';
@@ -44,6 +44,67 @@ const parseSizes = (s: string): Obj | undefined => {
   }
   return Object.keys(out).length ? out : undefined;
 };
+
+function parseOptionalPositiveInt(raw: string): number | undefined {
+  const t = raw.trim();
+  if (!t) return undefined;
+  if (!/^\d+$/.test(t)) return undefined;
+  const n = Number(t);
+  return Number.isSafeInteger(n) && n >= 1 ? n : undefined;
+}
+
+function acceptOptionalPositiveInt(raw: string): boolean {
+  return raw.trim() === '' || parseOptionalPositiveInt(raw) !== undefined;
+}
+
+function parseOptionalPositiveNumber(raw: string): number | undefined {
+  const t = raw.trim();
+  if (!t) return undefined;
+  if (!/^\d+(\.\d+)?$/.test(t)) return undefined;
+  const n = Number(t);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+}
+
+function acceptOptionalPositiveNumber(raw: string): boolean {
+  return raw.trim() === '' || parseOptionalPositiveNumber(raw) !== undefined;
+}
+
+/** Derived hall totals note for `DcSpecPanel` when `dc` dimensions and/or power are configured. */
+export function formatDcSpecSummary(dc: VirtualTopo['dc']): string | undefined {
+  if (!dc) return undefined;
+  const { rowBlocks, rowsPerBlock, tilesPerRow, rowPowerKw } = dc;
+  const totalRows =
+    rowBlocks !== undefined && rowsPerBlock !== undefined ? rowBlocks * rowsPerBlock : undefined;
+  const parts: string[] = [];
+  if (totalRows !== undefined) {
+    parts.push(`${totalRows.toLocaleString('en-US')} ${totalRows === 1 ? 'row' : 'rows'}`);
+    if (tilesPerRow !== undefined) {
+      const totalTiles = totalRows * tilesPerRow;
+      parts.push(`${totalTiles.toLocaleString('en-US')} rack ${totalTiles === 1 ? 'tile' : 'tiles'}`);
+    }
+    if (rowPowerKw !== undefined) {
+      const totalKw = totalRows * rowPowerKw;
+      const kwText = Number.isInteger(totalKw)
+        ? totalKw.toLocaleString('en-US')
+        : totalKw.toLocaleString('en-US', { maximumFractionDigits: 2 });
+      parts.push(`${kwText} kW hall power budget`);
+    }
+  } else {
+    if (rowBlocks !== undefined) {
+      parts.push(`${rowBlocks.toLocaleString('en-US')} ${rowBlocks === 1 ? 'row block' : 'row blocks'}`);
+    }
+    if (rowsPerBlock !== undefined) {
+      parts.push(`${rowsPerBlock.toLocaleString('en-US')} rows/block`);
+    }
+    if (tilesPerRow !== undefined) {
+      parts.push(`${tilesPerRow.toLocaleString('en-US')} tiles/row`);
+    }
+    if (rowPowerKw !== undefined) {
+      parts.push(`${rowPowerKw} kW/row`);
+    }
+  }
+  return parts.length > 0 ? parts.join(' · ') : undefined;
+}
 
 interface DraftProps {
   value: string;
@@ -113,6 +174,8 @@ interface Props {
   lib: Library;
   /** Optional Rack Designer designs for per-group `rack_design` selection. */
   rackDesigns?: readonly RackDesign[];
+  /** Optional topology display name (fallback placeholder for `DC id` when `virtual.name` is empty). */
+  topoName?: string;
   /** The file as it is now (edits apply to it). */
   source: string;
   virtual: VirtualTopo;
@@ -126,11 +189,11 @@ interface Props {
 }
 
 /**
- * Sidebar panel under the topology list: the properties of the block or link selected in the diagram, edited in
- * place in the file (only the lines they sit on change).
+ * Sidebar panel under the topology list (`topo.left-bottom`): shows `DC spec` when nothing is selected, or edits
+ * the selected diagram block / link in place in the file (only the lines they sit on change).
  */
 export const TopoInspector = memo(function TopoInspector(props: Props) {
-  const { source, selection } = props;
+  const { source, selection, onSelect } = props;
   const doc = useMemo(() => {
     try {
       return topoDoc(source);
@@ -138,23 +201,139 @@ export const TopoInspector = memo(function TopoInspector(props: Props) {
       return undefined;
     }
   }, [source]);
+
+  const selectedGroupObj =
+    doc && selection?.kind === 'group' && isObj(doc.device_set_groups)
+      ? doc.device_set_groups[selection.name]
+      : undefined;
+  const selectedLinkObj =
+    doc && selection?.kind === 'link' && Array.isArray(doc.topo)
+      ? doc.topo[selection.index]
+      : undefined;
+  const isStaleSelection = Boolean(
+    doc &&
+      selection &&
+      ((selection.kind === 'group' && !isObj(selectedGroupObj)) ||
+        (selection.kind === 'link' && !isObj(selectedLinkObj))),
+  );
+
+  useEffect(() => {
+    if (isStaleSelection) onSelect(undefined);
+  }, [isStaleSelection, onSelect]);
+
+  useEffect(() => {
+    if (!selection || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as { tagName?: string } | null)?.tagName?.toUpperCase();
+      const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      if (e.key === 'Escape' && !typing) onSelect(undefined);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selection, onSelect]);
+
   if (!doc) return <div className="topo-insp"><p className="muted">Fix the YAML problems to edit here.</p></div>;
-  if (!selection) return <div className="topo-insp"><p className="muted">Select a block or a link in the diagram to edit it here.</p></div>;
-  if (selection.kind === 'group') {
-    const g = isObj(doc.device_set_groups) ? doc.device_set_groups[selection.name] : undefined;
-    if (!isObj(g)) return <div className="topo-insp"><p className="muted">{`No device set group "${selection.name}".`}</p></div>;
-    return <GroupPanel key={selection.name} {...props} doc={doc} name={selection.name} g={g} />;
+  if (selection?.kind === 'group' && isObj(selectedGroupObj)) {
+    return <GroupPanel key={selection.name} {...props} doc={doc} name={selection.name} g={selectedGroupObj} />;
   }
-  const t = Array.isArray(doc.topo) ? doc.topo[selection.index] : undefined;
-  if (!isObj(t)) return <div className="topo-insp"><p className="muted">No such link.</p></div>;
-  return <LinkPanel {...props} doc={doc} index={selection.index} t={t} />;
+  if (selection?.kind === 'link' && isObj(selectedLinkObj)) {
+    return <LinkPanel {...props} doc={doc} index={selection.index} t={selectedLinkObj} />;
+  }
+  return <DcSpecPanel {...props} doc={doc} />;
 });
 
-function Head({ title, onDelete, what }: { title: string; onDelete(): void; what: string }) {
+function DcSpecPanel({ topoName, source, virtual, onSource, doc }: Props & { doc: Obj }) {
+  const liveDcText = (key: 'id' | 'row_blocks' | 'rows_per_block' | 'tiles_per_row' | 'row_power_kw'): string => {
+    const raw = isObj(doc.dc) ? doc.dc[key] : undefined;
+    return raw === undefined || raw === null || typeof raw === 'object' ? '' : String(raw);
+  };
+
+  const summary = formatDcSpecSummary({
+    id: liveDcText('id').trim() || undefined,
+    rowBlocks: parseOptionalPositiveInt(liveDcText('row_blocks')),
+    rowsPerBlock: parseOptionalPositiveInt(liveDcText('rows_per_block')),
+    tilesPerRow: parseOptionalPositiveInt(liveDcText('tiles_per_row')),
+    rowPowerKw: parseOptionalPositiveNumber(liveDcText('row_power_kw')),
+  });
+
+  return (
+    <div className="topo-insp">
+      <div className="topo-insp-head">
+        <h3>DC spec</h3>
+      </div>
+      <p className="muted topo-insp-note">
+        Select a block or link in the diagram to inspect it; click empty canvas or press Esc to return here.
+      </p>
+      <Field label="DC id">
+        <Draft
+          label="DC id"
+          title="DC id (dc.id in YAML)"
+          placeholder={virtual.name || topoName || undefined}
+          value={liveDcText('id')}
+          onCommit={(v) => onSource(setDcId(source, v))}
+        />
+      </Field>
+      <div className="row2">
+        <Field label="Row blocks">
+          <Draft
+            label="Row blocks"
+            title="Row blocks (dc.row_blocks in YAML)"
+            placeholder="—"
+            value={liveDcText('row_blocks')}
+            accept={acceptOptionalPositiveInt}
+            onCommit={(v) => onSource(setDcField(source, 'row_blocks', parseOptionalPositiveInt(v)))}
+          />
+        </Field>
+        <Field label="Rows / block">
+          <Draft
+            label="Rows / block"
+            title="Rows per block (dc.rows_per_block in YAML)"
+            placeholder="—"
+            value={liveDcText('rows_per_block')}
+            accept={acceptOptionalPositiveInt}
+            onCommit={(v) => onSource(setDcField(source, 'rows_per_block', parseOptionalPositiveInt(v)))}
+          />
+        </Field>
+      </div>
+      <div className="row2">
+        <Field label="Tiles / row">
+          <Draft
+            label="Tiles / row"
+            title="Tiles per row (dc.tiles_per_row in YAML)"
+            placeholder="—"
+            value={liveDcText('tiles_per_row')}
+            accept={acceptOptionalPositiveInt}
+            onCommit={(v) => onSource(setDcField(source, 'tiles_per_row', parseOptionalPositiveInt(v)))}
+          />
+        </Field>
+        <Field label="Row power (kW)">
+          <Draft
+            label="Row power (kW)"
+            title="Row power budget in kW (dc.row_power_kw in YAML)"
+            placeholder="—"
+            value={liveDcText('row_power_kw')}
+            accept={acceptOptionalPositiveNumber}
+            onCommit={(v) => onSource(setDcField(source, 'row_power_kw', parseOptionalPositiveNumber(v)))}
+          />
+        </Field>
+      </div>
+      {summary && (
+        <p className="muted topo-insp-note" aria-label="DC hall summary">
+          {`Hall summary: ${summary}`}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function Head({ title, onClose, onDelete, what }: { title: string; onClose(): void; onDelete(): void; what: string }) {
   return (
     <div className="topo-insp-head">
       <h3>{title}</h3>
-      <Button variant="danger" title={`Delete ${what}`} onClick={onDelete}>Delete</Button>
+      <div className="topo-insp-head-actions">
+        <Button variant="danger" title={`Delete ${what}`} onClick={onDelete}>Delete</Button>
+        <Button className="btn-icon" aria-label="Deselect" title="Deselect and show DC spec (Esc)" onClick={onClose}>✕</Button>
+      </div>
     </div>
   );
 }
@@ -290,7 +469,7 @@ function GroupPanel({
       : `Preview: ${idPreview.first} … ${idPreview.last}`;
   return (
     <div className="topo-insp">
-      <Head title="Device set group" what={`group ${name}`} onDelete={remove} />
+      <Head title="Device set group" what={`group ${name}`} onClose={() => onSelect(undefined)} onDelete={remove} />
       <Field label="Name">
         <Draft value={name} label="Group name" accept={free}
           onCommit={(to) => { onSource(renameGroup(source, name, to), { from: name, to }); }} />
@@ -508,7 +687,7 @@ function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, in
   };
   return (
     <div className="topo-insp">
-      <Head title="Link" what={`link ${name}`} onDelete={remove} />
+      <Head title="Link" what={`link ${name}`} onClose={() => onSelect(undefined)} onDelete={remove} />
       <Field label="Name">
         <Draft
           value={text(t.name)}

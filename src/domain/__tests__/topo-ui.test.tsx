@@ -119,7 +119,7 @@ describe('Topo Builder UI: DC/device ID hints, link cable picker, and unified De
     variants: [customAec6W, customAec9W, customMpoShort, customMpoLong],
   });
 
-  it('renders DC ID input in TopoModule sidebar header, commits setDcId, and surfaces deviceIdProblems in the editor', () => {
+  it('renders Topology name only in topo.left-top.meta, DC spec in topo.left-bottom.dc-spec when idle, commits setDcId, and surfaces deviceIdProblems in the editor', () => {
     const initial = useAppStore.getInitialState();
     const prevProject = initial.project;
     const prevSelected = initial.selected;
@@ -157,7 +157,11 @@ device_set_groups:
       useAppStore.setState({ project: nextProject, selected: nextSelected });
 
       const html = renderToStaticMarkup(<TopoModule />);
-      expect(html).toContain('aria-label="Topology name"');
+      const metaMatch = /<div class="pad topo-name">([\s\S]*?)<\/div>/.exec(html);
+      expect(metaMatch).not.toBeNull();
+      expect(metaMatch![1]).toContain('aria-label="Topology name"');
+      expect(metaMatch![1]).not.toContain('aria-label="DC id"');
+      expect(html).toContain('<h3>DC spec</h3>');
       expect(html).toContain('aria-label="DC id"');
       expect(html).toContain('placeholder="pod-alpha"');
       expect(html).toContain('value="dc-east"');

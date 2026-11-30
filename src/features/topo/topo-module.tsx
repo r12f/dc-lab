@@ -28,15 +28,14 @@ import {
 import { parseTopoLinkNames, reconcileTopoBomItems, type TopoBomSettings } from '../../domain/topo/bom';
 import { hardwareProblems, topoHardware } from '../../domain/topo/hardware';
 import { deviceIdProblems } from '../../domain/topo/devices';
-import { addGroup, addLink, newGroupName, newLinkName, setDcField, setDcId, setLinkField } from '../../domain/topo/edit';
+import { addGroup, addLink, newGroupName, newLinkName, setLinkField } from '../../domain/topo/edit';
 import { parseYaml, type YamlValue } from '../../domain/topo/yaml';
-import { Field } from '../../ui/fields';
 import { DiagramMenu } from './diagram-menu';
 import { SAMPLE_TOPOLOGY } from '../../domain/topo/sample';
 import { TopoEditor } from './topo-editor';
 import { TopoDiagramView } from './topo-diagram';
 import { TopoBomPane } from './topo-bom';
-import { Draft, TopoInspector, type TopoSelection } from './topo-inspector';
+import { TopoInspector, type TopoSelection } from './topo-inspector';
 import { TopoNewMenu } from './topo-new-menu';
 
 export const CODE_WIDTH_DEFAULT = 560;
@@ -60,30 +59,6 @@ const EMPTY_VIEW: DiagramView = {};
 
 type Obj = { [k: string]: YamlValue };
 const isObj = (v: YamlValue | undefined): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
-
-function parseOptionalPositiveInt(raw: string): number | undefined {
-  const t = raw.trim();
-  if (!t) return undefined;
-  if (!/^\d+$/.test(t)) return undefined;
-  const n = Number(t);
-  return Number.isSafeInteger(n) && n >= 1 ? n : undefined;
-}
-
-function acceptOptionalPositiveInt(raw: string): boolean {
-  return raw.trim() === '' || parseOptionalPositiveInt(raw) !== undefined;
-}
-
-function parseOptionalPositiveNumber(raw: string): number | undefined {
-  const t = raw.trim();
-  if (!t) return undefined;
-  if (!/^\d+(\.\d+)?$/.test(t)) return undefined;
-  const n = Number(t);
-  return Number.isFinite(n) && n > 0 ? n : undefined;
-}
-
-function acceptOptionalPositiveNumber(raw: string): boolean {
-  return raw.trim() === '' || parseOptionalPositiveNumber(raw) !== undefined;
-}
 
 /** A view with a renamed group's moved / collapsed state under its new name. */
 function renameInView(view: DiagramView | undefined, from: string, to: string): DiagramView | undefined {
@@ -471,16 +446,6 @@ export function TopoModule() {
   };
   const problemsText = problems.length ? ` · ${problems.length} problem${problems.length > 1 ? 's' : ''}` : '';
   const hasViewOverrides = Boolean(view && (Object.keys(view.offsets ?? {}).length || view.collapsed?.length));
-  const liveDcText = (
-    key: 'id' | 'row_blocks' | 'rows_per_block' | 'tiles_per_row' | 'row_power_kw',
-    fallback: string | number | undefined,
-  ): string => {
-    if (doc !== undefined) {
-      const raw = isObj(doc.dc) ? doc.dc[key] : undefined;
-      return raw === undefined || raw === null || typeof raw === 'object' ? '' : String(raw);
-    }
-    return fallback === undefined ? '' : String(fallback);
-  };
 
   return (
     <ModuleLayout
@@ -509,70 +474,6 @@ export function TopoModule() {
                   value={topo.name}
                   onChange={(e) => update('topologies', topo.id, (t) => ({ ...t, name: e.target.value }))}
                 />
-                <Draft
-                  label="DC id"
-                  title={yamlValid ? 'DC id (dc.id in YAML)' : 'Fix the YAML problems first'}
-                  placeholder={virtual.name || topo.name}
-                  value={liveDcText('id', virtual.dc?.id)}
-                  disabled={!yamlValid}
-                  onCommit={(v) => {
-                    if (yamlValid) setSource(setDcId(topo.source, v));
-                  }}
-                />
-                <div className="topo-dc-grid">
-                  <Field label="Row blocks">
-                    <Draft
-                      label="Row blocks"
-                      title={yamlValid ? 'Row blocks (dc.row_blocks in YAML)' : 'Fix the YAML problems first'}
-                      placeholder="—"
-                      value={liveDcText('row_blocks', virtual.dc?.rowBlocks)}
-                      disabled={!yamlValid}
-                      accept={acceptOptionalPositiveInt}
-                      onCommit={(v) => {
-                        if (yamlValid) setSource(setDcField(topo.source, 'row_blocks', parseOptionalPositiveInt(v)));
-                      }}
-                    />
-                  </Field>
-                  <Field label="Rows / block">
-                    <Draft
-                      label="Rows / block"
-                      title={yamlValid ? 'Rows per block (dc.rows_per_block in YAML)' : 'Fix the YAML problems first'}
-                      placeholder="—"
-                      value={liveDcText('rows_per_block', virtual.dc?.rowsPerBlock)}
-                      disabled={!yamlValid}
-                      accept={acceptOptionalPositiveInt}
-                      onCommit={(v) => {
-                        if (yamlValid) setSource(setDcField(topo.source, 'rows_per_block', parseOptionalPositiveInt(v)));
-                      }}
-                    />
-                  </Field>
-                  <Field label="Tiles / row">
-                    <Draft
-                      label="Tiles / row"
-                      title={yamlValid ? 'Tiles per row (dc.tiles_per_row in YAML)' : 'Fix the YAML problems first'}
-                      placeholder="—"
-                      value={liveDcText('tiles_per_row', virtual.dc?.tilesPerRow)}
-                      disabled={!yamlValid}
-                      accept={acceptOptionalPositiveInt}
-                      onCommit={(v) => {
-                        if (yamlValid) setSource(setDcField(topo.source, 'tiles_per_row', parseOptionalPositiveInt(v)));
-                      }}
-                    />
-                  </Field>
-                  <Field label="Row power (kW)">
-                    <Draft
-                      label="Row power (kW)"
-                      title={yamlValid ? 'Row power budget in kW (dc.row_power_kw in YAML)' : 'Fix the YAML problems first'}
-                      placeholder="—"
-                      value={liveDcText('row_power_kw', virtual.dc?.rowPowerKw)}
-                      disabled={!yamlValid}
-                      accept={acceptOptionalPositiveNumber}
-                      onCommit={(v) => {
-                        if (yamlValid) setSource(setDcField(topo.source, 'row_power_kw', parseOptionalPositiveNumber(v)));
-                      }}
-                    />
-                  </Field>
-                </div>
               </div>
             )
           }
@@ -581,6 +482,7 @@ export function TopoModule() {
               <TopoInspector
                 lib={lib}
                 rackDesigns={rackDesigns}
+                topoName={topo.name}
                 source={topo.source}
                 virtual={virtual}
                 hardware={hardware}
