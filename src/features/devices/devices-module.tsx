@@ -7,6 +7,7 @@ import { useAppStore } from '../../state/store';
 import { categoryFolder } from '../../domain/device/categories';
 import { findProfile } from '../../domain/device/breakout';
 import { resolvePort } from '../../domain/device/port-settings';
+import { withItemSpecs } from '../../domain/items/variants';
 import { formatHeight } from '../../domain/units';
 import { ModuleLayout } from '../../ui/module-layout';
 import { Sidebar } from '../../ui/sidebar';
@@ -33,8 +34,10 @@ export function DevicesModule() {
   const variants = useItemVariants(lib);
   // Selection is an item type id or an item key; an item selects its item type for drawing/editing.
   const variantId = fromItemKey(ed.selectedId);
-  const variant = lib.variants.get(variantId);
+  const rawVariant = lib.variants.get(variantId);
+  const variant = rawVariant?.target === 'device' ? rawVariant : undefined;
   const device = variant ? lib.devices.get(variant.itemId) : ed.selected;
+  const drawingDevice = device && withItemSpecs(device, variant);
   const typeReadOnly = !!device && lib.devices.sourceOf(device.id) === 'builtin';
   const profile = device && findProfile(device, profileId);
 
@@ -88,11 +91,11 @@ export function DevicesModule() {
         />
       }
       canvas={
-        device ? (
+        drawingDevice && device ? (
           <CanvasFrame title={device.name} exportName={device.id}
             toolbar={<span className="muted">Click a port; Ctrl/Shift-click to multi-select</span>}>
             {(ref) => (
-              <DeviceDrawing ref={ref} device={device} ctx={{
+              <DeviceDrawing ref={ref} device={drawingDevice} ctx={{
                 lib,
                 resolve: (r) => resolvePort(lib, device, r, profile),
                 selectedPorts: liveSelectedPorts,

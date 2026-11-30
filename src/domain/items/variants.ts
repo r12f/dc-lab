@@ -133,6 +133,23 @@ export function opticPowerW(item: ItemVariant | undefined, o: { powerW: number }
   return item?.specs?.typicalW ?? o.powerW;
 }
 
+/** The optic module as this item: the item's power / weight where set, else the item type's. */
+export function withOpticSpecs<T extends { powerW: number; weightKg?: number }>(
+  optic: T,
+  item: ItemVariant | undefined,
+): T {
+  const s = item?.specs;
+  if (!s) return optic;
+  const powerW = opticPowerW(item, optic);
+  const weightKg = s.weightKg ?? optic.weightKg;
+  if (powerW === optic.powerW && weightKg === optic.weightKg) return optic;
+  return {
+    ...optic,
+    powerW,
+    ...(weightKg !== undefined ? { weightKg } : {}),
+  };
+}
+
 /** Power per active end of a cable (AEC / AOC): the item's override when set, else the item type's; 0 on passive cables. */
 export function cablePowerWPerEnd(
   item: ItemVariant | undefined,
@@ -140,6 +157,18 @@ export function cablePowerWPerEnd(
 ): number {
   if (!c || (c.type !== undefined && !isActiveCable(c.type))) return 0;
   return item?.specs?.typicalW ?? c.powerWPerEnd ?? 0;
+}
+
+/** The cable assembly as this item: the item's per-end power override on active cables (AEC / AOC), else the item type's. */
+export function withCableSpecs<T extends { type: CableType; powerWPerEnd?: number }>(
+  cable: T,
+  item: ItemVariant | undefined,
+): T {
+  if (!isActiveCable(cable.type) || item?.specs?.typicalW === undefined) return cable;
+  const perEndW = cablePowerWPerEnd(item, cable);
+  const nextPowerWPerEnd = perEndW > 0 ? perEndW : undefined;
+  if (nextPowerWPerEnd === cable.powerWPerEnd) return cable;
+  return { ...cable, powerWPerEnd: nextPowerWPerEnd };
 }
 
 /** Power (W) of one complete cable assembly: power per active end × total ends (`ends.a.count + ends.b.count`). */

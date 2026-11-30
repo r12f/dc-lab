@@ -12,9 +12,10 @@ import type { DesignEditor } from './use-design-editor';
 import { isRepeatable } from '../../domain/device/categories';
 import { findProfile } from '../../domain/device/breakout';
 import { findGroup, parsePortRef } from '../../domain/device/ports';
+import { bomItem } from '../../domain/design/bom-items';
 import { repeatCount, sizedDevice } from '../../domain/design/sizing';
 import { sideAccepts } from '../../domain/rack/side-elements';
-import { deviceTypicalW } from '../../domain/items/variants';
+import { deviceTypicalW, withItemSpecs } from '../../domain/items/variants';
 import { GroupOpticsEditor } from './group-optics-editor';
 import { PortConfigEditor } from './port-config-editor';
 
@@ -51,7 +52,8 @@ export function PlacementPanel({ lib, design, placement: p, templateId, editor, 
   })();
   const update = (fn: (x: Placement) => Placement) => editor.updatePlacement(p.id, fn);
   const rack = lib.racks.get(templateId);
-  const placed = sizedDevice(device, rack, p.repeat);
+  const effectiveDevice = withItemSpecs(device, design ? bomItem(lib, design, device.id) : undefined);
+  const placed = sizedDevice(effectiveDevice, rack, p.repeat);
   const n = repeatCount(device, p.repeat);
   const mount = p.mount;
   const problem = design ? placementProblem(lib, design, device, mount, p.id) : undefined;
