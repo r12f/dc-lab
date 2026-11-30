@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { RackDesign } from '../../domain/design/types';
 import { slugify, uniqueId } from '../../domain/ids';
 import {
@@ -120,17 +120,17 @@ export function GenerateLayoutDialog({
   onCancel,
   onConfirm,
 }: GenerateLayoutDialogProps) {
-  const initialDefaults = useMemo(
+  const initialSynthesis = useMemo(
     () =>
       synthesizeDcLayoutFromTopo({
         topo: virtual,
         rackDesigns,
         lib,
-        layoutName: topo.name,
         dcSpec: virtual.dc,
-      }).effectiveDcSpec,
-    [virtual, rackDesigns, lib, topo.name],
+      }),
+    [virtual, rackDesigns, lib],
   );
+  const initialDefaults = initialSynthesis.effectiveDcSpec;
 
   const [layoutName, setLayoutName] = useState(topo.name);
   const [writeBackDeviceLabels, setWriteBackDeviceLabels] = useState(true);
@@ -184,17 +184,47 @@ export function GenerateLayoutDialog({
         existingLayouts.map((x) => x.id),
       );
 
-  const preview = useMemo(
-    () =>
-      synthesizeDcLayoutFromTopo({
-        topo: virtual,
-        rackDesigns,
-        lib,
-        layoutId: targetLayoutId,
-        layoutName: trimmedName || topo.name,
-        dcSpec,
-      }),
-    [virtual, rackDesigns, lib, targetLayoutId, trimmedName, topo.name, dcSpec],
+  const lastValidSynthesisRef = useRef<SynthesizedDcLayoutResult>(initialSynthesis);
+  const coreSynthesis = useMemo(() => {
+    if (!dcInputsValid) {
+      return lastValidSynthesisRef.current;
+    }
+    const matchesInitial =
+      dcSpec.id === virtual.dc?.id &&
+      (dcSpec.rowBlocks ?? virtual.dc?.rowBlocks ?? initialDefaults.rowBlocks) === initialDefaults.rowBlocks &&
+      (dcSpec.rowsPerBlock ?? virtual.dc?.rowsPerBlock ?? initialDefaults.rowsPerBlock) === initialDefaults.rowsPerBlock &&
+      (dcSpec.tilesPerRow ?? virtual.dc?.tilesPerRow ?? initialDefaults.tilesPerRow) === initialDefaults.tilesPerRow &&
+      (dcSpec.rowPowerKw ?? virtual.dc?.rowPowerKw ?? initialDefaults.rowPowerKw) === initialDefaults.rowPowerKw;
+    const res = matchesInitial
+      ? initialSynthesis
+      : synthesizeDcLayoutFromTopo({
+          topo: virtual,
+          rackDesigns,
+          lib,
+          dcSpec,
+        });
+    lastValidSynthesisRef.current = res;
+    return res;
+  }, [
+    dcInputsValid,
+    initialSynthesis,
+    initialDefaults,
+    virtual,
+    rackDesigns,
+    lib,
+    dcSpec,
+  ]);
+
+  const preview = useMemo<SynthesizedDcLayoutResult>(
+    () => ({
+      ...coreSynthesis,
+      layout: {
+        ...coreSynthesis.layout,
+        id: targetLayoutId,
+        name: (trimmedName || topo.name).trim() || 'Generated layout',
+      },
+    }),
+    [coreSynthesis, targetLayoutId, trimmedName, topo.name],
   );
 
   const hasMappedRacks = preview.layout.assignments.length > 0;

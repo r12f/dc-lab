@@ -473,7 +473,10 @@ export function TopoModule() {
     [],
   );
 
-  const liveVirtual = useMemo(() => (topo ? parseVirtual(topo.source) : virtual), [topo, virtual]);
+  const liveVirtual = useMemo(
+    () => (topo && topo.source !== source ? parseVirtual(topo.source) : virtual),
+    [topo?.source, source, virtual],
+  );
   const generateDisabledReason =
     !yamlValid || liveVirtual.problems.length > 0
       ? 'Fix the YAML problems before generating a layout'

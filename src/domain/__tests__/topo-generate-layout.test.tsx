@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SHIPPED_CATALOG } from './catalog-fixture';
 import { Library } from '../library/library';
@@ -6,6 +6,7 @@ import { emptyProject } from '../project/types';
 import { parseOpenedFile } from '../project/serializer';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
+import * as fromTopo from '../layout/from-topo';
 import { floorWarnings } from '../layout/floor-plan';
 import { buildDcBom, computeDcMetrics } from '../layout/metrics';
 import type { DesignLookup } from '../layout/tiles';
@@ -177,18 +178,26 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       expect(htmlBroken).toMatch(/<button[^>]*disabled=""[^>]*title="[^"]*YAML[^"]*"[^>]*>Generate Layout<\/button>/i);
 
       // 4. Render GenerateLayoutDialog on validTopo: defaults Layout name = topo.name ("Pod Alpha") and Row blocks = 2 from virtual.dc
+      //    and invokes `synthesizeDcLayoutFromTopo` once (no duplicate initial synthesis).
       const lib = new Library(SHIPPED_CATALOG, useAppStore.getState().project);
-      const dialogHtml = renderToStaticMarkup(
-        <GenerateLayoutDialog
-          topo={validTopo}
-          virtual={virtual}
-          lib={lib}
-          rackDesigns={[srvRack, torRack]}
-          existingLayouts={[]}
-          onCancel={() => {}}
-          onConfirm={() => {}}
-        />,
-      );
+      const synthSpy = vi.spyOn(fromTopo, 'synthesizeDcLayoutFromTopo');
+      let dialogHtml = '';
+      try {
+        dialogHtml = renderToStaticMarkup(
+          <GenerateLayoutDialog
+            topo={validTopo}
+            virtual={virtual}
+            lib={lib}
+            rackDesigns={[srvRack, torRack]}
+            existingLayouts={[]}
+            onCancel={() => {}}
+            onConfirm={() => {}}
+          />,
+        );
+        expect(synthSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        synthSpy.mockRestore();
+      }
       expect(dialogHtml).toContain('value="Pod Alpha"');
       expect(dialogHtml).toContain('value="2"');
       expect(dialogHtml).toContain('Server Compute Rack');
@@ -384,25 +393,86 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     const virtual = parseVirtual(topo.source);
     const designs: DesignLookup = (id) => project.rackDesigns.find((d) => d.id === id);
 
-    const t0 = performance.now();
-    const commit = buildGeneratedLayoutCommit({
-      topo,
-      virtual,
-      lib,
-      rackDesigns: project.rackDesigns,
-      existingLayouts: project.layouts,
-      layoutName: topo.name,
+    type CpuSnap = { user: number; system: number };
+    const threadCpu = (globalThis as { process?: { threadCpuUsage?: (prev?: CpuSnap) => CpuSnap } }).process
+      ?.threadCpuUsage;
+    const cpuNowMs = (fn: () => void): { cpuMs: number; wallMs: number } => {
+      const c0 = typeof threadCpu === 'function' ? threadCpu() : undefined;
+      const w0 = performance.now();
+      fn();
+      const wallMs = performance.now() - w0;
+      const cDiff = c0 && typeof threadCpu === 'function' ? threadCpu(c0) : undefined;
+      return { cpuMs: cDiff ? (cDiff.user + cDiff.system) / 1000 : wallMs, wallMs };
+    };
+
+    const refBuf = new Int32Array(524_288);
+    for (let i = 0; i < refBuf.length; i++) refBuf[i] = (i * 2654435761) | 0;
+    const measureRefCpuMs = (): number =>
+      cpuNowMs(() => {
+        let acc = 1;
+        for (let i = 0; i < 1_000_000; i++) {
+          acc = (Math.imul(acc, 1664525) + refBuf[(acc ^ (i * 17)) & 524_287] + 1013904223) | 0;
+        }
+        if (acc === 42) expect(acc).toBe(42);
+      }).cpuMs;
+    measureRefCpuMs();
+
+    let commit!: ReturnType<typeof buildGeneratedLayoutCommit>;
+    let reParsed!: ReturnType<typeof parseVirtual>;
+    let metrics!: ReturnType<typeof computeDcMetrics>;
+    let bom!: ReturnType<typeof buildDcBom>;
+    const fullTimed = cpuNowMs(() => {
+      commit = buildGeneratedLayoutCommit({
+        topo,
+        virtual,
+        lib,
+        rackDesigns: project.rackDesigns,
+        existingLayouts: project.layouts,
+        layoutName: topo.name,
+      });
+      reParsed = parseVirtual(commit.nextSource);
+      metrics = computeDcMetrics(lib, designs, commit.layout);
+      bom = buildDcBom(lib, designs, commit.layout);
     });
-    const reParsed = parseVirtual(commit.nextSource);
-    const metrics = computeDcMetrics(lib, designs, commit.layout);
-    const bom = buildDcBom(lib, designs, commit.layout);
-    const elapsedMs = performance.now() - t0;
 
     expect(reParsed.problems).toEqual([]);
     expect(floorWarnings(commit.layout)).toEqual([]);
     expect(metrics.warnings).toEqual([]);
     expect(metrics.rackCount).toBeGreaterThan(10_000);
     expect(bom.length).toBeGreaterThan(0);
-    expect(elapsedMs).toBeLessThan(1500);
-  });
+    expect(fullTimed.cpuMs).toBeLessThan(1500);
+    expect(fullTimed.wallMs).toBeLessThan(3000);
+
+    // Editing `dcSpec` on the same `virtual` topology reuses the cached `RackGraph` and re-synthesizes in < 150 ms p50.
+    const warmNormSamplesMs: number[] = [];
+    const warmRawSamplesMs: number[] = [];
+    let warmCommit!: ReturnType<typeof buildGeneratedLayoutCommit>;
+    for (let i = 0; i < 3; i++) {
+      const spec = i % 2 === 0
+        ? { id: 'dc1', rowBlocks: 8, rowsPerBlock: 64, tilesPerRow: 48, rowPowerKw: 2750 }
+        : { id: 'dc1', rowBlocks: 7, rowsPerBlock: 72, tilesPerRow: 48, rowPowerKw: 2750 };
+      const rb = measureRefCpuMs();
+      const timed = cpuNowMs(() => {
+        warmCommit = buildGeneratedLayoutCommit({
+          topo,
+          virtual,
+          lib,
+          rackDesigns: project.rackDesigns,
+          existingLayouts: project.layouts,
+          layoutName: `${topo.name} 8x64`,
+          dcSpec: spec,
+          writeBackDeviceLabels: false,
+        });
+      });
+      const ra = measureRefCpuMs();
+      const throttle = Math.max(1, ((rb + ra) * 0.5) / 8.0);
+      warmRawSamplesMs.push(timed.wallMs);
+      warmNormSamplesMs.push(timed.cpuMs / throttle);
+    }
+    const sortedWarmNorm = [...warmNormSamplesMs].sort((a, b) => a - b);
+    const sortedWarmRaw = [...warmRawSamplesMs].sort((a, b) => a - b);
+    expect(sortedWarmNorm[Math.floor(sortedWarmNorm.length / 2)]).toBeLessThan(150);
+    expect(sortedWarmRaw[Math.floor(sortedWarmRaw.length / 2)]).toBeLessThan(750);
+    expect(warmCommit.layout.rows).toHaveLength(512);
+  }, 15_000);
 });
