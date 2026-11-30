@@ -9,7 +9,7 @@ import type { BomLine } from '../bom/types';
 import type { DcLayout } from './types';
 import { assignmentProblem, tileWidthOf, type DesignLookup } from './tiles';
 import { computeFacilityLoads, facilityDevice } from './facility-load';
-import { infraWarnings } from './infra';
+import { buildAssignmentIndex, infraWarnings, memoizeDesigns } from './infra';
 
 export { crossCableItem } from './cross-cables';
 
@@ -35,35 +35,64 @@ export interface DcMetrics {
   warnings: string[];
 }
 
-export function computeDcMetrics(lib: Library, designs: DesignLookup, layout: DcLayout): DcMetrics {
-  const cache = new Map<string, RackMetrics>();
-  const metricsOf = (id: string): RackMetrics | undefined => {
+export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout: DcLayout): DcMetrics {
+  const designs = memoizeDesigns(rawDesigns);
+  const cache = new Map<string, { rm: RackMetrics; width: number } | null>();
+  const infoOf = (id: string) => {
+    if (cache.has(id)) return cache.get(id) ?? undefined;
     const d = designs(id);
-    if (!d) return undefined;
-    if (!cache.has(id)) cache.set(id, computeRackMetrics(lib, d));
-    return cache.get(id);
+    if (!d) {
+      cache.set(id, null);
+      return undefined;
+    }
+    const entry = { rm: computeRackMetrics(lib, d), width: tileWidthOf(lib, d) };
+    cache.set(id, entry);
+    return entry;
   };
+  const index = buildAssignmentIndex(layout);
   const loads = computeFacilityLoads(lib, designs, layout);
   const crossPower = crossCablePowerByAssignment(lib, designs, layout);
+  const pduCountByRow = new Map<string, number>();
+  for (const f of layout.facilities) {
+    if (f.kind !== 'pdu') continue;
+    for (const rowId of f.rowIds ?? []) {
+      pduCountByRow.set(rowId, (pduCountByRow.get(rowId) ?? 0) + 1);
+    }
+  }
+  const EPS = 1e-9;
   const m: DcMetrics = { rackCount: 0, typicalW: 0, maxW: 0, weightKg: 0, rows: [], warnings: [] };
   for (const row of layout.rows) {
+    const inRow = index.byRow.get(row.id) ?? [];
     const r: RowMetrics = { rowId: row.id, tilesUsed: 0, typicalW: 0, budgetW: row.powerBudgetKw * 1000,
-      demandKw: loads.rowDemandKw.get(row.id) ?? 0, pduCount: layout.facilities.filter((f) => f.kind === 'pdu' && f.rowIds?.includes(row.id)).length };
-    for (const a of layout.assignments.filter((x) => x.rowId === row.id)) {
-      const rm = metricsOf(a.designId);
-      if (!rm) {
+      demandKw: loads.rowDemandKw.get(row.id) ?? 0, pduCount: pduCountByRow.get(row.id) ?? 0 };
+    let maxPrevEnd = -Infinity;
+    for (let i = 0; i < inRow.length; i++) {
+      const a = inRow[i];
+      const info = infoOf(a.designId);
+      if (!info) {
         r.hasProblem = true;
         m.warnings.push(`${a.label}: unknown rack design`);
         continue;
       }
-      const problem = assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id);
-      if (problem) {
-        r.hasProblem = true;
-        m.warnings.push(`${a.label}: ${problem}`);
+      const { rm, width } = info;
+      const end = a.startTile + width;
+      const nextStart = i + 1 < inRow.length ? inRow[i + 1].startTile : Infinity;
+      const needsCheck =
+        a.startTile < -EPS ||
+        end > row.tileCount + EPS ||
+        maxPrevEnd > a.startTile + EPS ||
+        nextStart < end - EPS;
+      if (needsCheck) {
+        const problem = assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id, inRow);
+        if (problem) {
+          r.hasProblem = true;
+          m.warnings.push(`${a.label}: ${problem}`);
+        }
       }
+      if (end > maxPrevEnd) maxPrevEnd = end;
       const crossW = crossPower.get(a.id) ?? 0;
       m.rackCount++;
-      r.tilesUsed += tileWidthOf(lib, designs(a.designId));
+      r.tilesUsed += width;
       r.typicalW += rm.typicalW + crossW;
       m.maxW += rm.maxW + crossW;
       m.weightKg += rm.totalWeightKg;
@@ -81,7 +110,7 @@ export function computeDcMetrics(lib: Library, designs: DesignLookup, layout: Dc
     m.weightKg += specd.weightKg;
   }
   m.warnings.push(...loads.warnings);
-  m.warnings.push(...infraWarnings(lib, designs, layout));
+  m.warnings.push(...infraWarnings(lib, designs, layout, index));
   m.warnings.push(...crossCableWarnings(lib, designs, layout));
   return m;
 }

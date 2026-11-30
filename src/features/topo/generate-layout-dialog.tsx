@@ -1,0 +1,379 @@
+import { useEffect, useMemo, useState } from 'react';
+import type { RackDesign } from '../../domain/design/types';
+import { slugify, uniqueId } from '../../domain/ids';
+import {
+  synthesizeDcLayoutFromTopo,
+  type DcFloorplanSpec,
+  type SynthesizedDcLayoutResult,
+} from '../../domain/layout/from-topo';
+import type { DcLayout } from '../../domain/layout/types';
+import type { Library } from '../../domain/library/library';
+import { setDcField, setPhysicalTopoSections } from '../../domain/topo/edit';
+import type { Topology, VirtualTopo } from '../../domain/topo/virtual';
+import { Button } from '../../ui/button';
+import { Field, Section } from '../../ui/fields';
+import { StatGrid, WarningList } from '../../ui/stat-grid';
+
+export interface BuildGeneratedLayoutCommitOptions {
+  topo: Pick<Topology, 'name' | 'source'>;
+  virtual: VirtualTopo;
+  lib: Library;
+  rackDesigns: readonly RackDesign[];
+  existingLayouts: readonly DcLayout[];
+  layoutName: string;
+  dcSpec?: DcFloorplanSpec;
+  preview?: SynthesizedDcLayoutResult;
+  writeBackDeviceLabels?: boolean;
+}
+
+export interface GeneratedLayoutCommit {
+  layout: DcLayout;
+  nextSource: string;
+  replacedExisting: boolean;
+  synthesis: SynthesizedDcLayoutResult;
+}
+
+function parsePositiveIntDraft(raw: string): { ok: boolean; value?: number } {
+  const t = raw.trim();
+  if (!t) return { ok: true, value: undefined };
+  if (!/^\d+$/.test(t)) return { ok: false };
+  const n = Number(t);
+  return Number.isSafeInteger(n) && n >= 1 ? { ok: true, value: n } : { ok: false };
+}
+
+function parsePositiveNumberDraft(raw: string): { ok: boolean; value?: number } {
+  const t = raw.trim();
+  if (!t) return { ok: true, value: undefined };
+  if (!/^\d+(\.\d+)?$/.test(t)) return { ok: false };
+  const n = Number(t);
+  return Number.isFinite(n) && n > 0 ? { ok: true, value: n } : { ok: false };
+}
+
+/**
+ * Builds the `DcLayout` and updated topology YAML source (`dc:` + `device_labels:` + `mapping:`),
+ * preserving an existing layout's `id` when `layoutName.trim()` matches an existing layout.
+ */
+export function buildGeneratedLayoutCommit(opts: BuildGeneratedLayoutCommitOptions): GeneratedLayoutCommit {
+  const trimmedName = opts.layoutName.trim() || opts.topo.name.trim() || 'Generated layout';
+  const existing = opts.existingLayouts.find((l) => l.name.trim() === trimmedName);
+  const layoutId = existing
+    ? existing.id
+    : uniqueId(
+        slugify(trimmedName),
+        opts.existingLayouts.map((x) => x.id),
+      );
+
+  const synthesis =
+    opts.preview ??
+    synthesizeDcLayoutFromTopo({
+      topo: opts.virtual,
+      rackDesigns: opts.rackDesigns,
+      lib: opts.lib,
+      layoutId,
+      layoutName: trimmedName,
+      dcSpec: opts.dcSpec,
+    });
+
+  const layout: DcLayout = {
+    ...synthesis.layout,
+    id: layoutId,
+    name: trimmedName,
+  };
+
+  const eff = synthesis.effectiveDcSpec;
+  let nextSource = opts.topo.source;
+  if (opts.writeBackDeviceLabels !== false) {
+    nextSource = setDcField(nextSource, 'row_blocks', eff.rowBlocks);
+    nextSource = setDcField(nextSource, 'rows_per_block', eff.rowsPerBlock);
+    nextSource = setDcField(nextSource, 'tiles_per_row', eff.tilesPerRow);
+    nextSource = setDcField(nextSource, 'row_power_kw', eff.rowPowerKw);
+    nextSource = setPhysicalTopoSections(nextSource, {
+      deviceLabels: synthesis.deviceLabels,
+      mapping: synthesis.mapping,
+    });
+  }
+
+  return {
+    layout,
+    nextSource,
+    replacedExisting: Boolean(existing),
+    synthesis,
+  };
+}
+
+export interface GenerateLayoutDialogProps {
+  topo: Pick<Topology, 'id' | 'name' | 'source'>;
+  virtual: VirtualTopo;
+  lib: Library;
+  rackDesigns: readonly RackDesign[];
+  existingLayouts: readonly DcLayout[];
+  onCancel(): void;
+  onConfirm(commit: GeneratedLayoutCommit): void;
+}
+
+export function GenerateLayoutDialog({
+  topo,
+  virtual,
+  lib,
+  rackDesigns,
+  existingLayouts,
+  onCancel,
+  onConfirm,
+}: GenerateLayoutDialogProps) {
+  const initialDefaults = useMemo(
+    () =>
+      synthesizeDcLayoutFromTopo({
+        topo: virtual,
+        rackDesigns,
+        lib,
+        layoutName: topo.name,
+        dcSpec: virtual.dc,
+      }).effectiveDcSpec,
+    [virtual, rackDesigns, lib, topo.name],
+  );
+
+  const [layoutName, setLayoutName] = useState(topo.name);
+  const [writeBackDeviceLabels, setWriteBackDeviceLabels] = useState(true);
+  const [confirmedOverwriteId, setConfirmedOverwriteId] = useState<string | undefined>(undefined);
+  const [rowBlocksRaw, setRowBlocksRaw] = useState(() => String(virtual.dc?.rowBlocks ?? initialDefaults.rowBlocks));
+  const [rowsPerBlockRaw, setRowsPerBlockRaw] = useState(() => String(virtual.dc?.rowsPerBlock ?? initialDefaults.rowsPerBlock));
+  const [tilesPerRowRaw, setTilesPerRowRaw] = useState(() => String(virtual.dc?.tilesPerRow ?? initialDefaults.tilesPerRow));
+  const [rowPowerKwRaw, setRowPowerKwRaw] = useState(() => String(virtual.dc?.rowPowerKw ?? initialDefaults.rowPowerKw));
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onCancel]);
+
+  const parsedRowBlocks = parsePositiveIntDraft(rowBlocksRaw);
+  const parsedRowsPerBlock = parsePositiveIntDraft(rowsPerBlockRaw);
+  const parsedTilesPerRow = parsePositiveIntDraft(tilesPerRowRaw);
+  const parsedRowPowerKw = parsePositiveNumberDraft(rowPowerKwRaw);
+  const dcInputsValid =
+    parsedRowBlocks.ok && parsedRowsPerBlock.ok && parsedTilesPerRow.ok && parsedRowPowerKw.ok;
+
+  const dcSpec: DcFloorplanSpec = useMemo(
+    () => ({
+      ...(virtual.dc?.id !== undefined ? { id: virtual.dc.id } : {}),
+      ...(parsedRowBlocks.value !== undefined ? { rowBlocks: parsedRowBlocks.value } : {}),
+      ...(parsedRowsPerBlock.value !== undefined ? { rowsPerBlock: parsedRowsPerBlock.value } : {}),
+      ...(parsedTilesPerRow.value !== undefined ? { tilesPerRow: parsedTilesPerRow.value } : {}),
+      ...(parsedRowPowerKw.value !== undefined ? { rowPowerKw: parsedRowPowerKw.value } : {}),
+    }),
+    [
+      virtual.dc?.id,
+      parsedRowBlocks.value,
+      parsedRowsPerBlock.value,
+      parsedTilesPerRow.value,
+      parsedRowPowerKw.value,
+    ],
+  );
+
+  const trimmedName = layoutName.trim();
+  const existingMatch = existingLayouts.find((l) => l.name.trim() === trimmedName);
+  const targetLayoutId = existingMatch
+    ? existingMatch.id
+    : uniqueId(
+        slugify(trimmedName || topo.name || 'layout'),
+        existingLayouts.map((x) => x.id),
+      );
+
+  const preview = useMemo(
+    () =>
+      synthesizeDcLayoutFromTopo({
+        topo: virtual,
+        rackDesigns,
+        lib,
+        layoutId: targetLayoutId,
+        layoutName: trimmedName || topo.name,
+        dcSpec,
+      }),
+    [virtual, rackDesigns, lib, targetLayoutId, trimmedName, topo.name, dcSpec],
+  );
+
+  const confirmOverwrite = existingMatch ? confirmedOverwriteId === existingMatch.id : false;
+  const canSubmit = trimmedName.length > 0 && dcInputsValid && (!existingMatch || confirmOverwrite);
+
+  const submit = () => {
+    if (!canSubmit) return;
+    onConfirm(
+      buildGeneratedLayoutCommit({
+        topo,
+        virtual,
+        lib,
+        rackDesigns,
+        existingLayouts,
+        layoutName: trimmedName,
+        dcSpec,
+        preview,
+        writeBackDeviceLabels,
+      }),
+    );
+  };
+
+  const roomW = (preview.layout.room.widthMm / 1000).toFixed(1);
+  const roomD = (preview.layout.room.depthMm / 1000).toFixed(1);
+
+  return (
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onCancel();
+      }}
+    >
+      <div className="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="generate-layout-title">
+        <header className="modal-head">
+          <h2 id="generate-layout-title">Generate DC Layout</h2>
+          <Button className="btn-icon" aria-label="Close" title="Close (Esc)" onClick={onCancel}>
+            ✕
+          </Button>
+        </header>
+
+        <div className="modal-body">
+          <Field label="Layout name">
+            <input
+              aria-label="Layout name"
+              value={layoutName}
+              placeholder="Enter layout name"
+              onChange={(e) => setLayoutName(e.target.value)}
+            />
+          </Field>
+          {!trimmedName && <p className="warn">Layout name is required.</p>}
+          {trimmedName && existingMatch && (
+            <div className="modal-overwrite-warn">
+              <p className="warn">
+                {`A layout named "${existingMatch.name}" (${existingMatch.id}) already exists; change the name to create a separate layout or confirm replacement below.`}
+              </p>
+              <label className="checkbox" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <input
+                  type="checkbox"
+                  aria-label="Confirm overwrite existing layout"
+                  checked={confirmOverwrite}
+                  onChange={(e) => setConfirmedOverwriteId(e.target.checked ? existingMatch.id : undefined)}
+                />
+                <span>{`Overwrite existing layout "${existingMatch.name}"`}</span>
+              </label>
+            </div>
+          )}
+
+          <Section title="DC floorplan parameters">
+            <div className="row4">
+              <Field label="Row blocks">
+                <input
+                  aria-label="Dialog row blocks"
+                  inputMode="numeric"
+                  value={rowBlocksRaw}
+                  onChange={(e) => setRowBlocksRaw(e.target.value)}
+                />
+              </Field>
+              <Field label="Rows / block">
+                <input
+                  aria-label="Dialog rows per block"
+                  inputMode="numeric"
+                  value={rowsPerBlockRaw}
+                  onChange={(e) => setRowsPerBlockRaw(e.target.value)}
+                />
+              </Field>
+              <Field label="Tiles / row">
+                <input
+                  aria-label="Dialog tiles per row"
+                  inputMode="numeric"
+                  value={tilesPerRowRaw}
+                  onChange={(e) => setTilesPerRowRaw(e.target.value)}
+                />
+              </Field>
+              <Field label="Row power (kW)">
+                <input
+                  aria-label="Dialog row power (kW)"
+                  inputMode="decimal"
+                  value={rowPowerKwRaw}
+                  onChange={(e) => setRowPowerKwRaw(e.target.value)}
+                />
+              </Field>
+            </div>
+            {!dcInputsValid && (
+              <p className="warn">
+                Row blocks, Rows / block, and Tiles / row must be positive integers; Row power (kW) must be positive.
+              </p>
+            )}
+          </Section>
+
+          <Section title="Preview">
+            <WarningList warnings={preview.warnings} />
+            <StatGrid
+              stats={[
+                { label: 'Total racks', value: preview.layout.assignments.length.toLocaleString('en-US') },
+                { label: 'Hall size', value: `${roomW} × ${roomD} m (${preview.layout.rows.length} rows)` },
+                { label: 'Avg cable length', value: `${preview.averageCableLengthM.toFixed(1)} m` },
+                { label: 'Cross-rack cables', value: preview.cableStats.crossRackCables.toLocaleString('en-US') },
+              ]}
+            />
+            <div className="table-scroll">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Group</th>
+                    <th>Rack design</th>
+                    <th className="num">Devices → Racks</th>
+                    <th className="num">Spare slots</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {preview.groupPlans.map((g) => (
+                    <tr key={g.group} className={g.designId ? '' : 'warn'}>
+                      <td>
+                        <b>{g.group}</b> <span className="muted">({g.role})</span>
+                      </td>
+                      <td>
+                        {g.designId ? (
+                          <>
+                            {g.designName ?? g.designId}
+                            {g.sharedDesign && (
+                              <span className="badge" style={{ marginLeft: 6 }}>
+                                {`Shared (${g.coLocatedGroups.join(' + ')})`}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          'Unmapped (no matching rack design)'
+                        )}
+                      </td>
+                      <td className="num">
+                        {`${g.deviceCount.toLocaleString('en-US')} → ${g.rackCount.toLocaleString('en-US')} rack${g.rackCount === 1 ? '' : 's'}`}
+                      </td>
+                      <td className="num">{g.spareSlots > 0 ? `${g.spareSlots} spare` : '0'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <label className="checkbox" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <input
+                type="checkbox"
+                aria-label="Write back device_labels"
+                checked={writeBackDeviceLabels}
+                onChange={(e) => setWriteBackDeviceLabels(e.target.checked)}
+              />
+              <span>
+                Write back <code>dc:</code>, <code>device_labels:</code>, and <code>mapping:</code> to topology YAML
+              </span>
+            </label>
+          </Section>
+        </div>
+
+        <footer className="modal-foot">
+          <Button onClick={onCancel}>Cancel</Button>
+          <Button variant="primary" disabled={!canSubmit} onClick={submit}>
+            {existingMatch ? 'Replace Layout' : 'Generate'}
+          </Button>
+        </footer>
+      </div>
+    </div>
+  );
+}

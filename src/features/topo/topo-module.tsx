@@ -31,6 +31,8 @@ import { deviceIdProblems } from '../../domain/topo/devices';
 import { addGroup, addLink, newGroupName, newLinkName, setDcField, setDcId, setLinkField } from '../../domain/topo/edit';
 import { parseYaml, type YamlValue } from '../../domain/topo/yaml';
 import { Field } from '../../ui/fields';
+import { Button } from '../../ui/button';
+import { useTraces } from '../../state/traces';
 import { DiagramMenu } from './diagram-menu';
 import { SAMPLE_TOPOLOGY } from '../../domain/topo/sample';
 import { TopoEditor } from './topo-editor';
@@ -38,6 +40,7 @@ import { TopoDiagramView } from './topo-diagram';
 import { TopoBomPane } from './topo-bom';
 import { Draft, TopoInspector, type TopoSelection } from './topo-inspector';
 import { TopoNewMenu } from './topo-new-menu';
+import { GenerateLayoutDialog, type GeneratedLayoutCommit } from './generate-layout-dialog';
 
 export const CODE_WIDTH_DEFAULT = 560;
 export const CODE_WIDTH_MIN = 240;
@@ -121,7 +124,19 @@ const TopoCodePane = memo(function TopoCodePane({ codeHidden, source, problems, 
   );
 });
 
-interface TopoDiagramPaneProps {
+export function applyGeneratedLayoutToStore(topoId: string, commit: GeneratedLayoutCommit): void {
+  if (commit.replacedExisting) {
+    useTraces.getState().removeLayout(commit.layout.id);
+  }
+  useTraces.getState().open(undefined);
+  const store = useAppStore.getState();
+  store.upsert('layouts', commit.layout);
+  store.update('topologies', topoId, (t) => ({ ...t, source: commit.nextSource }));
+  store.select('layout', commit.layout.id);
+  store.setTab('layout');
+}
+
+export interface TopoDiagramPaneProps {
   topoId: string;
   topoName: string;
   virtual: VirtualTopo;
@@ -131,14 +146,16 @@ interface TopoDiagramPaneProps {
   selection: TopoSelection | undefined;
   canLink: boolean;
   yamlValid: boolean;
+  generateDisabledReason?: string;
   onAdd(kind: 'group' | 'link'): void;
+  onGenerateLayout(): void;
   onOptionsChange(next: DiagramOptions): void;
   onResetView?(): void;
   onViewChange(next: DiagramView): void;
   onSelect(sel: TopoSelection | undefined): void;
 }
 
-const TopoDiagramPane = memo(function TopoDiagramPane({
+export const TopoDiagramPane = memo(function TopoDiagramPane({
   topoId,
   topoName,
   virtual,
@@ -148,7 +165,9 @@ const TopoDiagramPane = memo(function TopoDiagramPane({
   selection,
   canLink,
   yamlValid,
+  generateDisabledReason,
   onAdd,
+  onGenerateLayout,
   onOptionsChange,
   onResetView,
   onViewChange,
@@ -162,6 +181,16 @@ const TopoDiagramPane = memo(function TopoDiagramPane({
       toolbar={
         <>
           <TopoNewMenu onAdd={onAdd} canLink={canLink} disabled={yamlValid ? undefined : 'Fix the YAML problems first'} />
+          <Button
+            disabled={Boolean(generateDisabledReason)}
+            title={
+              generateDisabledReason ??
+              'Generate an optimized DC Layout and write device_labels and mapping back to the YAML'
+            }
+            onClick={onGenerateLayout}
+          >
+            Generate Layout
+          </Button>
           <span className="toolbar-sep" />
         </>
       }
@@ -287,6 +316,7 @@ function TopoSplitShell({ codeHidden, rail, codePane, diagramPane, bomPane }: To
 export function TopoModule() {
   const topologies = useAppStore((s) => s.project.topologies);
   const rackDesigns = useAppStore((s) => s.project.rackDesigns);
+  const layouts = useAppStore((s) => s.project.layouts);
   const selectedId = useAppStore((s) => s.selected.topo);
   const select = useAppStore((s) => s.select);
   const upsert = useAppStore((s) => s.upsert);
@@ -297,8 +327,12 @@ export function TopoModule() {
   const togglePane = usePreferences((s) => s.togglePane);
   const [options, setOptions] = useState<DiagramOptions>(DEFAULT_OPTIONS);
   const [selection, setSelection] = useState<TopoSelection>();
+  const [generateOpen, setGenerateOpen] = useState(false);
   const lastValidSourceByTopoRef = useRef<Map<string, string>>(new Map());
-  useEffect(() => setSelection(undefined), [selectedId]);
+  useEffect(() => {
+    setSelection(undefined);
+    setGenerateOpen(false);
+  }, [selectedId]);
   const topo = topologies.find((t) => t.id === selectedId);
   useMemo(() => {
     if (topo && parseTopoLinkNames(topo.source) !== undefined) {
@@ -452,6 +486,26 @@ export function TopoModule() {
     if (curTopo) update('topologies', curTopo.id, (t) => ({ ...t, view: undefined }));
   }, [update]);
 
+  const handleOpenGenerateLayout = useCallback(() => setGenerateOpen(true), []);
+
+  const handleConfirmGenerateLayout = useCallback(
+    (commit: GeneratedLayoutCommit) => {
+      const curTopo = topoRef.current;
+      if (!curTopo) return;
+      setGenerateOpen(false);
+      applyGeneratedLayoutToStore(curTopo.id, commit);
+    },
+    [],
+  );
+
+  const liveVirtual = useMemo(() => (topo ? parseVirtual(topo.source) : virtual), [topo, virtual]);
+  const generateDisabledReason =
+    !yamlValid || liveVirtual.problems.length > 0
+      ? 'Fix the YAML problems before generating a layout'
+      : liveVirtual.groups.length === 0
+        ? 'Add at least one device set group before generating a layout'
+        : undefined;
+
   const create = () => {
     const t: Topology = {
       schema: TOPOLOGY_SCHEMA,
@@ -483,6 +537,7 @@ export function TopoModule() {
   };
 
   return (
+    <>
     <ModuleLayout
       sidebar={
         <Sidebar
@@ -629,7 +684,9 @@ export function TopoModule() {
                 selection={selection}
                 canLink={Object.keys(groups).length > 0}
                 yamlValid={yamlValid}
+                generateDisabledReason={generateDisabledReason}
                 onAdd={add}
+                onGenerateLayout={handleOpenGenerateLayout}
                 onOptionsChange={setOptions}
                 onResetView={hasViewOverrides ? handleResetView : undefined}
                 onViewChange={handleViewChange}
@@ -654,5 +711,17 @@ export function TopoModule() {
         )
       }
     />
+    {topo && generateOpen && !generateDisabledReason && (
+      <GenerateLayoutDialog
+        topo={topo}
+        virtual={liveVirtual}
+        lib={lib}
+        rackDesigns={rackDesigns}
+        existingLayouts={layouts}
+        onCancel={() => setGenerateOpen(false)}
+        onConfirm={handleConfirmGenerateLayout}
+      />
+    )}
+    </>
   );
 }

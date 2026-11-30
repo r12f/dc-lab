@@ -1308,13 +1308,37 @@ function pairRoutedLengthM(
   if (Math.abs(sa.trayX - sb.trayX) < 1e-6) {
     planMm = sa.legFromRackEdgeMm + sb.legFromRackEdgeMm + Math.abs(sa.centerY - sb.centerY);
   } else {
-    let bestVert = Infinity;
-    for (let i = 0; i < horizTrayYs.length; i++) {
-      const yh = horizTrayYs[i];
-      const d = Math.abs(sa.centerY - yh) + Math.abs(sb.centerY - yh);
-      if (d < bestVert) bestVert = d;
+    const ya = sa.centerY;
+    const yb = sb.centerY;
+    const loY = ya < yb ? ya : yb;
+    const hiY = ya < yb ? yb : ya;
+    const n = horizTrayYs.length;
+    let bestVert: number;
+    if (n === 0) {
+      bestVert = hiY - loY;
+    } else {
+      let lo = 0;
+      let hi = n;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (horizTrayYs[mid] < loY) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo < n && horizTrayYs[lo] <= hiY) {
+        bestVert = hiY - loY;
+      } else {
+        bestVert = Infinity;
+        if (lo < n) {
+          const yh = horizTrayYs[lo];
+          bestVert = Math.abs(ya - yh) + Math.abs(yb - yh);
+        }
+        if (lo > 0) {
+          const yh = horizTrayYs[lo - 1];
+          const d = Math.abs(ya - yh) + Math.abs(yb - yh);
+          if (d < bestVert) bestVert = d;
+        }
+      }
     }
-    if (!Number.isFinite(bestVert)) bestVert = Math.abs(sa.centerY - sb.centerY);
     planMm = sa.legFromRackEdgeMm + sb.legFromRackEdgeMm + Math.abs(sa.trayX - sb.trayX) + bestVert;
   }
   const totalMm = planMm + haMm + hbMm;
@@ -3016,6 +3040,7 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     }
   }
   const horizTrayYs = new Float64Array(horizTrayYsList);
+  horizTrayYs.sort();
 
   // 6. Run fast pairwise swap refinement (`V <= 240`) and synchronize `assignments` `designId` + `serves`.
   refineRackPlacementBySwaps(logicalRacks, slotOfRack, rowTypicalW, rowPowerW, graph, horizTrayYs);

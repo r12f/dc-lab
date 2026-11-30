@@ -68,7 +68,7 @@ Note: in `TopoModule` (`div.topo-split`), the collapsible YAML Code & Problems p
 +-------------------------+------------------------+-----------------------------------------------+
 | topo.left-top (左上)    | topo.right             | topo.canvas (画布)                            |
 | [header Topologies/+New]| (代码栏 / 右栏)        | +-------------------------------------------+ |
-| [meta 拓扑名 + DC id]   |                        | | topo.canvas.toolbar [+ New ▾ | Export SVG]| |
+| [meta 拓扑名 + DC id]   |                        | | topo.canvas.toolbar [+ New ▾ | Generate Layout]| |
 | [list 拓扑列表]         | [yaml 源码编辑区       | | topo.canvas.slice-bar [Groups ▾ 分片菜单] | |
 +-------------------------+  textarea (YAML)]      | +-------------------------------------------+ |
 | topo.left-bottom (左下) |                        | | topo.canvas.viewport                      | |
@@ -248,7 +248,7 @@ Every row below is machine-checked by `src/domain/__tests__/ui-map-sync.test.ts`
 | `topo.left-bottom.partitions` | `topo.左下.partitions`, `拓扑.左下.分区` | `src/features/topo/topo-inspector.tsx` | `<Section title="Partitions"` + `aria-label="Add partition"` | Group `Partitions` key / count / sizes grid / 设备组分区键编辑区 |
 | `topo.left-bottom.port-pools` | `topo.左下.port pools`, `拓扑.左下.端口池` | `src/features/topo/topo-inspector.tsx` | `<Section title="Port pools"` + `aria-label="Add port pool"` | Group `Port pools` patterns & per-pool optic selector / 端口池与光模块选择器 |
 | `topo.left-bottom.link-editor` | `topo.左下.link`, `拓扑.左下.链路` | `src/features/topo/topo-inspector.tsx` | `title="Link"` + `<Section title="Pattern">` + `aria-label="Link cable"` | Selected `Link` spec editor (`From`, `To`, `Pattern`, `Cable`) / 拓扑链路规则与线缆编辑器 |
-| `topo.canvas.toolbar` | `topo.画布栏`, `拓扑.工具栏` | `src/features/topo/topo-new-menu.tsx` (`src/features/topo/topo-module.tsx`, `src/ui/canvas-frame.tsx`) | `TopoNewMenu` + `className="canvas-toolbar"` | Virtual topology toolbar (`+ New ▾` group/link, `Export SVG`, zoom, maximize) / 拓扑图工具栏 |
+| `topo.canvas.toolbar` | `topo.画布栏`, `拓扑.工具栏` | `src/features/topo/topo-new-menu.tsx` (`src/features/topo/topo-module.tsx`, `src/features/topo/generate-layout-dialog.tsx`, `src/ui/canvas-frame.tsx`) | `TopoNewMenu` + `Generate Layout` + `className="canvas-toolbar"` | Virtual topology toolbar (`+ New ▾` group/link, `Generate Layout`, `Export SVG`, zoom, maximize) / 拓扑图工具栏（新建、生成机房布局、导出SVG与缩放） |
 | `topo.canvas.slice-bar` | `topo.画布.分片`, `拓扑.画布栏.groups` | `src/features/topo/diagram-menu.tsx` | `Groups ▾` + `Split by partition (outer › inner)` | `Groups ▾` dropdown (partition split nesting, `Port grids`, `Reset box positions`) / 分区嵌套切片与端口网格菜单 |
 | `topo.canvas.viewport` | `topo.画布`, `拓扑.画布` | `src/features/topo/topo-diagram.tsx` (`src/features/topo/topo-module.tsx`) | `TopoDiagramView` + `No device set groups to draw.` | Interactive virtual topology slice SVG diagram / 虚拟拓扑切片主画布 |
 | `topo.bottom.header` | `topo.底栏.标题`, `拓扑.底栏.导出` | `src/features/topo/topo-bom.tsx` | `className="topo-bom-head"` + `Export BOM CSV` + `Export Connections CSV` | `Estimated BOM From Virtual Topo` header & unified CSV exports / 拓扑BOM顶栏与统一CSV导出按钮 |
