@@ -7,6 +7,7 @@ import { applicableCables, deviceFaceSeenFrom, endpointKey, endpointLeg, planCab
 import { estimateLengthM } from '../../domain/design/cabling';
 import { endpointLabel } from '../../domain/design/connectors';
 import { designIssues } from '../../domain/design/issues';
+import { isUnmountedPlacement } from '../../domain/design/placement';
 import { resolvePlacedPort } from '../../domain/design/optics';
 import { cableGroupsOnFace, drawOrder, faceRows, formatPortRef, groupCols, portCell, portName } from '../../domain/device/ports';
 import { isDirectAttach, isFiberShuffle } from '../../domain/optics/cable-types';
@@ -77,7 +78,7 @@ interface DeviceLayout {
   ports: PortBox[]; legs: LegBox[]; titles: { key: string; text: string; x: number; y: number }[];
 }
 
-/** Rack-mounted devices top to bottom (highest top unit first). */
+/** Rack-mounted devices top to bottom (highest top unit first); unmounted placements are excluded. */
 function rackOrder(lib: Library, design: RackDesign) {
   const rack = lib.racks.get(design.templateId);
   const top = (p: Placement) => {
@@ -85,7 +86,9 @@ function rackOrder(lib: Library, design: RackDesign) {
     const d = placedDevice(lib, design, p);
     return p.mount.position + (d && rack ? Math.max(1, unitsIn(d.height, rack.unitSystem)) : 1) - 1;
   };
-  return design.placements.filter((p) => p.mount.kind === 'rack' && hasCablePorts(lib, design, p)).sort((a, b) => top(b) - top(a));
+  return design.placements
+    .filter((p) => p.mount.kind === 'rack' && !isUnmountedPlacement(lib, design, p) && hasCablePorts(lib, design, p))
+    .sort((a, b) => top(b) - top(a));
 }
 
 /** Devices with no cable ports on either face (blanking panels, reserved space…) are left out of the cabling view. */
@@ -94,12 +97,12 @@ function hasCablePorts(lib: Library, design: RackDesign, p: Placement): boolean 
   return !!d && (cableGroupsOnFace(d, 'front').length > 0 || cableGroupsOnFace(d, 'rear').length > 0);
 }
 
-/** Side-mounted devices (vertical PDUs) on one side of the rack, top slot first — as in the elevation. */
+/** Side-mounted devices (vertical PDUs) on one side of the rack, top slot first — as in the elevation; unmounted placements are excluded. */
 function sideOrder(lib: Library, design: RackDesign, side: SideName) {
   const rack = lib.racks.get(design.templateId);
   const elOf = (p: Placement) => (p.mount.kind === 'side' ? rack?.sideElements.find((e) => e.id === (p.mount as { elementId: string }).elementId) : undefined);
   return design.placements
-    .filter((p) => elOf(p)?.side === side)
+    .filter((p) => !isUnmountedPlacement(lib, design, p) && elOf(p)?.side === side)
     .sort((a, b) => (rack?.sideElements.indexOf(elOf(a)!) ?? 0) - (rack?.sideElements.indexOf(elOf(b)!) ?? 0)
       || (a.mount as { slot: number }).slot - (b.mount as { slot: number }).slot);
 }
@@ -196,7 +199,8 @@ export function computeCablingLayout(lib: Library, design: RackDesign, faces: re
   const showFront = faces.includes('front');
   const showRear = faces.includes('rear');
   const used = usedConnectors(design, lib);
-  const cross = crossRackKeys(design, lib);
+  const mountedIds = new Set(design.placements.filter((p) => !isUnmountedPlacement(lib, design, p)).map((p) => p.id));
+  const cross = new Set([...crossRackKeys(design, lib)].filter((k) => mountedIds.has(k.split('|')[0]!)));
   const faultyRuns = designIssues(lib, design).cables;
   const runColor = new Map(design.cables.map((c) => [c.id, faultyRuns.has(c.id) ? paint.danger : lib.cableMedia.get(c.mediaId)?.color ?? paint.inkMuted]));
   // FRONT | REAR with the PDU bays (rear side): left side PDUs | rear devices | right side PDUs.
@@ -392,6 +396,7 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
 
   // Drawing uses the filtered design (stable object per filter, so the layout cache holds); edits use the full one.
   const shown = useMemo(() => visibleDesign(lib, design, filter), [lib, design, filter]);
+  const unmounted = useMemo(() => shown.placements.filter((p) => isUnmountedPlacement(lib, shown, p)), [lib, shown]);
   const L = cablingLayout(lib, shown, faces);
   const light = useTheme().scheme === 'light';
   const { used, cross, devices, legOrder, epByKey, leftSide, rightSide, leftX, frontX, rearX, rightX, width, height, channels } = L;
@@ -512,6 +517,9 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
         <Button disabled={!activeSelection.length} onClick={() => setSelection([])}>Clear</Button>
         {plan?.error && <span className="warn">{plan.error}</span>}
         {!plan?.error && planOverLength && <span className="warn">{planOverLength}</span>}
+        {unmounted.length > 0 && (
+          <span className="warn">{`⚠ ${unmounted.length} unmounted (${unmounted.map((p) => p.label).join(', ')}) — remount in Elevation`}</span>
+        )}
         {message && <span className="muted">{message}</span>}
         <span className="muted">{`${cross.size} cross-rack`}</span>
         {hover && <span className="muted">{hover}</span>}
@@ -533,7 +541,11 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
         ))}
         {/* Front block | rear block (with its PDU bays). */}
         {L.faces.length === 2 && <line x1={leftX - BLOCK_GAP / 2} y1={0} x2={leftX - BLOCK_GAP / 2} y2={height} stroke={paint.inkMuted} strokeDasharray="4 3" />}
-        {devices.length === 0 && <text x={10} y={SECTION_H + 16} fontSize={12} fill={paint.inkMuted}>No devices placed.</text>}
+        {devices.length === 0 && (
+          <text x={10} y={SECTION_H + 16} fontSize={12} fill={paint.inkMuted}>
+            {unmounted.length > 0 ? 'No mounted devices placed (remount unmounted devices in Elevation).' : 'No devices placed.'}
+          </text>
+        )}
         <g onPointerDown={basePointerDown} onPointerOver={basePointerOver} onPointerLeave={() => setHover(undefined)}>
           <CablingBase L={L} light={light} />
         </g>

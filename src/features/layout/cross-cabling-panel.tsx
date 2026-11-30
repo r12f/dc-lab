@@ -6,6 +6,7 @@ import { applicableCrossCables, crossCableWarnings, crossEndKey, crossEndsReachL
 import { isDirectAttach } from '../../domain/optics/cable-types';
 import { endpointKey } from '../../domain/design/cable-assign';
 import { canonicalEndpoint, crossRackKeys } from '../../domain/design/cross-rack';
+import { isUnmountedPlacement } from '../../domain/design/placement';
 import { faceRows, groupCols, portCell, portName } from '../../domain/device/ports';
 import { uniqueId } from '../../domain/ids';
 import { Button } from '../../ui/button';
@@ -46,7 +47,12 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
     const rack = prunedLayout.assignments.find((a) => a.id === rackId);
     const design = rack && designs(rack.designId);
     if (!rack || !design) return [];
-    const validPlacements = new Set(design.placements.filter((p) => lib.devices.get(p.deviceId)).map((p) => p.id));
+    const hasRack = Boolean(lib.racks.get(design.templateId));
+    const validPlacements = new Set(
+      design.placements
+        .filter((p) => lib.devices.get(p.deviceId) && (!hasRack || !isUnmountedPlacement(lib, design, p)))
+        .map((p) => p.id),
+    );
     const validMarks = crossRackKeys(design, lib);
     return ends
       .map((e) => {

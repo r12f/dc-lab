@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 interface FieldProps {
   label: string;
@@ -39,39 +39,108 @@ interface NumberFieldProps {
   disabled?: boolean;
 }
 
-export function NumberField({ label, value, onChange, min, max, step, disabled }: NumberFieldProps) {
+function clampNumberBounds(n: number, min?: number, max?: number): number {
+  let out = n;
+  if (min !== undefined && out < min) out = min;
+  if (max !== undefined && out > max) out = max;
+  return out;
+}
+
+function NumberInput({ value, onChange, min, max, step, disabled }: Omit<NumberFieldProps, 'label'>) {
+  const safeValue = Number.isFinite(value) ? value : 0;
+  const [draft, setDraft] = useState(() => String(safeValue));
+  const [focused, setFocused] = useState(false);
+  const [prevValue, setPrevValue] = useState(safeValue);
+
+  if (safeValue !== prevValue) {
+    setPrevValue(safeValue);
+    if (!focused) {
+      setDraft(String(safeValue));
+    }
+  }
+
+  const commitDraft = (rawDraft: string) => {
+    const s = rawDraft.trim();
+    if (s === '') {
+      if (min === undefined || min <= 0) {
+        setDraft('0');
+        if (safeValue !== 0) onChange(0);
+      } else {
+        const clamped = clampNumberBounds(safeValue, min, max);
+        setDraft(String(clamped));
+        if (clamped !== safeValue) onChange(clamped);
+      }
+      return;
+    }
+    const n = Number(s);
+    if (!Number.isFinite(n)) {
+      setDraft(String(safeValue));
+      return;
+    }
+    const clamped = clampNumberBounds(n, min, max);
+    setDraft(String(clamped));
+    if (clamped !== safeValue) onChange(clamped);
+  };
+
+  return (
+    <input
+      type="number"
+      value={focused ? draft : String(safeValue)}
+      min={min}
+      max={max}
+      step={step}
+      disabled={disabled}
+      onFocus={() => {
+        setFocused(true);
+        setDraft(String(safeValue));
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        const s = raw.trim();
+        if (s === '') {
+          setDraft(raw);
+          if (min === undefined || min <= 0) onChange(0);
+          return;
+        }
+        const n = Number(s);
+        if (!Number.isFinite(n)) {
+          setDraft(raw);
+          return;
+        }
+        if (min !== undefined && min >= 0 && n < 0) {
+          setDraft(String(min));
+          onChange(min);
+          return;
+        }
+        if (min !== undefined && n < min) {
+          setDraft(raw);
+          return;
+        }
+        if (max !== undefined && n > max) {
+          setDraft(String(max));
+          onChange(max);
+          return;
+        }
+        setDraft(raw);
+        onChange(n);
+      }}
+      onBlur={(e) => {
+        setFocused(false);
+        commitDraft(e.currentTarget.value);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          commitDraft(e.currentTarget.value);
+        }
+      }}
+    />
+  );
+}
+
+export function NumberField({ label, ...rest }: NumberFieldProps) {
   return (
     <Field label={label}>
-      <input
-        type="number"
-        value={Number.isFinite(value) ? value : 0}
-        min={min}
-        max={max}
-        step={step}
-        disabled={disabled}
-        onChange={(e) => {
-          const raw = e.target.value.trim();
-          if (raw === '') {
-            onChange(min !== undefined && min > 0 ? min : 0);
-            return;
-          }
-          const n = Number(raw);
-          if (!Number.isFinite(n)) return;
-          if (min !== undefined && min >= 0 && n < 0) {
-            onChange(min);
-            return;
-          }
-          if (min !== undefined && min >= 1 && (step === undefined || step >= 1) && n < min) {
-            onChange(min);
-            return;
-          }
-          if (max !== undefined && n > max) {
-            onChange(max);
-            return;
-          }
-          onChange(n);
-        }}
-      />
+      <NumberInput {...rest} />
     </Field>
   );
 }

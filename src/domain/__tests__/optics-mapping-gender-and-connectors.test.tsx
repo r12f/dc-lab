@@ -42,6 +42,7 @@ function findFieldElementByLabel(node: ReactNode, label: string): ReactElement<R
   if (el.props.label === label && typeof el.props.onChange === 'function') return el;
   const fn = el.type;
   if (typeof fn === 'function') {
+    if (typeof el.props.label === 'string' && typeof el.props.onChange === 'function') return undefined;
     const rendered = (fn as (props: Record<string, unknown>) => ReactNode)(el.props);
     return findFieldElementByLabel(rendered, label);
   }
