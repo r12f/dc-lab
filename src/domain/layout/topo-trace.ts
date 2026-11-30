@@ -4,6 +4,7 @@ import { resolvedPortLegs } from '../design/cross-rack';
 import { cableGroupsOnFace, drawOrder, formatPortRef } from '../device/ports';
 import type { DeviceDefinition, PortGroup } from '../device/types';
 import type { DcLayout } from './types';
+import { displayRackLabel } from './assign';
 import type { DesignLookup } from './tiles';
 import type { Placement } from '../design/types';
 import { isUnmountedPlacement } from '../design/placement';
@@ -489,6 +490,7 @@ export function traceTopology(lib: Library, designs: DesignLookup, layout: DcLay
 /** Human-readable label for one side of a trace (`Rack` or `Rack · SW1 · 2p`), using current rack and placement labels. */
 export function traceSideLabel(lib: Library, designs: DesignLookup, layout: DcLayout, side: TraceSide): string {
   const a = layout.assignments.find((x) => x.id === side.assignmentId);
+  const row = a ? layout.rows?.find((r) => r.id === a.rowId) : undefined;
   const d = a && designs(a.designId);
   const validPorts = normalizeTracePicks(lib, d, side.ports);
   const devs = [...new Set(validPorts.map((x) => x.placementId))].map(
@@ -496,7 +498,7 @@ export function traceSideLabel(lib: Library, designs: DesignLookup, layout: DcLa
   );
   const n = validPorts.length;
   return [
-    a?.label ?? '?',
+    a ? displayRackLabel(a, row) : '?',
     devs.length ? `${devs.slice(0, 2).join(', ')}${devs.length > 2 ? '…' : ''}` : '',
     n ? `${n}p` : '',
   ]
@@ -941,11 +943,12 @@ export function traceDrawing(lib: Library, designs: DesignLookup, layout: DcLayo
   for (const [key, set] of ports) {
     const [assignmentId, placementId] = key.split('#');
     const a = layout.assignments.find((x) => x.id === assignmentId);
+    const row = a ? layout.rows?.find((r) => r.id === a.rowId) : undefined;
     const design = a && designs(a.designId);
     const p = design?.placements.find((x) => x.id === placementId);
     const device = p ? lib.devices.get(p.deviceId) : undefined;
     devNodes.push({
-      key, assignmentId, placementId, rack: a?.label ?? assignmentId, label: p?.label ?? placementId, sub: device?.name ?? '',
+      key, assignmentId, placementId, rack: a ? displayRackLabel(a, row) : assignmentId, label: p?.label ?? placementId, sub: device?.name ?? '',
       device, column: col.get(key) ?? 0,
       side: startDevs.has(key) ? 'a' : bSide.has(key) ? 'b' : undefined, ports: set.size, x: 0, y: 0, w: G.nodeW, h: G.nodeH,
     });

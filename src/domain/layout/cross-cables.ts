@@ -14,6 +14,7 @@ import { unitsIn } from '../units';
 import { cableGroupsOnFace, drawOrder, parsePortRef } from '../device/ports';
 import type { PortGroup } from '../device/types';
 import type { CrossRackCable, CrossRackEnd, DcLayout, RackAssignment } from './types';
+import { displayRackLabel } from './assign';
 import { computeFloorPlan, tileRect, trayRect, type FloorPlan } from './floor-plan';
 import { tileWidthOf, type DesignLookup } from './tiles';
 
@@ -695,8 +696,10 @@ export function crossCableWarnings(lib: Library, designs: DesignLookup, layout: 
     const len = lengths.get(pairKey);
     if (len === undefined) continue;
     const [ia, ib] = pairKey.split('|');
-    const rawA = pruned.assignments.find((x) => x.id === ia)?.label ?? ia;
-    const rawB = pruned.assignments.find((x) => x.id === ib)?.label ?? ib;
+    const aObj = pruned.assignments.find((x) => x.id === ia);
+    const bObj = pruned.assignments.find((x) => x.id === ib);
+    const rawA = aObj ? displayRackLabel(aObj, pruned.rows?.find((r) => r.id === aObj.rowId)) : ia;
+    const rawB = bObj ? displayRackLabel(bObj, pruned.rows?.find((r) => r.id === bObj.rowId)) : ib;
     const [aLabel, bLabel] = rawA.localeCompare(rawB, undefined, { numeric: true }) <= 0 ? [rawA, rawB] : [rawB, rawA];
     if (media.maxLengthM && len > media.maxLengthM) {
       addWarn(`${pairKey}\0max\0${media.id}`, aLabel, bLabel, media.name, len, `exceeds max ${media.maxLengthM} m`);

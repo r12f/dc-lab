@@ -25,7 +25,7 @@ import { axisResizeCursor, labelTransform, planTransform, viewSize } from '../..
 import { ViewRotationContext } from './view-context';
 import { CrossTraces } from './cross-traces';
 import type { LayoutViewItem } from './layout-view';
-import type { TileRef } from '../../domain/layout/assign';
+import { duplicateLayoutNames, type TileRef } from '../../domain/layout/assign';
 
 const NONE_HIDDEN: ReadonlySet<LayoutViewItem> = new Set();
 
@@ -71,6 +71,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
   const pxPerMm = PX_PER_MM;
   const rowPower = new Map(computeDcMetrics(lib, designs, layout).rows.map((r) => [r.rowId, r.typicalW]));
   const assignIndex = buildAssignmentIndex(layout);
+  const duplicateNames = duplicateLayoutNames(layout);
   const rowById = new Map(layout.rows.map((r) => [r.id, r]));
   const aisleById = new Map(layout.aisles.map((a) => [a.id, a]));
   const itDesignIndex = new Map(
@@ -199,7 +200,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
             <g key={r.id} opacity={ghost(r.id)}>
               <RowDrawing lib={lib} designs={designs} layout={layout} row={r} rect={b.rect} powerW={rowPower.get(r.id) ?? 0} showHeader={!hidden.has('row-labels')}
                 rowAssignments={assignIndex.byRow.get(r.id) ?? []} itDesignIndex={itDesignIndex} crossPowerMap={crossPowerMap}
-                designMetrics={designMetrics} selectedInfraServed={selectedInfraServed}
+                designMetrics={designMetrics} selectedInfraServed={selectedInfraServed} duplicateNames={duplicateNames}
                 selection={selection} onSelect={onSelect} onHeaderPointerDown={startDrag('row', r.id)} onRackPointerDown={rackDown} onDropRack={onDropRack}
                 onRackHover={(id, box) => setHover(id && box ? { id, box } : undefined)} />
             </g>

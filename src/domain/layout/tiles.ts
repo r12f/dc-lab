@@ -72,7 +72,10 @@ export function assignmentProblem(
   for (const other of candidates) {
     if (other.rowId !== row.id || other.id === ignoreId) continue;
     const s = spanOf(lib, designs, other);
-    if (startTile < s.end - EPS && s.start < end - EPS) return `Overlaps ${other.label}`;
+    if (startTile < s.end - EPS && s.start < end - EPS) {
+      const otherLabel = other.label.trim() || `${row.name.replace(/\s+/g, '') || 'Row'}-${String(Math.floor(other.startTile) + 1).padStart(2, '0')}`;
+      return `Overlaps ${otherLabel}`;
+    }
   }
   return undefined;
 }

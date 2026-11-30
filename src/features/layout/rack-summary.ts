@@ -1,5 +1,6 @@
 import type { Library } from '../../domain/library/library';
 import type { DcLayout, RackAssignment } from '../../domain/layout/types';
+import { displayRackLabel, rackLabelProblem } from '../../domain/layout/assign';
 import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
 import { assignmentProblem, formatTiles, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
 import { computeRackMetrics, rackPowerWarnings } from '../../domain/design/metrics';
@@ -8,8 +9,10 @@ import { placedDevice } from '../../domain/design/sizing';
 
 /** Multi-line summary of an assigned rack, shown as a hover tooltip. */
 export function rackSummary(lib: Library, designs: DesignLookup, a: RackAssignment, layout?: DcLayout): string[] {
+  const row = layout?.rows.find((x) => x.id === a.rowId);
+  const shownLabel = displayRackLabel(a, row);
   const design = designs(a.designId);
-  if (!design) return [a.label, `Unknown design ${a.designId}`];
+  if (!design) return [shownLabel, `Unknown design ${a.designId}`];
   const rack = lib.racks.get(design.templateId);
   const m = computeRackMetrics(lib, design);
   const crossW = layout ? (crossCablePowerByAssignment(lib, designs, layout).get(a.id) ?? 0) : 0;
@@ -21,9 +24,13 @@ export function rackSummary(lib: Library, designs: DesignLookup, a: RackAssignme
         ...rackPowerWarnings(totalMaxW, m.rackMaxPowerW, m.supplyCapacityW),
         ...m.warnings.filter((w) => w.startsWith('Payload ')),
       ];
-  const row = layout?.rows.find((x) => x.id === a.rowId);
   const locProblem = layout && row ? assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id) : undefined;
-  const warnings = locProblem ? [locProblem, ...baseWarnings] : baseWarnings;
+  const nameProblem = layout ? rackLabelProblem(layout, a.id, a.label) : (!a.label.trim() ? 'Rack label cannot be empty' : undefined);
+  const warnings = [
+    ...(locProblem ? [locProblem] : []),
+    ...(nameProblem ? [nameProblem] : []),
+    ...baseWarnings,
+  ];
   const tiles = tileWidthOf(lib, design);
   const counts = new Map<string, number>();
   for (const p of design.placements) {
@@ -31,7 +38,7 @@ export function rackSummary(lib: Library, designs: DesignLookup, a: RackAssignme
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
   return [
-    `${a.label} — ${design.abbr} · ${design.name}`,
+    `${shownLabel} — ${design.abbr} · ${design.name}`,
     `${rack?.name ?? design.templateId} · ${formatTiles(tiles)} tile(s) from #${formatTiles(a.startTile + 1)}`,
     `Units ${m.usedUnits}/${m.totalUnits} · ${m.deviceCount} device(s)`,
     `Power ${formatPower(m.typicalW + crossW)} typ / ${formatPower(totalMaxW)} max`,

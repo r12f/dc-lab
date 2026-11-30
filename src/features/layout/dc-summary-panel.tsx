@@ -1,3 +1,4 @@
+import { displayRackLabel, displayRowName } from '../../domain/layout/assign';
 import { formatTiles } from '../../domain/layout/tiles';
 import type { Library } from '../../domain/library/library';
 import type { DcLayout } from '../../domain/layout/types';
@@ -17,7 +18,11 @@ function InfraTable({ lib, designs, layout }: { lib: Library; designs: DesignLoo
   const index = buildAssignmentIndex(layout);
   const groups = [...infraGroups(lib, designs, layout, 'power', index), ...infraGroups(lib, designs, layout, 'cdu', index)];
   if (groups.length === 0) return null;
-  const label = (id: string) => index.byId.get(id)?.label ?? id;
+  const rowById = new Map((layout.rows ?? []).map((r) => [r.id, r]));
+  const label = (id: string) => {
+    const a = index.byId.get(id);
+    return a ? displayRackLabel(a, rowById.get(a.rowId)) : id;
+  };
   return (
     <table className="table">
       <thead><tr><th>Power / CDU</th><th>Serves</th><th className="num">Capacity / IT max</th></tr></thead>
@@ -75,7 +80,7 @@ export function DcSummaryPanel({ lib, designs, layout, editor }: { lib: Library;
               const row = layout.rows.find((x) => x.id === r.rowId);
               return (
                 <tr key={r.rowId} className={r.typicalW > r.budgetW || r.hasProblem ? 'warn' : ''}>
-                  <td>{row?.name}</td>
+                  <td>{row ? displayRowName(row) : r.rowId}</td>
                   <td className="num">{`${formatTiles(r.tilesUsed)} / ${row?.tileCount ?? 0}`}</td>
                   <td className="num">{`${formatPower(r.typicalW)} / ${formatPower(r.budgetW)}`}</td>
                   <td className="num" title="Max power drawn from PDUs (power racks excluded)">{r.pduCount ? `${r.demandKw.toFixed(1)} kW / ${r.pduCount} PDU` : '—'}</td>
