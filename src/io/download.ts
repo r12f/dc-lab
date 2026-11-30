@@ -54,6 +54,19 @@ export function downloadChunks(
   setTimeout(() => URL.revokeObjectURL(url), revokeDelayMs);
 }
 
+/** Formats an unknown disk/stream failure (`DOMException`, `Error`, or string) for user-visible alerts. */
+export function formatExportError(err: unknown): string {
+  if (err instanceof Error || (typeof err === 'object' && err !== null && ('message' in err || 'name' in err))) {
+    const e = err as { name?: string; message?: string };
+    const name = typeof e.name === 'string' && e.name && e.name !== 'Error' ? e.name : '';
+    const msg = typeof e.message === 'string' ? e.message.trim() : '';
+    if (name && msg && !msg.startsWith(name)) return `${name}: ${msg}`;
+    if (msg) return msg;
+    if (name) return name;
+  }
+  return String(err);
+}
+
 /**
  * Stream CSV `Uint8Array` chunks to disk or a browser `Blob` download while yielding periodically to keep the UI responsive:
  * - When `totalLinks >= 100_000` and `supportsFsAccess()`, opens `showSaveFilePicker` + `handle.createWritable()` so
@@ -66,7 +79,9 @@ export async function saveCsvStream(
   totalLinks: number,
   createStream: () => Iterable<CsvStreamChunk>,
   onProgress?: (writtenRows: number, totalRows: number) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
+  if (signal?.aborted) return;
   let lastYieldMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
   const maybeYield = async (): Promise<void> => {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -87,17 +102,27 @@ export async function saveCsvStream(
       if (isAbort(err)) return;
       throw err;
     }
+    if (signal?.aborted) return;
 
     const writable = await handle.createWritable();
     try {
       for (const { chunk, writtenRows, totalRows } of createStream()) {
+        if (signal?.aborted) {
+          await writable.abort?.().catch(() => undefined);
+          return;
+        }
         await writable.write(chunk as unknown as BufferSource);
         onProgress?.(writtenRows, totalRows);
         await maybeYield();
       }
+      if (signal?.aborted) {
+        await writable.abort?.().catch(() => undefined);
+        return;
+      }
       await writable.close();
     } catch (err) {
       await writable.abort?.().catch(() => undefined);
+      if (signal?.aborted) return;
       throw err;
     }
     return;
@@ -105,10 +130,12 @@ export async function saveCsvStream(
 
   const parts: BlobPart[] = [];
   for (const { chunk, writtenRows, totalRows } of createStream()) {
+    if (signal?.aborted) return;
     parts.push(chunk as unknown as BlobPart);
     onProgress?.(writtenRows, totalRows);
     await maybeYield();
   }
+  if (signal?.aborted) return;
   downloadChunks(filename, parts, 'text/csv;charset=utf-8', STREAM_BLOB_REVOKE_DELAY_MS);
 }
 
