@@ -24,5 +24,6 @@ export interface FileGateway {
 
 /** True when the user dismissed a picker (not an error worth reporting). */
 export function isAbort(e: unknown): boolean {
-  return e instanceof DOMException && e.name === 'AbortError';
+  if (typeof DOMException !== 'undefined' && e instanceof DOMException && e.name === 'AbortError') return true;
+  return typeof e === 'object' && e !== null && (e as { name?: string }).name === 'AbortError';
 }
