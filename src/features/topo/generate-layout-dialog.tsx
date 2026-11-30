@@ -82,7 +82,7 @@ export function buildGeneratedLayoutCommit(opts: BuildGeneratedLayoutCommitOptio
 
   const eff = synthesis.effectiveDcSpec;
   let nextSource = opts.topo.source;
-  if (opts.writeBackDeviceLabels !== false) {
+  if (opts.writeBackDeviceLabels !== false && synthesis.layout.assignments.length > 0) {
     nextSource = setDcField(nextSource, 'row_blocks', eff.rowBlocks);
     nextSource = setDcField(nextSource, 'rows_per_block', eff.rowsPerBlock);
     nextSource = setDcField(nextSource, 'tiles_per_row', eff.tilesPerRow);
@@ -197,8 +197,13 @@ export function GenerateLayoutDialog({
     [virtual, rackDesigns, lib, targetLayoutId, trimmedName, topo.name, dcSpec],
   );
 
+  const hasMappedRacks = preview.layout.assignments.length > 0;
   const confirmOverwrite = existingMatch ? confirmedOverwriteId === existingMatch.id : false;
-  const canSubmit = trimmedName.length > 0 && dcInputsValid && (!existingMatch || confirmOverwrite);
+  const canSubmit =
+    trimmedName.length > 0 &&
+    dcInputsValid &&
+    hasMappedRacks &&
+    (!existingMatch || confirmOverwrite);
 
   const submit = () => {
     if (!canSubmit) return;
@@ -308,7 +313,11 @@ export function GenerateLayoutDialog({
             <WarningList warnings={preview.warnings} />
             <StatGrid
               stats={[
-                { label: 'Total racks', value: preview.layout.assignments.length.toLocaleString('en-US') },
+                {
+                  label: 'Total racks',
+                  value: preview.layout.assignments.length.toLocaleString('en-US'),
+                  warn: !hasMappedRacks,
+                },
                 { label: 'Hall size', value: `${roomW} × ${roomD} m (${preview.layout.rows.length} rows)` },
                 { label: 'Avg cable length', value: `${preview.averageCableLengthM.toFixed(1)} m` },
                 { label: 'Cross-rack cables', value: preview.cableStats.crossRackCables.toLocaleString('en-US') },
@@ -353,6 +362,11 @@ export function GenerateLayoutDialog({
                 </tbody>
               </table>
             </div>
+            {!hasMappedRacks && (
+              <p className="warn">
+                Cannot generate an empty layout: map at least one device set group to an IT rack design in Rack Designer first.
+              </p>
+            )}
             <label className="checkbox" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
               <input
                 type="checkbox"
@@ -369,7 +383,12 @@ export function GenerateLayoutDialog({
 
         <footer className="modal-foot">
           <Button onClick={onCancel}>Cancel</Button>
-          <Button variant="primary" disabled={!canSubmit} onClick={submit}>
+          <Button
+            variant="primary"
+            disabled={!canSubmit}
+            title={!hasMappedRacks ? 'Map at least one device set group to an IT rack design first' : undefined}
+            onClick={submit}
+          >
             {existingMatch ? 'Replace Layout' : 'Generate'}
           </Button>
         </footer>
