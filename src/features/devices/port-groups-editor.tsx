@@ -3,6 +3,7 @@ import { formatGbps } from '../../domain/units';
 import type { DeviceDefinition, OpticalEngine, Phase, PortFace, PortGroup, PortRole } from '../../domain/device/types';
 import { FORM_FACTORS, formFactorSpec, HEAT_SINKS, heatSinkOf, type HeatSink } from '../../domain/ports/form-factors';
 import { newPortGroup } from '../../domain/device/factory';
+import { normalizePortGroup, PSU_GROUP_ID, supportsBreakoutModes } from '../../domain/device/ports';
 import { PORT_ROLES, ROLE_TRAITS } from '../../domain/device/roles';
 import { uniqueId } from '../../domain/ids';
 import { groupConnector } from '../../domain/device/port-label';
@@ -97,15 +98,21 @@ function formFactorOptions(current: string) {
   return list.map((id) => ({ value: id, label: `${id} (${formFactorSpec(id).kind})` }));
 }
 
-const engineOptions = [{ value: 'cpo' as OpticalEngine, label: 'CPO (co-packaged)' }, { value: 'npo' as OpticalEngine, label: 'NPO (near-packaged)' }];
+const engineOptions: { value: '' | OpticalEngine; label: string }[] = [
+  { value: '', label: 'None (passive / adapter)' },
+  { value: 'cpo', label: 'CPO (co-packaged)' },
+  { value: 'npo', label: 'NPO (near-packaged)' },
+];
 
 function EngineFields({ group, set }: { group: PortGroup; set(p: Partial<PortGroup>): void }) {
   return (
-    <div className="row2">
-      <SelectField<OpticalEngine> label="Optical engine" value={group.opticalEngine ?? 'cpo'} options={engineOptions}
-        onChange={(opticalEngine) => set({ opticalEngine })} />
-      <CommaListField label="Supported reaches" items={group.reaches ?? []} parse={parseCommaStrings}
-        onChange={(reaches) => set({ reaches: reaches.length ? reaches : undefined })} />
+    <div className={group.opticalEngine ? 'row2' : undefined}>
+      <SelectField<'' | OpticalEngine> label="Optical engine" value={group.opticalEngine ?? ''} options={engineOptions}
+        onChange={(v) => set({ opticalEngine: (v || undefined) as OpticalEngine | undefined })} />
+      {group.opticalEngine && (
+        <CommaListField label="Supported reaches" items={group.reaches ?? []} parse={parseCommaStrings}
+          onChange={(reaches) => set({ reaches: reaches.length ? reaches : undefined })} />
+      )}
     </div>
   );
 }
@@ -121,8 +128,18 @@ function OutletFields({ group, set }: { group: PortGroup; set(p: Partial<PortGro
   );
 }
 
-function PortGroupForm({ group, onChange, onRemove }: { group: PortGroup; onChange(g: PortGroup): void; onRemove(): void }) {
-  const set = (patch: Partial<PortGroup>) => onChange({ ...group, ...patch });
+function PortGroupForm({
+  group,
+  takenIds,
+  onChange,
+  onRemove,
+}: {
+  group: PortGroup;
+  takenIds: readonly string[];
+  onChange(g: PortGroup): void;
+  onRemove(): void;
+}) {
+  const set = (patch: Partial<PortGroup>) => onChange(normalizePortGroup({ ...group, ...patch }));
   const pluggable = ROLE_TRAITS[group.role].pluggable;
   return (
     <details className="card" open={false}>
@@ -133,7 +150,7 @@ function PortGroupForm({ group, onChange, onRemove }: { group: PortGroup; onChan
       </div>
       <div className="row3">
         <SelectField label="Form factor" value={group.formFactor} options={formFactorOptions(group.formFactor)}
-          onChange={(formFactor) => set({ formFactor, opticalEngine: formFactorSpec(formFactor).kind === 'fiber' ? group.opticalEngine ?? 'cpo' : undefined })} />
+          onChange={(formFactor) => set({ formFactor })} />
         <NumberField label="Count" value={group.count} min={0} onChange={(count) => set({ count })} />
         <NumberField label="Speed G" value={group.speedGbps} min={0} onChange={(speedGbps) => set({ speedGbps })} />
       </div>
@@ -160,13 +177,13 @@ function PortGroupForm({ group, onChange, onRemove }: { group: PortGroup; onChan
         onChange={(n) => set({ faceRow: n > 0 ? n : undefined })} />
       <label className="checkbox">
         <input type="checkbox" checked={!!group.passThrough}
-          onChange={(e) => set({ passThrough: e.target.checked ? { rearId: `${group.id}-r` } : undefined })} />
+          onChange={(e) => set({ passThrough: e.target.checked ? { rearId: uniqueId(`${group.id}-r`, takenIds) } : undefined })} />
         Pass-through (each port continues to the same port on the other face — patch panel / fiber housing adapters, RJ45 couplers)
       </label>
       {group.passThrough && (
         <div className="row3">
           <TextField label="Other face group id" value={group.passThrough.rearId}
-            onChange={(rearId) => rearId && set({ passThrough: { ...group.passThrough!, rearId } })} />
+            onChange={(rearId) => set({ passThrough: { ...group.passThrough!, rearId } })} />
           <TextField label="Other face label" value={group.passThrough.rearLabel ?? ''}
             onChange={(v) => set({ passThrough: { ...group.passThrough!, rearLabel: v || undefined } })} />
           {formFactorSpec(group.formFactor).kind === 'fiber' && (
@@ -188,7 +205,7 @@ function PortGroupForm({ group, onChange, onRemove }: { group: PortGroup; onChan
           options={HEAT_SINKS.map((h) => ({ value: h, label: h === 'IHS' ? 'IHS (integrated)' : 'RHS (riding / cold plate)' }))}
           onChange={(heatSink) => set({ heatSink })} />
       )}
-      {pluggable && (
+      {supportsBreakoutModes(group) && (
         <CommaListField label="Breakout modes (e.g. 2x400G, 4x200G)" items={group.breakoutModes}
           parse={parseCommaStrings}
           onChange={(breakoutModes) => set({ breakoutModes })} />
@@ -216,12 +233,18 @@ function PortGroupForm({ group, onChange, onRemove }: { group: PortGroup; onChan
 export function PortGroupsEditor({ device, onChange }: Props) {
   // Derived other-face groups of pass-through groups are not edited (they follow their group); ids of both taken.
   const own = device.ports.filter((g) => !g.passThroughOf);
+  const takenIds = [
+    PSU_GROUP_ID,
+    ...own.map((g) => g.id),
+    ...own.flatMap((g) => (g.passThrough?.rearId.trim() ? [g.passThrough.rearId.trim()] : [])),
+  ];
   const setPorts = (ports: PortGroup[]) => onChange({ ...device, ports });
-  const add = () => setPorts([...own, newPortGroup(uniqueId('ports', device.ports.map((p) => p.id)))]);
+  const add = () => setPorts([...own, newPortGroup(uniqueId('ports', takenIds))]);
   return (
     <Section title="Port groups" actions={<Button onClick={add}>+ Group</Button>}>
       {own.map((g) => (
         <PortGroupForm key={`${device.id}:${g.id}`} group={g}
+          takenIds={takenIds}
           onChange={(ng) => setPorts(own.map((x) => (x.id === g.id ? ng : x)))}
           onRemove={() => setPorts(own.filter((x) => x.id !== g.id))} />
       ))}

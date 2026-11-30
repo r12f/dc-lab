@@ -1,8 +1,18 @@
 import { act, useState } from 'react';
 import type { Root } from 'react-dom/client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { normalizeDeviceForCategory } from '../../../domain/device/categories';
+import { withPassThrough } from '../../../domain/device/ports';
 import { DEVICE_TEMPLATES } from '../../../domain/device/templates';
 import type { DeviceDefinition } from '../../../domain/device/types';
+import { validateDevice } from '../../../domain/device/validate';
+import { Library } from '../../../domain/library/library';
+import { emptyProject } from '../../../domain/project/types';
+import { SHIPPED_CATALOG } from '../../../domain/__tests__/catalog-fixture';
+import { resolvePlacedPort } from '../../../domain/design/optics';
+import type { DesignEditor } from '../../designer/use-design-editor';
+import { CablingView } from '../../designer/cabling-view';
+import { RackDeviceDrawing } from '../drawing/rack-device-drawing';
 import {
   PortGroupsEditor,
   parseCommaStrings,
@@ -418,5 +428,202 @@ describe('PortGroupsEditor comma-separated fields', () => {
     typeCharByChar(breakoutInput, '2x400G, 4x200G');
     expect(breakoutInput.value).toBe('2x400G, 4x200G');
     expect(latest.ports[0].breakoutModes).toEqual(['2x400G', '4x200G']);
+  });
+
+  it('supports passive fiber Optical engine = None, clears hidden breakoutModes, allows clearing Other face group id, and prevents duplicate React keys', async () => {
+    const doc = new FakeDocument();
+    g.IS_REACT_ACT_ENVIRONMENT = true;
+    g.document = doc;
+    g.window = doc.defaultView;
+    g.HTMLElement = FakeElement;
+    g.HTMLInputElement = FakeElement;
+    g.HTMLIFrameElement = FakeIFrameElement;
+
+    const { createRoot } = await import('react-dom/client');
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    activeRoot = createRoot(container as unknown as Element);
+
+    const patchPanelInit = DEVICE_TEMPLATES.find((t) => t.id === 'patch-panel')!.build('new-patch-panel');
+    let latest: DeviceDefinition = patchPanelInit;
+    let switchDevice: (next: DeviceDefinition) => void = () => {};
+
+    function Harness() {
+      const [dev, setDev] = useState<DeviceDefinition>(patchPanelInit);
+      latest = dev;
+      switchDevice = setDev;
+      return (
+        <PortGroupsEditor
+          device={dev}
+          onChange={(next) => {
+            latest = normalizeDeviceForCategory(next);
+            setDev(latest);
+          }}
+        />
+      );
+    }
+
+    act(() => {
+      activeRoot!.render(<Harness />);
+    });
+
+    const selectByLabelIn = (scope: FakeElement, prefix: string): FakeElement => {
+      const lbl = scope.queryAll(
+        (el) =>
+          el.tagName === 'LABEL' &&
+          (el.queryAll((s) => s.className === 'field-label')[0]?.textContent.startsWith(prefix) ?? false),
+      )[0];
+      expect(lbl).toBeDefined();
+      return lbl.queryAll((el) => el.tagName === 'SELECT')[0]!;
+    };
+
+    const inputByLabelIn = (scope: FakeElement, prefix: string): FakeElement => {
+      const lbl = scope.queryAll(
+        (el) =>
+          el.tagName === 'LABEL' &&
+          (el.queryAll((s) => s.className === 'field-label')[0]?.textContent.startsWith(prefix) ?? false),
+      )[0];
+      expect(lbl).toBeDefined();
+      return lbl.queryAll((el) => el.tagName === 'INPUT')[0]!;
+    };
+
+    const changeSelect = (sel: FakeElement, val: string) => {
+      act(() => {
+        Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!.call(sel, val);
+        sel.dispatch('change', { bubbles: true });
+      });
+    };
+
+    // 1. Passive patch-panel template renders Optical engine = None (value '') instead of CPO:
+    const detailsCards = () => container.queryAll((el) => el.tagName === 'DETAILS');
+    expect(selectByLabelIn(detailsCards()[0], 'Optical engine').value).toBe('');
+    expect(latest.ports[0].opticalEngine).toBeUndefined();
+
+    // 2. Start from blank switch with + Group twice -> PORTS and PORTS-2:
+    const blankSwitch: DeviceDefinition = {
+      ...DEVICE_TEMPLATES.find((t) => t.id === 'switch')!.build('custom-sw'),
+      ports: [],
+    };
+    act(() => {
+      switchDevice(blankSwitch);
+    });
+    const addBtn = () => container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '+ Group')[0]!;
+    act(() => {
+      addBtn().dispatch('click', { bubbles: true });
+    });
+    act(() => {
+      addBtn().dispatch('click', { bubbles: true });
+    });
+    expect(latest.ports.map((p) => p.id)).toEqual(['ports', 'ports-2']);
+    expect(latest.ports[0].breakoutModes).toEqual(['4x25G']);
+
+    // Setting Form factor = LC on PORTS keeps Optical engine = None (NOT forced CPO) and clears hidden breakoutModes:
+    changeSelect(selectByLabelIn(detailsCards()[0], 'Form factor'), 'LC');
+    expect(latest.ports[0].opticalEngine).toBeUndefined();
+    expect(latest.ports[0].breakoutModes).toEqual([]);
+    const summary0 = detailsCards()[0].queryAll((el) => el.tagName === 'SUMMARY')[0]!.textContent;
+    expect(summary0).toContain('32x LC 100G');
+    expect(summary0).not.toContain('CPO');
+
+    // Explicitly choosing CPO enables Supported reaches; switching back to None clears opticalEngine, reaches, and breakoutModes:
+    changeSelect(selectByLabelIn(detailsCards()[0], 'Optical engine'), 'cpo');
+    expect(latest.ports[0].opticalEngine).toBe('cpo');
+    typeCharByChar(inputByLabelIn(detailsCards()[0], 'Supported reaches'), 'DR4');
+    expect(latest.ports[0].reaches).toEqual(['DR4']);
+    changeSelect(selectByLabelIn(detailsCards()[0], 'Optical engine'), '');
+    expect(latest.ports[0].opticalEngine).toBeUndefined();
+    expect(latest.ports[0].reaches).toBeUndefined();
+
+    // 3. On PORTS-2 (starts with QSFP28 + breakoutModes ['4x25G']), switching Role = Management, Form factor = RJ45, Speed G = 1
+    //    clears hidden breakoutModes so validateDevice has zero '4x25G exceeds 1G' error:
+    expect(latest.ports[1].breakoutModes).toEqual(['4x25G']);
+    changeSelect(selectByLabelIn(detailsCards()[1], 'Role'), 'mgmt');
+    changeSelect(selectByLabelIn(detailsCards()[1], 'Form factor'), 'RJ45');
+    act(() => {
+      setNativeInputValue(inputByLabelIn(detailsCards()[1], 'Speed G'), '1');
+    });
+    expect(latest.ports[1].breakoutModes).toEqual([]);
+    changeSelect(selectByLabelIn(detailsCards()[0], 'Takes cable'), 'female');
+    expect(validateDevice(latest)).toEqual([]);
+
+    // 4. Enable Pass-through on PORTS and PORTS-2, backspace Other face group id to empty '', and type 'rear':
+    const togglePassThrough = (card: FakeElement) => {
+      const cb = card.queryAll((el) => el.tagName === 'INPUT' && el.type === 'checkbox')[0]!;
+      act(() => {
+        cb.checked = true;
+        cb.dispatch('click', { bubbles: true });
+        cb.dispatch('change', { bubbles: true });
+      });
+    };
+    togglePassThrough(detailsCards()[0]);
+    togglePassThrough(detailsCards()[1]);
+
+    const rearInput0 = inputByLabelIn(detailsCards()[0], 'Other face group id');
+    expect(rearInput0.value).toBe('ports-r');
+    typeCharByChar(rearInput0, 'rear');
+    expect(rearInput0.value).toBe('rear');
+    expect(latest.ports[0].passThrough?.rearId).toBe('rear');
+
+    // Colliding 'rear' on PORTS-2 as well: clearing to '' works, typing 'rear' produces 'rear',
+    // validateDevice reports the collision, and rendering Devices + Rack Designer logs ZERO duplicate-key errors!
+    const rearInput1 = inputByLabelIn(detailsCards()[1], 'Other face group id');
+    typeCharByChar(rearInput1, 'rear');
+    expect(rearInput1.value).toBe('rear');
+    expect(latest.ports[1].passThrough?.rearId).toBe('rear');
+    expect(validateDevice(latest)).toContain('PORTS-2: other-face id "rear" is already used');
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const placement = {
+        id: 'p1',
+        label: 'PP1',
+        deviceId: latest.id,
+        mount: { kind: 'rack' as const, position: 1, face: 'front' as const },
+        portSettings: {},
+        groupSettings: {},
+      };
+      const project = {
+        ...emptyProject(),
+        devices: [latest],
+        rackDesigns: [
+          {
+            id: 'rack-1',
+            name: 'Rack 1',
+            abbr: 'R1',
+            templateId: SHIPPED_CATALOG.racks[0].id,
+            placements: [placement],
+            cables: [],
+          },
+        ],
+      };
+      const lib = new Library(SHIPPED_CATALOG, project);
+      const expanded = withPassThrough(latest);
+      const ctx = {
+        lib,
+        selectedPorts: new Set<string>(),
+        resolve: (ref: string) => resolvePlacedPort(lib, expanded, placement, ref),
+      };
+      act(() => {
+        activeRoot!.render(
+          <div>
+            <svg>
+              <RackDeviceDrawing device={expanded} ctx={ctx} />
+            </svg>
+            <CablingView
+              lib={lib}
+              design={project.rackDesigns[0]}
+              editor={{ update: () => {} } as unknown as DesignEditor}
+              onSelectCable={() => {}}
+            />
+          </div>,
+        );
+      });
+      const dupKeyErrors = errSpy.mock.calls.filter((args) =>
+        args.some((a) => String(a).includes('same key')),
+      );
+      expect(dupKeyErrors).toEqual([]);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });
