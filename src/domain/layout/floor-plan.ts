@@ -73,6 +73,13 @@ export function computeFloorPlan(l: DcLayout): FloorPlan {
   return { bands, rects: new Map(bands.map((b) => [b.id, b.rect])), usedWidthMm, usedDepthMm: y - ws.y, blocks };
 }
 
+/** True when `tray` runs east–west (a floating tray across rows, or an overhead tray along a cross aisle). */
+export function trayRunsEastWest(plan: FloorPlan, tray: CableTray): boolean {
+  if (tray.floating) return true;
+  const band = tray.overId ? plan.bands.find((x) => x.id === tray.overId) : undefined;
+  return Boolean(band?.cross);
+}
+
 /**
  * A tray's rect. Aisle tray: along its aisle / cross aisle, full length, centred and shifted `offsetMm` across.
  * Floating tray: east–west across the rows from `fromId` to `toId` (both bands included), `widthMm` deep at `y`.
@@ -87,10 +94,11 @@ export function trayRect(plan: FloorPlan, tray: CableTray): Rect | undefined {
     const x1 = Math.max(a.x + a.widthMm, b.x + b.widthMm);
     return { x: x0, y: tray.y, widthMm: x1 - x0, depthMm: tray.widthMm };
   }
-  const b = tray.overId ? plan.rects.get(tray.overId) : undefined;
-  if (!b) return undefined;
+  const band = tray.overId ? plan.bands.find((x) => x.id === tray.overId) : undefined;
+  if (!band) return undefined;
+  const b = band.rect;
   const off = tray.offsetMm ?? 0;
-  if (b.widthMm > b.depthMm) {
+  if (band.cross) {
     return { x: b.x, y: b.y + (b.depthMm - tray.widthMm) / 2 + off, widthMm: b.widthMm, depthMm: tray.widthMm };
   }
   return { x: b.x + (b.widthMm - tray.widthMm) / 2 + off, y: b.y, widthMm: tray.widthMm, depthMm: b.depthMm };

@@ -3,7 +3,7 @@ import type { Library } from '../../domain/library/library';
 import type { CrossRackCable, CrossRackEnd, DcLayout } from '../../domain/layout/types';
 import { displayRackLabel } from '../../domain/layout/assign';
 import type { DesignLookup } from '../../domain/layout/tiles';
-import { applicableCrossCables, crossCableWarnings, crossEndKey, crossEndsReachLimit, crossRackLayout, estimateRackPairLengthM, planCrossCables, pruneCrossCables, usedCrossEnds } from '../../domain/layout/cross-cables';
+import { applicableCrossCables, crossCableWarnings, crossEndKey, crossEndsReachLimit, crossRackLayout, estimateRackPairLengthM, hasRackPairTrayRoute, planCrossCables, pruneCrossCables, usedCrossEnds } from '../../domain/layout/cross-cables';
 import { isDirectAttach } from '../../domain/optics/cable-types';
 import { endpointKey } from '../../domain/design/cable-assign';
 import { canonicalEndpoint, crossRackKeys } from '../../domain/design/cross-rack';
@@ -70,6 +70,10 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
   const sameRack = Boolean(sideA && sideA === sideB);
   const pairLengthM = useMemo(
     () => (sideA && sideB && !sameRack ? estimateRackPairLengthM(lib, designs, prunedLayout, sideA, sideB) : undefined),
+    [lib, designs, prunedLayout, sideA, sideB, sameRack],
+  );
+  const pairHasTrayRoute = useMemo(
+    () => (sideA && sideB && !sameRack ? hasRackPairTrayRoute(lib, designs, prunedLayout, sideA, sideB) : true),
     [lib, designs, prunedLayout, sideA, sideB, sameRack],
   );
   const layoutWarnings = useMemo(() => crossCableWarnings(lib, designs, prunedLayout), [lib, designs, prunedLayout]);
@@ -155,7 +159,7 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
             {`Set B${selected ? ` = ${displayRackLabel(selected, prunedLayout.rows?.find((r) => r.id === selected.rowId))}` : ''}`}
           </Button>
         </div>
-        <SelectField<string> label={`Cable (${cables.length} fit${pairLengthM !== undefined ? ` · ${pairLengthM} m route` : ''})`} value={media}
+        <SelectField<string> label={`Cable (${cables.length} fit${pairLengthM !== undefined ? ` · ${pairLengthM} m ${pairHasTrayRoute ? 'route' : 'direct fallback'}` : ''})`} value={media}
           options={cables.length
             ? cables.map((m) => ({
                 value: m.id,
@@ -168,6 +172,9 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
             : [{ value: '', label: 'No cable fits' }]}
           onChange={setMediaId} />
         {plan?.error && <p className="warn">{plan.error}</p>}
+        {!plan?.error && !pairHasTrayRoute && pairLengthM !== undefined && (
+          <p className="warn">{`No connected data tray route (${pairLengthM} m direct fallback)`}</p>
+        )}
         {!plan?.error && overLengthPreview && <p className="warn">{overLengthPreview}</p>}
         <div className="row2">
           <Button variant="primary" disabled={!plan || !!plan.error} onClick={assign}>

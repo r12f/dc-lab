@@ -26,7 +26,7 @@ south (down), units are millimetres.
 - `sequence`: ids of rows and aisles from west to east; a cross aisle in it ends one row block and starts the next
   (south of it).
 - `trays[]`: overhead cable trays, `kind` (data/power), `widthMm`, drawn on top of everything; two sorts:
-  - **aisle tray** — `overId`, `offsetMm?`: runs along an aisle or cross aisle, its full length, centred on it and
+  - **aisle tray** — `overId`, `offsetMm?`: runs along an aisle or cross aisle, its full length (north–south along a lengthwise pod aisle regardless of aisle width vs row depth; east–west along a cross aisle), centred on it and
     shifted `offsetMm` across it (+ = east / south). Old `aisleId` loads as `overId`.
   - **floating tray** — `floating: true`, `fromId`, `toId`, `y`: runs **across the rows** (east–west, perpendicular
     to them, over the rack tops) from band `fromId` to band `toId` (rows / aisles, both included; may span row blocks)
@@ -182,8 +182,8 @@ count at a time, B its B count; tried reversed when the cable runs the other way
 
 **Traces**: drawn in every mode, one thin line per rack pair (all its cables aggregated), from the midpoint of one rack's edge (the edge facing its route) to the other's — never through the rack, so rack labels stay readable. Each pair has its own colour from the layout palette (light themes: candy macaron mint / lavender / pistachio / rose-pink / aqua / periwinkle; dark: saturated greens and magentas; never an alert hue), ~2.6 px at any zoom over a paper casing. Traces sharing a tray are drawn on top of each other; every shared run (≥ 1 m, so not the short legs into racks) shows a badge with the number of traces on it (hover: pairs, cables, fibers). Path: from the rack centre to the
 nearest point of the nearest aisle data tray — the tray beside the rack's row, even when a floating tray runs over the rack; a floating tray only when there is no aisle tray (power trays carry none), along trays — an aisle tray ending at a cross aisle runs on to the cross aisle's centre line, so it meets a tray along that cross aisle; switching tray only where two trays
-cross — to the tray point nearest the other rack, then to it (shortest such path); a straight line when there is
-no tray. Hover shows the pair, cable count and fiber count (cable `fiberCount`, else A connectors × fibers). In
+cross — to the tray point nearest the other rack, then to it (shortest such path); a straight line between rack edges (drawn dashed in alert colour with a warning in `layout.right.bom-metrics` and `layout.right.cabling-panel` when crossing rows) when there is
+no connected data tray route. Hover shows the pair, cable count and fiber count (cable `fiberCount`, else A connectors × fibers). In
 cabling mode the A / B racks get an ink outline and an ink badge with the letter in paper colour (readable on the accent rack fill), and their pair's trace drawn strong. Removing a rack, deleting its rack design, changing its rack design, deleting a placed device, or unmarking a cross-rack connector drops invalidated rack assignments and cross-rack cables so surviving peer connectors become free again and neither floor-plan traces, DC BOM, nor topo tracing reference deleted endpoints. The trace hover target covers only the tray part (not the legs into the racks), and cabling mode shows no rack tooltip, so racks stay clickable.
 
 **BOM**: the DC BOM is a tree in two groups: **In-rack items** — everything the racks hold, summed over the layout, items as picked per rack design in the Rack Designer (read-only here) — and **DC items**, whose items are picked here: **Facility Items** (every facility with an item — floor PDU, cooling unit…; one line per item type, key = item type id, notes list the facilities) and **Cross-rack cables**. It adds every cross-rack cable (`cross-rack` note), one line per cable type and length. Length per

@@ -14,6 +14,8 @@ interface Props {
   cursor?: string;
   /** Label position along the long side, 0..1 (default centre). */
   labelAt?: number;
+  /** Explicit travel axis for the label (`'x'` = east–west, `'y'` = north–south); defaults to the longer side of `rect`. */
+  axis?: 'x' | 'y';
   /**
    * Overhead elements (trays) lie on top of aisles: they are hit only on their outline and label,
    * so clicks inside them reach the aisle below.
@@ -22,10 +24,10 @@ interface Props {
   onPointerDown(e: PointerEvent<SVGElement>): void;
 }
 
-/** Labelled rectangle for aisles, trays and facilities; label runs along the long side. */
-export function AreaDrawing({ rect, fill, label, dashed, opacity = 0.25, selected, cursor = 'move', labelAt = 0.5, overhead, onPointerDown }: Props) {
+/** Labelled rectangle for aisles, trays and facilities; label runs along the long side (or explicit `axis`). */
+export function AreaDrawing({ rect, fill, label, dashed, opacity = 0.25, selected, cursor = 'move', labelAt = 0.5, axis, overhead, onPointerDown }: Props) {
   const { along } = useLabels();
-  const vertical = rect.depthMm > rect.widthMm;
+  const vertical = axis ? axis === 'y' : rect.depthMm > rect.widthMm;
   const short = Math.min(rect.widthMm, rect.depthMm);
   const cx = rect.x + rect.widthMm * (vertical ? 0.5 : labelAt);
   const cy = rect.y + rect.depthMm * (vertical ? labelAt : 0.5);

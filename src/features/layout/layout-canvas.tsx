@@ -9,7 +9,7 @@ import { computeRackMetrics, type RackMetrics } from '../../domain/design/metric
 import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
 import { assignmentRole, buildAssignmentIndex, servedRacks } from '../../domain/layout/infra';
 import { computeFacilityLoads, facilityCapacityKw } from '../../domain/layout/facility-load';
-import { computeFloorPlan, tileRect, trayRect } from '../../domain/layout/floor-plan';
+import { computeFloorPlan, tileRect, trayRect, trayRunsEastWest } from '../../domain/layout/floor-plan';
 import { rectOutsideRoom } from '../../domain/layout/geometry';
 import { tileWidthOf } from '../../domain/layout/tiles';
 import { clickSelect, isSelected, type DragKind, type ElementKind, type LayoutSelection } from './selection';
@@ -212,7 +212,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
           const rect = trayRect(plan, t);
           return rect && (
             <g key={t.id} opacity={ghost(t.id)}>
-              <AreaDrawing rect={rect} fill={TRAY_COLORS[t.kind]} opacity={0.35} label={`${t.kind} tray (${t.floating ? 'floating' : 'overhead'})`} dashed labelAt={0.8} overhead
+              <AreaDrawing rect={rect} fill={TRAY_COLORS[t.kind]} opacity={0.35} label={`${t.kind} tray (${t.floating ? 'floating' : 'overhead'})`} dashed labelAt={0.8} axis={trayRunsEastWest(plan, t) ? 'x' : 'y'} overhead
                 cursor={t.floating ? axisResizeCursor(rotation, 'y') : 'move'} selected={isSel('tray', t.id)}
                 onPointerDown={startDrag('tray', t.id)} />
             </g>
