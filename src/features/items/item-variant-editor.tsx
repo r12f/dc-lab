@@ -1,10 +1,12 @@
+import { useState } from 'react';
 import { isGenericVariant, type ItemSpecs, type ItemVariant } from '../../domain/items/types';
 import type { Library } from '../../domain/library/library';
 import { Button } from '../../ui/button';
 import { Field, Section, TextField } from '../../ui/fields';
+import { WarningList } from '../../ui/stat-grid';
 import { CustomPropertiesSection } from '../properties/custom-properties-section';
 import type { ItemVariantCommands } from './use-item-variants';
-import { deviceMaxW, deviceTypicalW, variantLabel } from '../../domain/items/variants';
+import { configuredDeviceMaxW, deviceTypicalW, validateItemVariant, variantLabel } from '../../domain/items/variants';
 import { isActiveCable } from '../../domain/optics/cable-types';
 
 interface Props {
@@ -19,10 +21,55 @@ interface Props {
 
 /** Override field: empty = inherit the item type's value (shown as the placeholder). */
 function OverrideField({ label, value, inherited, onChange }: { label: string; value?: number; inherited: number; onChange(v: number | undefined): void }) {
+  const [focused, setFocused] = useState(false);
+  const [draft, setDraft] = useState(() => (value === undefined ? '' : String(value)));
+  const [lastProp, setLastProp] = useState(value);
+  if (value !== lastProp) {
+    setLastProp(value);
+    if (!focused) setDraft(value === undefined ? '' : String(value));
+  }
   return (
     <Field label={label}>
-      <input type="number" min={0} value={value ?? ''} placeholder={`${inherited} (item type)`}
-        onChange={(e) => onChange(e.target.value === '' ? undefined : Number(e.target.value))} />
+      <input
+        type="number"
+        min={0}
+        step="any"
+        value={focused ? draft : (value ?? '')}
+        placeholder={`${inherited} (item type)`}
+        onFocus={() => {
+          setFocused(true);
+          setDraft(value === undefined ? '' : String(value));
+        }}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          if (raw.trim() === '') {
+            onChange(undefined);
+            return;
+          }
+          const n = Number(raw);
+          if (!Number.isFinite(n)) return;
+          if (n < 0) {
+            setDraft('0');
+            onChange(0);
+            return;
+          }
+          onChange(n);
+        }}
+        onBlur={() => {
+          setFocused(false);
+          const trimmed = draft.trim();
+          if (trimmed === '') {
+            setDraft('');
+            if (value !== undefined) onChange(undefined);
+            return;
+          }
+          const parsed = Number(trimmed);
+          const next = Number.isFinite(parsed) ? Math.max(0, parsed) : value;
+          setDraft(next === undefined ? '' : String(next));
+          if (next !== value) onChange(next);
+        }}
+      />
     </Field>
   );
 }
@@ -43,7 +90,7 @@ function DeviceSpecs({ lib, v, set, disabled }: { lib: Library; v: ItemVariant; 
       <fieldset disabled={disabled} className="plain">
         <div className="row3">
           <OverrideField label="Typical W" value={s.typicalW} inherited={deviceTypicalW(d)} onChange={(x) => put('typicalW', x)} />
-          <OverrideField label="Max W" value={s.maxW} inherited={deviceMaxW(d)} onChange={(x) => put('maxW', x)} />
+          <OverrideField label="Max W" value={s.maxW} inherited={configuredDeviceMaxW(d)} onChange={(x) => put('maxW', x)} />
           <OverrideField label="Weight kg" value={s.weightKg} inherited={d.weightKg} onChange={(x) => put('weightKg', x)} />
         </div>
       </fieldset>
@@ -83,8 +130,10 @@ export function ItemVariantEditor({ lib, variant: v, itemTypeName, readOnly, com
   const locked = readOnly || isGenericVariant(v);
   const usesBuiltinProps = isGenericVariant(v) && lib.variants.isSynthesized(v.id) && isBuiltinOwner(lib, v);
   const set = (patch: Partial<ItemVariant>) => commands.save({ ...v, ...patch });
+  const warnings = validateItemVariant(lib, v);
   return (
     <>
+      <WarningList warnings={warnings} />
       <Section title="Item">
         <p className="muted">{`Item of ${itemTypeName} · picked per line in Rack Designer BOMs`}</p>
         {locked && <p className="muted">Generic item: vendor, model, and overrides are fixed to the item type. Add your own item with “+ Item”.</p>}

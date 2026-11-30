@@ -115,7 +115,7 @@ export function DevicesModule() {
             header={variant
               ? <>
                   <button type="button" className="link" onClick={() => select(device.id)}>← All items</button>
-                  <ItemVariantEditor lib={lib} variant={variant} itemTypeName={device.name} commands={variants}
+                  <ItemVariantEditor key={variant.id} lib={lib} variant={variant} itemTypeName={device.name} commands={variants}
                     onDeleted={() => select(device.id)}
                     readOnly={variants.isReadOnly(variant, typeReadOnly)} />
                 </>
