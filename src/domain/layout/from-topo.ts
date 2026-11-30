@@ -1,4 +1,5 @@
 import { computeRackMetrics, type RackMetrics } from '../design/metrics';
+import { placedDevice } from '../design/sizing';
 import type { Placement, RackDesign } from '../design/types';
 import type { Library } from '../library/library';
 import { FLOOR_TILE_MM, footprintTiles } from '../rack/side-elements';
@@ -248,7 +249,7 @@ function designNeedsPowerSidecar(lib: Library, design: RackDesign, metrics: Rack
   if (metrics.supplyCapacityW >= metrics.maxW - EPS) return false;
   let hasBusbarDevice = false;
   for (const p of design.placements) {
-    const dev = lib.devices.get(p.deviceId);
+    const dev = placedDevice(lib, design, p);
     if (!dev || dev.power.maxW <= 0) continue;
     if (dev.psus?.inlet === 'Busbar') {
       hasBusbarDevice = true;

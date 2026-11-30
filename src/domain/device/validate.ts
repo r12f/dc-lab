@@ -11,7 +11,13 @@ export function validateDevice(device: DeviceDefinition): string[] {
   else if (device.height.units === 0 && !canHaveZeroHeight(device.category)) {
     errors.push(`${categoryPickerLabel(device.category)} height must be at least 1 ${device.height.system}`);
   }
+  if (device.power.typicalW < 0) errors.push('Typical power must be >= 0');
+  if (device.power.maxW < 0) errors.push('Max power must be >= 0');
   if (device.power.maxW < device.power.typicalW) errors.push('Max power is below typical power');
+  if (device.category === 'pdu' && device.pdu) {
+    if (device.pdu.voltageV < 0) errors.push('PDU voltage must be >= 0');
+    if (device.pdu.inputCurrentA < 0) errors.push('PDU input current must be >= 0');
+  }
   const ownGroups = device.ports.filter((g) => !g.passThroughOf);
   const ownIds = new Set<string>(ownGroups.map((g) => g.id));
   const seenOwnIds = new Set<string>();
