@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { BUILTIN_CATALOG_FOR_TESTS, SHIPPED_CATALOG } from './catalog-fixture';
 import { Library } from '../library/library';
 import { parseOpenedFile, serializeProject } from '../project/serializer';
+import { computeRackMetrics } from '../design/metrics';
+import { designIssues } from '../design/issues';
+import { buildRackBom } from '../bom/rack-bom';
 import { estimateTopoBom } from '../topo/bom';
 import { deviceIdProblems } from '../topo/devices';
 import { DEFAULT_OPTIONS, layoutDiagram } from '../topo/diagram';
@@ -30,7 +33,7 @@ describe('examples/*.dclab.json', () => {
   });
 
   for (const filename of exampleFiles) {
-    it(`${filename} round-trips cleanly and validates every topology with zero problems`, () => {
+    it(`${filename} round-trips cleanly and validates every rack design and topology with zero problems`, () => {
       const raw = EXAMPLE_BY_REL_PATH.get(filename)!;
       const opened = parseOpenedFile(raw);
       expect(opened.kind).toBe('project');
@@ -44,6 +47,20 @@ describe('examples/*.dclab.json', () => {
         project.builtinProperties,
         project.builtinProfiles,
       );
+      const shippedLib = new Library(
+        SHIPPED_CATALOG,
+        project,
+        project.hiddenBuiltins,
+        project.builtinProperties,
+        project.builtinProfiles,
+      );
+
+      for (const rd of project.rackDesigns) {
+        expect(computeRackMetrics(lib, rd).warnings).toEqual([]);
+        expect(designIssues(lib, rd).count).toBe(0);
+        expect(computeRackMetrics(shippedLib, rd).warnings).toEqual([]);
+        expect(designIssues(shippedLib, rd).count).toBe(0);
+      }
 
       expect(project.topologies.length).toBeGreaterThan(0);
       for (const topo of project.topologies) {
@@ -53,14 +70,6 @@ describe('examples/*.dclab.json', () => {
 
         const hw = topoHardware(lib, v);
         expect(hardwareProblems(lib, v, hw)).toEqual([]);
-
-        const shippedLib = new Library(
-          SHIPPED_CATALOG,
-          project,
-          project.hiddenBuiltins,
-          project.builtinProperties,
-          project.builtinProfiles,
-        );
         expect(hardwareProblems(shippedLib, v, topoHardware(shippedLib, v))).toEqual([]);
 
         // Warm up JIT once, then verify diagram layout completes in < 100ms:
@@ -74,18 +83,44 @@ describe('examples/*.dclab.json', () => {
     });
   }
 
-  it('validates 32-plane 512-SU 8x100G rail topology profiles, link counts, Device BOM, and Link BOM', () => {
+  it('validates NVL72 800G rack designs and 32-plane 512-SU 8x100G rail topology in rail-32plane-512su-8x100g.dclab.json', () => {
     const raw = EXAMPLE_BY_REL_PATH.get('rail-32plane-512su-8x100g.dclab.json')!;
     const { project } = parseOpenedFile(raw);
     const lib = new Library(
-      BUILTIN_CATALOG_FOR_TESTS,
+      SHIPPED_CATALOG,
       project,
       project.hiddenBuiltins,
       project.builtinProperties,
       project.builtinProfiles,
     );
 
-    expect(project.name).toBe('Rail 32-Plane 512-SU 8x100G');
+    expect(project.name).toBe('NVL72 800G Rail-Optimized 32-Plane 512-SU');
+    expect(project.rackDesigns.map((d) => ({ id: d.id, abbr: d.abbr, templateId: d.templateId }))).toEqual([
+      { id: 'nvl72-800g-compute-rack', abbr: 'GPU', templateId: 'mgx-48ru' },
+      { id: 't0-leaf-rack-8x64x800g', abbr: 'T0', templateId: 'network-48ru-600-sidepods' },
+      { id: 't1-spine-rack-8x64x800g', abbr: 'T1', templateId: 'network-48ru-600-sidepods' },
+      { id: 'cdu-sidecar-110kw', abbr: 'CDU', templateId: 'cdu-rack-sidecar' },
+    ]);
+
+    const [gpuRack, t0Rack, t1Rack, cduRack] = project.rackDesigns;
+
+    // 1. GPU Compute Rack: 42/48 RU, 90 in-rack cables, 72 x osfp-800g-2xdr4 auto-resolved in BOM
+    const gpuMetrics = computeRackMetrics(lib, gpuRack);
+    expect([gpuMetrics.usedUnits, gpuMetrics.totalUnits, gpuRack.cables.length]).toEqual([42, 48, 90]);
+    expect(buildRackBom(lib, gpuRack).find((l) => l.itemTypeId === 'osfp-800g-2xdr4')?.qty).toBe(72);
+
+    // 2. T0 & T1 Switch Racks: 18/48 RU, 41 in-rack cables, 512 x osfp-800g-2xdr4-ihs auto-resolved in BOM each
+    for (const swRack of [t0Rack, t1Rack]) {
+      const m = computeRackMetrics(lib, swRack);
+      expect([m.usedUnits, m.totalUnits, swRack.cables.length]).toEqual([18, 48, 41]);
+      expect(buildRackBom(lib, swRack).find((l) => l.itemTypeId === 'osfp-800g-2xdr4-ihs')?.qty).toBe(512);
+    }
+
+    // 3. CDU Sidecar: 48/48 RU, 110 kW cooling capacity
+    const cduMetrics = computeRackMetrics(lib, cduRack);
+    expect([cduMetrics.usedUnits, cduMetrics.totalUnits, cduMetrics.coolingCapacityKw]).toEqual([48, 48, 110]);
+
+    // 4. L12 Topology: 32-plane, 512-SU, 8x100G
     expect(project.topologies).toHaveLength(1);
     const topo = project.topologies[0];
     expect(topo.id).toBe('rail-32plane-512su-8x100g');
