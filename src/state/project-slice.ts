@@ -595,7 +595,12 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
   setBuiltinProfiles: (deviceId, profiles) =>
     set((s) => {
       const next = { ...s.project.builtinProfiles };
-      if (profiles) next[deviceId] = profiles; else delete next[deviceId];
+      if (profiles) {
+        const builtinDev = BUILTIN_CATALOG.devices.find((d) => d.id === deviceId);
+        next[deviceId] = builtinDev
+          ? { ...profiles, breakoutProfiles: pruneDeviceProfileSettings({ ...builtinDev, ...profiles }, true).breakoutProfiles }
+          : profiles;
+      } else delete next[deviceId];
       return { project: syncLayoutCrossCables({ ...s.project, builtinProfiles: next }) };
     }),
 });

@@ -94,6 +94,14 @@ export function findGroup(device: DeviceDefinition, groupId: string): PortGroup 
   return device.ports.find((g) => g.id === groupId) ?? (groupId === PSU_GROUP_ID ? powerInletGroup(device) : undefined);
 }
 
+/** True when `portRef` (`group/index`) resolves to an existing port (`1 <= index <= group.count`) on `device` (including derived pass-through twins and cordable PSU inlets). */
+export function hasPort(device: DeviceDefinition, portRef: string): boolean {
+  const ref = parsePortRef(portRef);
+  if (!ref || !Number.isInteger(ref.index) || ref.index < 1) return false;
+  const group = findGroup(withPassThrough(device), ref.groupId);
+  return Boolean(group && ref.index <= group.count);
+}
+
 /** Every cable-connectable group on a face: the device's port groups plus its PSU inlets (rear). */
 export function cableGroupsOnFace(device: DeviceDefinition, face: PortFace): PortGroup[] {
   const inlets = powerInletGroup(device);
@@ -145,6 +153,14 @@ export function supportsBreakoutModes(g: Pick<PortGroup, 'role' | 'formFactor' |
   if (!ROLE_TRAITS[g.role].pluggable) return false;
   const kind = formFactorSpec(g.formFactor).kind;
   return kind === 'cage' || (kind === 'fiber' && !!g.opticalEngine);
+}
+
+/** True when a port group exposes configurable speed, reach, or module settings in Breakout profiles (excludes passive fiber adapters and derived pass-through twins). */
+export function supportsProfileSettings(
+  g: Pick<PortGroup, 'role' | 'formFactor' | 'opticalEngine' | 'passThroughOf'>,
+): boolean {
+  if (g.passThroughOf) return false;
+  return g.role === 'laser' || supportsBreakoutModes(g);
 }
 
 /** Strips hidden role / form-factor / engine fields from a port group so hidden settings never trigger stale validation errors. */

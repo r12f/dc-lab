@@ -1,6 +1,6 @@
 import type { Library } from '../library/library';
 import { findGroup, parsePortRef } from '../device/ports';
-import { pruneGroupSettingsMap, prunePortSettingsMap, validPortGroupCounts } from '../device/port-settings';
+import { pruneGroupSettingsMap, prunePortSettingsMap, validPortGroupCounts, validPortGroups } from '../device/port-settings';
 import { portLegs, type PortLeg } from '../ports/legs';
 import { trimEndpointsForEndCount } from './connectors';
 import type { CableEndpoint, CableRun, Placement, RackDesign } from './types';
@@ -152,8 +152,9 @@ function reconcilePlacement(lib: Library, design: RackDesign, p: Placement): Pla
       ? p.breakoutProfileId
       : undefined;
   const counts = validPortGroupCounts(d);
-  const gs = pruneGroupSettingsMap(p.groupSettings, counts);
-  const ps = prunePortSettingsMap(p.portSettings, counts);
+  const groups = validPortGroups(d);
+  const gs = pruneGroupSettingsMap(p.groupSettings, counts, groups);
+  const ps = prunePortSettingsMap(p.portSettings, counts, groups);
   if (nextProfileId === p.breakoutProfileId && !gs.changed && !ps.changed) return p;
   const { breakoutProfileId: _prevProfile, ...rest } = p;
   void _prevProfile;

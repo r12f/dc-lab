@@ -26,7 +26,11 @@ export function PowerInputForm({ device: d, onChange }: Props) {
           <SelectField label="Arrangement" value={psu.layout ?? 'split'}
             options={[{ value: 'split', label: 'Split left / right' }, { value: 'row', label: 'One row' }]}
             onChange={(v) => onChange({ ...d, psus: { ...psu, layout: v === 'row' ? 'row' : undefined } })} />
-          <Button variant="danger" onClick={() => onChange({ ...d, psus: undefined })}>Remove PSUs</Button>
+          <Button variant="danger" onClick={() => {
+            const { psus: _p, ...rest } = d;
+            void _p;
+            onChange(rest);
+          }}>Remove PSUs</Button>
         </div>
       ) : (
         <Button onClick={() => onChange({ ...d, psus: DEFAULT_PSU })}>+ PSUs</Button>
@@ -42,6 +46,11 @@ export function PowerInputForm({ device: d, onChange }: Props) {
             <NumberField label="Input A" value={pdu.inputCurrentA} onChange={(inputCurrentA) => onChange({ ...d, pdu: { ...pdu, inputCurrentA } })} />
             <TextField label="Input plug" value={pdu.inputPlug} onChange={(inputPlug) => onChange({ ...d, pdu: { ...pdu, inputPlug } })} />
           </div>
+          <Button variant="danger" onClick={() => {
+            const { pdu: _p, ...rest } = d;
+            void _p;
+            onChange(rest);
+          }}>Remove PDU input</Button>
         </div>
       ) : (
         <Button onClick={() => onChange({ ...d, pdu: DEFAULT_PDU })}>+ PDU input</Button>
