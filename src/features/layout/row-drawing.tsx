@@ -111,7 +111,9 @@ export function RowDrawing({
       : dupNames.duplicateRackLabels.has(labelTrimmed)
         ? `Duplicate rack label "${labelTrimmed}"`
         : undefined;
-    const prob = geomProb ?? labelProb;
+    const d = designs(a.designId);
+    const tplProb = d && !lib.racks.get(d.templateId) ? `Unknown rack template "${d.templateId}"` : undefined;
+    const prob = geomProb ?? labelProb ?? tplProb;
     problemsById.set(a.id, prob);
     if (prob) rowTileProblem = true;
   }

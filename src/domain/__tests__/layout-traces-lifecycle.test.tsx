@@ -368,7 +368,7 @@ class FakeDocument extends FakeNode {
 }
 
 function buildSwitchRackDesign(id: string, name: string, abbr: string): RackDesign {
-  const base = newDesign(id, name, 'net-rack-42u', abbr);
+  const base = newDesign(id, name, 'network-42ru-600', abbr);
   return {
     ...base,
     placements: [

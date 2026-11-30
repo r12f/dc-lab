@@ -21,9 +21,14 @@ export const designIssues = memoByDesign(computeDesignIssues);
 
 function computeDesignIssues(lib: Library, design: RackDesign): DesignIssues {
   const placements = new Map<string, string[]>();
+  const hasRack = Boolean(lib.racks.get(design.templateId));
   for (const p of design.placements) {
     const d = lib.devices.get(p.deviceId);
-    const problem = d ? placementProblem(lib, design, d, p.mount, p.id) : `Unknown device "${p.deviceId}"`;
+    const problem = !d
+      ? `Unknown device "${p.deviceId}"`
+      : hasRack
+        ? placementProblem(lib, design, d, p.mount, p.id)
+        : undefined;
     if (problem) placements.set(p.id, [problem]);
   }
   const cables = new Map<string, string[]>();

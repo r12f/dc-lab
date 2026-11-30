@@ -93,7 +93,7 @@ export function DesignerModule() {
   const items = designs.map((d) => ({
     id: d.id,
     name: d.name,
-    path: [lib.racks.get(d.templateId)?.name ?? d.templateId],
+    path: [lib.racks.get(d.templateId)?.name ?? (d.templateId ? `${d.templateId} (missing)` : 'Missing rack template')],
     keywords: d.placements.map((p) => `${p.label} ${lib.devices.get(p.deviceId)?.name ?? p.deviceId}`).join(' '),
     badge: `${d.abbr} · ${formatPower(computeRackMetrics(lib, d).typicalW)}`,
   }));

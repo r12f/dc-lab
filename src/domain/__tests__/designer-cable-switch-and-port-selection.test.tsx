@@ -180,6 +180,9 @@ describe('Rack Designer cable switching endpoint trimming, details collapse, and
       getAttribute(name: string): string | null {
         return this.attrs.get(name) ?? null;
       }
+      getAttributeNames(): string[] {
+        return [...this.attrs.keys()];
+      }
       removeAttribute(name: string): void {
         this.attrs.delete(name);
         if (name === 'open') this.open = false;
@@ -409,7 +412,8 @@ describe('Rack Designer cable switching endpoint trimming, details collapse, and
         detailsEl.dispatch('toggle', { bubbles: false });
       });
       expect(liveCableId).toBeUndefined();
-      expect(container.queryAll((el) => el.tagName === 'SELECT')).toHaveLength(0);
+      expect(detailsEl.queryAll((el) => el.tagName === 'SELECT')).toHaveLength(0);
+      expect(container.queryAll((el) => el.tagName === 'SELECT')).toHaveLength(1);
     } finally {
       await act(async () => {
         root.unmount();

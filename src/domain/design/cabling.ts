@@ -67,11 +67,10 @@ export function estimateLengthM(lib: Library, design: RackDesign, run: Pick<Cabl
 
 /** Length used for the BOM: positive manual override if set, else the estimate (0 when it cannot be estimated or touches an unmounted placement). */
 export function effectiveLengthM(lib: Library, design: RackDesign, run: CableRun): number {
-  if (lib.racks.get(design.templateId)) {
-    for (const ep of [...run.from, ...run.to]) {
-      const p = resolveBasePlacement(design, ep.placementId);
-      if (p && (isUnmountedPlacement(lib, design, p) || isUnmountedPlacementInstance(lib, design, ep.placementId))) return 0;
-    }
+  if (!lib.racks.get(design.templateId)) return 0;
+  for (const ep of [...run.from, ...run.to]) {
+    const p = resolveBasePlacement(design, ep.placementId);
+    if (p && (isUnmountedPlacement(lib, design, p) || isUnmountedPlacementInstance(lib, design, ep.placementId))) return 0;
   }
   const manual = run.lengthM !== undefined && run.lengthM > 0 ? run.lengthM : undefined;
   return manual ?? estimateLengthM(lib, design, run) ?? 0;

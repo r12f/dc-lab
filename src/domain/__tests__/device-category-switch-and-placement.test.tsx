@@ -44,7 +44,7 @@ describe('Devices Category switching normalization, non-0U height enforcement, a
     const project = { ...emptyProject(), devices: [asSwitch] };
     const lib = new Library(SHIPPED_CATALOG, project);
     const design = {
-      ...newDesign('d1', 'New rack design', 'net-42ru', 'NET'),
+      ...newDesign('d1', 'New rack design', 'network-42ru-600', 'NET'),
       placements: [newPlacement('p1', asSwitch.id, 'SW1', { kind: 'rack', position: 1, face: 'front' })],
     };
     const metrics = computeRackMetrics(lib, design);
@@ -94,7 +94,7 @@ describe('Devices Category switching normalization, non-0U height enforcement, a
 
     const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), devices: [staleSwitch] });
     const design = {
-      ...newDesign('d1', 'Rack 1', 'net-42ru', 'R1'),
+      ...newDesign('d1', 'Rack 1', 'network-42ru-600', 'R1'),
       placements: [newPlacement('p1', staleSwitch.id, 'SW1', { kind: 'rack', position: 1, face: 'front' })],
     };
     const m = computeRackMetrics(lib, design);

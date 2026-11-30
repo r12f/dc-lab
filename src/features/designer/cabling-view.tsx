@@ -87,7 +87,7 @@ function rackOrder(lib: Library, design: RackDesign) {
     return p.mount.position + (d && rack ? Math.max(1, unitsIn(d.height, rack.unitSystem)) : 1) - 1;
   };
   return expandPlacements(lib, design)
-    .filter((p) => p.mount.kind === 'rack' && (!rack || !isUnmountedPlacementInstance(lib, design, p.id)) && hasCablePorts(lib, design, p))
+    .filter((p) => p.mount.kind === 'rack' && !isUnmountedPlacementInstance(lib, design, p.id) && hasCablePorts(lib, design, p))
     .sort((a, b) => top(b) - top(a));
 }
 
@@ -523,7 +523,11 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
         {plan?.error && <span className="warn">{plan.error}</span>}
         {!plan?.error && planOverLength && <span className="warn">{planOverLength}</span>}
         {unmounted.length > 0 && (
-          <span className="warn">{`⚠ ${unmounted.length} unmounted (${unmounted.map((p) => p.label).join(', ')}) — remount in Elevation`}</span>
+          <span className="warn">
+            {lib.racks.get(design.templateId)
+              ? `⚠ ${unmounted.length} unmounted (${unmounted.map((p) => p.label).join(', ')}) — remount in Elevation`
+              : `⚠ Unknown rack template "${design.templateId}" — select a Rack template in the inspector`}
+          </span>
         )}
         {message && <span className="muted">{message}</span>}
         <span className="muted">{`${cross.size} cross-rack`}</span>
@@ -548,7 +552,11 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
         {L.faces.length === 2 && <line x1={leftX - BLOCK_GAP / 2} y1={0} x2={leftX - BLOCK_GAP / 2} y2={height} stroke={paint.inkMuted} strokeDasharray="4 3" />}
         {devices.length === 0 && (
           <text x={10} y={SECTION_H + 16} fontSize={12} fill={paint.inkMuted}>
-            {unmounted.length > 0 ? 'No mounted devices placed (remount unmounted devices in Elevation).' : 'No devices placed.'}
+            {!lib.racks.get(design.templateId)
+              ? `Unknown rack template "${design.templateId}" — select a Rack template in the inspector.`
+              : unmounted.length > 0
+                ? 'No mounted devices placed (remount unmounted devices in Elevation).'
+                : 'No devices placed.'}
           </text>
         )}
         <g onPointerDown={basePointerDown} onPointerOver={basePointerOver} onPointerLeave={() => setHover(undefined)}>
