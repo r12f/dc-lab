@@ -21,6 +21,7 @@ export interface BatchNumberProps {
   mixed?: boolean;
   placeholder?: string;
   min?: number;
+  max?: number;
   onChange(v: number): void;
   /** Called when the user clears the input to empty on an optional numeric field. */
   onClear?(): void;
@@ -31,7 +32,7 @@ export interface BatchNumberProps {
  * Keeps a local text draft while focused so Backspace-to-empty, replacement typing, and leading `"-"` on signed
  * fields (`-300`) are never clobbered mid-edit.
  */
-export function BatchNumber({ label, value, mixed, placeholder, min, onChange, onClear }: BatchNumberProps) {
+export function BatchNumber({ label, value, mixed, placeholder, min, max, onChange, onClear }: BatchNumberProps) {
   const showMixed = mixed ?? (value === undefined && !onClear);
   const [draft, setDraft] = useState(() => (value === undefined ? '' : String(value)));
   const [focused, setFocused] = useState(false);
@@ -56,16 +57,31 @@ export function BatchNumber({ label, value, mixed, placeholder, min, onChange, o
         onFocus={() => setFocused(true)}
         onChange={(e) => {
           const raw = e.target.value;
-          setDraft(raw);
           const s = raw.trim();
           if (s === '') {
+            setDraft(raw);
             onClear?.();
             return;
           }
-          if (!COMPLETE_NUMBER_RE.test(s)) return;
+          if (!COMPLETE_NUMBER_RE.test(s)) {
+            setDraft(raw);
+            return;
+          }
           const n = Number(s);
-          if (!Number.isFinite(n)) return;
-          if (min !== undefined && n < min) return;
+          if (!Number.isFinite(n)) {
+            setDraft(raw);
+            return;
+          }
+          if (min !== undefined && n < min) {
+            setDraft(raw);
+            return;
+          }
+          if (max !== undefined && n > max) {
+            setDraft(String(max));
+            onChange(max);
+            return;
+          }
+          setDraft(raw);
           onChange(n);
         }}
         onBlur={() => {

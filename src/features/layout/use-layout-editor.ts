@@ -5,7 +5,7 @@ import { rotateBy } from '../../domain/layout/view-rotation';
 import { addAisleAfter, addFacilityNear, addFloatingTray, addRowAfter, addTrayOver, type InsertAnchor } from '../../domain/layout/insert';
 import { assignmentProblem, type DesignLookup } from '../../domain/layout/tiles';
 import { assignTiles as assignTilesTo, duplicateRacks as duplicateRacksIn, rackLabel, type AssignResult, type TileRef } from '../../domain/layout/assign';
-import { clampFloatingTrayY, clampToRoom, snap } from '../../domain/layout/geometry';
+import { clampFloatingTrayY, clampToRoom, resizeRoom, snap } from '../../domain/layout/geometry';
 import { reorderTo } from '../../domain/layout/floor-plan';
 import { duplicateElements, type DuplicableKind } from '../../domain/layout/duplicate';
 import { changeDesigns, moveAssignments, updateRows } from '../../domain/layout/move';
@@ -58,7 +58,14 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
         [list]: (l[list] as Element[]).map((e) => {
           if (!ids.includes(e.id)) return e;
           const merged = { ...e, ...patch };
-          return list === 'facilities' ? normalizeFacilityForKind(lib, merged as Facility) : merged;
+          if (list === 'facilities') {
+            const norm = normalizeFacilityForKind(lib, merged as Facility);
+            return { ...norm, ...clampToRoom(l, norm.x, norm.y, norm.widthMm, norm.depthMm) };
+          }
+          if (list === 'doors') {
+            return clampDoor(l, merged as Door);
+          }
+          return merged;
         }),
       };
     });
@@ -159,7 +166,7 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
   });
   /** Replaces the layout's cross-rack cables. */
   const setCrossCables = (crossCables: DcLayout['crossCables']) => mutate((l) => ({ ...l, crossCables }));
-  const setRoom = (room: DcLayout['room']) => mutate((l) => ({ ...l, room }));
+  const setRoom = (room: DcLayout['room']) => mutate((l) => resizeRoom(l, room));
   const setWhitespace = (whitespace: Rect) => mutate((l) => ({ ...l, whitespace }));
   const rename = (name: string) => mutate((l) => ({ ...l, name }));
   /** Turns the view 90° clockwise (+90) or counter-clockwise (-90); the plan data is unchanged. */
