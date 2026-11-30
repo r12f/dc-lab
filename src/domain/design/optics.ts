@@ -2,14 +2,14 @@ import { cablePowerWPerEnd } from '../items/variants';
 import { bomItem } from './bom-items';
 import type { DeviceDefinition } from '../device/types';
 import type { Library } from '../library/library';
-import { allPortRefs, parsePortRef } from '../device/ports';
+import { allPortRefs, findGroup, parsePortRef } from '../device/ports';
 import { findProfile } from '../device/breakout';
-import { resolvePort, type ResolvedPort } from '../device/port-settings';
+import { resolvePort, withSetting, type ResolvedPort } from '../device/port-settings';
 import type { Placement, RackDesign } from './types';
 import { basePlacementId, findPlacementInstance, isUnmountedPlacement, isUnmountedPlacementInstance } from './placement';
 import { placedDevice, repeatCount } from './sizing';
 import { isDirectAttach } from '../optics/cable-types';
-import { cablesPerPort, directAttachEndCount } from '../ports/optic-match';
+import { cableConnector, cablesPerPort, directAttachEndCount, isEnginePort, portCableFits } from '../ports/optic-match';
 
 /** Effective setting of one port of a placed device (instance > profile). */
 export function resolvePlacedPort(lib: Library, device: DeviceDefinition, placement: Placement, portRef: string): ResolvedPort | undefined {
@@ -133,4 +133,94 @@ export function unwiredPortCableLegs(
   return unwiredPlugs > 0
     ? { cableId: resolved.cableId, unwired: unwiredPlugs * cablesPerPlug, unwiredPlugs, cablesPerPlug }
     : undefined;
+}
+
+function portTargetSummary(eff: ResolvedPort): string {
+  const conn = isEnginePort(eff.group)
+    ? eff.group.formFactor
+    : eff.optic?.fiberConnector || cableConnector(eff.group, undefined, eff.reach) || eff.group.formFactor;
+  return eff.reach ? `${conn} (${eff.reach})` : conn;
+}
+
+/**
+ * Strips explicit non-empty `cableId` overrides in `placement.groupSettings` and `placement.portSettings`
+ * that no longer fit the placement's resolved port configuration (preserving `""` explicit "none" overrides).
+ */
+export function pruneIncompatiblePlacementCables(
+  lib: Library,
+  device: DeviceDefinition,
+  placement: Placement,
+): Placement {
+  let groupSettings = placement.groupSettings;
+  let groupChanged = false;
+  const noPortsPlacement = { ...placement, portSettings: {} };
+  for (const [groupId, gs] of Object.entries(placement.groupSettings)) {
+    if (!gs.cableId) continue;
+    const group = findGroup(device, groupId);
+    if (!group || group.count < 1) continue;
+    const eff = resolvePlacedPort(lib, device, noPortsPlacement, `${groupId}/1`);
+    const media = lib.cableMedia.get(gs.cableId);
+    if (!eff || !media || !portCableFits(group, media, eff.optic, eff.reach, eff.mode)) {
+      groupSettings = withSetting(groupSettings, groupId, { ...gs, cableId: undefined });
+      groupChanged = true;
+    }
+  }
+
+  const afterGroups = groupChanged ? { ...placement, groupSettings } : placement;
+  let portSettings = placement.portSettings;
+  let portChanged = false;
+  for (const [portRef, ps] of Object.entries(placement.portSettings)) {
+    if (!ps.cableId) continue;
+    const eff = resolvePlacedPort(lib, device, afterGroups, portRef);
+    const media = lib.cableMedia.get(ps.cableId);
+    if (!eff || !media || !portCableFits(eff.group, media, eff.optic, eff.reach, eff.mode)) {
+      portSettings = withSetting(portSettings, portRef, { ...ps, cableId: undefined });
+      portChanged = true;
+    }
+  }
+
+  if (!groupChanged && !portChanged) return placement;
+  return {
+    ...placement,
+    ...(groupChanged ? { groupSettings } : {}),
+    ...(portChanged ? { portSettings } : {}),
+  };
+}
+
+/**
+ * Diagnostics for explicit `groupSettings` / `portSettings` `cableId` overrides on `placement` that reference
+ * an unknown cable or a cable incompatible with the group/port's resolved connector, speed, fiber type, or gender.
+ */
+export function placementPortCableProblems(
+  lib: Library,
+  device: DeviceDefinition,
+  placement: Placement,
+): string[] {
+  const out: string[] = [];
+  const noPortsPlacement = { ...placement, portSettings: {} };
+  for (const [groupId, gs] of Object.entries(placement.groupSettings)) {
+    if (!gs.cableId) continue;
+    const group = findGroup(device, groupId);
+    if (!group || group.count < 1) continue;
+    const eff = resolvePlacedPort(lib, device, noPortsPlacement, `${groupId}/1`);
+    if (!eff) continue;
+    const media = lib.cableMedia.get(gs.cableId);
+    if (!media) {
+      out.push(`${group.label}: unknown cable "${gs.cableId}"`);
+    } else if (!portCableFits(group, media, eff.optic, eff.reach, eff.mode)) {
+      out.push(`${group.label}: cable "${media.name}" is incompatible with ${portTargetSummary(eff)}`);
+    }
+  }
+  for (const [portRef, ps] of Object.entries(placement.portSettings)) {
+    if (!ps.cableId) continue;
+    const eff = resolvePlacedPort(lib, device, placement, portRef);
+    if (!eff) continue;
+    const media = lib.cableMedia.get(ps.cableId);
+    if (!media) {
+      out.push(`${portRef}: unknown cable "${ps.cableId}"`);
+    } else if (!portCableFits(eff.group, media, eff.optic, eff.reach, eff.mode)) {
+      out.push(`${portRef}: cable "${media.name}" is incompatible with ${portTargetSummary(eff)}`);
+    }
+  }
+  return out;
 }

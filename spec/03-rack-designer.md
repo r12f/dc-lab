@@ -33,7 +33,7 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
 - Side mounts go into a side element slot; the element kind decides which devices it accepts.
   Zero-U devices default to the first free accepting slot, dedicated kinds first (PDU bay, other,
   then sidepod).
-- Optic connector must match the port group connector.
+- Optic connector must match the port group connector; port-attached `cableId` overrides in `groupSettings` / `portSettings` must fit the resolved port/optic connector, fiber type, gender, and direct-attach speed/kind (changing `Speed / breakout`, `Module Type`, `Module`, or `Breakout profile` in `designer.right.device` clears invalidated `cableId` overrides, while stale incompatible `cableId` entries from catalog edits or loaded JSON are surfaced as `(incompatible)` in `designer.right.device` and flagged in `designer.right.bom-metrics` and `layout.right.bom-metrics` without billing incompatible cables or active-cable power).
 
 ## In-rack cabling
 

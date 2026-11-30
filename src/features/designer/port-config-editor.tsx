@@ -4,7 +4,7 @@ import type { DeviceDefinition } from '../../domain/device/types';
 import type { Placement } from '../../domain/design/types';
 import { findGroup, parsePortRef } from '../../domain/device/ports';
 import { withSetting } from '../../domain/device/port-settings';
-import { resolvePlacedPort } from '../../domain/design/optics';
+import { pruneIncompatiblePlacementCables, resolvePlacedPort } from '../../domain/design/optics';
 import { PortSettingFields } from '../../ui/port-setting-fields';
 
 interface Props {
@@ -26,7 +26,14 @@ export function PortConfigEditor({ lib, device, placement, portRef, onChange }: 
     <div className="card">
       <strong>{`Port ${portRef} (${groupConnector(group)})`}</strong>
       <PortSettingFields lib={lib} group={group} value={placement.portSettings[portRef] ?? {}} inherited={inh} effective={eff}
-        onChange={(s) => onChange((p) => ({ ...p, portSettings: withSetting(p.portSettings, portRef, s) }))} />
+        onChange={(s) =>
+          onChange((p) =>
+            pruneIncompatiblePlacementCables(lib, device, {
+              ...p,
+              portSettings: withSetting(p.portSettings, portRef, s),
+            }),
+          )
+        } />
       <p className="muted">{`Effective: ${eff?.mode ?? ''} · ${eff?.reach ?? 'no reach'} · ${eff?.optic?.name ?? 'no module'} · ${lib.cableMedia.get(eff?.cableId)?.name ?? 'no cable'}`}</p>
     </div>
   );

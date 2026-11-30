@@ -6,7 +6,7 @@ import { formatHeight, formatPower } from '../../domain/units';
 import { Button } from '../../ui/button';
 import { NumberField, Section, SelectField, TextField } from '../../ui/fields';
 import { DeviceDrawing } from '../devices/drawing/device-drawing';
-import { resolvePlacedPort } from '../../domain/design/optics';
+import { placementPortCableProblems, pruneIncompatiblePlacementCables, resolvePlacedPort } from '../../domain/design/optics';
 import { defaultMount, placementProblem } from '../../domain/design/placement';
 import type { DesignEditor } from './use-design-editor';
 import { isRepeatable } from '../../domain/device/categories';
@@ -49,6 +49,7 @@ export function PlacementPanel({ lib, design, placement: p, templateId, editor, 
   const n = repeatCount(device, p.repeat);
   const mount = p.mount;
   const problem = design ? placementProblem(lib, design, device, mount, p.id) : undefined;
+  const portProblems = placementPortCableProblems(lib, device, p);
   const fallbackMount = problem && design ? defaultMount(lib, design, device) : undefined;
   const sideOptions = mount.kind === 'side'
     ? (() => {
@@ -75,6 +76,9 @@ export function PlacementPanel({ lib, design, placement: p, templateId, editor, 
         <TextField label="Label" value={p.label} onChange={(label) => update((x) => ({ ...x, label }))} />
         <p className="muted">{`${placed.name}${n > 1 ? ` ×${n}` : ''} · ${formatHeight(placed.height)} · ${formatPower(deviceTypicalW(placed))}`}</p>
         {problem && <p className="warn">{`⚠ ${problem}`}</p>}
+        {portProblems.map((msg, idx) => (
+          <p key={`${idx}:${msg}`} className="warn">{`⚠ ${msg}`}</p>
+        ))}
         {fallbackMount && (
           <Button onClick={() => onError(editor.moveTo(p.id, fallbackMount))}>
             {fallbackMount.kind === 'side'
@@ -104,7 +108,11 @@ export function PlacementPanel({ lib, design, placement: p, templateId, editor, 
           label="Breakout profile"
           value={p.breakoutProfileId ?? ''}
           options={[{ value: '', label: `Device default (${findProfile(device)?.name ?? 'native'})` }, ...device.breakoutProfiles.map((x) => ({ value: x.id, label: x.name }))]}
-          onChange={(v) => update((x) => ({ ...x, breakoutProfileId: v || undefined }))}
+          onChange={(v) =>
+            update((x) =>
+              pruneIncompatiblePlacementCables(lib, device, { ...x, breakoutProfileId: v || undefined }),
+            )
+          }
         />
       </Section>
       <GroupOpticsEditor lib={lib} device={device} placement={p} onChange={update} />

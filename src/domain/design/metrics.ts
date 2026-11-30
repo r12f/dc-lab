@@ -4,7 +4,7 @@ import type { Library } from '../library/library';
 import { formatPower, unitsIn } from '../units';
 import type { RackDesign } from './types';
 import { effectiveLengthM } from './cabling';
-import { activeCableW, opticCounts } from './optics';
+import { activeCableW, opticCounts, placementPortCableProblems } from './optics';
 import { isUnmountedPlacement, placementProblem } from './placement';
 import { placedDevice, repeatCount } from './sizing';
 import { memoByDesign } from './memo';
@@ -66,6 +66,9 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
     const problem = rack ? placementProblem(lib, design, device, p.mount, p.id) : 'Unknown rack template';
     if (rack && problem) m.warnings.push(`${p.label}: ${problem}`);
     if (isUnmountedPlacement(lib, design, p)) continue;
+    for (const portProb of placementPortCableProblems(lib, device, p)) {
+      m.warnings.push(`${p.label}: ${portProb}`);
+    }
     if (traitsOf(device.category).filler !== 'reserved') {
       m.deviceCount += repeatCount(device, p.repeat);
     }
