@@ -6,7 +6,7 @@ import { onFace } from '../../domain/rack/side-elements';
 import type { RackTemplate } from '../../domain/rack/types';
 import type { RackGeometry } from '../../drawing/rack-geometry';
 import { placementRect } from './placed-device';
-import { basePlacementId, resolveBasePlacement } from '../../domain/design/placement';
+import { basePlacementId, isUnmountedPlacement, resolveBasePlacement } from '../../domain/design/placement';
 import { sizedDevice } from '../../domain/design/sizing';
 
 /** Lane pitch in the cable channel: at most LANE_MAX, at least LANE_MIN (the channel widens to keep it). */
@@ -107,7 +107,10 @@ export function routeCables(lib: Library, design: RackDesign, rack: RackTemplate
   const find = (id: string) => design.placements.find((p) => p.id === id);
   const placed = cableLinks(lib, design).filter((l) => !face || linkOnFace(l, face)).map((link) => {
     const ends = link.placementIds
-      .map((id) => { const p = find(id); return p && exitPoint(lib, rack, geo, p, link.route); })
+      .map((id) => {
+        const p = find(id);
+        return p && !isUnmountedPlacement(lib, design, p) ? exitPoint(lib, rack, geo, p, link.route) : undefined;
+      })
       .filter((e): e is [number, number] => !!e);
     // A device not drawn on this face (e.g. a PDU in a rear-only bay) leaves no end; a link needs two.
     if (ends.length < 2) return undefined;

@@ -1,6 +1,8 @@
 import type { PointerEvent } from 'react';
 import type { DeviceDefinition } from '../../domain/device/types';
 import type { Placement } from '../../domain/design/types';
+import { unitSystemProblem } from '../../domain/design/placement';
+import { sideAccepts } from '../../domain/rack/side-elements';
 import type { RackTemplate } from '../../domain/rack/types';
 import { unitsIn } from '../../domain/units';
 import { bodyX, sideBox, sideSlotRect, unitTopY, type RackGeometry } from '../../drawing/rack-geometry';
@@ -24,11 +26,18 @@ interface Props {
 }
 
 export function placementRect(p: Placement, device: DeviceDefinition, rack: RackTemplate, geo: RackGeometry) {
+  const traits = traitsOf(device.category);
+  if (traits.facility || (device.height.units === 0 && !traits.allowsZeroU)) {
+    return { x: 0, y: 0, w: 0, h: 0 };
+  }
   if (p.mount.kind === 'side') {
     const box = sideBox(geo, p.mount.elementId);
-    return box && p.mount.slot >= 1 && p.mount.slot <= box.element.slots
+    return box && p.mount.slot >= 1 && p.mount.slot <= box.element.slots && sideAccepts(box.element, device)
       ? sideSlotRect(box, p.mount.slot)
       : { x: 0, y: 0, w: 0, h: 0 };
+  }
+  if (unitSystemProblem(device, rack)) {
+    return { x: 0, y: 0, w: 0, h: 0 };
   }
   const units = Math.max(1, unitsIn(device.height, rack.unitSystem));
   const bottom = p.mount.position;

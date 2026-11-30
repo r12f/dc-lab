@@ -1,7 +1,6 @@
 import type { Library } from '../../domain/library/library';
 import type { RackDesign } from '../../domain/design/types';
-import { endpointLabel } from '../../domain/design/connectors';
-import { designIssues } from '../../domain/design/issues';
+import { rackDesignCableWarnings } from '../../domain/design/issues';
 import { computeRackMetrics } from '../../domain/design/metrics';
 import { buildRackBom } from '../../domain/bom/rack-bom';
 import { formatPower, formatWeight } from '../../domain/units';
@@ -15,12 +14,7 @@ export function RackSummaryPanel({ lib, design, onPick, onSiAdjustable }: {
   lib: Library; design: RackDesign; onPick?(pickKey: string, itemId: string | undefined): void; onSiAdjustable?(siKey: string, on: boolean): void;
 }) {
   const m = computeRackMetrics(lib, design);
-  const cableWarnings = [...designIssues(lib, design).cables.entries()].flatMap(([id, list]) => {
-    const run = design.cables.find((c) => c.id === id);
-    const from = run?.from.map((e) => endpointLabel(design, e)).join(', ') || '?';
-    const to = run?.to.map((e) => endpointLabel(design, e)).join(', ') || '?';
-    return list.map((msg) => `${from} → ${to}: ${msg}`);
-  });
+  const cableWarnings = rackDesignCableWarnings(lib, design);
   const bom = buildRackBom(lib, design);
   const tree = buildRackBomTree(lib, design);
   return (

@@ -8,7 +8,7 @@ import { formatGbps, unitsIn } from '../units';
 import { effectiveLengthM, estimateLengthM } from './cabling';
 import { resolvePlacedPort } from './optics';
 import { canonicalEndpoint, crossRackKeys, endpointKey, resolvedPortLegs } from './cross-rack';
-import { findPlacementInstance, isUnmountedPlacement, placementInstanceLabel, resolveBasePlacement } from './placement';
+import { findPlacementInstance, isUnmountedPlacement, placementInstanceLabel, placementProblem, resolveBasePlacement } from './placement';
 import { placedDevice } from './sizing';
 import type { CableEndpoint, CableRun, RackDesign } from './types';
 
@@ -43,6 +43,21 @@ function connectorUses(lib: Library, design: RackDesign): Map<string, number> {
     byDesign.set(design, m);
   }
   return m;
+}
+
+const crossCache = new WeakMap<Library, WeakMap<RackDesign, Set<string>>>();
+function cachedCrossRackKeys(lib: Library, design: RackDesign): Set<string> {
+  let byDesign = crossCache.get(lib);
+  if (!byDesign) {
+    byDesign = new WeakMap();
+    crossCache.set(lib, byDesign);
+  }
+  let s = byDesign.get(design);
+  if (!s) {
+    s = crossRackKeys(design, lib);
+    byDesign.set(design, s);
+  }
+  return s;
 }
 
 /** Human-readable endpoint, e.g. "SW1 osfp/3.2" (leg 2 of port osfp/3). */
@@ -101,12 +116,21 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
       } else if (mount.slot < 1 || mount.slot > el.slots) {
         issues.push(`${label}: ${el.name} has no slot ${mount.slot}`);
         hasUnmountedEndpoint = true;
+      } else if (isUnmountedPlacement(lib, design, src)) {
+        const prob = placementProblem(lib, design, d, mount, src.id, src.repeat);
+        issues.push(`${label}: ${prob ?? `${src.label} is unmounted`}`);
+        hasUnmountedEndpoint = true;
       }
     } else if (mount.kind === 'rack' && rack && isUnmountedPlacement(lib, design, src)) {
-      const units = Math.max(1, unitsIn(d.height, rack.unitSystem));
-      const bottom = mount.position;
-      const top = bottom + units - 1;
-      issues.push(`${label}: ${src.label} does not fit (units ${bottom}-${top} of ${rack.units})`);
+      const prob = placementProblem(lib, design, d, mount, src.id, src.repeat);
+      if (prob && !prob.startsWith('Does not fit (')) {
+        issues.push(`${label}: ${prob}`);
+      } else {
+        const units = Math.max(1, unitsIn(d.height, rack.unitSystem));
+        const bottom = mount.position;
+        const top = bottom + units - 1;
+        issues.push(`${label}: ${src.label} does not fit (units ${bottom}-${top} of ${rack.units})`);
+      }
       hasUnmountedEndpoint = true;
     }
     if (!ep.portRef) return;
@@ -170,7 +194,7 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
     }
   }
   const uses = connectorUses(lib, design);
-  const cross = crossRackKeys(design, lib);
+  const cross = cachedCrossRackKeys(lib, design);
   for (const ep of [...run.from, ...run.to]) {
     if (!ep.portRef) continue;
     const k = endpointKey(canonicalEndpoint(lib, design, ep));

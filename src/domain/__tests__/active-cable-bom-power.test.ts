@@ -118,7 +118,7 @@ function makeGpuRackDesign(id = 'd1', name = 'GPU Rack 1'): RackDesign {
     {
       id: 'c1',
       mediaId: 'aec-800g',
-      from: [{ placementId: 'srv', portRef: 'p/1' }],
+      from: [{ placementId: 'srv', portRef: 'be/1' }],
       to: [{ placementId: 'sw', portRef: 'osfp/1' }],
       route: 'left',
       lengthM: 1.5,
@@ -127,7 +127,7 @@ function makeGpuRackDesign(id = 'd1', name = 'GPU Rack 1'): RackDesign {
     {
       id: 'c2',
       mediaId: 'aec-800g',
-      from: [{ placementId: 'srv', portRef: 'p/2' }],
+      from: [{ placementId: 'srv', portRef: 'be/2' }],
       to: [{ placementId: 'sw', portRef: 'osfp/2' }],
       route: 'left',
       lengthM: 1.5,
@@ -136,7 +136,7 @@ function makeGpuRackDesign(id = 'd1', name = 'GPU Rack 1'): RackDesign {
     {
       id: 'c3',
       mediaId: 'aec-800g-copy',
-      from: [{ placementId: 'srv', portRef: 'p/3' }],
+      from: [{ placementId: 'srv', portRef: 'be/3' }],
       to: [{ placementId: 'sw', portRef: 'osfp/3' }],
       route: 'right',
       lengthM: 1.5,
@@ -145,7 +145,7 @@ function makeGpuRackDesign(id = 'd1', name = 'GPU Rack 1'): RackDesign {
     {
       id: 'c4',
       mediaId: 'aec-800g-copy',
-      from: [{ placementId: 'srv', portRef: 'p/4' }],
+      from: [{ placementId: 'srv', portRef: 'be/4' }],
       to: [{ placementId: 'sw', portRef: 'osfp/4' }],
       route: 'right',
       lengthM: 1.5,
