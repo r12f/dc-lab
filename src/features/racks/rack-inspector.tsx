@@ -1,16 +1,22 @@
-import { footprintTiles, overallWidthMm } from '../../domain/rack/side-elements';
+import { genericVariantId } from '../../domain/items/types';
+import { effectiveCatalogProperties } from '../../domain/items/variants';
+import type { Library } from '../../domain/library/library';
+import { serializeRack } from '../../domain/project/serializer';
+import { defaultSideElements, footprintTiles, overallWidthMm } from '../../domain/rack/side-elements';
 import type { RackKind, RackTemplate } from '../../domain/rack/types';
 import { RACK_KINDS } from '../../domain/rack/types';
 import type { UnitSystem } from '../../domain/units';
+import { downloadText } from '../../io/download';
+import { Button } from '../../ui/button';
 import { NumberField, Section, SelectField, TextField } from '../../ui/fields';
 import { ReadOnlyNotice } from '../../ui/read-only-notice';
-import { Button } from '../../ui/button';
-import { downloadText } from '../../io/download';
-import { SideElementsEditor } from './side-elements-editor';
+import type { ItemVariantCommands } from '../items/use-item-variants';
 import { CustomPropertiesSection } from '../properties/custom-properties-section';
-import { defaultSideElements } from '../../domain/rack/side-elements';
+import { SideElementsEditor } from './side-elements-editor';
 
 interface Props {
+  lib: Library;
+  variants: ItemVariantCommands;
   rack: RackTemplate;
   readOnly: boolean;
   onChange(rack: RackTemplate): void;
@@ -30,8 +36,21 @@ function withKind(r: RackTemplate, kind: RackKind): Partial<RackTemplate> {
   return untouched ? { kind, sideElements: defaultSideElements(kind, r.depthMm) } : { kind };
 }
 
-export function RackInspector({ rack: r, readOnly, onChange, onDuplicate, selectedElementId, onSelectElement }: Props) {
+export function RackInspector({ lib, variants, rack: r, readOnly, onChange, onDuplicate, selectedElementId, onSelectElement }: Props) {
   const set = (patch: Partial<RackTemplate>) => onChange({ ...r, ...patch });
+  const gid = genericVariantId(r.id);
+  const genericItem = lib.variants.get(gid) ?? {
+    id: gid,
+    name: r.name,
+    target: 'rack' as const,
+    itemId: r.id,
+    vendor: 'Generic',
+    model: r.name,
+    properties: r.properties,
+  };
+  const genericBuiltin = variants.isReadOnly(genericItem, readOnly);
+  const exportProperties = effectiveCatalogProperties(lib.variants, r.id, r.properties);
+
   return (
     <>
       {readOnly && <ReadOnlyNotice onDuplicate={onDuplicate} />}
@@ -63,8 +82,20 @@ export function RackInspector({ rack: r, readOnly, onChange, onDuplicate, select
         </Section>
         <SideElementsEditor rack={r} onChange={onChange} selectedId={selectedElementId} onSelect={onSelectElement} />
       </fieldset>
-      <CustomPropertiesSection target="rack" item={r} builtin={readOnly} onChange={(properties) => onChange({ ...r, properties })} />
-      <Button onClick={() => downloadText(`${r.id}.json`, JSON.stringify({ schema: 'dc-lab/rack@1', ...r }, null, 2))}>
+      <CustomPropertiesSection
+        target="rack"
+        item={genericItem}
+        builtin={genericBuiltin}
+        onChange={(properties) => {
+          if (!readOnly && r.properties !== undefined) {
+            const { properties: _p, ...cleanRack } = r;
+            void _p;
+            onChange(cleanRack);
+          }
+          variants.save({ ...genericItem, properties });
+        }}
+      />
+      <Button onClick={() => downloadText(`${r.id}.json`, serializeRack(r, exportProperties))}>
         Export rack JSON
       </Button>
     </>

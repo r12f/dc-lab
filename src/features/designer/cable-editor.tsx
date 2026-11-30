@@ -2,7 +2,7 @@ import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, CableRoute, CableRun, RackDesign } from '../../domain/design/types';
 import type { CableEnd } from '../../domain/optics/types';
 import { estimateLengthM } from '../../domain/design/cabling';
-import { cableIssues } from '../../domain/design/connectors';
+import { cableIssues, trimEndpointsForEndCount } from '../../domain/design/connectors';
 import { isFiber } from '../../domain/optics/cable-types';
 import { cableSummary, describeEnd, fiberMap } from '../../domain/optics/fiber-map';
 import { Button } from '../../ui/button';
@@ -33,7 +33,7 @@ function EndList({ lib, design, side, end, eps, onChange }: {
     <>
       {eps.map((ep, i) => (
         <div key={i}>
-          <EndpointEditor lib={lib} design={design} label={max > 1 ? `${side}${i + 1}` : side} value={ep}
+          <EndpointEditor lib={lib} design={design} label={max > 1 || eps.length > 1 ? `${side}${i + 1}` : side} value={ep}
             onChange={(v) => onChange(eps.map((x, j) => (j === i ? v : x)))} />
           {eps.length > 1 && <Button onClick={() => onChange(eps.filter((_, j) => j !== i))}>{`Remove ${side}${i + 1}`}</Button>}
         </div>
@@ -59,7 +59,19 @@ export function CableEditor({ lib, design, editor, c }: Props) {
     <>
       <SelectField label="Cable" value={c.mediaId}
         options={mediaOptions}
-        onChange={(mediaId) => set({ mediaId, itemId: undefined })} />
+        onChange={(mediaId) => {
+          const nextMedia = lib.cableMedia.get(mediaId);
+          const from = nextMedia ? trimEndpointsForEndCount(c.from, nextMedia.ends.a.count) : c.from;
+          const to = nextMedia ? trimEndpointsForEndCount(c.to, nextMedia.ends.b.count) : c.to;
+          const nextBound = [...from, ...to].some((ep) => Boolean(ep.portRef));
+          set({
+            mediaId,
+            itemId: undefined,
+            ...(from !== c.from ? { from } : {}),
+            ...(to !== c.to ? { to } : {}),
+            ...(nextBound && c.quantity > 1 ? { quantity: 1 } : {}),
+          });
+        }} />
       {m && (
         <p className="muted">{[
           `A ${describeEnd(m.ends.a)}`,

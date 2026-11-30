@@ -10,6 +10,7 @@ import { resolvePlacedPort } from '../../domain/design/optics';
 import type { DesignEditor } from './use-design-editor';
 import { isRepeatable } from '../../domain/device/categories';
 import { findProfile } from '../../domain/device/breakout';
+import { findGroup, parsePortRef } from '../../domain/device/ports';
 import { repeatCount, sizedDevice } from '../../domain/design/sizing';
 import { sideAccepts } from '../../domain/rack/side-elements';
 import { deviceTypicalW } from '../../domain/items/variants';
@@ -32,6 +33,12 @@ export function PlacementPanel({ lib, placement: p, templateId, editor, onRemove
   const [port, setPort] = useState<string>();
   const device = lib.devices.get(p.deviceId);
   if (!device) return <p className="muted">Unknown device {p.deviceId}</p>;
+  const activePort = (() => {
+    if (!port) return undefined;
+    const ref = parsePortRef(port);
+    const g = ref && ref.index >= 1 ? findGroup(device, ref.groupId) : undefined;
+    return ref && g && ref.index <= g.count ? port : undefined;
+  })();
   const update = (fn: (x: Placement) => Placement) => editor.updatePlacement(p.id, fn);
   const rack = lib.racks.get(templateId);
   const placed = sizedDevice(device, rack, p.repeat);
@@ -90,12 +97,12 @@ export function PlacementPanel({ lib, placement: p, templateId, editor, onRemove
           <DeviceDrawing device={device} compact ctx={{
             lib,
             resolve: (r) => resolvePlacedPort(lib, device, p, r),
-            selectedPorts: new Set(port ? [port] : []),
+            selectedPorts: new Set(activePort ? [activePort] : []),
             onPortClick: (r) => setPort(r),
           }} />
         </div>
-        {port ? (
-          <PortConfigEditor lib={lib} device={device} placement={p} portRef={port} onChange={update} />
+        {activePort ? (
+          <PortConfigEditor lib={lib} device={device} placement={p} portRef={activePort} onChange={update} />
         ) : (
           <p className="muted">Click a port to override its breakout or optic.</p>
         )}

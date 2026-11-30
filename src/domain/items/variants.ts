@@ -21,7 +21,7 @@ export class VariantIndex {
   private readonly byId = new Map<string, VariantSource>();
 
   constructor(
-    itemTypes: { target: ItemTarget; id: string; name: string }[],
+    itemTypes: { target: ItemTarget; id: string; name: string; properties?: Record<string, PropertyValue> }[],
     projectVariants: readonly ItemVariant[],
     hidden: ReadonlySet<string>,
     builtinProperties: Readonly<Record<string, Record<string, PropertyValue>>>,
@@ -31,10 +31,12 @@ export class VariantIndex {
       const gid = genericVariantId(t.id);
       const own = saved.get(gid);
       const list: VariantSource[] = [];
-      if (own) list.push({ variant: own, synthesized: false });
-      else if (!hidden.has(gid)) {
+      if (own) {
+        const mergedProps = t.properties ? { ...t.properties, ...own.properties } : own.properties;
+        list.push({ variant: mergedProps === own.properties ? own : { ...own, properties: mergedProps }, synthesized: false });
+      } else if (!hidden.has(gid)) {
         // Older projects keyed values of built-in items by the item type id.
-        const properties = { ...builtinProperties[t.id], ...builtinProperties[gid] };
+        const properties = { ...t.properties, ...builtinProperties[t.id], ...builtinProperties[gid] };
         list.push({ variant: { id: gid, name: t.name, target: t.target, itemId: t.id, vendor: 'Generic', model: t.name, properties }, synthesized: true });
       }
       this.byItem.set(t.id, list);
@@ -141,4 +143,15 @@ export function cableAssemblyPowerW(
 export function variantLabel(v: ItemVariant | undefined): string {
   if (!v) return '';
   return [v.vendor, v.model].filter(Boolean).join(' ');
+}
+
+/** Effective custom property values of an item type for standalone JSON export (`own` merged with its `Generic` item). */
+export function effectiveCatalogProperties(
+  variants: Pick<VariantIndex, 'get' | 'defaultOf'>,
+  itemId: string,
+  own?: Record<string, PropertyValue>,
+): Record<string, PropertyValue> | undefined {
+  const generic = variants.get(genericVariantId(itemId)) ?? variants.defaultOf(itemId);
+  const merged = { ...own, ...generic?.properties };
+  return Object.keys(merged).length > 0 ? merged : undefined;
 }

@@ -474,6 +474,7 @@ function migrateVariants(p: Json): Json {
   return {
     ...p,
     devices: strip(p.devices as Json[], 'device'),
+    racks: strip(p.racks as Json[], 'rack'),
     optics: strip(p.optics as Json[], 'optic'),
     cableMedia: strip(p.cableMedia as Json[], 'cable'),
     variants,
