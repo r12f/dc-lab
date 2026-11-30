@@ -59,7 +59,7 @@ export function RacksModule() {
       inspector={rack && (
         <ItemTabs key={rack.id} items={items_} itemCount={lib.variants.of(rack.id).length} itemSelected={!!variant}
           onLeaveItem={() => variant && ed.select(rack.id)}>
-          <RackInspector rack={rack} readOnly={typeReadOnly} onChange={ed.save}
+          <RackInspector lib={lib} variants={variants} rack={rack} readOnly={typeReadOnly} onChange={ed.save}
             onDuplicate={() => ed.duplicate(rack.id)}
             selectedElementId={elementId} onSelectElement={setElementId} />
         </ItemTabs>
