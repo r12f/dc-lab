@@ -178,12 +178,13 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
   run.to.forEach((ep) => check(ep, 'B'));
   if (run.from.length > media.ends.a.count) issues.push(`${run.from.length} A ends but cable has ${media.ends.a.count} A connector(s)`);
   if (run.to.length > media.ends.b.count) issues.push(`${run.to.length} B ends but cable has ${media.ends.b.count} B connector(s)`);
+  const estLen = run.lengthM === undefined ? estimateLengthM(lib, design, run) : undefined;
   if (run.lengthM !== undefined && run.lengthM <= 0) {
     issues.push(`${media.name}: cable length must be greater than 0 m`);
-  } else if (!hasUnmountedEndpoint && run.lengthM === undefined && (run.from.length > 0 || run.to.length > 0) && estimateLengthM(lib, design, run) === undefined) {
+  } else if (!hasUnmountedEndpoint && run.lengthM === undefined && (run.from.length > 0 || run.to.length > 0) && estLen === undefined) {
     issues.push(`${media.name}: cannot estimate cable length`);
   }
-  const len = effectiveLengthM(lib, design, run);
+  const len = run.lengthM !== undefined ? run.lengthM : (estLen ?? effectiveLengthM(lib, design, run));
   if (media.maxLengthM && len > media.maxLengthM) {
     issues.push(`${media.name} length ${len} m exceeds max ${media.maxLengthM} m`);
   }

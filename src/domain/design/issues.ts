@@ -23,16 +23,16 @@ export const designIssues = memoByDesign(computeDesignIssues);
 
 /** Human-readable in-rack cable warnings (`"<from> → <to>: <msg>"`) for a design; cached per (library, design) snapshot. */
 export const rackDesignCableWarnings = memoByDesign((lib: Library, design: RackDesign): readonly string[] => {
-  const cables = designIssues(lib, design).cables;
-  if (cables.size === 0) return EMPTY_WARNINGS;
+  if (design.cables.length === 0) return EMPTY_WARNINGS;
   const out: string[] = [];
-  for (const [id, list] of cables) {
-    const run = design.cables.find((c) => c.id === id);
-    const from = run?.from.map((e) => endpointLabel(design, e)).join(', ') || '?';
-    const to = run?.to.map((e) => endpointLabel(design, e)).join(', ') || '?';
+  for (const run of design.cables) {
+    const list = cableIssues(lib, design, run);
+    if (list.length === 0) continue;
+    const from = run.from.map((e) => endpointLabel(design, e)).join(', ') || '?';
+    const to = run.to.map((e) => endpointLabel(design, e)).join(', ') || '?';
     for (const msg of list) out.push(`${from} → ${to}: ${msg}`);
   }
-  return out;
+  return out.length > 0 ? out : EMPTY_WARNINGS;
 });
 
 /**
