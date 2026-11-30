@@ -24,6 +24,7 @@ import { emptyProject, type BuiltinProfiles, type Project } from '../domain/proj
 import { mergeProjects } from '../domain/project/serializer';
 import type { PropertyDef, PropertyValue } from '../domain/properties/types';
 import { isValidPropertyValue, normalizePropertyDef, withValue } from '../domain/properties/properties';
+import { normalizeRack, type RackTemplate } from '../domain/rack/types';
 import { useTraces } from './traces';
 import { useTopoExport } from './topo-export';
 import type { UiSlice } from './ui-slice';
@@ -492,7 +493,9 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
           ? (normalizeCableForType(item as CableMedia) as ItemOf<typeof key>)
           : key === 'devices'
             ? (pruneDeviceProfileSettings(normalizeDeviceForCategory(item as DeviceDefinition)) as ItemOf<typeof key>)
-            : item;
+            : key === 'racks'
+              ? (normalizeRack(item as RackTemplate) as ItemOf<typeof key>)
+              : item;
       const list = s.project[key] as { id: string }[];
       const exists = list.some((i) => i.id === normalized.id);
       const nextList = exists ? list.map((i) => (i.id === normalized.id ? normalized : i)) : [...list, normalized];
@@ -533,7 +536,11 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
       const nextList = list.map((i) => {
         if (i.id !== id) return i;
         const updated = (fn as (x: unknown) => { id: string })(i);
-        return key === 'devices' ? pruneDeviceProfileSettings(normalizeDeviceForCategory(updated as DeviceDefinition)) : updated;
+        return key === 'devices'
+          ? pruneDeviceProfileSettings(normalizeDeviceForCategory(updated as DeviceDefinition))
+          : key === 'racks'
+            ? normalizeRack(updated as RackTemplate)
+            : updated;
       });
       const nextProject = { ...s.project, [key]: nextList };
       return { project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject };

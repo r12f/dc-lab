@@ -25,11 +25,12 @@ function endpointPos(lib: Library, design: RackDesign, rack: RackTemplate, ep: C
   const half = rack.widthMm / 2;
   if (p.mount.kind === 'rack') {
     const units = Math.max(1, unitsIn(d.height, rack.unitSystem));
+    if (p.mount.position < 1 || p.mount.position + units - 1 > rack.units) return undefined;
     return { heightMm: (p.mount.position - 1 + units / 2) * unitMm, toChannelMm: { left: half, right: half } };
   }
   const mount = p.mount;
   const el = rack.sideElements.find((e) => e.id === mount.elementId);
-  if (!el) return undefined;
+  if (!el || mount.slot < 1 || mount.slot > el.slots) return undefined;
   const slotH = totalMm / Math.max(1, el.slots);
   // A vertical PDU's outlets run down the strip in port order: an outlet sits at its own height, not the strip's middle.
   const outlets = d.ports.filter((g) => g.role === 'outlet');
