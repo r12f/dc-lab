@@ -3,7 +3,7 @@ import type { Library } from '../../domain/library/library';
 import { parseInlineYaml, type YamlValue } from '../../domain/topo/yaml';
 import { flowYaml, type EditOptions, type YamlPath } from '../../domain/topo/yaml-edit';
 import { deleteGroup, deleteLink, linksOfGroup, renameGroup, renamePartition, renamePool, setGroupField, setLinkField, topoDoc } from '../../domain/topo/edit';
-import { buildGroupDevices, DEFAULT_ID_FORMAT, previewGroupIds, supportedIdVariables } from '../../domain/topo/devices';
+import { createGroupIdPreviewer, DEFAULT_ID_FORMAT, supportedIdVariables } from '../../domain/topo/devices';
 import { compatibleLinkCables, poolCageGroups, type GroupHardware } from '../../domain/topo/hardware';
 import { isEnginePort, opticFitsCage } from '../../domain/ports/optic-match';
 import { categoryPickerLabel, DEVICE_CATEGORIES } from '../../domain/device/categories';
@@ -148,13 +148,24 @@ function GroupPanel({ lib, source, virtual, hardware, onSource, onPartitionRenam
   const vg = virtual.groups.find((x) => x.name === name);
   // The device type is picked within a category (the current type's, else every device until one is chosen),
   // among devices with a port a link can use: not power (no fillers, power shelves, outlet-only PDUs...).
-  const all = lib.devices.items().filter((d) => d.ports.some((p) => p.role !== 'outlet' && p.role !== 'inlet'))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const all = useMemo(
+    () =>
+      lib.devices
+        .items()
+        .filter((d) => d.ports.some((p) => p.role !== 'outlet' && p.role !== 'inlet'))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    [lib],
+  );
   const [category, setCategory] = useState<DeviceCategory | ''>(device?.category ?? '');
   useEffect(() => { if (device) setCategory(device.category); }, [device]);
-  const categories = DEVICE_CATEGORIES.filter((c) => all.some((d) => d.category === c));
-  const devices = all.filter((d) => !category || d.category === category || d.id === deviceType);
-  const byName = <T extends { name: string }>(xs: T[]) => xs.slice().sort((a, b) => a.name.localeCompare(b.name));
+  const categories = useMemo(
+    () => DEVICE_CATEGORIES.filter((c) => all.some((d) => d.category === c)),
+    [all],
+  );
+  const devices = useMemo(
+    () => all.filter((d) => !category || d.category === category || d.id === deviceType),
+    [all, category, deviceType],
+  );
   /** A pool's ports, whether it is written as its ports or as a map with its optic. */
   const portsOf = (v: YamlValue) => (isObj(v) ? v.ports : v);
   /** Sets a pool's optic; a pool left with only its ports is written as its ports again. */
@@ -164,11 +175,28 @@ function GroupPanel({ lib, source, virtual, hardware, onSource, onPartitionRenam
     if (!isObj(raw)) { if (id) set(['ports', pool], { ports: raw ?? '', optic: id }, { block: true }); return; }
     set(['ports', pool, 'optic'], id);
   };
-  // Optics the pool's cages take.
-  const cagesOf = (pool: string) => (device && vg ? poolCageGroups(device, vg, pool) : []);
+  // Optics the pool's cages take (memoized per `[lib, device, vg]` so typing in `Device ID format` skips pool expansion).
+  const poolOpticsByPool = useMemo(() => {
+    const sortedOptics = lib.optics.items().slice().sort((a, b) => a.name.localeCompare(b.name));
+    const map = new Map<string, typeof sortedOptics>();
+    if (!vg) return map;
+    for (const pool of Object.keys(vg.pools)) {
+      const cg = device ? poolCageGroups(device, vg, pool) : [];
+      map.set(
+        pool,
+        sortedOptics.filter((o) => cg.every((c) => !isEnginePort(c) && opticFitsCage(c, o) && o.speedGbps <= c.speedGbps)),
+      );
+    }
+    return map;
+  }, [lib, device, vg]);
   const opticsFor = (pool: string) => {
-    const cg = cagesOf(pool);
-    return byName(lib.optics.items().filter((o) => cg.every((c) => !isEnginePort(c) && opticFitsCage(c, o) && o.speedGbps <= c.speedGbps)));
+    const cached = poolOpticsByPool.get(pool);
+    if (cached) return cached;
+    const cg = device && vg ? poolCageGroups(device, vg, pool) : [];
+    return lib.optics
+      .items()
+      .filter((o) => cg.every((c) => !isEnginePort(c) && opticFitsCage(c, o) && o.speedGbps <= c.speedGbps))
+      .sort((a, b) => a.name.localeCompare(b.name));
   };
   const remove = () => {
     const n = linksOfGroup(source, name).length;
@@ -201,11 +229,9 @@ function GroupPanel({ lib, source, virtual, hardware, onSource, onPartitionRenam
       });
     }
   };
-  const groupForIds = vg
-    ? { ...vg, idFormat: idFormatDraft.trim() || undefined }
-    : undefined;
-  const idHints = groupForIds ? supportedIdVariables(groupForIds, virtual) : [];
-  const idPreview = groupForIds ? previewGroupIds(buildGroupDevices(groupForIds, virtual)) : { count: 0 };
+  const idHints = useMemo(() => (vg ? supportedIdVariables(vg, virtual) : []), [vg, virtual]);
+  const previewFor = useMemo(() => (vg ? createGroupIdPreviewer(vg, virtual) : undefined), [vg, virtual]);
+  const idPreview = previewFor ? previewFor(idFormatDraft.trim() || undefined) : { count: 0 };
   const previewText = idPreview.count === 0
     ? 'No devices generated'
     : idPreview.count === 1

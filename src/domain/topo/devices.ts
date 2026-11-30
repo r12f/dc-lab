@@ -1022,6 +1022,56 @@ export function supportedIdVariables(
   return hints;
 }
 
+/**
+ * Precomputes a group's `first` and `last` leaf coordinates once so live `id_format` keystroke previews evaluate
+ * any candidate template in `O(|segments|)` with zero `TopoDevice` or `LeafCoord` allocations per keystroke.
+ */
+export function createGroupIdPreviewer(
+  group: Pick<VGroup, 'name' | 'role' | 'count' | 'partitions'>,
+  topo?: TopoContextInput,
+): (idFormat?: string) => IdPreview {
+  const layout = analyzeGroupLayout(group);
+  if (!layout.valid || !layout.first || !layout.last) {
+    const empty: IdPreview = { count: 0 };
+    return () => empty;
+  }
+  const firstCoord = layout.first;
+  const lastCoord = layout.last;
+  const totalCount = layout.count;
+  const dcId = resolveDcId(topo);
+  const topologyId = topo?.name ?? '';
+  const firstCtx: DeviceIdContext = {
+    dcId,
+    topologyId,
+    groupId: group.name,
+    role: group.role,
+    deviceIndex: firstCoord.deviceIndex,
+    setIndex: firstCoord.setIndex,
+    setDeviceIndex: firstCoord.setDeviceIndex,
+    partitionValues: firstCoord.partitionValues,
+    partitionIndices: firstCoord.partitionIndices,
+  };
+  const lastCtx: DeviceIdContext = {
+    dcId,
+    topologyId,
+    groupId: group.name,
+    role: group.role,
+    deviceIndex: lastCoord.deviceIndex,
+    setIndex: lastCoord.setIndex,
+    setDeviceIndex: lastCoord.setDeviceIndex,
+    partitionValues: lastCoord.partitionValues,
+    partitionIndices: lastCoord.partitionIndices,
+  };
+  return (idFormat?: string): IdPreview => {
+    const segments = parseIdTemplate(effectiveIdFormat(idFormat));
+    return {
+      first: renderParsedSegments(segments, firstCtx, topo),
+      last: renderParsedSegments(segments, lastCtx, topo),
+      count: totalCount,
+    };
+  };
+}
+
 export function previewGroupIds(devices: readonly Pick<TopoDevice, 'id'>[]): IdPreview;
 export function previewGroupIds(group: DeviceGroupInput, topo?: TopoContextInput): IdPreview;
 export function previewGroupIds(
@@ -1037,28 +1087,7 @@ export function previewGroupIds(
     };
   }
   const group = firstArg as DeviceGroupInput;
-  const layout = analyzeGroupLayout(group);
-  if (!layout.valid || !layout.first || !layout.last) return { count: 0 };
-  const dcId = resolveDcId(topo);
-  const topologyId = topo?.name ?? '';
-  const segments = parseIdTemplate(effectiveIdFormat(group.idFormat));
-  const evalAt = (coord: LeafCoord): string =>
-    renderParsedSegments(segments, {
-      dcId,
-      topologyId,
-      groupId: group.name,
-      role: group.role,
-      deviceIndex: coord.deviceIndex,
-      setIndex: coord.setIndex,
-      setDeviceIndex: coord.setDeviceIndex,
-      partitionValues: coord.partitionValues,
-      partitionIndices: coord.partitionIndices,
-    }, topo);
-  return {
-    first: evalAt(layout.first),
-    last: evalAt(layout.last),
-    count: layout.count,
-  };
+  return createGroupIdPreviewer(group, topo)(group.idFormat);
 }
 
 function allowedTokenNamesForGroup(group: Pick<VGroup, 'partitions'>): Set<string> {
