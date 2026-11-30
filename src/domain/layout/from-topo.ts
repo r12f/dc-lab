@@ -2595,15 +2595,15 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
   } else {
     const hubChunks = packIntoRowChunks(hubSequence);
     // Try topping off the last hub chunk symmetrically with pod racks if room remains.
-    const podQueue = [...podSequence];
+    let podHead = 0;
     let lastHubPodPrefix: LogicalRack[] = [];
     let lastHubPodSuffix: LogicalRack[] = [];
-    if (hubChunks.length > 0 && podQueue.length > 0) {
+    if (hubChunks.length > 0 && podSequence.length > 0) {
       const lastHub = hubChunks[hubChunks.length - 1];
       const coreHubs = [...lastHub.itRacks];
       const borrowed: LogicalRack[] = [];
-      while (podQueue.length > 0 && canFitRackInRow(lastHub, podQueue[0], tilesPerRow, rowPowerW, sidecars)) {
-        const p = podQueue.shift()!;
+      while (podHead < podSequence.length && canFitRackInRow(lastHub, podSequence[podHead], tilesPerRow, rowPowerW, sidecars)) {
+        const p = podSequence[podHead++];
         pushRackToRow(lastHub, p);
         borrowed.push(p);
       }
@@ -2615,7 +2615,7 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
       }
     }
 
-    const podChunks = packIntoRowChunks(podQueue);
+    const podChunks = packIntoRowChunks(podHead > 0 ? podSequence.slice(podHead) : podSequence);
     const totalChunks = hubChunks.length + podChunks.length;
     if (totalChunks > plannedTotalRows) {
       warnings.push(
