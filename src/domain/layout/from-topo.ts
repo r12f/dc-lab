@@ -2358,6 +2358,11 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
         warnings.push(`Group "${g.name}": rack_design "${explicitId}" was not found in project rack designs.`);
         continue;
       }
+      if (!isItRackDesign(lib, explicit)) {
+        const tplKind = lib.racks.get(explicit.templateId)?.kind ?? 'non-IT';
+        warnings.push(`Group "${g.name}": rack design "${explicit.name}" (${explicit.id}) uses an infrastructure (${tplKind}) rack template instead of an IT rack template.`);
+        continue;
+      }
       if (!g.deviceType) {
         warnings.push(`Group "${g.name}" (${g.role}, ${g.count} devices) has no device_type; cannot resolve placements in "${explicit.name}".`);
         continue;
@@ -2379,7 +2384,17 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
       (d) => isItRackDesign(lib, d) && rackMountedPlacementsOf(d, g.deviceType!).length > 0,
     );
     if (!candidates.length) {
-      warnings.push(`Group "${g.name}" (${g.count} × ${g.deviceType}): no Rack Design contains rack-mounted "${g.deviceType}" placements.`);
+      const nonItMatch = rackDesigns.find(
+        (d) => !isItRackDesign(lib, d) && rackMountedPlacementsOf(d, g.deviceType!).length > 0,
+      );
+      if (nonItMatch) {
+        const tplKind = lib.racks.get(nonItMatch.templateId)?.kind ?? 'non-IT';
+        warnings.push(
+          `Group "${g.name}" (${g.count} × ${g.deviceType}): rack design "${nonItMatch.name}" uses an infrastructure (${tplKind}) rack template; select an IT rack template for "${g.deviceType}".`,
+        );
+      } else {
+        warnings.push(`Group "${g.name}" (${g.count} × ${g.deviceType}): no Rack Design contains rack-mounted "${g.deviceType}" placements.`);
+      }
       continue;
     }
 
