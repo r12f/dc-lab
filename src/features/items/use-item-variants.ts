@@ -1,5 +1,5 @@
 import type { Library } from '../../domain/library/library';
-import type { ItemTarget, ItemVariant } from '../../domain/items/types';
+import { GENERIC_SUFFIX, type ItemTarget, type ItemVariant } from '../../domain/items/types';
 import { slugify, uniqueId } from '../../domain/ids';
 import { useAppStore } from '../../state/store';
 
@@ -24,8 +24,8 @@ export function useItemVariants(lib: Library) {
     save({ ...structuredClone(v), id, model: v.model ? `${v.model} (copy)` : '' });
     return id;
   };
-  /** Items saved in the project can be deleted; the generic item synthesized for a built-in type cannot. */
-  const canDelete = (v: ItemVariant) => variants.some((x) => x.id === v.id);
+  /** Vendor items saved in the project can be deleted; an item type's Generic item (`<itemId>--generic`) cannot. */
+  const canDelete = (v: ItemVariant) => !v.id.endsWith(GENERIC_SUFFIX) && variants.some((x) => x.id === v.id);
   const del = (v: ItemVariant) => {
     if (canDelete(v)) remove('variants', v.id);
   };

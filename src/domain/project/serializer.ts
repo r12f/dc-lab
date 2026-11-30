@@ -5,10 +5,21 @@ import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
 import { DESIGN_SCHEMA } from '../design/types';
 import { LAYOUT_SCHEMA } from '../layout/types';
 import { ITEM_SCHEMA } from '../items/types';
-import type { PropertyValue } from '../properties/types';
+import { normalizePropertyDef } from '../properties/properties';
+import type { PropertyDef, PropertyTarget, PropertyType, PropertyValue } from '../properties/types';
 import { TOPOLOGY_SCHEMA } from '../topo/virtual';
 import { migrateProjectJson } from './migrate';
 import { emptyProject, PROJECT_SCHEMA, type Project } from './types';
+
+function referencedPropertyDefs(
+  effProps: Record<string, PropertyValue> | undefined,
+  propertyDefs: readonly PropertyDef[] | undefined,
+): PropertyDef[] {
+  if (!effProps || !propertyDefs || propertyDefs.length === 0) return [];
+  return propertyDefs
+    .filter((d) => Object.prototype.hasOwnProperty.call(effProps, d.id))
+    .map(normalizePropertyDef);
+}
 
 export function serializeProject(project: Project): string {
   const devices = project.devices.some((d) => d.ports.some((g) => g.passThroughOf))
@@ -17,27 +28,55 @@ export function serializeProject(project: Project): string {
   return JSON.stringify(devices === project.devices ? project : { ...project, devices }, null, 2);
 }
 
-/** Serializes a single device definition (`dc-lab/device@1`), omitting runtime-derived `passThroughOf` twin port groups and including effective custom properties. */
-export function serializeDevice(device: DeviceDefinition, properties?: Record<string, PropertyValue>): string {
-  const clean = withoutPassThroughTwins(device) as DeviceDefinition & { schema?: string; properties?: Record<string, PropertyValue> };
-  const { schema: _s, properties: ownProps, ...rest } = clean;
+/** Serializes a standalone catalog item (`dc-lab/optic@1`, `dc-lab/cable@1`, etc.), including effective custom properties and their definitions. */
+export function serializeCatalogItem<T extends { id: string; properties?: Record<string, PropertyValue> }>(
+  schema: string,
+  item: T,
+  properties?: Record<string, PropertyValue>,
+  propertyDefs?: readonly PropertyDef[],
+): string {
+  const { schema: _s, properties: ownProps, propertyDefs: _pd, ...rest } = item as T & {
+    schema?: string;
+    propertyDefs?: unknown;
+  };
   void _s;
+  void _pd;
   const effProps = properties ?? ownProps;
   const hasProps = !!effProps && Object.keys(effProps).length > 0;
-  return JSON.stringify({ schema: DEVICE_SCHEMA, ...rest, ...(hasProps ? { properties: effProps } : {}) }, null, 2);
+  const usedDefs = hasProps ? referencedPropertyDefs(effProps, propertyDefs) : [];
+  return JSON.stringify(
+    {
+      schema,
+      ...rest,
+      ...(hasProps ? { properties: effProps } : {}),
+      ...(usedDefs.length > 0 ? { propertyDefs: usedDefs } : {}),
+    },
+    null,
+    2,
+  );
+}
+
+/** Serializes a single device definition (`dc-lab/device@1`), omitting runtime-derived `passThroughOf` twin port groups and including effective custom properties. */
+export function serializeDevice(
+  device: DeviceDefinition,
+  properties?: Record<string, PropertyValue>,
+  propertyDefs?: readonly PropertyDef[],
+): string {
+  return serializeCatalogItem(DEVICE_SCHEMA, withoutPassThroughTwins(device), properties, propertyDefs);
 }
 
 /** Serializes a single rack template (`dc-lab/rack@1`), including effective custom properties when present. */
-export function serializeRack(rack: RackTemplate, properties?: Record<string, PropertyValue>): string {
-  const { schema: _s, properties: ownProps, ...rest } = rack as RackTemplate & { schema?: string };
-  void _s;
-  const effProps = properties ?? ownProps;
-  const hasProps = !!effProps && Object.keys(effProps).length > 0;
-  return JSON.stringify({ schema: RACK_SCHEMA, ...rest, ...(hasProps ? { properties: effProps } : {}) }, null, 2);
+export function serializeRack(
+  rack: RackTemplate,
+  properties?: Record<string, PropertyValue>,
+  propertyDefs?: readonly PropertyDef[],
+): string {
+  return serializeCatalogItem(RACK_SCHEMA, rack, properties, propertyDefs);
 }
 
 type ListKey = 'devices' | 'racks' | 'optics' | 'cableMedia' | 'variants' | 'rackDesigns' | 'layouts' | 'topologies';
 const LIST_KEYS: ListKey[] = ['devices', 'racks', 'optics', 'cableMedia', 'variants', 'rackDesigns', 'layouts', 'topologies'];
+const LEGACY_DESIGN_SCHEMA = 'dc-lab/design@1';
 
 /** Single-item file schema -> project list it belongs to. */
 const ITEM_SCHEMAS: Record<string, ListKey> = {
@@ -47,15 +86,94 @@ const ITEM_SCHEMAS: Record<string, ListKey> = {
   [CABLE_SCHEMA]: 'cableMedia',
   [ITEM_SCHEMA]: 'variants',
   [DESIGN_SCHEMA]: 'rackDesigns',
+  [LEGACY_DESIGN_SCHEMA]: 'rackDesigns',
   [LAYOUT_SCHEMA]: 'layouts',
   [TOPOLOGY_SCHEMA]: 'topologies',
 };
 
 export type OpenedFileKind = 'project' | 'item';
+export type OpenedEntityTab = 'devices' | 'racks' | 'optics' | 'designer' | 'layout' | 'topo';
+
+export interface OpenedEntityRef {
+  tab: OpenedEntityTab;
+  selectionId: string;
+}
 
 export interface ParsedOpenedFile {
   project: Project;
   kind: OpenedFileKind;
+  openedEntity?: OpenedEntityRef;
+}
+
+function humanizePropertyId(id: string): string {
+  const spaced = id.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!spaced) return id;
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+function inferPropertyType(value: PropertyValue): PropertyType {
+  if (typeof value === 'boolean') return 'boolean';
+  if (typeof value === 'number' && Number.isFinite(value)) return 'number';
+  return 'text';
+}
+
+function ensureOpenedItemPropertyDefs(project: Project): Project {
+  const byId = new Map<string, PropertyDef>(project.propertyDefs.map((d) => [d.id, normalizePropertyDef(d)]));
+  let changed = false;
+
+  const ensureForMap = (props: Record<string, PropertyValue> | undefined, target: PropertyTarget) => {
+    if (!props) return;
+    for (const [id, val] of Object.entries(props)) {
+      if (val === undefined || val === '') continue;
+      const existing = byId.get(id);
+      if (existing) {
+        if (!existing.appliesTo.includes(target)) {
+          byId.set(id, { ...existing, appliesTo: [...existing.appliesTo, target] });
+          changed = true;
+        }
+      } else {
+        byId.set(id, {
+          id,
+          name: humanizePropertyId(id),
+          appliesTo: [target],
+          type: inferPropertyType(val),
+          showInBom: true,
+        });
+        changed = true;
+      }
+    }
+  };
+
+  for (const v of project.variants) ensureForMap(v.properties, v.target);
+  for (const r of project.racks) ensureForMap(r.properties, 'rack');
+  return changed ? { ...project, propertyDefs: [...byId.values()] } : project;
+}
+
+function openedEntityOf(key: ListKey, p: Project): OpenedEntityRef | undefined {
+  switch (key) {
+    case 'devices':
+      return p.devices[0] ? { tab: 'devices', selectionId: p.devices[0].id } : undefined;
+    case 'racks':
+      return p.racks[0] ? { tab: 'racks', selectionId: p.racks[0].id } : undefined;
+    case 'optics':
+      if (p.optics[0]) return { tab: 'optics', selectionId: `optic:${p.optics[0].id}` };
+      if (p.cableMedia[0]) return { tab: 'optics', selectionId: `cable:${p.cableMedia[0].id}` };
+      return undefined;
+    case 'cableMedia':
+      return p.cableMedia[0] ? { tab: 'optics', selectionId: `cable:${p.cableMedia[0].id}` } : undefined;
+    case 'variants': {
+      const v = p.variants[0];
+      if (!v) return undefined;
+      const tab: OpenedEntityTab = v.target === 'device' ? 'devices' : v.target === 'rack' ? 'racks' : 'optics';
+      return { tab, selectionId: `item:${v.id}` };
+    }
+    case 'rackDesigns':
+      return p.rackDesigns[0] ? { tab: 'designer', selectionId: p.rackDesigns[0].id } : undefined;
+    case 'layouts':
+      return p.layouts[0] ? { tab: 'layout', selectionId: p.layouts[0].id } : undefined;
+    case 'topologies':
+      return p.topologies[0] ? { tab: 'topo', selectionId: p.topologies[0].id } : undefined;
+  }
 }
 
 /**
@@ -69,7 +187,14 @@ export function parseOpenedFile(text: string): ParsedOpenedFile {
   if (obj.schema === PROJECT_SCHEMA) return { project: normalizeProject(obj), kind: 'project' };
   const key = typeof obj.schema === 'string' ? ITEM_SCHEMAS[obj.schema] : undefined;
   if (!key) throw new Error(`Unrecognised file schema "${String(obj.schema)}"`);
-  return { project: normalizeProject({ [key]: [obj] }), kind: 'item' };
+  const { propertyDefs: rawPropertyDefs, ...restObj } = obj;
+  const entityObj = restObj.schema === LEGACY_DESIGN_SCHEMA ? { ...restObj, schema: DESIGN_SCHEMA } : restObj;
+  const normalized = normalizeProject({
+    [key]: [entityObj],
+    ...(Array.isArray(rawPropertyDefs) ? { propertyDefs: rawPropertyDefs } : {}),
+  });
+  const project = ensureOpenedItemPropertyDefs(normalized);
+  return { project, kind: 'item', openedEntity: openedEntityOf(key, project) };
 }
 
 /**

@@ -9,6 +9,7 @@ import { ReadOnlyNotice } from '../../ui/read-only-notice';
 import { WarningList } from '../../ui/stat-grid';
 import { Button } from '../../ui/button';
 import { downloadText } from '../../io/download';
+import { useAppStore } from '../../state/store';
 import { DeviceGeneralForm } from './device-general-form';
 import { PowerInputForm } from './power-input-form';
 import { PortGroupsEditor } from './port-groups-editor';
@@ -59,7 +60,7 @@ function ItemTypeBody(props: Props) {
         <PortGroupsEditor device={device} onChange={onChange} />
       </fieldset>
       <BreakoutProfilesEditor {...props} />
-      <Button onClick={() => downloadText(`${device.id}.json`, serializeDevice(device, effectiveCatalogProperties(props.lib.variants, device.id)))}>
+      <Button onClick={() => downloadText(`${device.id}.json`, serializeDevice(device, effectiveCatalogProperties(props.lib.variants, device.id), useAppStore.getState().project.propertyDefs))}>
         Export device JSON
       </Button>
     </>
