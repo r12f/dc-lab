@@ -833,7 +833,9 @@ device_set_groups:
       expect(liveSel).toBeUndefined();
       expect(container.textContent).toContain('DC spec');
     } finally {
-      act(() => root.unmount());
+      await act(async () => {
+        root.unmount();
+      });
       delete g.document;
       delete g.window;
       delete g.HTMLElement;

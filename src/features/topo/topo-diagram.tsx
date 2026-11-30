@@ -26,7 +26,10 @@ interface Props {
 const EDGE = 32;
 
 const linkColor = (i: number) => LAYOUT_PAINT.traces[i % LAYOUT_PAINT.traces.length];
-const arcPath = (p: LinkLine) => `M ${p.from[0]} ${p.from[1]} C ${p.from[0]} ${p.arcY} ${p.to[0]} ${p.arcY} ${p.to[0]} ${p.to[1]}`;
+const lineSegment = (p: LinkLine) =>
+  p.arcY !== undefined
+    ? `M ${p.from[0]} ${p.from[1]} C ${p.from[0]} ${p.arcY} ${p.to[0]} ${p.arcY} ${p.to[0]} ${p.to[1]}`
+    : `M ${p.from[0]} ${p.from[1]} L ${p.to[0]} ${p.to[1]}`;
 
 /**
  * Virtual topology diagram as a slice: group boxes split by partition with their port grids, device-to-device
@@ -133,15 +136,27 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
     if (l) onSelect(isSel(link) ? undefined : { kind: 'link', index: l.index });
   };
 
+  // Batch segments per link (for hit targets) and per (link, bundle) (for visible strokes) to avoid hundreds of VDOM nodes.
+  const hitPaths = new Map<number, string[]>();
+  const strokePaths = new Map<number, { normal: string[]; bundle: string[] }>();
+  for (const p of diagram.lines) {
+    const seg = lineSegment(p);
+    let hp = hitPaths.get(p.link);
+    if (!hp) { hp = []; hitPaths.set(p.link, hp); }
+    hp.push(seg);
+    let sp = strokePaths.get(p.link);
+    if (!sp) { sp = { normal: [], bundle: [] }; strokePaths.set(p.link, sp); }
+    if (p.bundle) sp.bundle.push(seg);
+    else sp.normal.push(seg);
+  }
+
   return (
     <svg ref={setRef} viewBox={`0 0 ${width} ${height}`} width={width} className="drawing" fontSize={12}>
       <rect x={0} y={0} width={width} height={height} fill={paint.paper} onClick={() => onSelect(undefined)} />
       {/* Click targets of the lines (a wider invisible stroke) sit under the boxes: inside a box, the box gets the click. */}
       <g style={{ cursor: 'pointer' }}>
-        {diagram.lines.map((p, i) => (
-          p.arcY !== undefined
-            ? <path key={i} d={arcPath(p)} fill="none" stroke="transparent" strokeWidth={8} onClick={pickLink(p.link)} />
-            : <line key={i} x1={p.from[0]} y1={p.from[1]} x2={p.to[0]} y2={p.to[1]} stroke="transparent" strokeWidth={8} onClick={pickLink(p.link)} />
+        {[...hitPaths.entries()].map(([link, segs]) => (
+          <path key={link} d={segs.join(' ')} fill="none" stroke="transparent" strokeWidth={8} onClick={pickLink(link)} />
         ))}
       </g>
       {diagram.boxes.map((b, i) => (
@@ -157,16 +172,35 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
         />
       ))}
       <g pointerEvents="none">
-        {diagram.lines.map((p, i) => {
-          const sel = isSel(p.link);
-          const stroke = selLink !== undefined && !sel ? paint.inkMuted : linkColor(p.link);
-          const strokeWidth = sel ? (p.bundle ? 5 : 2.4) : p.bundle ? 3 : 0.9;
-          const opacity = drag ? 0.25 : sel ? 1 : selLink !== undefined ? 0.12 : p.bundle ? 0.85 : 0.7;
-          return p.arcY !== undefined ? (
-            <path key={i} d={arcPath(p)} fill="none" stroke={stroke} strokeWidth={strokeWidth} opacity={opacity} />
-          ) : (
-            <line key={i} x1={p.from[0]} y1={p.from[1]} x2={p.to[0]} y2={p.to[1]} stroke={stroke} strokeWidth={strokeWidth} opacity={opacity} />
-          );
+        {[...strokePaths.entries()].flatMap(([link, { normal, bundle }]) => {
+          const sel = isSel(link);
+          const stroke = selLink !== undefined && !sel ? paint.inkMuted : linkColor(link);
+          const out = [];
+          if (normal.length) {
+            out.push(
+              <path
+                key={`${link}:n`}
+                d={normal.join(' ')}
+                fill="none"
+                stroke={stroke}
+                strokeWidth={sel ? 2.4 : 0.9}
+                opacity={drag ? 0.25 : sel ? 1 : selLink !== undefined ? 0.12 : 0.7}
+              />,
+            );
+          }
+          if (bundle.length) {
+            out.push(
+              <path
+                key={`${link}:b`}
+                d={bundle.join(' ')}
+                fill="none"
+                stroke={stroke}
+                strokeWidth={sel ? 5 : 3}
+                opacity={drag ? 0.25 : sel ? 1 : selLink !== undefined ? 0.12 : 0.85}
+              />,
+            );
+          }
+          return out;
         })}
       </g>
       {diagram.rules.map((p) => {
@@ -252,13 +286,19 @@ const Grid = memo(function Grid({ q, stroke, text }: { q: PortGrid; stroke: stri
         <text key={r} x={left - 3} y={cy + i * cell + cell - 1} textAnchor="end" fontSize={7} fill={text} opacity={0.75}>{r}</text>
       ))}
       <rect x={left} y={cy} width={q.cols.length * cell - 1} height={q.rows.length * cell - 1} fill={paint.paper} />
-      {q.cells.map((c) => (
-        <rect key={c.port} x={left + c.col * cell} y={cy + c.row * cell} width={cell - 1} height={cell - 1}
-          fill={c.link !== undefined ? linkColor(c.link) : c.otherUsed ? paint.inkMuted : paint.paper}
-          fillOpacity={c.otherUsed ? 0.55 : 1} stroke={c.pool || c.other ? stroke : 'none'} strokeWidth={0.5} strokeOpacity={c.pool ? 1 : 0.35}>
-          <title>{`${c.port} · ${c.pool ? `${c.pool}${c.link === undefined ? ' · free' : ''}` : c.other ? `${c.other} (other edge${c.otherUsed ? '' : ', free'})` : 'not in a pool'}`}</title>
-        </rect>
-      ))}
+      {q.cells.map((c) => {
+        const hasStroke = Boolean(c.pool || c.other);
+        return (
+          <rect key={c.port} x={left + c.col * cell} y={cy + c.row * cell} width={cell - 1} height={cell - 1}
+            fill={c.link !== undefined ? linkColor(c.link) : c.otherUsed ? paint.inkMuted : paint.paper}
+            fillOpacity={c.otherUsed ? 0.55 : undefined}
+            stroke={hasStroke ? stroke : undefined}
+            strokeWidth={hasStroke ? 0.5 : undefined}
+            strokeOpacity={c.other && !c.pool ? 0.35 : undefined}>
+            <title>{`${c.port} · ${c.pool ? `${c.pool}${c.link === undefined ? ' · free' : ''}` : c.other ? `${c.other} (other edge${c.otherUsed ? '' : ', free'})` : 'not in a pool'}`}</title>
+          </rect>
+        );
+      })}
     </g>
   );
 });
