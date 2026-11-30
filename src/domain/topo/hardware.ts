@@ -186,7 +186,7 @@ export function isLaserSourceOptic(o: OpticDefinition): boolean {
 function poolOpticProblems(lib: Library, g: VGroup, device: DeviceDefinition | undefined, data: DataPorts): Problem[] {
   const problems: Problem[] = [];
   const say = (message: string) => problems.push({ message: `group ${g.name}: pool ${message}` });
-  const cages = (pool: string) => (device ? poolCageGroups(device, g, pool, data) : []);
+  const cages = (pool: string) => (device && isTopoGroupDevice(device) ? poolCageGroups(device, g, pool, data) : []);
   for (const [pool, id] of Object.entries(g.poolOptics)) {
     const o = lib.optics.get(id);
     if (!o) { say(`${pool} optic "${id}" is not in Optics & Cables`); continue; }
@@ -218,11 +218,14 @@ interface LinkSideInfo {
   readonly resolvedPorts: DevicePort[];
   readonly opticId?: string;
   readonly optic?: OpticDefinition;
+  readonly poolOpticInvalid: boolean;
+  readonly portsUnresolved: boolean;
 }
 
 interface CachedGroupPoolInfo {
   readonly cages: PortGroup[];
   readonly resolvedPorts: DevicePort[];
+  readonly portsUnresolved: boolean;
 }
 
 const groupPoolInfoCache = new WeakMap<VGroup, WeakMap<object, Map<string, CachedGroupPoolInfo>>>();
@@ -243,16 +246,44 @@ function buildLinkSide(lib: Library, end: VEnd, group: VGroup, ghw: GroupHardwar
   let info = byPool.get(end.ports);
   if (!info) {
     const device = ghw?.device;
-    const cages = device ? poolCageGroups(device, group, end.ports) : [];
-    const resolvedPorts = (group.poolNames[end.ports] ?? [])
+    const validDevice = Boolean(device && isTopoGroupDevice(device));
+    const poolNames = group.poolNames[end.ports] ?? [];
+    const cages = validDevice && device ? poolCageGroups(device, group, end.ports) : [];
+    const resolvedPorts = poolNames
       .map((n) => ghw?.ports.get(n))
       .filter((p): p is DevicePort => !!p);
-    info = { cages, resolvedPorts };
+    const portsUnresolved =
+      poolNames.length === 0 ||
+      (Boolean(group.deviceType) && (!validDevice || resolvedPorts.length !== poolNames.length));
+    info = { cages, resolvedPorts, portsUnresolved };
     byPool.set(end.ports, info);
   }
   const opticId = group.poolOptics[end.ports];
   const optic = opticId ? lib.optics.get(opticId) : undefined;
-  return { end, group, device: ghw?.device, cages: info.cages, resolvedPorts: info.resolvedPorts, opticId, optic };
+  const poolOpticInvalid = Boolean(opticId && (!optic || !isPoolOpticValid(lib, group, end.ports, ghw)));
+  return {
+    end,
+    group,
+    device: ghw?.device,
+    cages: info.cages,
+    resolvedPorts: info.resolvedPorts,
+    opticId,
+    optic,
+    poolOpticInvalid,
+    portsUnresolved: info.portsUnresolved,
+  };
+}
+
+function endpointPoolProblem(linkName: string, side: LinkSideInfo): string | undefined {
+  if (side.poolOpticInvalid) {
+    const label = side.optic ? side.optic.name : (side.opticId ?? '');
+    return `${linkName}: ${label} is incompatible with ${side.group.name} ${side.end.ports}`;
+  }
+  if (side.portsUnresolved) {
+    const onDev = side.group.deviceType ? ` on ${side.device?.name ?? side.group.deviceType}` : '';
+    return `${linkName}: ${side.group.name} ${side.end.ports} ports do not resolve${onDev}`;
+  }
+  return undefined;
 }
 
 function isCopperPatchCable(c: CableMedia): boolean {
@@ -1807,6 +1838,9 @@ function orientLinkCableWithContext(
 
   if (speedErr) return { ...preferredEndChosen, problem: speedErr };
 
+  const endpointErr = endpointPoolProblem(link.name, sideA) ?? endpointPoolProblem(link.name, sideB);
+  if (endpointErr) return { ...preferredEndChosen, problem: endpointErr };
+
   const graph = precomputedGraph ?? (getGraph ? getGraph(direct) : buildLinkReceptacleGraph(lib, v, link, direct, hw, rawPairs));
   const abFanoutErr = abEndOk ? receptacleFanoutProblem(link, cable, baseComp.a, baseComp.b, graph) : undefined;
   const baFanoutErr = baEndOk ? receptacleFanoutProblem(link, cable, baseComp.b, baseComp.a, graph) : undefined;
@@ -1878,9 +1912,14 @@ function mediaProblems(lib: Library, v: VirtualTopo, hw: ReadonlyMap<string, Gro
         continue;
       }
     }
+    const sideA = buildLinkSide(lib, link.from, ga, hw.get(ga.name));
+    const sideB = buildLinkSide(lib, link.to, gb, hw.get(gb.name));
     const speedErr = linkSpeedProblem(link, ga, gb, hw);
+    const endpointErr = endpointPoolProblem(link.name, sideA) ?? endpointPoolProblem(link.name, sideB);
     const oriented = orientLinkCable(lib, v, link, c, hw);
-    if (oriented.problem && oriented.problem !== speedErr) problems.push({ message: oriented.problem });
+    if (oriented.problem && oriented.problem !== speedErr && oriented.problem !== endpointErr) {
+      problems.push({ message: oriented.problem });
+    }
   }
   return problems;
 }
@@ -1900,7 +1939,7 @@ export function compatibleLinkCables(
 
   const sideA = buildLinkSide(lib, link.from, ga, hw.get(ga.name));
   const sideB = buildLinkSide(lib, link.to, gb, hw.get(gb.name));
-  if ((sideA.opticId && !sideA.optic) || (sideB.opticId && !sideB.optic)) return [];
+  if (sideA.poolOpticInvalid || sideB.poolOpticInvalid || sideA.portsUnresolved || sideB.portsUnresolved) return [];
   const ctx: PrecomputedLinkContext = { ga, gb, sideA, sideB };
 
   let optGraph: LinkReceptacleGraph | undefined;
@@ -2102,6 +2141,178 @@ const DEFAULT_FALLBACK_PROFILES: readonly BreakoutProfile[] = [
   { id: 'default', name: 'Default', groupDefaults: {}, overrides: {} },
 ];
 
+interface CachedPoolResolution {
+  readonly portsResolveOnDevice: boolean;
+  readonly compatibleOptics: readonly OpticDefinition[];
+  readonly compatibleOpticIds: ReadonlySet<string>;
+}
+
+const EMPTY_OPTICS: readonly OpticDefinition[] = [];
+const EMPTY_OPTIC_ID_SET: ReadonlySet<string> = new Set<string>();
+const validTransceiversCache = new WeakMap<Library, readonly OpticDefinition[]>();
+const validTransceiverIdsCache = new WeakMap<Library, ReadonlySet<string>>();
+const poolResolutionCache = new WeakMap<Library, WeakMap<VGroup, Map<string, CachedPoolResolution>>>();
+
+function getValidTransceivers(lib: Library): readonly OpticDefinition[] {
+  let cached = validTransceiversCache.get(lib);
+  if (!cached) {
+    cached = lib.optics
+      .items()
+      .filter((o) => !isLaserSourceOptic(o) && !pigtailFiberMismatch(o))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    validTransceiversCache.set(lib, cached);
+  }
+  return cached;
+}
+
+function getValidTransceiverIdSet(lib: Library): ReadonlySet<string> {
+  let cached = validTransceiverIdsCache.get(lib);
+  if (!cached) {
+    cached = new Set(getValidTransceivers(lib).map((o) => o.id));
+    validTransceiverIdsCache.set(lib, cached);
+  }
+  return cached;
+}
+
+function resolvePoolHardwareInfo(
+  lib: Library,
+  g: VGroup,
+  pool: string,
+  device = g.deviceType ? lib.devices.get(g.deviceType) : undefined,
+): CachedPoolResolution {
+  let byGroup = poolResolutionCache.get(lib);
+  if (!byGroup) {
+    byGroup = new WeakMap();
+    poolResolutionCache.set(lib, byGroup);
+  }
+  let byKey = byGroup.get(g);
+  if (!byKey) {
+    byKey = new Map();
+    byGroup.set(g, byKey);
+  }
+  const cacheKey = `${device?.id ?? ''}\u0000${pool}`;
+  const hit = byKey.get(cacheKey);
+  if (hit) return hit;
+
+  const names = g.poolNames[pool] ?? [];
+  let res: CachedPoolResolution;
+  if (names.length === 0) {
+    res = { portsResolveOnDevice: false, compatibleOptics: EMPTY_OPTICS, compatibleOpticIds: EMPTY_OPTIC_ID_SET };
+  } else if (!g.deviceType) {
+    res = {
+      portsResolveOnDevice: true,
+      compatibleOptics: getValidTransceivers(lib),
+      compatibleOpticIds: getValidTransceiverIdSet(lib),
+    };
+  } else if (!device || !isTopoGroupDevice(device)) {
+    res = { portsResolveOnDevice: false, compatibleOptics: EMPTY_OPTICS, compatibleOpticIds: EMPTY_OPTIC_ID_SET };
+  } else {
+    const devPorts = getDevicePortsInfo(device);
+    const inRangeParsed: ParsedPoolPort[] = [];
+    const seenNames = new Set<string>();
+    const seenGroups = new Set<PortGroup>();
+    const cages: PortGroup[] = [];
+    for (const name of names) {
+      const num = portNumber(name);
+      const cage = cageFromParsed(devPorts.byGroupId, devPorts.data, num);
+      if (!num || !cage) continue;
+      if (!seenGroups.has(cage.group)) {
+        seenGroups.add(cage.group);
+        cages.push(cage.group);
+      }
+      if (!seenNames.has(name)) {
+        seenNames.add(name);
+        inRangeParsed.push({ name, num, cage });
+      }
+    }
+
+    if (inRangeParsed.length === 0 || cages.length === 0) {
+      res = { portsResolveOnDevice: false, compatibleOptics: EMPTY_OPTICS, compatibleOpticIds: EMPTY_OPTIC_ID_SET };
+    } else {
+      const profiles = device.breakoutProfiles.length ? device.breakoutProfiles : DEFAULT_FALLBACK_PROFILES;
+      let minModeGbps = Infinity;
+      for (const profile of profiles) {
+        const cageMap = getProfileCageMap(lib, device, profile, devPorts.data);
+        const resolved = resolveGroup(inRangeParsed, cageMap);
+        if (resolved.size !== inRangeParsed.length) continue;
+        let maxOnProfile = 0;
+        for (const dp of resolved.values()) {
+          const total = modeTotalGbps(dp.mode);
+          if (total > maxOnProfile) maxOnProfile = total;
+        }
+        if (maxOnProfile < minModeGbps) minModeGbps = maxOnProfile;
+      }
+
+      if (!Number.isFinite(minModeGbps)) {
+        res = { portsResolveOnDevice: false, compatibleOptics: EMPTY_OPTICS, compatibleOpticIds: EMPTY_OPTIC_ID_SET };
+      } else if (
+        cages.some((cg) => isEnginePort(cg) || formFactorSpec(cg.formFactor).kind !== 'cage' || cg.role === 'laser')
+      ) {
+        res = { portsResolveOnDevice: true, compatibleOptics: EMPTY_OPTICS, compatibleOpticIds: EMPTY_OPTIC_ID_SET };
+      } else {
+        const compatibleOptics = getValidTransceivers(lib).filter(
+          (o) => o.speedGbps >= minModeGbps && cages.every((cg) => opticFitsCage(cg, o) && o.speedGbps <= cg.speedGbps),
+        );
+        res = {
+          portsResolveOnDevice: true,
+          compatibleOptics,
+          compatibleOpticIds: new Set(compatibleOptics.map((o) => o.id)),
+        };
+      }
+    }
+  }
+
+  byKey.set(cacheKey, res);
+  return res;
+}
+
+/** Transceivers in `lib.optics` compatible with `g`'s `pool` cages and breakout modes, sorted alphabetically by name. */
+export function compatiblePoolOptics(
+  lib: Library,
+  g: VGroup,
+  pool: string,
+  device = g.deviceType ? lib.devices.get(g.deviceType) : undefined,
+): OpticDefinition[] {
+  return [...resolvePoolHardwareInfo(lib, g, pool, device).compatibleOptics];
+}
+
+/** True when `pool` is non-empty and (when `g.deviceType` is set) all its ports resolve on `g.deviceType`. */
+export function canResolvePoolPorts(lib: Library, g: VGroup, pool: string, hw?: GroupHardware): boolean {
+  const device = g.deviceType ? (hw?.device ?? lib.devices.get(g.deviceType)) : undefined;
+  return resolvePoolHardwareInfo(lib, g, pool, device).portsResolveOnDevice;
+}
+
+/** True when `g.poolOptics[pool]` exists and is compatible with `g`'s `device_type`, cages, and resolved port modes. */
+export function isPoolOpticValid(lib: Library, g: VGroup, pool: string, hw?: GroupHardware): boolean {
+  const opticId = g.poolOptics[pool];
+  if (!opticId) return false;
+  const o = lib.optics.get(opticId);
+  if (!o) return false;
+  const device = g.deviceType ? (hw?.device ?? lib.devices.get(g.deviceType)) : undefined;
+  const info = resolvePoolHardwareInfo(lib, g, pool, device);
+  if (!info.compatibleOpticIds.has(opticId)) return false;
+  if (g.deviceType && hw && hw.ports.size > 0) {
+    const names = g.poolNames[pool] ?? [];
+    for (let i = 0; i < names.length; i++) {
+      const dp = hw.ports.get(names[i]);
+      if (!dp || modeTotalGbps(dp.mode) > o.speedGbps) return false;
+    }
+  }
+  return true;
+}
+
+/** Returns the `OpticDefinition` of `g.poolOptics[pool]` when set and compatible with `(g, pool, hw)`, else `undefined`. */
+export function resolveValidPoolOptic(
+  lib: Library,
+  g: VGroup,
+  pool: string,
+  hw?: GroupHardware,
+): OpticDefinition | undefined {
+  const opticId = g.poolOptics[pool];
+  if (!opticId) return undefined;
+  return isPoolOpticValid(lib, g, pool, hw) ? lib.optics.get(opticId) : undefined;
+}
+
 const topoHardwareCache = new WeakMap<VirtualTopo, WeakMap<Library, Map<string, GroupHardware>>>();
 
 /**
@@ -2132,7 +2343,7 @@ export function topoHardware(lib: Library, v: VirtualTopo): Map<string, GroupHar
     const data = devPorts ? devPorts.data : [];
     problems.push(...poolOpticProblems(lib, g, device, data));
     out.set(g.name, { device, ports: new Map(), problems });
-    if (!device || !devPorts || !Object.keys(g.poolNames).length) continue;
+    if (!device || !isTopoGroupDevice(device) || !devPorts || !Object.keys(g.poolNames).length) continue;
 
     const parsedByPool = new Map<string, ParsedPoolPort[]>();
     const uniquePoolPorts: ParsedPoolPort[] = [];

@@ -4,8 +4,7 @@ import { parseInlineYaml, type YamlValue } from '../../domain/topo/yaml';
 import { flowYaml, type EditOptions, type YamlPath } from '../../domain/topo/yaml-edit';
 import { deleteGroup, deleteLink, linksOfGroup, renameGroup, renamePartition, renamePool, setDcField, setDcId, setGroupField, setLinkField, topoDoc } from '../../domain/topo/edit';
 import { createGroupIdPreviewer, DEFAULT_ID_FORMAT, supportedIdVariables } from '../../domain/topo/devices';
-import { compatibleLinkCables, isItRackDesign, isLaserSourceOptic, isTopoGroupDevice, poolCageGroups, type GroupHardware } from '../../domain/topo/hardware';
-import { isEnginePort, opticFitsCage } from '../../domain/ports/optic-match';
+import { compatibleLinkCables, compatiblePoolOptics, isItRackDesign, isTopoGroupDevice, type GroupHardware } from '../../domain/topo/hardware';
 import { categoryPickerLabel, DEVICE_CATEGORIES } from '../../domain/device/categories';
 import type { DeviceCategory } from '../../domain/device/types';
 import { isUnmountedPlacement, unitSystemProblem } from '../../domain/design/placement';
@@ -430,50 +429,20 @@ function GroupPanel({
     if (!isObj(raw)) { if (id) set(['ports', pool], { ports: raw ?? '', optic: id }, { block: true }); return; }
     set(['ports', pool, 'optic'], id);
   };
-  // Optics the pool's cages take (memoized per `[lib, deviceType, device, vg]` so typing in `Device ID format` skips pool expansion).
+  // Optics the pool's cages take (memoized per `[lib, device, vg]` so typing in `Device ID format` skips pool expansion).
   const poolOpticsByPool = useMemo(() => {
-    const sortedOptics = lib.optics
-      .items()
-      .filter((o) => !isLaserSourceOptic(o))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    const map = new Map<string, typeof sortedOptics>();
+    const map = new Map<string, ReturnType<typeof compatiblePoolOptics>>();
     if (!vg) return map;
     for (const pool of Object.keys(vg.pools)) {
-      if ((vg.poolNames[pool]?.length ?? 0) === 0) {
-        map.set(pool, []);
-        continue;
-      }
-      if (!deviceType) {
-        map.set(pool, sortedOptics);
-        continue;
-      }
-      if (!device) {
-        map.set(pool, []);
-        continue;
-      }
-      const cg = poolCageGroups(device, vg, pool);
-      map.set(
-        pool,
-        cg.length === 0
-          ? []
-          : sortedOptics.filter((o) => cg.every((c) => !isEnginePort(c) && c.role !== 'laser' && opticFitsCage(c, o) && o.speedGbps <= c.speedGbps)),
-      );
+      map.set(pool, compatiblePoolOptics(lib, vg, pool, device));
     }
     return map;
-  }, [lib, deviceType, device, vg]);
+  }, [lib, device, vg]);
   const opticsFor = (pool: string) => {
     const cached = poolOpticsByPool.get(pool);
     if (cached) return cached;
-    if (!vg || (vg.poolNames[pool]?.length ?? 0) === 0) return [];
-    const sortedOptics = lib.optics
-      .items()
-      .filter((o) => !isLaserSourceOptic(o))
-      .sort((a, b) => a.name.localeCompare(b.name));
-    if (!deviceType) return sortedOptics;
-    if (!device) return [];
-    const cg = poolCageGroups(device, vg, pool);
-    if (cg.length === 0) return [];
-    return sortedOptics.filter((o) => cg.every((c) => !isEnginePort(c) && c.role !== 'laser' && opticFitsCage(c, o) && o.speedGbps <= c.speedGbps));
+    if (!vg) return [];
+    return compatiblePoolOptics(lib, vg, pool, device);
   };
   const remove = () => {
     const n = linksOfGroup(source, name).length;
