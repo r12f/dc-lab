@@ -9,6 +9,7 @@ import type { Placement } from '../design/types';
 import { placedDevice } from '../design/sizing';
 import { unitsIn } from '../units';
 import { CATEGORY_TRAITS } from '../device/categories';
+import { isFiberShuffle } from '../optics/cable-types';
 import { pruneCrossCables } from './cross-cables';
 
 /** A port of a device in a rack of the layout. */
@@ -243,7 +244,7 @@ export function traceGraph(
   };
   const cable = (aid: string, from: CableEndpoint[], to: CableEndpoint[], mediaId: string, kind: TraceLinkKind, bid: string, cableId: string) => {
     const m = lib.cableMedia.get(mediaId);
-    for (const [i, j] of cablePairs(from.length, to.length, m?.mapping === 'shuffle')) {
+    for (const [i, j] of cablePairs(from.length, to.length, !!m && isFiberShuffle(m))) {
       const x = from[i];
       const y = to[j];
       if (!x?.portRef || !y?.portRef) continue;

@@ -29,7 +29,11 @@ export const FORM_FACTORS: FormFactorSpec[] = [
   spec('OSFP-XD', 'cage', 1600),
   spec('ELSFP', 'cage'),
   spec('LC', 'fiber'),
+  spec('LC duplex', 'fiber'),
+  spec('MDC', 'fiber'),
   spec('SC', 'fiber'),
+  spec('FC', 'fiber'),
+  spec('ST', 'fiber'),
   spec('CS', 'fiber'),
   spec('SN', 'fiber'),
   spec('MPO', 'fiber'),
@@ -37,6 +41,11 @@ export const FORM_FACTORS: FormFactorSpec[] = [
   spec('MPO-12', 'fiber'),
   spec('MPO-16', 'fiber'),
   spec('MPO-24', 'fiber'),
+  spec('MTP', 'fiber'),
+  spec('MTP-8', 'fiber'),
+  spec('MTP-12', 'fiber'),
+  spec('MTP-16', 'fiber'),
+  spec('MTP-24', 'fiber'),
   spec('MMC', 'fiber'),
   spec('MMC-16', 'fiber'),
   spec('RJ45', 'copper'),
@@ -49,7 +58,11 @@ export const FORM_FACTORS: FormFactorSpec[] = [
 ];
 
 export function formFactorSpec(id: string): FormFactorSpec {
-  return FORM_FACTORS.find((f) => f.id.toLowerCase() === id.toLowerCase()) ?? { id, kind: 'cage' };
+  const trimmed = id.trim();
+  const hit = FORM_FACTORS.find((f) => f.id.toLowerCase() === trimmed.toLowerCase());
+  if (hit) return hit;
+  if (/^(MPO|MTP|MMC)(?:$|-)/i.test(trimmed)) return { id, kind: 'fiber' };
+  return { id, kind: 'cage' };
 }
 
 /** Module form factors that physically fit into a cage of `cage` (own form factor first). */
