@@ -59,8 +59,10 @@ export function DevicesModule() {
     if (valid.length !== ports.selected.size) ports.set(valid);
   };
   const duplicateSel = (key: string) => {
-    if (variant) select(toItemKey(variants.duplicate(variant)));
-    else ed.duplicate(key);
+    if (variant) {
+      if (!variants.canDuplicate(variant)) return;
+      select(toItemKey(variants.duplicate(variant)));
+    } else ed.duplicate(key);
   };
   const deleteSel = (key: string) => {
     if (variant) { variants.del(variant); select(device?.id); } else ed.del(key);
@@ -77,6 +79,7 @@ export function DevicesModule() {
           onSelect={select}
           onNew={() => setMenuOpen((o) => !o)}
           onDuplicate={duplicateSel}
+          canDuplicate={() => (variant ? variants.canDuplicate(variant) : true)}
           onDelete={deleteSel}
           canDelete={(k) => (variant ? variants.canDelete(variant) : ed.canDelete(k))}
           header={menuOpen && (

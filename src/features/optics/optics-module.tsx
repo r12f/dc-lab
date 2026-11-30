@@ -75,7 +75,13 @@ export function OpticsModule() {
         <Sidebar title="Optics & Cables" items={items} filterable defaultCollapsed selectedId={selKey}
           onSelect={(k) => (fromItemKey(k) ? selectKey('optics', k) : cat.choose(fromKey(k)))}
           onNew={() => setMenuOpen((o) => !o)}
-          onDuplicate={(k) => (variant ? chooseItem(variants.duplicate(variant)) : withRef(k, cat.duplicate))}
+          onDuplicate={(k) => {
+            if (variant) {
+              if (!variants.canDuplicate(variant)) return;
+              chooseItem(variants.duplicate(variant));
+            } else withRef(k, cat.duplicate);
+          }}
+          canDuplicate={() => (variant ? variants.canDuplicate(variant) : true)}
           onDelete={(k) => { if (variant) { variants.del(variant); cat.choose(ref); } else withRef(k, cat.del); }}
           canDelete={(k) => {
             if (variant) return variants.canDelete(variant);

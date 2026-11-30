@@ -15,9 +15,10 @@ item type), `vendor`, `model`, `properties`, `specs?` (own power / weight). Stor
 An item type may have any number of items; there is no default item.
 
 - Every item type has a generic item `<itemId>--generic` (vendor `Generic`, model = item type name),
-  synthesized by the library. For built-in item types it is read-only like other built-ins (custom
-  property values still editable, stored in `builtinProperties[<itemId>--generic]`); for project item
-  types editing it saves a project item with that id.
+  synthesized by the library unless saved in `variants[]`. Its `vendor`, `model`, and spec overrides are
+  read-only (and non-duplicable / non-deletable) across both built-in and project item types; custom
+  property values remain editable (stored in `builtinProperties[<itemId>--generic]` for built-ins, or on
+  `<itemId>--generic` in `variants[]` for project item types).
 - Users add items to any item type, built-in or not, without duplicating the item type.
 - Custom properties with targets `device` / `optic` / `cable` apply to **items**; `rack` stays on racks.
 

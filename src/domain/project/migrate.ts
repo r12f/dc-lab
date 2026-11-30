@@ -478,6 +478,15 @@ function migrateVariants(p: Json): Json {
         ...(properties ? { properties } : {}),
       });
       have.add(gid);
+    } else if (properties && have.has(gid)) {
+      const idx = variants.findIndex((v) => v.id === gid);
+      if (idx >= 0) {
+        const prev = variants[idx]!;
+        variants[idx] = {
+          ...prev,
+          properties: { ...(properties as Json), ...((prev.properties as Json) ?? {}) },
+        };
+      }
     }
     return rest;
   });

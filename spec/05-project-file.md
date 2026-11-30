@@ -51,9 +51,9 @@ every rack template as soon as it exists:
 Values live on the item: `device.properties[propertyId]` / `rack.properties[propertyId]`. Built-in items
 are read-only, so their values are stored in the project under `builtinProperties[itemId]` and merged in
 when the item is resolved. Values of a deleted definition are ignored. Exported standalone catalog JSON
-(device, rack, optic, cable) includes effective custom property values and their referenced `propertyDefs`;
-opening a standalone JSON file reconstructs any missing `propertyDefs`, navigates to the corresponding module,
-and selects the opened entity.
+(device, rack, optic, cable) includes child vendor `variants` (`Items`), effective custom property values, and
+their referenced `propertyDefs`; opening a standalone JSON file restores any child `variants`, reconstructs any
+missing `propertyDefs`, navigates to the corresponding module, and selects the opened entity.
 
 ## Built-in catalog
 

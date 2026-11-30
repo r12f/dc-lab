@@ -1,4 +1,4 @@
-import type { ItemSpecs, ItemVariant } from '../../domain/items/types';
+import { isGenericVariant, type ItemSpecs, type ItemVariant } from '../../domain/items/types';
 import type { Library } from '../../domain/library/library';
 import { Button } from '../../ui/button';
 import { Field, Section, TextField } from '../../ui/fields';
@@ -65,26 +65,41 @@ function PowerSpec({ lib, v, set, disabled }: { lib: Library; v: ItemVariant; se
   );
 }
 
+function isBuiltinOwner(lib: Library, v: ItemVariant): boolean {
+  switch (v.target) {
+    case 'device':
+      return lib.devices.sourceOf(v.itemId) === 'builtin';
+    case 'rack':
+      return lib.racks.sourceOf(v.itemId) === 'builtin';
+    case 'optic':
+      return lib.optics.sourceOf(v.itemId) === 'builtin';
+    case 'cable':
+      return lib.cableMedia.sourceOf(v.itemId) === 'builtin';
+  }
+}
+
 /** Item (vendor product) editor: vendor, model / vendor PN, power / weight, custom properties. */
 export function ItemVariantEditor({ lib, variant: v, itemTypeName, readOnly, commands, onDeleted }: Props) {
+  const locked = readOnly || isGenericVariant(v);
+  const usesBuiltinProps = isGenericVariant(v) && lib.variants.isSynthesized(v.id) && isBuiltinOwner(lib, v);
   const set = (patch: Partial<ItemVariant>) => commands.save({ ...v, ...patch });
   return (
     <>
       <Section title="Item">
         <p className="muted">{`Item of ${itemTypeName} · picked per line in Rack Designer BOMs`}</p>
-        {readOnly && <p className="muted">Generic item of a built-in item type: vendor and model are fixed. Add your own item with “+ Item”.</p>}
-        <fieldset disabled={readOnly} className="plain">
+        {locked && <p className="muted">Generic item: vendor, model, and overrides are fixed to the item type. Add your own item with “+ Item”.</p>}
+        <fieldset disabled={locked} className="plain">
           <div className="row2">
             <TextField label="Vendor" value={v.vendor} onChange={(vendor) => set({ vendor })} />
             <TextField label="Model / Vendor PN" value={v.model} onChange={(model) => set({ model })} />
           </div>
         </fieldset>
       </Section>
-      {v.target === 'device' && <DeviceSpecs lib={lib} v={v} set={set} disabled={readOnly} />}
+      {v.target === 'device' && <DeviceSpecs lib={lib} v={v} set={set} disabled={locked} />}
       {(v.target === 'optic' || (v.target === 'cable' && (() => { const c = lib.cableMedia.get(v.itemId); return !!c && isActiveCable(c.type); })())) && (
-        <PowerSpec lib={lib} v={v} set={set} disabled={readOnly} />
+        <PowerSpec lib={lib} v={v} set={set} disabled={locked} />
       )}
-      <CustomPropertiesSection target={v.target} item={v} builtin={readOnly} onChange={(properties) => set({ properties })} />
+      <CustomPropertiesSection target={v.target} item={v} builtin={usesBuiltinProps} onChange={(properties) => set({ properties })} />
       {commands.canDelete(v) && <Button variant="danger" onClick={() => {
         if (!confirm(`Delete item "${variantLabel(v) || v.id}"?`)) return;
         commands.del(v);
