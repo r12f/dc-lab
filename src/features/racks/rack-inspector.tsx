@@ -7,6 +7,7 @@ import type { RackKind, RackTemplate } from '../../domain/rack/types';
 import { RACK_KINDS } from '../../domain/rack/types';
 import type { UnitSystem } from '../../domain/units';
 import { downloadText } from '../../io/download';
+import { useAppStore } from '../../state/store';
 import { Button } from '../../ui/button';
 import { NumberField, Section, SelectField, TextField } from '../../ui/fields';
 import { ReadOnlyNotice } from '../../ui/read-only-notice';
@@ -95,7 +96,7 @@ export function RackInspector({ lib, variants, rack: r, readOnly, onChange, onDu
           variants.save({ ...genericItem, properties });
         }}
       />
-      <Button onClick={() => downloadText(`${r.id}.json`, serializeRack(r, exportProperties))}>
+      <Button onClick={() => downloadText(`${r.id}.json`, serializeRack(r, exportProperties, useAppStore.getState().project.propertyDefs))}>
         Export rack JSON
       </Button>
     </>

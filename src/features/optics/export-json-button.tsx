@@ -1,6 +1,8 @@
 import { effectiveCatalogProperties } from '../../domain/items/variants';
+import { serializeCatalogItem } from '../../domain/project/serializer';
 import type { PropertyValue } from '../../domain/properties/types';
 import { downloadText } from '../../io/download';
+import { useAppStore } from '../../state/store';
 import { useLibrary } from '../../state/use-library';
 import { Button } from '../../ui/button';
 
@@ -18,12 +20,8 @@ export function ExportJsonButton({
   return (
     <Button
       onClick={() => {
-        const { properties: ownProps, ...rest } = item;
-        const effProps = effectiveCatalogProperties(lib.variants, item.id, ownProps);
-        downloadText(
-          `${item.id}.json`,
-          JSON.stringify({ schema, ...rest, ...(effProps ? { properties: effProps } : {}) }, null, 2),
-        );
+        const effProps = effectiveCatalogProperties(lib.variants, item.id, item.properties);
+        downloadText(`${item.id}.json`, serializeCatalogItem(schema, item, effProps, useAppStore.getState().project.propertyDefs));
       }}
     >
       {label}

@@ -465,8 +465,18 @@ function migrateVariants(p: Json): Json {
     const { vendor, model, properties, ...rest } = item;
     const gid = `${String(item.id)}--generic`;
     if ((vendor || model || properties) && !have.has(gid)) {
-      variants.push({ id: gid, name: String(model || item.name || item.id), target, itemId: item.id,
-        vendor: String(vendor ?? ''), model: String(model ?? ''), ...(properties ? { properties } : {}) });
+      const hasVendorOrModel = Boolean(vendor || model);
+      const effVendor = hasVendorOrModel ? String(vendor ?? '') : 'Generic';
+      const effModel = hasVendorOrModel ? String(model ?? '') : String(item.name ?? item.id);
+      variants.push({
+        id: gid,
+        name: String(model || item.name || item.id),
+        target,
+        itemId: item.id,
+        vendor: effVendor,
+        model: effModel,
+        ...(properties ? { properties } : {}),
+      });
       have.add(gid);
     }
     return rest;

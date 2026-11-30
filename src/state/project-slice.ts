@@ -472,6 +472,9 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
         ? {
             selected: {
               ...s.selected,
+              devices: undefined,
+              racks: undefined,
+              optics: undefined,
               designer: nextProject.rackDesigns.some((d) => d.id === s.selected?.designer) ? s.selected.designer : undefined,
               layout: nextProject.layouts.some((l) => l.id === s.selected?.layout) ? s.selected.layout : undefined,
               topo: nextProject.topologies.some((t) => t.id === s.selected?.topo) ? s.selected.topo : undefined,
