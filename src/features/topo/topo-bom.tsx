@@ -13,7 +13,7 @@ import {
 } from '../../domain/topo/bom';
 import { streamTopoConnectionsCsv } from '../../domain/topo/connections';
 import { setLinkField } from '../../domain/topo/edit';
-import { topoHardware, type GroupHardware } from '../../domain/topo/hardware';
+import { isPoolOpticValid, topoHardware, type GroupHardware } from '../../domain/topo/hardware';
 import { parseYaml } from '../../domain/topo/yaml';
 import { lineTotalW } from '../../domain/bom/types';
 import { formatGbps, formatPower } from '../../domain/units';
@@ -256,6 +256,13 @@ export const TopoBomPane = memo(function TopoBomPane({
     bom.cableBom.reduce((w, r) => w + r.totalW, 0);
   const upperBound = bom.groups.some((g) => g.pools.some((p) => p.ports && !p.exact));
   const opticName = (id: string) => lib.optics.get(id)?.name ?? `${id} (unknown)`;
+  const poolOpticLabel = (g: VirtualTopo['groups'][number], pool: string) => {
+    const id = g.poolOptics[pool];
+    if (!id) return 'not set';
+    const o = lib.optics.get(id);
+    if (!o) return `${id} (unknown)`;
+    return isPoolOpticValid(lib, g, pool, resolvedHw.get(g.name)) ? o.name : `${o.name} (incompatible)`;
+  };
 
   const pickCtxRef = useRef({ topo, settings, onChange });
   pickCtxRef.current = { topo, settings, onChange };
@@ -351,7 +358,7 @@ export const TopoBomPane = memo(function TopoBomPane({
                           <td className="num">{row.p.speedGbps ? formatGbps(row.p.speedGbps) : ''}</td>
                           <td className="num">{bound(row.p, row.p.ports)}</td>
                           <td className="num">{bound(row.p, row.p.cages)}</td>
-                          <td className={g.poolOptics[row.p.pool] ? undefined : 'muted'}>{g.poolOptics[row.p.pool] ? opticName(g.poolOptics[row.p.pool]) : 'not set'}</td>
+                          <td className={g.poolOptics[row.p.pool] ? undefined : 'muted'}>{poolOpticLabel(g, row.p.pool)}</td>
                           <td className="num">{row.p.optics.length ? row.p.optics.map((o) => `${row.p.exact ? '' : '≤ '}${fmt(o.total)}`).join(', ') : ''}</td>
                         </>
                       ) : row?.kind === 'laser' ? (

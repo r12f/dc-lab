@@ -16,6 +16,7 @@ import {
   orientStreamingLinkCable,
   packIndexedComponentsIntoAssemblies,
   resolveLinkCablePrefixes,
+  resolveValidPoolOptic,
   topoHardware,
   type DevicePort,
   type GroupHardware,
@@ -173,7 +174,12 @@ function writePaddedPositiveIntAscii(buf: Uint8Array, pos: number, value: number
 interface PreencodedSlotSide {
   /** Indexed by `0 .. slotCount`, where `slotCount` is the `""` overflow slot. */
   readonly middleBytes: readonly Uint8Array[];
-  /** Positive `speedGbps` per slot, or `-1` when unresolved. */
+  /**
+   * Per-slot speed state:
+   * - `> 0`: resolved positive `speedGbps`;
+   * - `-1`: unrated/passive (`dp.speedGbps <= 0`) or untyped group (`!group.deviceType`);
+   * - `-2`: unresolved port (`!dp`) on a group with `deviceType` set (link speed cannot resolve).
+   */
   readonly speeds: Float64Array;
 }
 
@@ -189,20 +195,25 @@ function buildPreencodedSlotSide(
   const speeds = new Float64Array(slotCount + 1);
   const groupPrefix = `,${escapeCsvStr(group.name)},${escapeCsvStr(group.role)},${escapeCsvStr(pool)},`;
   const opticSuffix = `,${escapeCsvStr(opticName)},`;
+  const emptyOpticSuffix = ',,';
+  const unresolvedCode = group.deviceType ? -2 : -1;
 
   for (let s = 0; s < slotCount; s++) {
     const poolPort = names[s] ?? '';
     const dp = poolPort ? ghw?.ports.get(poolPort) : undefined;
     const physPort = formatPhysicalPort(poolPort, dp);
     const mode = dp?.mode ?? '';
+    const slotOpticSuffix = !group.deviceType || dp ? opticSuffix : emptyOpticSuffix;
     middleBytes[s] = UTF8_ENCODER.encode(
-      `${groupPrefix}${escapeCsvStr(poolPort)},${escapeCsvStr(physPort)},${escapeCsvStr(mode)}${opticSuffix}`,
+      `${groupPrefix}${escapeCsvStr(poolPort)},${escapeCsvStr(physPort)},${escapeCsvStr(mode)}${slotOpticSuffix}`,
     );
-    speeds[s] = dp && dp.speedGbps > 0 ? dp.speedGbps : -1;
+    speeds[s] = dp ? (dp.speedGbps > 0 ? dp.speedGbps : -1) : unresolvedCode;
   }
   // Overflow slot (`slot >= slotCount` -> `poolPort = ""`):
-  middleBytes[slotCount] = UTF8_ENCODER.encode(`${groupPrefix},,${opticSuffix}`);
-  speeds[slotCount] = -1;
+  middleBytes[slotCount] = UTF8_ENCODER.encode(
+    `${groupPrefix},,${group.deviceType ? emptyOpticSuffix : opticSuffix}`,
+  );
+  speeds[slotCount] = unresolvedCode;
 
   return { middleBytes, speeds };
 }
@@ -440,6 +451,7 @@ export function* streamTopoConnectionsCsv(
   const speedBytesCache = new Map<number, Uint8Array>();
   const emptySpeedComma = UTF8_ENCODER.encode(',');
   const getSpeedCommaBytes = (sA: number, sB: number): Uint8Array => {
+    if (sA === -2 || sB === -2) return emptySpeedComma;
     let gbps: number;
     if (sA > 0 && sB > 0) {
       if (sA !== sB) return emptySpeedComma;
@@ -481,10 +493,10 @@ export function* streamTopoConnectionsCsv(
 
     const fromHw = hardware.get(fromGroup.name);
     const toHw = hardware.get(toGroup.name);
-    const fromOpticId = fromGroup.poolOptics[link.from.ports] ?? '';
-    const fromOpticName = fromOpticId ? (lib.optics.get(fromOpticId)?.name ?? fromOpticId) : '';
-    const toOpticId = toGroup.poolOptics[link.to.ports] ?? '';
-    const toOpticName = toOpticId ? (lib.optics.get(toOpticId)?.name ?? toOpticId) : '';
+    const validFromOptic = resolveValidPoolOptic(lib, fromGroup, link.from.ports, fromHw);
+    const fromOpticName = validFromOptic ? validFromOptic.name : '';
+    const validToOptic = resolveValidPoolOptic(lib, toGroup, link.to.ports, toHw);
+    const toOpticName = validToOptic ? validToOptic.name : '';
 
     const sideA = buildPreencodedSlotSide(fromGroup, link.from.ports, fromOpticName, fromHw);
     const sideB = buildPreencodedSlotSide(toGroup, link.to.ports, toOpticName, toHw);
@@ -1124,10 +1136,8 @@ export function expandTopoConnections(
 
     const fromHw = hardware.get(fromGroup.name);
     const toHw = hardware.get(toGroup.name);
-    const fromOpticId = fromGroup.poolOptics[link.from.ports] ?? '';
-    const fromOpticName = fromOpticId ? (lib.optics.get(fromOpticId)?.name ?? fromOpticId) : '';
-    const toOpticId = toGroup.poolOptics[link.to.ports] ?? '';
-    const toOpticName = toOpticId ? (lib.optics.get(toOpticId)?.name ?? toOpticId) : '';
+    const validFromOptic = resolveValidPoolOptic(lib, fromGroup, link.from.ports, fromHw);
+    const validToOptic = resolveValidPoolOptic(lib, toGroup, link.to.ports, toHw);
 
     const rawCableId = link.cable ?? '';
     const media = rawCableId ? lib.cableMedia.get(rawCableId) : undefined;
@@ -1142,14 +1152,20 @@ export function expandTopoConnections(
       const pair = pairs[i];
       const fromDp = pair.fromPoolPort ? fromHw?.ports.get(pair.fromPoolPort) : undefined;
       const toDp = pair.toPoolPort ? toHw?.ports.get(pair.toPoolPort) : undefined;
+      const fromUnresolved = Boolean(fromGroup.deviceType) && !fromDp;
+      const toUnresolved = Boolean(toGroup.deviceType) && !toDp;
+      const rowFromOptic = fromUnresolved ? undefined : validFromOptic;
+      const rowToOptic = toUnresolved ? undefined : validToOptic;
       const fromSpeed = fromDp && fromDp.speedGbps > 0 ? fromDp.speedGbps : undefined;
       const toSpeed = toDp && toDp.speedGbps > 0 ? toDp.speedGbps : undefined;
       const speedGbps =
-        fromSpeed !== undefined && toSpeed !== undefined
-          ? fromSpeed === toSpeed
-            ? fromSpeed
-            : undefined
-          : (fromSpeed ?? toSpeed);
+        fromUnresolved || toUnresolved
+          ? undefined
+          : fromSpeed !== undefined && toSpeed !== undefined
+            ? fromSpeed === toSpeed
+              ? fromSpeed
+              : undefined
+            : (fromSpeed ?? toSpeed);
 
       connections.push({
         index: connections.length + 1,
@@ -1162,8 +1178,8 @@ export function expandTopoConnections(
         fromPoolPort: pair.fromPoolPort,
         fromDevicePort: formatPhysicalPort(pair.fromPoolPort, fromDp),
         fromMode: fromDp?.mode ?? '',
-        fromOpticId,
-        fromOpticName,
+        fromOpticId: rowFromOptic ? rowFromOptic.id : '',
+        fromOpticName: rowFromOptic ? rowFromOptic.name : '',
         toDeviceId: deviceIdOf(toGroup, pair.toMemberIdx),
         toGroup: toGroup.name,
         toRole: toGroup.role,
@@ -1171,8 +1187,8 @@ export function expandTopoConnections(
         toPoolPort: pair.toPoolPort,
         toDevicePort: formatPhysicalPort(pair.toPoolPort, toDp),
         toMode: toDp?.mode ?? '',
-        toOpticId,
-        toOpticName,
+        toOpticId: rowToOptic ? rowToOptic.id : '',
+        toOpticName: rowToOptic ? rowToOptic.name : '',
         speedGbps,
         cableInstanceId: assigned.ids[i] ?? '',
         cableId,
