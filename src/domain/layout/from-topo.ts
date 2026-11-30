@@ -439,40 +439,10 @@ function parseFilterSpec(expr: string): ((val: string) => boolean) {
 }
 
 interface InstanceSlice {
-  racks: number[];
-  counts: number[];
-  indexByRack?: Map<number, number>;
+  /** Rack -> device count in this instance (for fast O(racks) mesh expansion). */
+  rackCounts: Map<number, number>;
   /** Exact ordered rackIdx per member in this instance (only built when needed for `round-robin`). */
   memberRacks?: number[];
-}
-
-function addToInstanceSlice(slice: InstanceSlice, rackIdx: number, count: number): void {
-  const len = slice.racks.length;
-  if (len === 0) {
-    slice.racks.push(rackIdx);
-    slice.counts.push(count);
-  } else if (slice.racks[len - 1] === rackIdx) {
-    slice.counts[len - 1] += count;
-  } else if (rackIdx > slice.racks[len - 1] && !slice.indexByRack) {
-    slice.racks.push(rackIdx);
-    slice.counts.push(count);
-  } else {
-    if (!slice.indexByRack) {
-      slice.indexByRack = new Map<number, number>();
-      for (let i = 0; i < len; i++) slice.indexByRack.set(slice.racks[i], i);
-    }
-    const existing = slice.indexByRack.get(rackIdx);
-    if (existing !== undefined) {
-      slice.counts[existing] += count;
-    } else {
-      slice.indexByRack.set(rackIdx, slice.racks.length);
-      slice.racks.push(rackIdx);
-      slice.counts.push(count);
-    }
-  }
-  if (slice.memberRacks) {
-    for (let i = 0; i < count; i++) slice.memberRacks.push(rackIdx);
-  }
 }
 
 function groupRunsIntoInstances(
@@ -495,10 +465,13 @@ function groupRunsIntoInstances(
     if (count <= 0) return;
     let slice = out.get(instKey);
     if (!slice) {
-      slice = { racks: [], counts: [], ...(needOrderedMembers ? { memberRacks: [] } : {}) };
+      slice = { rackCounts: new Map(), ...(needOrderedMembers ? { memberRacks: [] } : {}) };
       out.set(instKey, slice);
     }
-    addToInstanceSlice(slice, rackIdx, count);
+    slice.rackCounts.set(rackIdx, (slice.rackCounts.get(rackIdx) ?? 0) + count);
+    if (slice.memberRacks) {
+      for (let i = 0; i < count; i++) slice.memberRacks.push(rackIdx);
+    }
   };
 
   const singleSimpleVar =
@@ -609,18 +582,14 @@ function pairInstanceSlices(
       for (const [, toSlice] of toInstances) pairs.push([allFrom, toSlice]);
       return pairs;
     }
-    const merged: InstanceSlice = { racks: [], counts: [], ...(allFrom.memberRacks ? { memberRacks: [] } : {}) };
+    const mergedRackCounts = new Map<number, number>();
+    const mergedMembers: number[] | undefined = allFrom.memberRacks ? [] : undefined;
     for (const [, ts] of toInstances) {
-      for (let i = 0; i < ts.racks.length; i++) addToInstanceSlice(merged, ts.racks[i], ts.counts[i]);
+      for (const [r, c] of ts.rackCounts) mergedRackCounts.set(r, (mergedRackCounts.get(r) ?? 0) + c);
+      if (mergedMembers && ts.memberRacks) mergedMembers.push(...ts.memberRacks);
     }
-    if (merged.memberRacks) {
-      merged.memberRacks.length = 0;
-      for (const [, ts] of toInstances) {
-        if (ts.memberRacks) merged.memberRacks.push(...ts.memberRacks);
-      }
-    }
-    if (merged.racks.length) {
-      pairs.push([allFrom, merged]);
+    if (mergedRackCounts.size) {
+      pairs.push([allFrom, { rackCounts: mergedRackCounts, memberRacks: mergedMembers }]);
     }
     return pairs;
   }
@@ -832,15 +801,14 @@ function buildRackGraph(
       }
 
       if (selfMesh) {
-        const fRacks = fSlice.racks;
-        const fCounts = fSlice.counts;
-        const n = fRacks.length;
-        for (let i = 0; i < n; i++) {
-          const ra = fRacks[i];
-          const ca = fCounts[i];
+        const entries = [...fSlice.rackCounts.entries()];
+        for (let i = 0; i < entries.length; i++) {
+          const [ra, ca] = entries[i];
           if (ca > 1) collector.add(ra, ra, ((ca * (ca - 1)) / 2) * unitWeight);
-          const caW = ca * unitWeight;
-          for (let j = i + 1; j < n; j++) collector.add(ra, fRacks[j], caW * fCounts[j]);
+          for (let j = i + 1; j < entries.length; j++) {
+            const [rb, cb] = entries[j];
+            collector.add(ra, rb, ca * cb * unitWeight);
+          }
         }
         continue;
       }
@@ -3147,7 +3115,6 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
       if (cy !== undefined) horizTrayYsList.push(cy);
     }
   }
-  horizTrayYsList.sort((a, b) => a - b);
   const horizTrayYs = new Float64Array(horizTrayYsList);
   horizTrayYs.sort();
 

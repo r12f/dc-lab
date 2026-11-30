@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
 import { paint, LAYOUT_PAINT } from '../../theme/paint';
 import { M, type DiagramView, type GroupBox, type LinkLine, type PortGrid, type SetBox, type TopoDiagram } from '../../domain/topo/diagram';
 import { ruleDetail, ruleText } from '../../domain/topo/rule';
