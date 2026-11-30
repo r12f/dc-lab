@@ -19,7 +19,7 @@ Design the virtual topology first, then describe the physical facts, then map on
 ```yaml
 topology: <name>
 version: 1
-dc: { id: <dc id> }            # optional
+dc: { id: <dc id>, row_blocks?, rows_per_block?, tiles_per_row?, row_power_kw? } # optional
 scope: { ... }                 # optional
 device_set_groups: { ... }
 topo: [ ... ]
@@ -85,6 +85,7 @@ One entry per tier, keyed by group name.
 | `id_format` | optional: device ID template (`"{dc.id}-{group.role}-{device.index:3}"`) |
 | `partitions` | list of `{ key, count }` — the group is cut into `count` equal sets by the value of `key`; a set's size is the group's `count` ÷ the partition's, not written; or `{ key, sizes: { "<value>": n, … } }` for uneven sets |
 | `device_type` | optional: the device type of every member — an item type id of the Devices module (`switch-64x800g-osfp`) |
+| `rack_design` | optional: Rack Designer design id binding members to a physical rack template; multiple groups may share one co-located multi-tier rack design |
 | `ports` | named port pools, each in the order its ports are used; a pool is its ports, or `{ ports, optic }` (below) |
 
 Each partition key is a logical property of the member. Its value comes from the mapping, never from the physical
@@ -152,7 +153,7 @@ factor, heat sink, no faster than the cage); a link's `cable` fits both ends of 
 mates both ends' optics or native fiber ports in either A→B or B→A orientation, a copper patch cable mates native
 copper ports, and a DAC / AEC / AOC plugs into both cages at matching speed with no optic on either pool). A key a
 group, partition, pool or link does not take is a problem
-(`group a takes role, count, id_format, partitions, device_type, ports, not port_map`).
+(`group a takes role, count, id_format, partitions, device_type, rack_design, ports, not port_map`).
 
 ### `topo`
 

@@ -2146,11 +2146,56 @@ export function topoHardware(lib: Library, v: VirtualTopo): Map<string, GroupHar
 }
 
 /**
- * Problems that need the Devices and Optics & Cables modules: each group's hardware; link ends that run at different
- * speeds; and each link's cable validated against both ends' pools, cages, modes, optics, and receptacle fanout.
+ * Validates optional per-group `rack_design` bindings against `projectRackDesigns`:
+ * - referenced `RackDesign` must exist in `projectRackDesigns`;
+ * - when `g.deviceType` is also set, the referenced `RackDesign` must have at least one rack-mounted placement of `g.deviceType`.
+ * Multiple groups may share the same `rack_design` (co-located multi-tier racks).
  */
-export function hardwareProblems(lib: Library, v: VirtualTopo, hw = topoHardware(lib, v)): Problem[] {
+export function rackDesignProblems(
+  lib: Library,
+  v: VirtualTopo,
+  projectRackDesigns: readonly import('../design/types').RackDesign[],
+): Problem[] {
+  const byId = new Map(projectRackDesigns.map((d) => [d.id, d]));
+  const problems: Problem[] = [];
+  for (const g of v.groups) {
+    if (!g.rackDesign) continue;
+    const design = byId.get(g.rackDesign);
+    if (!design) {
+      problems.push({ message: `group ${g.name}: rack_design "${g.rackDesign}" is not in Rack Designer` });
+      continue;
+    }
+    if (g.deviceType) {
+      const hasRackMounted = design.placements.some(
+        (p) => p.mount.kind === 'rack' && p.deviceId === g.deviceType,
+      );
+      if (!hasRackMounted) {
+        const dev = lib.devices.get(g.deviceType);
+        const devDesc = dev ? `${dev.name} (${g.deviceType})` : g.deviceType;
+        problems.push({
+          message: `group ${g.name}: rack_design "${design.name}" (${design.id}) has no rack-mounted placement of ${devDesc}`,
+        });
+      }
+    }
+  }
+  return problems;
+}
+
+/**
+ * Problems that need the Devices, Optics & Cables, and (when provided) Rack Designer modules: each group's hardware;
+ * optional `rack_design` bindings; link ends that run at different speeds; and each link's cable validated against
+ * both ends' pools, cages, modes, optics, and receptacle fanout.
+ */
+export function hardwareProblems(
+  lib: Library,
+  v: VirtualTopo,
+  hw = topoHardware(lib, v),
+  projectRackDesigns?: readonly import('../design/types').RackDesign[],
+): Problem[] {
   const problems = [...hw.values()].flatMap((h) => h.problems);
+  if (projectRackDesigns !== undefined) {
+    problems.push(...rackDesignProblems(lib, v, projectRackDesigns));
+  }
   const byName = new Map(v.groups.map((g) => [g.name, g]));
   for (const l of v.links) {
     const ga = byName.get(l.from.group); const gb = byName.get(l.to.group);

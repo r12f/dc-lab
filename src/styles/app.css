@@ -285,6 +285,10 @@ button.link { width: auto; background: none; border: none; padding: 0; color: va
 .topo-problems.has { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, var(--panel)); }
 .topo-problems ul { margin: 0; padding-left: 18px; }
 .topo-name { padding: 6px 12px; border-bottom: 1px solid var(--border); display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 6px; }
+.topo-dc-grid { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 6px; }
+.topo-dc-grid .field { gap: 2px; margin: 0; }
+.topo-dc-grid .field-label { font-size: 10.5px; color: var(--muted); }
+.topo-dc-grid input { min-width: 0; width: 100%; padding: 3px 6px; font-size: 12px; }
 .topo-var-chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 4px; }
 .topo-var-chip { font-family: ui-monospace, Consolas, "Cascadia Mono", monospace; font-size: 11px; line-height: 1.3; padding: 1px 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-panel-alt); color: var(--text); cursor: pointer; }
 .topo-var-chip:hover { border-color: var(--accent); color: var(--accent); }

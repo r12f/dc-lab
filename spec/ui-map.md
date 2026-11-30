@@ -145,7 +145,7 @@ Human chat inputs follow the forgiving `.`-separated pattern:
 | `layout.左栏.机柜库` / `机房.左栏.rack palette` | `layout.left.rack-palette` | DC Layout lower `Rack palette` (`Assign rack`) |
 | `layout.右栏.跨柜布线` / `layout.右栏.cabling` | `layout.right.cabling-panel` | `Cross-rack cabling` A/B side panel |
 | `layout.右栏.链路追踪` / `layout.右栏.tracing` | `layout.right.trace-panel` | `Topo tracing` A/B sweep panel |
-| `topo.左上.dc id` / `拓扑.左上.名称` | `topo.left-top.meta` | `Topology name` & `DC id` inputs |
+| `topo.左上.dc id` / `拓扑.左上.名称` | `topo.left-top.meta` | `Topology name`, `DC id` & `dc` floorplan inputs |
 | `topo.左下.port pools` / `拓扑.左下.端口池` | `topo.left-bottom.port-pools` | Group `Port pools` & pool optic selector |
 | `topo.左下.partitions` / `拓扑.左下.分区` | `topo.left-bottom.partitions` | Group `Partitions` key/count/sizes grid |
 | `topo.画布.分片` / `topo.画布栏.groups` | `topo.canvas.slice-bar` | `Groups ▾` partition split & port-grid menu |
@@ -242,9 +242,9 @@ Every row below is machine-checked by `src/domain/__tests__/ui-map-sync.test.ts`
 | `layout.right.cabling-panel` | `layout.右栏.cabling`, `机房.右栏.跨柜布线` | `src/features/layout/cross-cabling-panel.tsx` | `<Section title="Cross-rack cabling">` | Cabling-mode `Cross-rack cabling` A/B rack connector & cable picker / 跨机柜A/B端配线面板 |
 | `layout.right.trace-panel` | `layout.右栏.tracing`, `机房.右栏.链路追踪` | `src/features/layout/trace-panel.tsx` | `<Section title="Topo tracing"` | Tracing-mode `Topo tracing` A/B port sweep & `Trace` runner / 跨柜拓扑追踪配置面板 |
 | `topo.left-top.header` | `topo.左上.标题`, `拓扑.左上.新建` | `src/features/topo/topo-module.tsx` (`src/ui/sidebar.tsx`) | `title="Topologies"` + `className="sidebar-head"` | Topologies header & `+ New` / Duplicate / Delete / 拓扑列表头部与新建按钮 |
-| `topo.left-top.meta` | `topo.左上.meta`, `拓扑.左上.dc id` | `src/features/topo/topo-module.tsx` | `className="pad topo-name"` + `aria-label="Topology name"` + `label="DC id"` | `Topology name` & `DC id` (`dc.id`) header inputs / 拓扑名称与DC ID输入栏 |
+| `topo.left-top.meta` | `topo.左上.meta`, `拓扑.左上.dc id` | `src/features/topo/topo-module.tsx` | `className="pad topo-name"` + `aria-label="Topology name"` + `label="DC id"` | `Topology name`, `DC id` & `dc` floorplan inputs (`Row blocks`, `Rows / block`, `Tiles / row`, `Row power (kW)`) / 拓扑名称、DC ID与机房行块参数输入栏 |
 | `topo.left-top.list` | `topo.左上`, `拓扑.左上.列表` | `src/features/topo/topo-module.tsx` (`src/ui/sidebar.tsx`) | `title="Topologies"` + `className="sidebar-split-top"` | Filterable topologies list (upper sidebar pane) / 拓扑文件列表 |
-| `topo.left-bottom.group-general` | `topo.左下.group`, `拓扑.左下.组属性` | `src/features/topo/topo-inspector.tsx` | `title="Device set group"` + `aria-label="Device ID format"` | Selected `Device set group` general fields, `id_format` chips/preview & `Device type` / 设备集合组基础属性与ID模板 |
+| `topo.left-bottom.group-general` | `topo.左下.group`, `拓扑.左下.组属性` | `src/features/topo/topo-inspector.tsx` | `title="Device set group"` + `aria-label="Device ID format"` | Selected `Device set group` general fields, `id_format` chips/preview, `Device type` & `Rack design` / 设备集合组基础属性、ID模板与配柜模板选择 |
 | `topo.left-bottom.partitions` | `topo.左下.partitions`, `拓扑.左下.分区` | `src/features/topo/topo-inspector.tsx` | `<Section title="Partitions"` + `aria-label="Add partition"` | Group `Partitions` key / count / sizes grid / 设备组分区键编辑区 |
 | `topo.left-bottom.port-pools` | `topo.左下.port pools`, `拓扑.左下.端口池` | `src/features/topo/topo-inspector.tsx` | `<Section title="Port pools"` + `aria-label="Add port pool"` | Group `Port pools` patterns & per-pool optic selector / 端口池与光模块选择器 |
 | `topo.left-bottom.link-editor` | `topo.左下.link`, `拓扑.左下.链路` | `src/features/topo/topo-inspector.tsx` | `title="Link"` + `<Section title="Pattern">` + `aria-label="Link cable"` | Selected `Link` spec editor (`From`, `To`, `Pattern`, `Cable`) / 拓扑链路规则与线缆编辑器 |

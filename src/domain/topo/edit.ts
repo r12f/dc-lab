@@ -1,7 +1,7 @@
 import { uniqueId } from '../ids';
 import { parseYaml, type YamlValue } from './yaml';
-import { renameYamlKey, setYamlIn, type EditOptions, type YamlPath } from './yaml-edit';
-import { GROUP_KEYS, LINK_KEYS, PARTITION_KEYS, POOL_KEYS } from './virtual';
+import { flowYaml, renameYamlKey, setYamlIn, type EditOptions, type YamlPath } from './yaml-edit';
+import { DC_KEYS, GROUP_KEYS, LINK_KEYS, PARTITION_KEYS, POOL_KEYS } from './virtual';
 
 export { LINK_KEYS };
 
@@ -18,6 +18,35 @@ const scalarStr = (v: YamlValue | undefined): string =>
 /** Top-level keys of a topology file, in the order it writes them. */
 export const TOP_KEYS = ['topology', 'version', 'dc', 'device_set_groups', 'topo', 'device_labels', 'mapping'];
 
+export type DcField = 'id' | 'row_blocks' | 'rows_per_block' | 'tiles_per_row' | 'row_power_kw';
+
+export type LabelMatchClause = Record<string, string | string[]>;
+
+export interface GeneratedDeviceLabel {
+  name: string;
+  values: {
+    value: string;
+    match: LabelMatchClause | LabelMatchClause[];
+  }[];
+}
+
+export interface GeneratedGroupMapping {
+  group: string;
+  members: {
+    select: Record<string, string>;
+    set_keys?: Record<string, string>;
+  }[];
+  order?: {
+    by: string;
+    dir?: string;
+  }[];
+}
+
+export interface PhysicalTopoSections {
+  deviceLabels?: readonly GeneratedDeviceLabel[];
+  mapping?: readonly GeneratedGroupMapping[];
+}
+
 /** The parsed file as a map (empty when it is not one). */
 export function topoDoc(src: string): Obj {
   const d = parseYaml(src);
@@ -28,23 +57,56 @@ const linksOf = (d: Obj): YamlValue[] => (Array.isArray(d.topo) ? d.topo : []);
 const mappingOf = (d: Obj): YamlValue[] => (Array.isArray(d.mapping) ? d.mapping : []);
 const SIDES = ['from', 'to'] as const;
 
+const DC_EDIT_ORDER = [...TOP_KEYS, ...DC_KEYS];
+
+function normalizeDcFieldValue(field: DcField, value: string | number | undefined): string | number | undefined {
+  if (value === undefined) return undefined;
+  if (field === 'id') {
+    const trimmed = String(value).trim();
+    return trimmed || undefined;
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/**
+ * Sets (or removes when blank/undefined) a field of the top-level `dc` map (`id`, `row_blocks`, `rows_per_block`,
+ * `tiles_per_row`, `row_power_kw`), removing `dc:` altogether when all keys become empty.
+ */
+export function setDcField(src: string, field: DcField, value: string | number | undefined): string {
+  const normalized = normalizeDcFieldValue(field, value);
+  if (normalized === undefined) {
+    const dc = topoDoc(src).dc;
+    if (dc === undefined) return src;
+    if (!isObj(dc)) return setYamlIn(src, ['dc'], undefined, { order: TOP_KEYS });
+    const restKeys = Object.keys(dc).filter((k) => k !== field);
+    if (restKeys.length === 0) {
+      return setYamlIn(src, ['dc'], undefined, { order: TOP_KEYS });
+    }
+    if (!Object.hasOwn(dc, field)) return src;
+    return setYamlIn(src, ['dc', field], undefined, { order: DC_EDIT_ORDER });
+  }
+  return setYamlIn(src, ['dc', field], normalized, { order: DC_EDIT_ORDER });
+}
+
 /** Sets (or removes when blank/undefined) the top-level `dc.id` of a topology file. */
 export function setDcId(src: string, id: string | undefined): string {
-  const trimmed = id?.trim();
-  if (!trimmed) {
-    const dc = topoDoc(src).dc;
-    if (isObj(dc) && Object.keys(dc).some((k) => k !== 'id')) {
-      return setYamlIn(src, ['dc', 'id'], undefined, { order: TOP_KEYS });
-    }
-    return setYamlIn(src, ['dc'], undefined, { order: TOP_KEYS });
-  }
-  return setYamlIn(src, ['dc', 'id'], trimmed, { order: TOP_KEYS });
+  return setDcField(src, 'id', id);
 }
 
 /** Sets (undefined: removes) a field of a device set group. */
 export function setGroupField(src: string, group: string, path: YamlPath, value: YamlValue | undefined, opts: EditOptions = {}): string {
+  const nextVal =
+    path.length === 1 && path[0] === 'rack_design' && typeof value === 'string'
+      ? value.trim() || undefined
+      : value;
   // Clearing the last extra key of a pool map collapses `{ ports: X }` back to `X`.
-  if (path.length === 3 && path[0] === 'ports' && typeof path[1] === 'string' && value === undefined) {
+  if (path.length === 3 && path[0] === 'ports' && typeof path[1] === 'string' && nextVal === undefined) {
     const g = groupsOf(topoDoc(src))[group];
     const rawPool = isObj(g) && isObj(g.ports) ? g.ports[path[1]] : undefined;
     if (isObj(rawPool) && rawPool.ports !== undefined) {
@@ -54,12 +116,101 @@ export function setGroupField(src: string, group: string, path: YamlPath, value:
       }
     }
   }
-  return setYamlIn(src, ['device_set_groups', group, ...path], value, { order: [...GROUP_KEYS, ...POOL_KEYS], ...opts });
+  return setYamlIn(src, ['device_set_groups', group, ...path], nextVal, { order: [...GROUP_KEYS, ...POOL_KEYS], ...opts });
 }
 
 /** Sets (undefined: removes) a field of the link spec at `index` of the `topo` list. */
 export function setLinkField(src: string, index: number, path: YamlPath, value: YamlValue | undefined): string {
   return setYamlIn(src, ['topo', index, ...path], value, { order: LINK_KEYS });
+}
+
+function formatDeviceLabelsBlock(deviceLabels: readonly GeneratedDeviceLabel[]): string[] {
+  if (deviceLabels.length === 0) return ['device_labels: []'];
+  const out: string[] = ['device_labels:'];
+  deviceLabels.forEach((lbl, idx) => {
+    if (idx > 0) out.push('');
+    out.push(`  - name: ${flowYaml(lbl.name)}`);
+    if (lbl.values.length === 0) {
+      out.push('    values: []');
+      return;
+    }
+    out.push('    values:');
+    for (const v of lbl.values) {
+      out.push(`      - ${flowYaml({ value: v.value, match: v.match as unknown as YamlValue })}`);
+    }
+  });
+  return out;
+}
+
+function formatMappingBlock(mapping: readonly GeneratedGroupMapping[]): string[] {
+  if (mapping.length === 0) return ['mapping: []'];
+  const out: string[] = ['mapping:'];
+  mapping.forEach((entry, idx) => {
+    if (idx > 0) out.push('');
+    out.push(`  - group: ${flowYaml(entry.group)}`);
+    if (entry.members.length === 0) {
+      out.push('    members: []');
+    } else {
+      out.push('    members:');
+      for (const m of entry.members) {
+        const item: Obj = {
+          select: m.select,
+          ...(m.set_keys !== undefined ? { set_keys: m.set_keys } : {}),
+        };
+        out.push(`      - ${flowYaml(item)}`);
+      }
+    }
+    if (entry.order !== undefined) {
+      const orderItems = entry.order.map((o) => ({
+        by: o.by,
+        ...(o.dir !== undefined ? { dir: o.dir } : {}),
+      }));
+      out.push(`    order: ${flowYaml(orderItems)}`);
+    }
+  });
+  return out;
+}
+
+/**
+ * Writes or replaces top-level `device_labels:` and `mapping:` at the end of a topology YAML document in clean,
+ * idiomatic YAML while preserving all existing comments, blank lines, and formatting above them.
+ * Passing `undefined` for `deviceLabels` or `mapping` removes that section if present.
+ */
+export function setPhysicalTopoSections(src: string, sections: PhysicalTopoSections): string {
+  const eol = src.includes('\r\n') ? '\r\n' : '\n';
+  const hadTrailingNewline = src.length === 0 || src.endsWith('\n');
+
+  let base = src;
+  const cur = topoDoc(base);
+  if (Object.hasOwn(cur, 'mapping')) {
+    base = setYamlIn(base, ['mapping'], undefined, { order: TOP_KEYS });
+  }
+  if (Object.hasOwn(topoDoc(base), 'device_labels')) {
+    base = setYamlIn(base, ['device_labels'], undefined, { order: TOP_KEYS });
+  }
+
+  const lines = base.length ? base.split(/\r?\n/) : [];
+  while (lines.length > 0 && !lines[lines.length - 1].trim()) {
+    lines.pop();
+  }
+
+  const blocks: string[][] = [];
+  if (sections.deviceLabels !== undefined) {
+    blocks.push(formatDeviceLabelsBlock(sections.deviceLabels));
+  }
+  if (sections.mapping !== undefined) {
+    blocks.push(formatMappingBlock(sections.mapping));
+  }
+
+  for (const blk of blocks) {
+    if (lines.length > 0) lines.push('');
+    lines.push(...blk);
+  }
+
+  if (hadTrailingNewline && lines.length > 0) {
+    lines.push('');
+  }
+  return lines.join(eol);
 }
 
 /** A group name not in the file yet. */
