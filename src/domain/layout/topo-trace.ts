@@ -32,6 +32,8 @@ export interface TraceLink { a: string; b: string; kind: TraceLinkKind; mediaId?
 export interface TopoTrace {
   id: string;
   name: string;
+  /** True when explicitly renamed via `useTraces.rename`; otherwise `name` tracks live rack/device labels. */
+  customName?: boolean;
   layoutId: string;
   a: TraceSide;
   b?: TraceSide;
@@ -484,6 +486,147 @@ export function traceTopology(lib: Library, designs: DesignLookup, layout: DcLay
   return { start, links: [...seen] };
 }
 
+/** Human-readable label for one side of a trace (`Rack` or `Rack · SW1 · 2p`), using current rack and placement labels. */
+export function traceSideLabel(lib: Library, designs: DesignLookup, layout: DcLayout, side: TraceSide): string {
+  const a = layout.assignments.find((x) => x.id === side.assignmentId);
+  const d = a && designs(a.designId);
+  const validPorts = normalizeTracePicks(lib, d, side.ports);
+  const devs = [...new Set(validPorts.map((x) => x.placementId))].map(
+    (id) => d?.placements.find((p) => p.id === id)?.label ?? id,
+  );
+  const n = validPorts.length;
+  return [
+    a?.label ?? '?',
+    devs.length ? `${devs.slice(0, 2).join(', ')}${devs.length > 2 ? '…' : ''}` : '',
+    n ? `${n}p` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+export function defaultTraceName(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  a: TraceSide,
+  b?: TraceSide,
+): string {
+  return `${traceSideLabel(lib, designs, layout, a)} → ${b ? traceSideLabel(lib, designs, layout, b) : 'all'}`;
+}
+
+export function traceDisplayName(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  trace: Pick<TopoTrace, 'name' | 'customName' | 'a' | 'b'>,
+): string {
+  if (trace.customName) return trace.name;
+  if (!layout.assignments.some((x) => x.id === trace.a.assignmentId)) return trace.name;
+  if (trace.b && !layout.assignments.some((x) => x.id === trace.b!.assignmentId)) return trace.name;
+  return defaultTraceName(lib, designs, layout, trace.a, trace.b);
+}
+
+function samePicks(a: readonly TracePortPick[] | undefined, b: readonly TracePortPick[] | undefined): boolean {
+  const la = a?.length ?? 0;
+  const lb = b?.length ?? 0;
+  if (la !== lb) return false;
+  for (let i = 0; i < la; i++) {
+    const pa = a![i];
+    const pb = b![i];
+    if (pa.placementId !== pb.placementId || pa.portRef !== pb.portRef || pa.connector !== pb.connector) return false;
+  }
+  return true;
+}
+
+function sameSide(a: TraceSide | undefined, b: TraceSide | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.assignmentId === b.assignmentId && samePicks(a.ports, b.ports);
+}
+
+function sameStrings(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameLinks(a: readonly TraceLink[], b: readonly TraceLink[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x.a !== y.a || x.b !== y.b || x.kind !== y.kind || x.mediaId !== y.mediaId || x.cable !== y.cable) return false;
+  }
+  return true;
+}
+
+function resolveLiveSide(lib: Library, designs: DesignLookup, layout: DcLayout, side: TraceSide): TraceSide | undefined {
+  const a = layout.assignments.find((x) => x.id === side.assignmentId);
+  const d = a && designs(a.designId);
+  if (!a || !d) return undefined;
+  if (!side.ports?.length) return { assignmentId: a.id };
+  const validPorts = normalizeTracePicks(lib, d, side.ports);
+  if (!validPorts.length) return undefined;
+  return { assignmentId: a.id, ports: validPorts };
+}
+
+/**
+ * Reconciles a saved session trace against live layout cabling, rack designs, and labels:
+ * - Recomputes `start` and `links` so deleted/rewired cables and removed peer racks update immediately.
+ * - Refreshes `name` from current rack and device labels unless `customName` was set via `rename`.
+ * - Returns `undefined` when side A/B was deleted, all picked ports vanished, or 0 live links remain.
+ */
+export function reconcileTrace(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  trace: TopoTrace,
+): TopoTrace | undefined {
+  if (trace.layoutId !== layout.id) return undefined;
+  const nextA = resolveLiveSide(lib, designs, layout, trace.a);
+  if (!nextA) return undefined;
+  let nextB: TraceSide | undefined;
+  if (trace.b) {
+    nextB = resolveLiveSide(lib, designs, layout, trace.b);
+    if (!nextB) return undefined;
+  }
+  const live = traceTopology(lib, designs, layout, nextA, nextB);
+  if (!live.links.length) return undefined;
+  const nextName = trace.customName ? trace.name : defaultTraceName(lib, designs, layout, nextA, nextB);
+  if (
+    nextName === trace.name &&
+    sameSide(nextA, trace.a) &&
+    sameSide(nextB, trace.b) &&
+    sameStrings(live.start, trace.start) &&
+    sameLinks(live.links, trace.links)
+  ) {
+    return trace;
+  }
+  return {
+    ...trace,
+    name: nextName,
+    a: nextA,
+    ...(nextB ? { b: nextB } : { b: undefined }),
+    start: live.start,
+    links: live.links,
+  };
+}
+
+export function reconcileLayoutTraces(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  traces: readonly TopoTrace[],
+): TopoTrace[] {
+  const out: TopoTrace[] = [];
+  for (const t of traces) {
+    if (t.layoutId !== layout.id) continue;
+    const next = reconcileTrace(lib, designs, layout, t);
+    if (next) out.push(next);
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------------------------------------ drawing layout
 
 export interface TraceNode {
@@ -643,18 +786,70 @@ function summary(nodes: TraceNode[]): string {
  */
 export function traceDrawing(lib: Library, designs: DesignLookup, layout: DcLayout, trace0: TopoTrace, collapsed: ReadonlySet<string> = new Set(), hidePass = false): TraceDrawing {
   const G = TRACE_GEOM;
-  // Drop links in previously saved session traces whose rack assignment or placed device was subsequently deleted.
+  // Drop links in previously saved session traces whose rack assignment, placed device, port, or physical cable was deleted.
   const validPortKey = (portKey: string): boolean => {
-    const { assignmentId, placementId } = parseTracePortKey(portKey);
+    const { assignmentId, placementId, portRef, connector } = parseTracePortKey(portKey);
     const a = layout.assignments.find((x) => x.id === assignmentId);
     const d = a && designs(a.designId);
     const p = d?.placements.find((x) => x.id === placementId);
-    return !!d && !!p && !!lib.devices.get(p.deviceId) && (!lib.racks.get(d.templateId) || !isUnmountedPlacement(lib, d, p));
+    if (!d || !p || (lib.racks.get(d.templateId) && isUnmountedPlacement(lib, d, p))) return false;
+    const n = portConnectorCount(lib, d, placementId, portRef);
+    return n > 0 && (connector === undefined || (connector >= 1 && connector <= n));
   };
+  const liveStart = trace0.start.filter(validPortKey);
+  const liveEnd = trace0.b ? sidePorts(lib, designs, layout, trace0.b) : undefined;
+  const soloSides: ReadonlySet<string>[] = [];
+  if (trace0.a.ports?.length) soloSides.push(new Set(sidePorts(lib, designs, layout, trace0.a)));
+  if (trace0.b?.ports?.length && liveEnd) soloSides.push(new Set(liveEnd));
+  const liveAdj = traceGraph(lib, designs, layout, soloSides);
+  const liveByKey = new Map<string, TraceLink>();
+  const liveCables = new Set<string>();
+  for (const edges of liveAdj.values()) {
+    for (const { link } of edges) {
+      if (link.cable) liveCables.add(link.cable);
+      liveByKey.set(`${[link.a, link.b].sort().join('|')}|${link.kind}`, link);
+    }
+  }
+  const existingLinks = trace0.links
+    .filter((l) => {
+      if (!validPortKey(l.a) || !validPortKey(l.b)) return false;
+      if (l.cable && !liveCables.has(l.cable)) return false;
+      return liveByKey.has(`${[l.a, l.b].sort().join('|')}|${l.kind}`);
+    })
+    .map((l) => {
+      const cur = liveByKey.get(`${[l.a, l.b].sort().join('|')}|${l.kind}`);
+      return cur && l.cable && cur.cable === l.cable && cur.mediaId !== l.mediaId ? { ...l, mediaId: cur.mediaId } : l;
+    });
+  // Filter to links still reachable from `liveStart` (and `sideB` when `start` still reaches `end`) so cut hops drop cleanly.
+  const pinned = pinnedDevicesFor(lib, designs, layout, [trace0.a, trace0.b]);
+  const liveWalkNode = nodeFn(lib, designs, layout, pinned);
+  const subAdj: Adj = new Map();
+  for (const l of existingLinks) {
+    for (const [u, v] of [[l.a, l.b], [l.b, l.a]] as const) {
+      const arr = subAdj.get(u) ?? [];
+      arr.push({ to: v, link: l });
+      subAdj.set(u, arr);
+    }
+  }
+  const reachedFromStart = expand(subAdj, liveStart, liveWalkNode);
+  const reachedLinks = new Set<TraceLink>(reachedFromStart.links);
+  if (liveEnd) {
+    const reachedNodes = new Set([...reachedFromStart.ports].map(liveWalkNode));
+    const endNodes = new Set(liveEnd.map(liveWalkNode));
+    const reachesB = [...endNodes].some((n) => reachedNodes.has(n));
+    if (!reachesB) {
+      reachedLinks.clear();
+    } else {
+      const sideBSet = new Set(liveEnd);
+      for (const l of existingLinks) {
+        if (sideBSet.has(l.a) && sideBSet.has(l.b)) reachedLinks.add(l);
+      }
+    }
+  }
   const liveTrace: TopoTrace = {
     ...trace0,
-    start: trace0.start.filter(validPortKey),
-    links: trace0.links.filter((l) => validPortKey(l.a) && validPortKey(l.b)),
+    start: liveStart,
+    links: existingLinks.filter((l) => reachedLinks.has(l)),
   };
   // Hiding pass-through devices: their chains become direct links; their ports are not drawn (nor start / end there).
   const isModelPass = passGroupLookup(lib, designs, layout);

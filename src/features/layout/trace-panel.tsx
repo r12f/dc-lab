@@ -3,9 +3,23 @@ import type { Library } from '../../domain/library/library';
 import type { DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { faceRows, formatPortRef, groupCols, portCell, portName } from '../../domain/device/ports';
-import { normalizeTracePicks, portConnectorCount, rackPortLayout, sidePorts, traceTopology, type TracePortPick, type TraceSide } from '../../domain/layout/topo-trace';
+import {
+  defaultTraceName,
+  normalizeTracePicks,
+  portConnectorCount,
+  rackPortLayout,
+  reconcileLayoutTraces,
+  sidePorts,
+  traceTopology,
+  type TopoTrace,
+  type TracePortPick,
+  type TraceSide,
+} from '../../domain/layout/topo-trace';
 import { uniqueId } from '../../domain/ids';
+import { useAppStore } from '../../state/store';
 import { useTraces } from '../../state/traces';
+import { useDesignLookup } from '../../state/use-designs';
+import { useLibrary } from '../../state/use-library';
 import { Button } from '../../ui/button';
 import { Section } from '../../ui/fields';
 
@@ -39,20 +53,13 @@ export function TracePanel({ lib, designs, layout, selectedRackId, sides, onSide
   const sideB = validSide(sides.b);
   const effectiveSides: TraceSides = { a: sideA, b: sideB };
   const set = (k: 'a' | 'b', v: TraceSide | undefined) => { onSides({ ...effectiveSides, [k]: v }); setMsg(undefined); };
-  const label = (s: TraceSide) => {
-    const a = layout.assignments.find((x) => x.id === s.assignmentId);
-    const d = a && designs(a.designId);
-    const validPorts = normalizeTracePicks(lib, d, s.ports);
-    const devs = [...new Set(validPorts.map((x) => x.placementId))].map((id) => d?.placements.find((p) => p.id === id)?.label ?? id);
-    const n = validPorts.length;
-    return [a?.label ?? '?', devs.length ? `${devs.slice(0, 2).join(', ')}${devs.length > 2 ? '…' : ''}` : '', n ? `${n}p` : ''].filter(Boolean).join(' · ');
-  };
+  const visibleMsg = sideA ? msg : undefined;
   const run = () => {
     if (!sideA) return;
     const r = traceTopology(lib, designs, layout, sideA, sideB);
     if (!r.links.length) { setMsg(sideB ? 'No path from A to B.' : 'Nothing is connected to A.'); return; }
     const id = uniqueId('trace', traces.map((t) => t.id));
-    add({ id, name: `${label(sideA)} → ${sideB ? label(sideB) : 'all'}`, layoutId: layout.id, a: sideA, b: sideB, ...r });
+    add({ id, name: defaultTraceName(lib, designs, layout, sideA, sideB), layoutId: layout.id, a: sideA, b: sideB, ...r });
     setMsg(`${r.links.length} links traced.`);
   };
   return (
@@ -69,7 +76,7 @@ export function TracePanel({ lib, designs, layout, selectedRackId, sides, onSide
             onClick={() => selected && set('b', { assignmentId: selected.id })}>{`Set B${selected ? ` = ${selected.label}` : ''}`}</Button>
         </div>
         {/* Result line always laid out, so the side columns below never move. */}
-        <p className="muted" style={{ visibility: msg ? 'visible' : 'hidden', margin: 0 }}>{msg ?? '-'}</p>
+        <p className="muted" style={{ visibility: visibleMsg ? 'visible' : 'hidden', margin: 0 }}>{visibleMsg ?? '-'}</p>
       </Section>
       <div className="cross-sides">
         {(['a', 'b'] as const).map((k) => (
@@ -200,8 +207,12 @@ function SideColumn({ lib, designs, layout, name, side, onChange }: {
 }
 
 /** Traces pane (left sidebar in tracing mode): the session's traces of this layout; click one to view it. */
-export function TraceList({ layoutId }: { layoutId: string }) {
-  const traces = useTraces((s) => s.traces).filter((t) => t.layoutId === layoutId);
+export function TraceList({ layoutId, traces: resolved }: { layoutId: string; traces?: readonly TopoTrace[] }) {
+  const lib = useLibrary();
+  const designs = useDesignLookup();
+  const layout = useAppStore((s) => s.project.layouts.find((l) => l.id === layoutId));
+  const rawTraces = useTraces((s) => s.traces);
+  const traces = resolved ?? (layout ? reconcileLayoutTraces(lib, designs, layout, rawTraces) : rawTraces.filter((t) => t.layoutId === layoutId));
   const openId = useTraces((s) => s.openId);
   const open = useTraces((s) => s.open);
   const remove = useTraces((s) => s.remove);
