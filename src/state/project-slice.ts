@@ -217,6 +217,14 @@ function nextLayoutEpoch(epochs: Record<string, number>, id: string): Record<str
   return { ...epochs, [id]: prev + 1 };
 }
 
+function syncSessionTraces(project: Project, builtin: CatalogSet = BUILTIN_CATALOG): void {
+  if (!useTraces.getState().traces.length) return;
+  const lib = new Library(builtin, project, project.hiddenBuiltins, project.builtinProperties, project.builtinProfiles);
+  const designById = new Map(project.rackDesigns.map((d) => [d.id, d]));
+  const designs: DesignLookup = (id) => designById.get(id);
+  useTraces.getState().reconcile(lib, designs, project.layouts);
+}
+
 /** Strips stored values of property `id` across `variants`, `racks`, and `builtinProperties` unless `keep(val)` returns true. */
 function pruneStoredPropertyValues(project: Project, id: string, keep?: (v: PropertyValue) => boolean): Project {
   let variantsChanged = false;
@@ -457,7 +465,7 @@ export interface ProjectSlice {
   setBuiltinProfiles(deviceId: string, profiles: BuiltinProfiles | undefined): void;
 }
 
-export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlice, 'selected'>>, [], [], ProjectSlice> = (set) => ({
+export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlice, 'selected'>>, [], [], ProjectSlice> = (set, get) => ({
   project: emptyProject(),
   projectEpoch: 0,
   layoutEpochs: {},
@@ -484,9 +492,12 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
         : {}),
     }));
   },
-  importProject: (incoming) => set((s) => ({ project: pruneMissingVariantRefs(syncLayoutCrossCables(mergeProjects(s.project, incoming))) })),
+  importProject: (incoming) => {
+    set((s) => ({ project: pruneMissingVariantRefs(syncLayoutCrossCables(mergeProjects(s.project, incoming))) }));
+    syncSessionTraces(get().project);
+  },
   renameProject: (name) => set((s) => ({ project: { ...s.project, name } })),
-  upsert: (key, item) =>
+  upsert: (key, item) => {
     set((s) => {
       const normalized =
         key === 'cableMedia'
@@ -543,8 +554,10 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
         project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject,
         ...(key === 'layouts' && !exists ? { layoutEpochs: nextLayoutEpoch(s.layoutEpochs, normalized.id) } : {}),
       };
-    }),
-  update: (key, id, fn) =>
+    });
+    syncSessionTraces(get().project);
+  },
+  update: (key, id, fn) => {
     set((s) => {
       const list = s.project[key] as { id: string }[];
       const nextList = list.map((i) => {
@@ -558,7 +571,9 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
       });
       const nextProject = { ...s.project, [key]: nextList };
       return { project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject };
-    }),
+    });
+    syncSessionTraces(get().project);
+  },
   remove: (key, id) => {
     if (key === 'layouts') useTraces.getState().removeLayout(id);
     set((s) => {
@@ -572,6 +587,7 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
       }
       return { project: nextProject };
     });
+    syncSessionTraces(get().project);
   },
   upsertPropertyDef: (rawDef) =>
     set((s) => {
@@ -616,7 +632,7 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
         },
       };
     }),
-  setBuiltinProfiles: (deviceId, profiles) =>
+  setBuiltinProfiles: (deviceId, profiles) => {
     set((s) => {
       const next = { ...s.project.builtinProfiles };
       if (profiles) {
@@ -626,5 +642,7 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
           : profiles;
       } else delete next[deviceId];
       return { project: syncLayoutCrossCables({ ...s.project, builtinProfiles: next }) };
-    }),
+    });
+    syncSessionTraces(get().project);
+  },
 });

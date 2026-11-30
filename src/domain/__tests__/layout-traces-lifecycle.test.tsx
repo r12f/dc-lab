@@ -753,4 +753,107 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
     expect(container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.includes('⌖ Trace'))[0].disabled).toBe(true);
     expect(container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '⇄')[0].disabled).toBe(true);
   });
+
+  it('reconciles saved traces on cable removal, rack relabeling, and peer rack deletion without drawing deleted cables or leaving 0-cable traces', () => {
+    const torRack = buildSwitchRackDesign('tor-rack', 'Tor Rack', 'TOR');
+    const leafRack = buildSwitchRackDesign('leaf-rack', 'Leaf Rack', 'LEAF');
+    const base = buildWiredLayout('dc-layout', 'New DC layout');
+    const twoPeerLayout: DcLayout = {
+      ...base,
+      rows: base.rows.map((r) => ({ ...r, tileCount: 4 })),
+      assignments: [
+        ...base.assignments,
+        { id: 'r-3', rowId: 'row-1', startTile: 2, designId: 'leaf-rack', label: 'Row1-03' },
+      ],
+      crossCables: [
+        ...(base.crossCables ?? []),
+        {
+          id: 'xc-2',
+          mediaId: 'dac-400g-qsfpdd',
+          from: [{ assignmentId: 'r', placementId: 'sw-1', portRef: 'qsfpdd/2', connector: 1 }],
+          to: [{ assignmentId: 'r-3', placementId: 'sw-1', portRef: 'qsfpdd/1', connector: 1 }],
+        },
+      ],
+    };
+
+    useAppStore.getState().setProject({
+      ...emptyProject(),
+      rackDesigns: [
+        {
+          ...torRack,
+          crossRack: [
+            ...(torRack.crossRack ?? []),
+            { placementId: 'sw-1', portRef: 'qsfpdd/2', connector: 1 },
+          ],
+        },
+        leafRack,
+      ],
+      layouts: [twoPeerLayout],
+    });
+    useAppStore.getState().setTab('layout');
+    useAppStore.getState().select('layout', 'dc-layout');
+
+    const container = installFakeDom();
+    activeRoot = createRoot(container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<LayoutModule />);
+    });
+
+    // 1. Trace Row1-01 -> all (2 cross-rack cables: xc-1 to Row1-02 and xc-2 to Row1-03).
+    act(() => {
+      clickButtonByText(container, 'Tracing');
+    });
+    selectRackOnPlan(container, 'Row1-01');
+    act(() => {
+      clickButtonByText(container, 'Set A = Row1-01');
+    });
+    act(() => {
+      clickButtonByText(container, '⌖ Trace');
+    });
+    act(() => {
+      useTraces.getState().setOffset('trace', 'r@0', { dx: 25, dy: 15 });
+    });
+
+    const getSidebarTraceBadges = () =>
+      container
+        .queryAll((el) => el.classList.contains('palette'))[0]
+        ?.queryAll((el) => el.classList.contains('palette-item'))
+        .map((item) => item.queryAll((c) => c.classList.contains('badge'))[0]?.textContent ?? '') ?? [];
+
+    expect(getSidebarTraceNames(container)).toEqual(['Row1-01 → all']);
+    expect(getSidebarTraceBadges()).toEqual(['2']);
+    expect(getCanvasTitle(container)).toBe('New DC layout — Row1-01 → all');
+    expect(container.textContent).toContain('Row1-01 → all · 3 devices · 2 cables · 2 ports');
+
+    // 2. Remove cable xc-1 (leaving only xc-2 to Row1-03) and relabel Row1-01 -> Core-01.
+    act(() => {
+      useAppStore.getState().update('layouts', 'dc-layout', (l) => ({
+        ...l,
+        crossCables: (l.crossCables ?? []).filter((c) => c.id !== 'xc-1'),
+        assignments: l.assignments.map((a) => (a.id === 'r' ? { ...a, label: 'Core-01' } : a)),
+      }));
+    });
+
+    expect(getSidebarTraceNames(container)).toEqual(['Core-01 → all']);
+    expect(getSidebarTraceBadges()).toEqual(['1']);
+    expect(getCanvasTitle(container)).toBe('New DC layout — Core-01 → all');
+    expect(container.textContent).toContain('Core-01 → all · 2 devices · 1 cables · 1 ports');
+    expect(container.textContent).not.toContain('Row1-02');
+
+    // 3. Delete peer rack Row1-03 (removing the last remaining connection -> 0 live links):
+    //    trace is pruned, badge/blank 0-cable TraceView never lingers, and block offsets are cleaned up.
+    act(() => {
+      useAppStore.getState().update('layouts', 'dc-layout', (l) => ({
+        ...l,
+        assignments: l.assignments.filter((a) => a.id !== 'r-3'),
+      }));
+    });
+
+    expect(useTraces.getState().traces).toEqual([]);
+    expect(useTraces.getState().openId).toBeUndefined();
+    expect(useTraces.getState().offsets).toEqual({});
+    expect(getSidebarTraceNames(container)).toEqual([]);
+    expect(getCanvasTitle(container)).toBe('New DC layout');
+    expect(container.textContent).not.toContain('0 devices · 0 cables · 0 ports');
+  });
 });
