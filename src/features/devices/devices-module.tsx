@@ -1,4 +1,5 @@
-import { deviceSortKey } from '../../domain/device/ports';
+import { deviceSortKey, hasPort } from '../../domain/device/ports';
+import type { DeviceDefinition } from '../../domain/device/types';
 import { useState } from 'react';
 import { useLibrary } from '../../state/use-library';
 import { useCatalogEditor } from '../../state/use-catalog-editor';
@@ -51,6 +52,12 @@ export function DevicesModule() {
     };
   });
   const select = (key: string | undefined) => { ed.select(key); ports.clear(); setProfileId(undefined); };
+  const liveSelectedPorts = new Set([...ports.selected].filter((r) => !!device && hasPort(device, r)));
+  const saveDevice = (next: DeviceDefinition) => {
+    ed.save(next);
+    const valid = [...ports.selected].filter((r) => hasPort(next, r));
+    if (valid.length !== ports.selected.size) ports.set(valid);
+  };
   const duplicateSel = (key: string) => {
     if (variant) select(toItemKey(variants.duplicate(variant)));
     else ed.duplicate(key);
@@ -85,7 +92,7 @@ export function DevicesModule() {
               <DeviceDrawing ref={ref} device={device} ctx={{
                 lib,
                 resolve: (r) => resolvePort(lib, device, r, profile),
-                selectedPorts: ports.selected,
+                selectedPorts: liveSelectedPorts,
                 onPortClick: ports.click,
               }} />
             )}
@@ -112,13 +119,13 @@ export function DevicesModule() {
             itemSelected={!!variant}
             onLeaveItem={() => variant && select(device.id)}
             readOnly={typeReadOnly}
-            onChange={ed.save}
+            onChange={saveDevice}
             onProfilesChange={typeReadOnly ? (d) => setBuiltinProfiles(d.id, { breakoutProfiles: d.breakoutProfiles, defaultProfileId: d.defaultProfileId }) : undefined}
             onResetProfiles={typeReadOnly && builtinProfiles[device.id] ? () => setBuiltinProfiles(device.id, undefined) : undefined}
             onDuplicate={() => ed.duplicate(device.id)}
             profileId={profileId}
             onProfileChange={setProfileId}
-            selectedPorts={ports.selected}
+            selectedPorts={liveSelectedPorts}
             onSelectPorts={ports.set}
           />
         )

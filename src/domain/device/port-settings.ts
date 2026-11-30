@@ -1,7 +1,7 @@
 import type { BreakoutProfile, DeviceDefinition, PortGroup, PortSetting } from './types';
 import type { Library } from '../library/library';
 import type { OpticDefinition } from '../optics/types';
-import { PSU_GROUP_ID, findGroup, parsePortRef, powerInletGroup, withPassThrough } from './ports';
+import { PSU_GROUP_ID, findGroup, parsePortRef, powerInletGroup, supportsBreakoutModes, supportsProfileSettings, withPassThrough } from './ports';
 import { isModeAllowed, nativeMode } from './breakout';
 import { isEnginePort, pickOptic } from '../ports/optic-match';
 
@@ -85,18 +85,38 @@ export function validPortGroupCounts(device: DeviceDefinition): Map<string, numb
   return counts;
 }
 
-function cleanSettingForGroup(group: PortGroup | undefined, s: PortSetting): PortSetting {
+function cleanSettingForGroup(group: PortGroup | undefined, s: PortSetting, forProfile = false): PortSetting {
   if (!group) return s;
+  if (forProfile && !supportsProfileSettings(group)) return {};
+  if (group.role === 'laser') {
+    if (s.mode === undefined && s.reach === undefined && (!forProfile || s.cableId === undefined)) return s;
+    const { mode: _m, reach: _r, cableId: _c, ...rest } = s;
+    void _m; void _r;
+    return forProfile ? rest : (_c !== undefined ? { ...rest, cableId: _c } : rest);
+  }
+  if (!supportsBreakoutModes(group)) {
+    if (s.mode === undefined && s.reach === undefined && s.opticId === undefined) return s;
+    const { mode: _m, reach: _r, opticId: _o, ...rest } = s;
+    void _m; void _r; void _o;
+    return rest;
+  }
   let next = s;
   if (next.mode !== undefined && !isModeAllowed(group, next.mode)) {
     const { mode: _m, ...rest } = next;
     void _m;
     next = rest;
   }
-  if (isEnginePort(group) && next.reach && !(group.reaches ?? []).includes(next.reach)) {
-    const { reach: _r, ...rest } = next;
-    void _r;
-    next = rest;
+  if (group.opticalEngine) {
+    if (next.opticId !== undefined) {
+      const { opticId: _o, ...rest } = next;
+      void _o;
+      next = rest;
+    }
+    if (next.reach && !(group.reaches ?? []).includes(next.reach)) {
+      const { reach: _r, ...rest } = next;
+      void _r;
+      next = rest;
+    }
   }
   return next;
 }
@@ -106,6 +126,7 @@ export function pruneGroupSettingsMap(
   map: Record<string, PortSetting>,
   counts: ReadonlyMap<string, number>,
   groups?: ReadonlyMap<string, PortGroup>,
+  forProfile = false,
 ): { next: Record<string, PortSetting>; changed: boolean } {
   let changed = false;
   const next: Record<string, PortSetting> = {};
@@ -114,7 +135,7 @@ export function pruneGroupSettingsMap(
       changed = true;
       continue;
     }
-    const s = groups ? cleanSettingForGroup(groups.get(k), raw) : raw;
+    const s = groups ? cleanSettingForGroup(groups.get(k), raw, forProfile) : raw;
     if (s !== raw) changed = true;
     if (Object.keys(s).length === 0) {
       changed = true;
@@ -130,6 +151,7 @@ export function prunePortSettingsMap(
   map: Record<string, PortSetting>,
   counts: ReadonlyMap<string, number>,
   groups?: ReadonlyMap<string, PortGroup>,
+  forProfile = false,
 ): { next: Record<string, PortSetting>; changed: boolean } {
   let changed = false;
   const next: Record<string, PortSetting> = {};
@@ -140,7 +162,7 @@ export function prunePortSettingsMap(
       changed = true;
       continue;
     }
-    const s = groups ? cleanSettingForGroup(groups.get(ref.groupId), raw) : raw;
+    const s = groups ? cleanSettingForGroup(groups.get(ref.groupId), raw, forProfile) : raw;
     if (s !== raw) changed = true;
     if (Object.keys(s).length === 0) {
       changed = true;
@@ -151,15 +173,15 @@ export function prunePortSettingsMap(
   return { next: changed ? next : map, changed };
 }
 
-/** Prunes `groupDefaults` and per-port `overrides` on `device.breakoutProfiles` after port groups are shrunk or removed. */
-export function pruneDeviceProfileSettings(device: DeviceDefinition, enforceModes = false): DeviceDefinition {
+/** Prunes `groupDefaults` and per-port `overrides` on `device.breakoutProfiles` after port groups are edited, shrunk, or removed. */
+export function pruneDeviceProfileSettings(device: DeviceDefinition, enforceModes = true): DeviceDefinition {
   if (!device.breakoutProfiles.length) return device;
   const groups = enforceModes ? validPortGroups(device) : undefined;
   const counts = validPortGroupCounts(device);
   let profilesChanged = false;
   const breakoutProfiles = device.breakoutProfiles.map((bp) => {
-    const gd = pruneGroupSettingsMap(bp.groupDefaults, counts, groups);
-    const ov = prunePortSettingsMap(bp.overrides, counts, groups);
+    const gd = pruneGroupSettingsMap(bp.groupDefaults, counts, groups, true);
+    const ov = prunePortSettingsMap(bp.overrides, counts, groups, true);
     if (!gd.changed && !ov.changed) return bp;
     profilesChanged = true;
     return { ...bp, groupDefaults: gd.next, overrides: ov.next };

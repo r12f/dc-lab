@@ -1,8 +1,7 @@
 import type { BreakoutProfile, DeviceDefinition, PortSetting } from '../../domain/device/types';
 import type { Library } from '../../domain/library/library';
-import { findGroup, parsePortRef } from '../../domain/device/ports';
+import { findGroup, hasPort, parsePortRef, supportsProfileSettings, withPassThrough } from '../../domain/device/ports';
 import { resolvePort, withSetting } from '../../domain/device/port-settings';
-import { ROLE_TRAITS } from '../../domain/device/roles';
 import { newProfile } from '../../domain/device/factory';
 import { findProfile } from '../../domain/device/breakout';
 import { uniqueId } from '../../domain/ids';
@@ -44,9 +43,14 @@ export function BreakoutProfilesEditor(props: Props) {
     onProfileChange(p.id);
   };
 
-  const refs = [...selectedPorts];
+  const expandedDevice = withPassThrough(device);
+  const allRefs = [...selectedPorts];
+  const refs = allRefs.filter((r) => hasPort(expandedDevice, r));
+  const orphanRefs = allRefs.filter((r) => !hasPort(expandedDevice, r) && Boolean(profile?.overrides[r]));
   const groups = [...new Set(refs.map((r) => parsePortRef(r)?.groupId))];
-  const selGroup = groups.length === 1 && groups[0] ? findGroup(device, groups[0]) : undefined;
+  const selGroup = groups.length === 1 && groups[0] ? findGroup(expandedDevice, groups[0]) : undefined;
+  const configurableSelGroup = Boolean(selGroup && supportsProfileSettings(selGroup));
+  const defaultableGroups = expandedDevice.ports.filter(supportsProfileSettings);
   /** Shared value across selected ports for each field (undefined when they differ). */
   const shared: PortSetting = {};
   if (profile && refs.length) {
@@ -56,16 +60,17 @@ export function BreakoutProfilesEditor(props: Props) {
     }
   }
   /** Resolution of a port without its profile override (what "inherit" means). */
-  const inheritedFor = (ref: string) => resolvePort(lib, device, ref, profile && { ...profile, overrides: {} });
+  const inheritedFor = (ref: string) => resolvePort(lib, expandedDevice, ref, profile && { ...profile, overrides: {} });
   /** Resolution with the shared override applied (drives option filtering). */
   const effectiveFor = (ref: string, setting: PortSetting) =>
-    resolvePort(lib, device, ref, profile && { ...profile, overrides: withSetting(profile.overrides, ref, setting) });
-  const applyToSelected = (setting: PortSetting) => {
+    resolvePort(lib, expandedDevice, ref, profile && { ...profile, overrides: withSetting(profile.overrides, ref, setting) });
+  const applyToRefs = (targetRefs: readonly string[], setting: PortSetting) => {
     if (!profile) return;
     let overrides = profile.overrides;
-    for (const r of refs) overrides = withSetting(overrides, r, setting);
+    for (const r of targetRefs) overrides = withSetting(overrides, r, setting);
     setProfile({ ...profile, overrides });
   };
+  const applyToSelected = (setting: PortSetting) => applyToRefs(refs, setting);
 
   return (
     <Section title="Breakout profiles" actions={!readOnly && <Button onClick={add}>+ Profile</Button>}>
@@ -85,28 +90,48 @@ export function BreakoutProfilesEditor(props: Props) {
               <PortSettingFields profile lib={lib} group={selGroup} value={shared} inherited={inheritedFor(refs[0])}
                 effective={effectiveFor(refs[0], shared)}
                 onChange={applyToSelected} />
-              <div className="row2">
-                <Button onClick={() => onSelectPorts(Array.from({ length: selGroup.count }, (_, i) => `${selGroup.id}/${i + 1}`))}>
-                  Select whole group
-                </Button>
-                <Button onClick={() => applyToSelected({})}>Clear overrides</Button>
-              </div>
+              {(configurableSelGroup || refs.some((r) => Boolean(profile.overrides[r]))) && (
+                <div className="row2">
+                  {configurableSelGroup && (
+                    <Button onClick={() => onSelectPorts(Array.from({ length: selGroup.count }, (_, i) => `${selGroup.id}/${i + 1}`))}>
+                      Select whole group
+                    </Button>
+                  )}
+                  <Button onClick={() => applyToSelected({})}>Clear overrides</Button>
+                </div>
+              )}
+            </div>
+          ) : orphanRefs.length > 0 ? (
+            <div className="card">
+              <strong>{orphanRefs.length === 1 ? `Port ${orphanRefs[0]} (missing port)` : `${orphanRefs.length} missing ports`}</strong>
+              <p className="muted">This port no longer exists on the device.</p>
+              <Button onClick={() => { applyToRefs(orphanRefs, {}); onSelectPorts([]); }}>Clear overrides</Button>
             </div>
           ) : (
-            <p className="muted">{refs.length ? 'Select ports from a single group.' : 'Click ports on the canvas to configure them.'}</p>
+            <p className="muted">{refs.length > 1 ? 'Select ports from a single group.' : 'Click ports on the canvas to configure them.'}</p>
           )}
           <details className="card">
             <summary>Group defaults</summary>
-            {device.ports.filter((g) => ROLE_TRAITS[g.role].pluggable || g.role === 'laser').map((g) => (
+            {defaultableGroups.length > 0 ? defaultableGroups.map((g) => (
               <div key={g.id} className="subcard">
                 <strong>{g.label}</strong>
                 <PortSettingFields profile lib={lib} group={g} value={profile.groupDefaults[g.id] ?? {}}
-                  effective={resolvePort(lib, device, `${g.id}/1`, { ...profile, overrides: {} })}
+                  effective={resolvePort(lib, expandedDevice, `${g.id}/1`, { ...profile, overrides: {} })}
                   onChange={(s) => setProfile({ ...profile, groupDefaults: withSetting(profile.groupDefaults, g.id, s) })} />
               </div>
-            ))}
+            )) : (
+              <p className="muted">No configurable port groups.</p>
+            )}
           </details>
-          <ProfileOverridesList lib={lib} profile={profile} onSelect={(r) => onSelectPorts([r])} />
+          <ProfileOverridesList
+            lib={lib}
+            profile={profile}
+            onSelect={(r) => onSelectPorts([r])}
+            onRemove={!readOnly ? (r) => {
+              applyToRefs([r], {});
+              if (selectedPorts.has(r)) onSelectPorts([...selectedPorts].filter((x) => x !== r));
+            } : undefined}
+          />
           {isDefault
             ? <p className="muted">Default profile: used by placements that pick none. Make another profile default to delete it.</p>
             : <Button variant="danger" onClick={() => {

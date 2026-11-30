@@ -4,6 +4,7 @@ import type { DeviceDefinition, OpticalEngine, Phase, PortFace, PortGroup, PortR
 import { FORM_FACTORS, formFactorSpec, HEAT_SINKS, heatSinkOf, type HeatSink } from '../../domain/ports/form-factors';
 import { newPortGroup } from '../../domain/device/factory';
 import { normalizePortGroup, PSU_GROUP_ID, supportsBreakoutModes } from '../../domain/device/ports';
+import { pruneDeviceProfileSettings } from '../../domain/device/port-settings';
 import { PORT_ROLES, ROLE_TRAITS } from '../../domain/device/roles';
 import { uniqueId } from '../../domain/ids';
 import { groupConnector } from '../../domain/device/port-label';
@@ -238,7 +239,7 @@ export function PortGroupsEditor({ device, onChange }: Props) {
     ...own.map((g) => g.id),
     ...own.flatMap((g) => (g.passThrough?.rearId.trim() ? [g.passThrough.rearId.trim()] : [])),
   ];
-  const setPorts = (ports: PortGroup[]) => onChange({ ...device, ports });
+  const setPorts = (ports: PortGroup[]) => onChange(pruneDeviceProfileSettings({ ...device, ports }));
   const add = () => setPorts([...own, newPortGroup(uniqueId('ports', takenIds))]);
   return (
     <Section title="Port groups" actions={<Button onClick={add}>+ Group</Button>}>
