@@ -1,4 +1,5 @@
 import type { CableEndpoint, CableRun } from '../../domain/design/types';
+import { cablePairs } from '../../domain/layout/topo-trace';
 
 export type CablingFace = 'front' | 'rear';
 
@@ -44,14 +45,19 @@ export function routeCablingLines(
   keyOf: (ep: CableEndpoint) => string,
   channels: Record<CablingFace, FaceChannels>,
   bandY: number,
+  isShuffle?: (run: CableRun) => boolean,
 ): CablingLine[] {
   const turn = (a: LegAnchor) => (a.exitY !== undefined ? a.exitY : a.y - a.gapAbove <= a.gapBelow - a.y ? a.gapAbove : a.gapBelow);
   const placed = runs.map((run) => {
-    const pairs = run.from.flatMap((f, i) => run.to.map((t, j) => {
-      const a = anchors.get(keyOf(f));
-      const b = anchors.get(keyOf(t));
-      return a && b ? { i, j, a, b, fa: f, tb: t } : undefined;
-    })).filter((x): x is NonNullable<typeof x> => !!x);
+    const pairs = cablePairs(run.from.length, run.to.length, isShuffle?.(run) ?? false)
+      .map(([i, j]) => {
+        const fa = run.from[i];
+        const tb = run.to[j];
+        const a = anchors.get(keyOf(fa));
+        const b = anchors.get(keyOf(tb));
+        return a && b ? { i, j, a, b, fa, tb } : undefined;
+      })
+      .filter((x): x is NonNullable<typeof x> => !!x);
     const cross = pairs.some((p) => p.a.face !== p.b.face);
     const ys = pairs.flatMap((p) => [turn(p.a), turn(p.b)]);
     // A front-rear run climbs to the band: its span reaches from its lowest end to the band.
