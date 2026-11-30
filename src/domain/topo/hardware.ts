@@ -14,7 +14,7 @@ import {
   opticFitsCage,
 } from '../ports/optic-match';
 import { formFactorSpec, heatSinkOf, moduleFits } from '../ports/form-factors';
-import { isDirectAttach } from '../optics/cable-types';
+import { isDirectAttach, isFiberShuffle } from '../optics/cable-types';
 import { connectorsMate, genderFits, isMultiFiber, matingGender, MODULE_FACE_GENDER } from '../optics/connectors';
 import { pigtailFiberMismatch } from '../optics/factory';
 import { fiberMap } from '../optics/fiber-map';
@@ -321,7 +321,7 @@ function patchEndProblem(
         : isMultiFiber(conn)
           ? matingGender(MODULE_FACE_GENDER)
           : undefined;
-    if (!genderFits(cableEnd.gender, expGender)) {
+    if (!genderFits(cableEnd.gender, expGender, cableEnd.connector)) {
       return `${linkName}: ${c.name} does not fit ${side.optic.name} on ${side.group.name} ${side.end.ports}`;
     }
     const reachFiber = fiberTypeFor(side.optic.reach);
@@ -344,7 +344,7 @@ function patchEndProblem(
     if (side.cages.every((cg) => formFactorSpec(cg.formFactor).kind === 'copper')) {
       const ok =
         copperPatch &&
-        side.cages.every((cg) => connectorsMate(cableEnd.connector, cg.formFactor) && genderFits(cableEnd.gender, cg.cableGender));
+        side.cages.every((cg) => connectorsMate(cableEnd.connector, cg.formFactor) && genderFits(cableEnd.gender, cg.cableGender, cableEnd.connector));
       return ok ? undefined : `${linkName}: ${c.name} does not fit ${side.group.name} ${side.end.ports}`;
     }
     if (side.cages.every((cg) => isEnginePort(cg))) {
@@ -360,7 +360,7 @@ function patchEndProblem(
         side.cages.every(
           (cg) =>
             connectorsMate(cableEnd.connector, cg.formFactor) &&
-            genderFits(cableEnd.gender, expectedCableGender(cg)) &&
+            genderFits(cableEnd.gender, expectedCableGender(cg), cableEnd.connector) &&
             getCompatibleCableIdSet(lib, cg).has(c.id),
         );
       return ok ? undefined : `${linkName}: ${c.name} does not fit ${side.group.name} ${side.end.ports}`;
@@ -424,7 +424,7 @@ export function cablePlugComponent(cable: CableMedia): { a: number; b: number } 
   } else {
     const fm = fiberMap(cable);
     if (fm.links.length === 0) {
-      if (cable.mapping === 'shuffle') {
+      if (isFiberShuffle(cable)) {
         res = { a: aCount, b: bCount };
       } else {
         const gcd = (x: number, y: number): number => (y === 0 ? x : gcd(y, x % y));

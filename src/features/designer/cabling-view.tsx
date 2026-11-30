@@ -9,7 +9,7 @@ import { endpointLabel } from '../../domain/design/connectors';
 import { designIssues } from '../../domain/design/issues';
 import { resolvePlacedPort } from '../../domain/design/optics';
 import { cableGroupsOnFace, drawOrder, faceRows, formatPortRef, groupCols, portCell, portName } from '../../domain/device/ports';
-import { isDirectAttach } from '../../domain/optics/cable-types';
+import { isDirectAttach, isFiberShuffle } from '../../domain/optics/cable-types';
 import { minEndpointReach, portLegs, type PortLeg } from '../../domain/ports/legs';
 import { groupTitle } from '../devices/drawing/group-title';
 import { unitsIn } from '../../domain/units';
@@ -272,7 +272,10 @@ export function computeCablingLayout(lib: Library, design: RackDesign, faces: re
     endpointKey,
     channels,
     BAND_Y,
-    (r) => lib.cableMedia.get(r.mediaId)?.mapping === 'shuffle',
+    (r) => {
+      const m = lib.cableMedia.get(r.mediaId);
+      return !!m && isFiberShuffle(m);
+    },
   );
   // Tall enough for every device and every routed line (lines below the last device turn in the gap under it).
   const height = Math.max(y, SECTION_H + 30, ...devices.map((d) => d.y + d.h + ROW_GAP),
