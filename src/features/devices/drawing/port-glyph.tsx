@@ -63,11 +63,17 @@ function LegCells({ box, legs, color, light }: { box: PortBox; legs: PortLeg[]; 
 export function PortGlyph({ box, ctx }: { box: PortBox; ctx: DrawingContext }) {
   const r = ctx.resolve(box.ref);
   const pluggable = ROLE_TRAITS[box.group.role].pluggable;
+  const isLaser = box.group.role === 'laser';
   const light = useTheme().scheme === 'light';
-  const fill = pluggable && r ? modeColor(r.mode, light) : roleColor(box.group.role, light);
-  const sel = ctx.selectedPorts.has(box.ref);
   const optic = r?.optic;
+  const fill = pluggable && r
+    ? modeColor(r.mode, light)
+    : isLaser && !optic
+      ? (light ? '#f5f6f8' : '#e2e8f0')
+      : roleColor(box.group.role, light);
+  const sel = ctx.selectedPorts.has(box.ref);
   const cable = r?.cableId ? ctx.lib.cableMedia.get(r.cableId) : undefined;
+  const laserBadge = optic ? (optic.powerW > 0 ? `ELS ${optic.powerW}W` : 'ELS') : '';
   const fiberPort = formFactorSpec(box.group.formFactor).kind === 'fiber';
   const cx = box.x + box.w / 2;
   const speed = r ? speedLabel(r.mode) : '';
@@ -104,6 +110,14 @@ export function PortGlyph({ box, ctx }: { box: PortBox; ctx: DrawingContext }) {
           {t(15, 12, '#0f172a', portName(box.group, box.index), true)}
           {t(27, fitFont(iface, box.w, 10), '#1e293b', iface, true)}
           {legs.length > 0 && <LegCells box={box} legs={legs} color={cable?.color} light={light} />}
+        </>
+      ) : isLaser && optic ? (
+        <>
+          {t(10, 9.5, '#0f172a', box.group.count > 1 ? portName(box.group, box.index) : box.group.label, true)}
+          {t(19.5, fitFont(iface, box.w, 8.5), '#1e293b', iface, true)}
+          <rect x={box.x + INSET} y={box.y + 22} width={box.w - INSET * 2} height={box.h - 24} rx={2}
+            fill={light ? '#ede9fe' : '#1e293b'} stroke={light ? '#94a3b8' : '#334155'} strokeWidth={0.8} pointerEvents="none" />
+          {t(29.5, fitFont(laserBadge, box.w - INSET * 2, 7.5), light ? '#0f172a' : '#e2e8f0', laserBadge, true)}
         </>
       ) : (
         <>

@@ -130,12 +130,17 @@ export function reachOptions(lib: Library, group: PortGroup, mode: string): stri
  */
 export function pickOptic(lib: Library, group: PortGroup, mode: string, reach?: string, opticId?: string): OpticDefinition | undefined {
   if (opticId) {
-    // A pinned module: of the chosen type when one is set, else any the cage takes at <= port speed.
+    // A pinned module: laser-source cages ignore speedGbps/reach and match cage form factor + heat sink;
+    // regular transceiver cages also check <= port speed and chosen module type when set.
     const pinned = lib.optics.get(opticId);
-    const ok = pinned && opticFitsCage(group, pinned) && pinned.speedGbps <= group.speedGbps
-      && (!reach || moduleType(pinned.reach) === moduleType(reach));
+    const ok =
+      pinned &&
+      opticFitsCage(group, pinned) &&
+      (group.role === 'laser' ||
+        (pinned.speedGbps <= group.speedGbps && (!reach || moduleType(pinned.reach) === moduleType(reach))));
     if (ok) return pinned;
   }
+  if (group.role === 'laser') return undefined;
   // DAC / AEC / AOC: the cable plugs into the cage itself, no transceiver.
   if (!reach || directAttachType(reach)) return undefined;
   // Auto: the module of that type running the mode's speed, else the fastest of that type the port takes.
@@ -192,6 +197,7 @@ export interface PortConnectors {
  * split it with a Y-cable). None for DAC/AOC/laser or an empty cage.
  */
 export function portConnectors(group: PortGroup, optic?: OpticDefinition): PortConnectors | undefined {
+  if (group.role === 'laser') return undefined;
   const connector = isEnginePort(group) ? group.formFactor : optic?.fiberConnector.replace(/^\d+x\s*/i, '');
   if (!connector) return undefined;
   return { count: cablesPerPort(group, optic), connector, cableGender: expectedCableGender(group, optic) };
@@ -228,6 +234,7 @@ export function fiberTypeFor(reach: string | undefined): 'fiber-sm' | 'fiber-mm'
 
 /** Cables whose connector matches the port/module and whose fiber type matches the reach (and pigtail fiber when attached). */
 export function compatibleCables(lib: Library, group: PortGroup, optic?: OpticDefinition, reach?: string, mode?: string): CableMedia[] {
+  if (group.role === 'laser') return [];
   // Empty cage: only direct-attach cables plug in (of the reach's kind when one is set).
   if (!optic && !isEnginePort(group) && !connectorForReach(reach)) return directAttachCables(lib, group, mode ?? `1x${group.speedGbps}G`, reach);
   const connector = cableConnector(group, optic, reach);

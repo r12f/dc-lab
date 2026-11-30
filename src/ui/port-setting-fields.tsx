@@ -73,6 +73,14 @@ export function PortSettingFields({ lib, group, value, onChange, effective, inhe
   const type = effective?.reach && !directAttachType(effective.reach) ? moduleType(effective.reach) : undefined;
   const label = (r?: string) => (r && !directAttachType(r) ? moduleTypeLabel(moduleType(r), group.speedGbps) : r);
   const modules = type && !engine ? modulesOfType(lib, group, type) : [];
+  const staleModule =
+    !engine && value.opticId && !modules.some((o) => o.id === value.opticId)
+      ? lib.optics.get(value.opticId)
+      : undefined;
+  const staleMissingId =
+    !engine && value.opticId && !staleModule && !modules.some((o) => o.id === value.opticId)
+      ? value.opticId
+      : undefined;
   const cables = compatibleCables(lib, group, effective?.optic, effective?.reach, mode);
 
   return (
@@ -87,10 +95,12 @@ export function PortSettingFields({ lib, group, value, onChange, effective, inhe
           ...types.map((r) => ({ value: r, label: r })),
         ]}
         onChange={(v) => set({ reach: unfield(v), opticId: undefined })} />
-      {modules.length > 0 && (
+      {(modules.length > 0 || Boolean(staleModule || staleMissingId)) && (
         <SelectField label="Module" value={field(value.opticId)}
           options={[
             { value: INHERIT, label: effective?.optic && effective.autoOptic ? `auto: ${effective.optic.name}` : inh(inherited?.optic?.name) },
+            ...(staleModule ? [{ value: staleModule.id, label: `${staleModule.name} (incompatible)` }] : []),
+            ...(staleMissingId ? [{ value: staleMissingId, label: `${staleMissingId} (unknown)` }] : []),
             ...modules.map((o) => ({ value: o.id, label: `${o.name}${o.formFactor !== group.formFactor ? ` (${o.formFactor} in ${group.formFactor})` : ''}` })),
           ]}
           onChange={(v) => set({ opticId: unfield(v) })} />
@@ -118,15 +128,25 @@ function connectorText(group: PortGroup, eff?: ResolvedPort): string {
   return cableConnector(group, undefined, eff?.reach) ?? group.formFactor;
 }
 
-/** External laser source cages (CPO): only a module choice. */
+/** External laser source cages (CPO): only a cage-compatible module choice (matching form factor + heat sink). */
 function LaserModuleField({ lib, group, value, onChange, inherited }: Omit<Props, 'effective'>) {
-  const modules = lib.optics.items().filter((o) => o.formFactor === group.formFactor);
+  const modules = compatibleOptics(lib, group, '');
+  const staleModule =
+    value.opticId && !modules.some((o) => o.id === value.opticId)
+      ? lib.optics.get(value.opticId)
+      : undefined;
+  const staleMissingId =
+    value.opticId && !staleModule && !modules.some((o) => o.id === value.opticId)
+      ? value.opticId
+      : undefined;
   return (
     <SelectField label={`Laser module (${group.formFactor})`} value={field(value.opticId)}
       options={[
         { value: INHERIT, label: `inherit (${inherited?.optic?.name ?? 'none'})` },
         { value: NONE, label: 'none (empty cage)' },
-        ...modules.map((o) => ({ value: o.id, label: o.name })),
+        ...(staleModule ? [{ value: staleModule.id, label: `${staleModule.name} (incompatible)` }] : []),
+        ...(staleMissingId ? [{ value: staleMissingId, label: `${staleMissingId} (unknown)` }] : []),
+        ...modules.map((o) => ({ value: o.id, label: `${o.name}${o.formFactor !== group.formFactor ? ` (${o.formFactor} in ${group.formFactor})` : ''}` })),
       ]}
       onChange={(v) => onChange({ ...value, opticId: unfield(v) })} />
   );

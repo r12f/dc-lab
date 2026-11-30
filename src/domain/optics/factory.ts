@@ -75,6 +75,25 @@ export function withOpticReach(o: OpticDefinition, reach: string): OpticDefiniti
   return { ...o, reach, fiberConnector };
 }
 
+/**
+ * Applies a `formFactor` edit to an optic: switching a pluggable module into `ELSFP` (external laser source)
+ * resets untouched transceiver defaults (`800G DR8 MPO-16 500m`) to `0G ELS` with no front fiber connector.
+ */
+export function withOpticFormFactor(o: OpticDefinition, formFactor: string): OpticDefinition {
+  if (
+    formFactor === 'ELSFP' &&
+    o.formFactor !== 'ELSFP' &&
+    o.packaging === 'module' &&
+    o.speedGbps === 800 &&
+    o.reach === 'DR8' &&
+    o.fiberConnector === 'MPO-16' &&
+    o.reachM === 500
+  ) {
+    return { ...o, formFactor: 'ELSFP', speedGbps: 0, reach: 'ELS', fiberConnector: '', reachM: 0 };
+  }
+  return { ...o, formFactor };
+}
+
 /** Connector or leg-count mismatch against `o.reach` (applies to both `module` and `pigtail` optics). */
 export function connectorMismatch(o: OpticDefinition): string | undefined {
   const want = connectorForReach(o.reach);
