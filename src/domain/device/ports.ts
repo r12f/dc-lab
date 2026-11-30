@@ -171,7 +171,7 @@ export function normalizePortGroup(g: PortGroup): PortGroup {
   const isCage = kind === 'cage';
   const keepEngine = isFiber ? g.opticalEngine : undefined;
   const keepReaches = isFiber && keepEngine ? g.reaches : undefined;
-  const keepHeatSink = pluggable && isCage ? g.heatSink : undefined;
+  const keepHeatSink = (pluggable || g.role === 'laser') && isCage ? g.heatSink : undefined;
   const keepBreakout = supportsBreakoutModes({ role: g.role, formFactor: g.formFactor, opticalEngine: keepEngine })
     ? g.breakoutModes
     : [];

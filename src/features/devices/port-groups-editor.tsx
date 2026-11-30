@@ -201,7 +201,7 @@ function PortGroupForm({
       <CommaListField label="Port numbers in fill order (blank = 1, 2, 3…; e.g. 1, 2, 3, 4, 5, 6, 10, 7, 8, 9)"
         items={group.portNumbers ?? []} parse={parsePositiveInts}
         onChange={(nums) => set({ portNumbers: nums.length ? nums : undefined })} />
-      {pluggable && formFactorSpec(group.formFactor).kind === 'cage' && (
+      {(pluggable || group.role === 'laser') && formFactorSpec(group.formFactor).kind === 'cage' && (
         <SelectField<HeatSink> label="Heat sink (module must match)" value={heatSinkOf(group)}
           options={HEAT_SINKS.map((h) => ({ value: h, label: h === 'IHS' ? 'IHS (integrated)' : 'RHS (riding / cold plate)' }))}
           onChange={(heatSink) => set({ heatSink })} />

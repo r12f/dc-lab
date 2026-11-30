@@ -11,7 +11,7 @@ import {
   validPortGroups,
 } from '../domain/device/port-settings';
 import { normalizeDeviceForCategory } from '../domain/device/categories';
-import type { DeviceDefinition } from '../domain/device/types';
+import type { BreakoutProfile, DeviceDefinition, PortSetting } from '../domain/device/types';
 import { GENERIC_SUFFIX, genericVariantId, type ItemTarget } from '../domain/items/types';
 import { pruneCrossCables } from '../domain/layout/cross-cables';
 import { normalizeFacilityForKind } from '../domain/layout/facility-load';
@@ -170,9 +170,107 @@ function pruneVariantRefs(
   };
 }
 
+function scrubPortSettingsRefs(
+  map: Record<string, PortSetting> | undefined,
+  dropOptic: (opticId: string) => boolean,
+  dropCable: (cableId: string) => boolean,
+): Record<string, PortSetting> | undefined {
+  if (!map) return map;
+  let changed = false;
+  const next: Record<string, PortSetting> = {};
+  for (const [k, s] of Object.entries(map)) {
+    const clearOptic = Boolean(s.opticId && dropOptic(s.opticId));
+    const clearCable = Boolean(s.cableId && dropCable(s.cableId));
+    if (!clearOptic && !clearCable) {
+      next[k] = s;
+      continue;
+    }
+    changed = true;
+    const { opticId, cableId, ...rest } = s;
+    const cleaned: PortSetting = {
+      ...rest,
+      ...(!clearOptic && opticId !== undefined ? { opticId } : {}),
+      ...(!clearCable && cableId !== undefined ? { cableId } : {}),
+    };
+    if (Object.keys(cleaned).length > 0) next[k] = cleaned;
+  }
+  return changed ? next : map;
+}
+
+function scrubBreakoutProfilesRefs(
+  profiles: readonly BreakoutProfile[],
+  dropOptic: (opticId: string) => boolean,
+  dropCable: (cableId: string) => boolean,
+): BreakoutProfile[] {
+  let changed = false;
+  const next = profiles.map((bp) => {
+    const groupDefaults = scrubPortSettingsRefs(bp.groupDefaults, dropOptic, dropCable) ?? bp.groupDefaults;
+    const overrides = scrubPortSettingsRefs(bp.overrides, dropOptic, dropCable) ?? bp.overrides;
+    if (groupDefaults === bp.groupDefaults && overrides === bp.overrides) return bp;
+    changed = true;
+    return { ...bp, groupDefaults, overrides };
+  });
+  return changed ? next : (profiles as BreakoutProfile[]);
+}
+
+function pruneCatalogSettingRefs(
+  project: Project,
+  dropOptic: (opticId: string) => boolean,
+  dropCable: (cableId: string) => boolean,
+): Project {
+  let devicesChanged = false;
+  const devices = project.devices.map((d) => {
+    if (!d.breakoutProfiles.length) return d;
+    const breakoutProfiles = scrubBreakoutProfilesRefs(d.breakoutProfiles, dropOptic, dropCable);
+    if (breakoutProfiles === d.breakoutProfiles) return d;
+    devicesChanged = true;
+    return { ...d, breakoutProfiles };
+  });
+
+  let builtinProfilesChanged = false;
+  const builtinProfiles: Project['builtinProfiles'] = {};
+  for (const [devId, entry] of Object.entries(project.builtinProfiles)) {
+    const breakoutProfiles = scrubBreakoutProfilesRefs(entry.breakoutProfiles, dropOptic, dropCable);
+    if (breakoutProfiles !== entry.breakoutProfiles) {
+      builtinProfilesChanged = true;
+      builtinProfiles[devId] = { ...entry, breakoutProfiles };
+    } else {
+      builtinProfiles[devId] = entry;
+    }
+  }
+
+  let designsChanged = false;
+  const rackDesigns = project.rackDesigns.map((d) => {
+    let pChanged = false;
+    const placements = d.placements.map((p) => {
+      const portSettings = scrubPortSettingsRefs(p.portSettings, dropOptic, dropCable) ?? p.portSettings;
+      const groupSettings = scrubPortSettingsRefs(p.groupSettings, dropOptic, dropCable);
+      if (portSettings === p.portSettings && groupSettings === p.groupSettings) return p;
+      pChanged = true;
+      return { ...p, portSettings, ...(groupSettings !== undefined ? { groupSettings } : {}) };
+    });
+    if (!pChanged) return d;
+    designsChanged = true;
+    return { ...d, placements };
+  });
+
+  if (!devicesChanged && !builtinProfilesChanged && !designsChanged) return project;
+  return {
+    ...project,
+    ...(devicesChanged ? { devices } : {}),
+    ...(builtinProfilesChanged ? { builtinProfiles } : {}),
+    ...(designsChanged ? { rackDesigns } : {}),
+  };
+}
+
 function pruneMissingVariantRefs(project: Project, builtin: CatalogSet = BUILTIN_CATALOG): Project {
   const lib = new Library(builtin, project, project.hiddenBuiltins, project.builtinProperties, project.builtinProfiles);
-  return pruneVariantRefs(project, undefined, (vId) => !vId.endsWith(GENERIC_SUFFIX) && !lib.variants.get(vId));
+  const cleanedSettings = pruneCatalogSettingRefs(
+    project,
+    (opticId) => !lib.optics.get(opticId),
+    (cableId) => !lib.cableMedia.get(cableId),
+  );
+  return pruneVariantRefs(cleanedSettings, undefined, (vId) => !vId.endsWith(GENERIC_SUFFIX) && !lib.variants.get(vId));
 }
 
 /** Reconciles rack-design port/cross-rack endpoints and prunes invalidated or incompatible `crossCables` across DC layouts. */
@@ -376,66 +474,20 @@ export function cascadeCatalogRemoval(
       }
     } else if (key === 'cableMedia') {
       const cables = d.cables.filter((c) => c.mediaId !== id);
-      const placements = d.placements.map((p) => {
-        let portChanged = false;
-        const portSettings = Object.fromEntries(
-          Object.entries(p.portSettings).map(([k, s]) => {
-            if (s.cableId !== id) return [k, s];
-            portChanged = true;
-            const { cableId: _c, ...rest } = s;
-            void _c;
-            return [k, rest];
-          }),
-        );
-        let groupChanged = false;
-        const groupSettings = p.groupSettings
-          ? Object.fromEntries(
-              Object.entries(p.groupSettings).map(([k, s]) => {
-                if (s.cableId !== id) return [k, s];
-                groupChanged = true;
-                const { cableId: _c, ...rest } = s;
-                void _c;
-                return [k, rest];
-              }),
-            )
-          : p.groupSettings;
-        return portChanged || groupChanged ? { ...p, portSettings, groupSettings } : p;
-      });
-      if (cables.length !== d.cables.length || placements.some((p, i) => p !== d.placements[i])) {
-        next = { ...next, cables, placements };
+      if (cables.length !== d.cables.length) {
+        next = { ...next, cables };
       }
-    } else if (key === 'optics') {
-      const placements = d.placements.map((p) => {
-        let portChanged = false;
-        const portSettings = Object.fromEntries(
-          Object.entries(p.portSettings).map(([k, s]) => {
-            if (s.opticId !== id) return [k, s];
-            portChanged = true;
-            const { opticId: _o, ...rest } = s;
-            void _o;
-            return [k, rest];
-          }),
-        );
-        let groupChanged = false;
-        const groupSettings = p.groupSettings
-          ? Object.fromEntries(
-              Object.entries(p.groupSettings).map(([k, s]) => {
-                if (s.opticId !== id) return [k, s];
-                groupChanged = true;
-                const { opticId: _o, ...rest } = s;
-                void _o;
-                return [k, rest];
-              }),
-            )
-          : p.groupSettings;
-        return portChanged || groupChanged ? { ...p, portSettings, groupSettings } : p;
-      });
-      if (placements.some((p, i) => p !== d.placements[i])) next = { ...next, placements };
     }
     return next;
   });
   if (rackDesigns.some((d, i) => d !== nextProject.rackDesigns[i])) {
     nextProject = { ...nextProject, rackDesigns };
+  }
+
+  if (key === 'optics') {
+    nextProject = pruneCatalogSettingRefs(nextProject, (opticId) => opticId === id, () => false);
+  } else if (key === 'cableMedia') {
+    nextProject = pruneCatalogSettingRefs(nextProject, () => false, (cableId) => cableId === id);
   }
 
   if (key === 'devices') {
@@ -481,7 +533,7 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
   projectEpoch: 0,
   layoutEpochs: {},
   setProject: (project) => {
-    const nextProject = pruneMissingVariantRefs(syncLayoutCrossCables(project));
+    const nextProject = syncLayoutCrossCables(pruneMissingVariantRefs(project));
     useTraces.getState().clear();
     useTopoExport.getState().cancel();
     set((s) => ({
@@ -504,7 +556,7 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
     }));
   },
   importProject: (incoming) => {
-    set((s) => ({ project: pruneMissingVariantRefs(syncLayoutCrossCables(mergeProjects(s.project, incoming))) }));
+    set((s) => ({ project: syncLayoutCrossCables(pruneMissingVariantRefs(mergeProjects(s.project, incoming))) }));
     syncSessionTraces(get().project);
   },
   renameProject: (name) => set((s) => ({ project: { ...s.project, name } })),

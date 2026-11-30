@@ -4,6 +4,7 @@ import { OPTIC_SCHEMA } from '../../domain/optics/types';
 import {
   connectorMismatch,
   pigtailFiberMismatch,
+  withOpticFormFactor,
   withOpticReach,
   withPackaging,
   withPigtail,
@@ -105,7 +106,7 @@ export function OpticInspector({ optic: o, readOnly, onChange, onDuplicate }: Pr
         </Section>
         <Section title="Interface">
           <div className="row2">
-            <SelectField label="Form factor" value={o.formFactor} options={formFactorOptions(o.formFactor)} onChange={(formFactor) => set({ formFactor })} />
+            <SelectField label="Form factor" value={o.formFactor} options={formFactorOptions(o.formFactor)} onChange={(formFactor) => onChange(withOpticFormFactor(o, formFactor))} />
             <NumberField label="Speed Gbps" value={o.speedGbps} min={0} onChange={(speedGbps) => set({ speedGbps })} />
           </div>
           <SelectField<HeatSink>
