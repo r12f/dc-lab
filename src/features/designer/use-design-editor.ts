@@ -125,6 +125,37 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
   const setCrossRack = (crossRack: CableEndpoint[]) => mutate((d) => ({ ...d, crossRack }));
   const rename = (name: string) => mutate((d) => ({ ...d, name }));
   const setAbbr = (text: string) => mutate((d) => ({ ...d, abbr: cleanAbbr(text) }));
+  /** Switches the rack template this design mounts into, pruning any BOM SKU pick for the previous rack frame. */
+  const setTemplate = (templateId: string) =>
+    mutate((d) => {
+      if (d.templateId === templateId) return d;
+      const prevId = d.templateId;
+      const bomItems =
+        d.bomItems && Object.hasOwn(d.bomItems, prevId)
+          ? (() => {
+              const { [prevId]: _drop, ...rest } = d.bomItems;
+              void _drop;
+              return Object.keys(rest).length ? rest : undefined;
+            })()
+          : d.bomItems;
+      const bomSiAdjustable =
+        d.bomSiAdjustable && Object.hasOwn(d.bomSiAdjustable, prevId)
+          ? (() => {
+              const { [prevId]: _drop, ...rest } = d.bomSiAdjustable;
+              void _drop;
+              return Object.keys(rest).length ? rest : undefined;
+            })()
+          : d.bomSiAdjustable;
+      const { fallbackTileWidth: _fw, ...rest } = d;
+      void _fw;
+      return {
+        ...rest,
+        templateId,
+        ...(lib.racks.get(templateId) || d.fallbackTileWidth === undefined ? {} : { fallbackTileWidth: d.fallbackTileWidth }),
+        bomItems,
+        bomSiAdjustable,
+      };
+    });
   /** Picks the item (vendor product) a BOM line uses; the Generic item clears the pick. */
   const pickBomItem = (pickKey: string, itemId: string | undefined) => mutate((d) => {
     const { [pickKey]: _old, ...rest } = d.bomItems ?? {};
@@ -140,7 +171,8 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
     return { ...d, bomSiAdjustable: Object.keys(next).length ? next : undefined };
   });
 
-  return { addDevice, moveTo, setRepeat, updatePlacement, duplicatePlacement: duplicatePlacementCmd, removePlacement, addCable, addCables, updateCable, removeCable, setCrossRack, rename, setAbbr, pickBomItem, setSiAdjustable };
+  return { addDevice, moveTo, setRepeat, updatePlacement, duplicatePlacement: duplicatePlacementCmd, removePlacement, addCable, addCables, updateCable, removeCable, setCrossRack, rename, setAbbr, setTemplate, pickBomItem, setSiAdjustable };
 }
 
-export type DesignEditor = ReturnType<typeof useDesignEditor>;
+type FullDesignEditor = ReturnType<typeof useDesignEditor>;
+export type DesignEditor = Omit<FullDesignEditor, 'setTemplate'> & { setTemplate?: FullDesignEditor['setTemplate'] };

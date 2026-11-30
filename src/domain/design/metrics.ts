@@ -63,9 +63,9 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
       m.warnings.push(`${p.label}: unknown device "${p.deviceId}"`);
       continue;
     }
-    const problem = placementProblem(lib, design, device, p.mount, p.id);
-    if (problem) m.warnings.push(`${p.label}: ${problem}`);
-    if (rack && isUnmountedPlacement(lib, design, p)) continue;
+    const problem = rack ? placementProblem(lib, design, device, p.mount, p.id) : 'Unknown rack template';
+    if (rack && problem) m.warnings.push(`${p.label}: ${problem}`);
+    if (isUnmountedPlacement(lib, design, p)) continue;
     if (traitsOf(device.category).filler !== 'reserved') {
       m.deviceCount += repeatCount(device, p.repeat);
     }

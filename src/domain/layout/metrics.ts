@@ -38,7 +38,7 @@ export interface DcMetrics {
 
 export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout: DcLayout): DcMetrics {
   const designs = memoizeDesigns(rawDesigns);
-  const cache = new Map<string, { rm: RackMetrics; width: number } | null>();
+  const cache = new Map<string, { rm: RackMetrics; width: number; missingTemplateId?: string } | null>();
   const infoOf = (id: string) => {
     if (cache.has(id)) return cache.get(id) ?? undefined;
     const d = designs(id);
@@ -46,7 +46,11 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
       cache.set(id, null);
       return undefined;
     }
-    const entry = { rm: computeRackMetrics(lib, d), width: tileWidthOf(lib, d) };
+    const entry = {
+      rm: computeRackMetrics(lib, d),
+      width: tileWidthOf(lib, d),
+      missingTemplateId: lib.racks.get(d.templateId) ? undefined : d.templateId,
+    };
     cache.set(id, entry);
     return entry;
   };
@@ -123,6 +127,10 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
         }
       }
       if (end > maxPrevEnd) maxPrevEnd = end;
+      if (info.missingTemplateId !== undefined) {
+        r.hasProblem = true;
+        m.warnings.push(`${shownRackLabel}: Unknown rack template "${info.missingTemplateId}"`);
+      }
       const crossW = crossPower.get(a.id) ?? 0;
       m.rackCount++;
       r.tilesUsed += width;

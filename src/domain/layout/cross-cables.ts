@@ -63,7 +63,7 @@ export function crossRackLayout(lib: Library, design: RackDesign): CrossDevice[]
   };
   const out: CrossDevice[] = [];
   for (const p of [...expandPlacements(lib, design)].sort((a, b) => top(b) - top(a))) {
-    if (rack && isUnmountedPlacementInstance(lib, design, p.id)) continue;
+    if (isUnmountedPlacementInstance(lib, design, p.id)) continue;
     const mine = marks.filter((m) => m.placementId === p.id);
     const device = mine.length ? placedDevice(lib, design, p) : undefined;
     if (!device) continue;
@@ -144,11 +144,7 @@ function endFitsCross(lib: Library, designs: DesignLookup, layout: DcLayout, med
   const a = layout.assignments.find((x) => x.id === e.assignmentId);
   const design = a && designs(a.designId);
   if (!design) return false;
-  if (lib.racks.get(design.templateId)) {
-    if (isUnmountedPlacementInstance(lib, design, e.placementId)) return false;
-  } else if (!resolveBasePlacement(design, e.placementId) || placementInstanceLabel(design, e.placementId) === undefined) {
-    return false;
-  }
+  if (isUnmountedPlacementInstance(lib, design, e.placementId)) return false;
   return endFits(media, side, endpointLeg(lib, design, toEndpoint(e)));
 }
 

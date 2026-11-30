@@ -163,9 +163,8 @@ function roleSynonyms(role: string): string[] {
 }
 
 function rackMountedPlacementsOf(lib: Library, design: RackDesign, deviceType: string): Placement[] {
-  const hasRack = Boolean(lib.racks.get(design.templateId));
   return expandPlacements(lib, design)
-    .filter((p) => p.mount.kind === 'rack' && (!hasRack || !isUnmountedPlacementInstance(lib, design, p.id)) && p.deviceId === deviceType)
+    .filter((p) => p.mount.kind === 'rack' && !isUnmountedPlacementInstance(lib, design, p.id) && p.deviceId === deviceType)
     .sort((a, b) => (b.mount.kind === 'rack' ? b.mount.position : 0) - (a.mount.kind === 'rack' ? a.mount.position : 0));
 }
 
@@ -205,11 +204,10 @@ function scoreCandidateDesign(
   }
 
   if (matchedProfileId && group.deviceType) {
-    const hasRack = Boolean(lib.racks.get(design.templateId));
     const matchingBreakout = design.placements.some(
       (p) =>
         p.mount.kind === 'rack' &&
-        (!hasRack || !isUnmountedPlacement(lib, design, p)) &&
+        !isUnmountedPlacement(lib, design, p) &&
         p.deviceId === group.deviceType &&
         p.breakoutProfileId === matchedProfileId,
     );
@@ -245,7 +243,7 @@ function designNeedsLiquidCdu(lib: Library, design: RackDesign, metrics: RackMet
     return true;
   }
   for (const p of design.placements) {
-    if (tpl && isUnmountedPlacement(lib, design, p)) continue;
+    if (isUnmountedPlacement(lib, design, p)) continue;
     if (p.deviceId === 'leak-tray' || /(^|-)lc(-|$)/i.test(p.deviceId)) return true;
     const dev = lib.devices.get(p.deviceId);
     if (dev && /liquid[- ]cooled/i.test(dev.name)) return true;
@@ -256,10 +254,9 @@ function designNeedsLiquidCdu(lib: Library, design: RackDesign, metrics: RackMet
 function designNeedsPowerSidecar(lib: Library, design: RackDesign, metrics: RackMetrics): boolean {
   if (metrics.maxW <= 0) return false;
   if (metrics.supplyCapacityW >= metrics.maxW - EPS) return false;
-  const hasRack = Boolean(lib.racks.get(design.templateId));
   let hasBusbarDevice = false;
   for (const p of design.placements) {
-    if (hasRack && isUnmountedPlacement(lib, design, p)) continue;
+    if (isUnmountedPlacement(lib, design, p)) continue;
     const dev = placedDevice(lib, design, p);
     if (!dev || dev.power.maxW <= 0) continue;
     if (dev.psus?.inlet === 'Busbar') {
@@ -1712,17 +1709,21 @@ function synthesizeLabelsAndMapping(
     return chosen;
   };
 
-  // Precompute all rack-mounted placement U positions by category in each bundle's design.
+  // Precompute all rack-mounted placement U positions by category in each bundle's design (memoized per RackDesign).
+  const byCategoryCache = new Map<RackDesign, Map<string, number[]>>();
   const allCategoryUPositionsByBundle = bundles.map((b) => {
-    const byCat = new Map<string, number[]>();
-    const hasRack = Boolean(lib.racks.get(b.design.templateId));
-    for (const p of expandPlacements(lib, b.design)) {
-      if (p.mount.kind !== 'rack' || (hasRack && isUnmountedPlacementInstance(lib, b.design, p.id))) continue;
-      const dev = lib.devices.get(p.deviceId);
-      const cat = dev?.category ?? p.deviceId;
-      const list = byCat.get(cat) ?? [];
-      list.push(p.mount.position);
-      byCat.set(cat, list);
+    let byCat = byCategoryCache.get(b.design);
+    if (!byCat) {
+      byCat = new Map<string, number[]>();
+      for (const p of expandPlacements(lib, b.design)) {
+        if (p.mount.kind !== 'rack' || isUnmountedPlacementInstance(lib, b.design, p.id)) continue;
+        const dev = lib.devices.get(p.deviceId);
+        const cat = dev?.category ?? p.deviceId;
+        const list = byCat.get(cat) ?? [];
+        list.push(p.mount.position);
+        byCat.set(cat, list);
+      }
+      byCategoryCache.set(b.design, byCat);
     }
     return byCat;
   });
@@ -2018,12 +2019,12 @@ export function evaluatePhysicalTopoMapping(
     let mounted = mountedByDesign.get(design);
     if (mounted === undefined) {
       const tpl = lib.racks.get(design.templateId);
-      if (tpl && rackRole(tpl.kind) !== 'it') {
+      if (!tpl || rackRole(tpl.kind) !== 'it') {
         mounted = null;
       } else {
         mounted = [];
         for (const p of expandPlacements(lib, design)) {
-          if (p.mount.kind !== 'rack' || (tpl && isUnmountedPlacementInstance(lib, design, p.id))) continue;
+          if (p.mount.kind !== 'rack' || isUnmountedPlacementInstance(lib, design, p.id)) continue;
           const dev = lib.devices.get(p.deviceId);
           mounted.push({
             placementId: p.id,
@@ -2385,6 +2386,10 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
       const explicit = designById.get(explicitId);
       if (!explicit) {
         warnings.push(`Group "${g.name}": rack_design "${explicitId}" was not found in project rack designs.`);
+        continue;
+      }
+      if (!lib.racks.get(explicit.templateId)) {
+        warnings.push(`Group "${g.name}": rack design "${explicit.name}" (${explicit.id}) references unknown rack template "${explicit.templateId}".`);
         continue;
       }
       if (!isItRackDesign(lib, explicit)) {

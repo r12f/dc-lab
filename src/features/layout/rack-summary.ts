@@ -36,7 +36,7 @@ export function rackSummary(lib: Library, designs: DesignLookup, a: RackAssignme
   const tiles = tileWidthOf(lib, design);
   const counts = new Map<string, number>();
   for (const p of design.placements) {
-    if (rack && isUnmountedPlacement(lib, design, p)) continue;
+    if (isUnmountedPlacement(lib, design, p)) continue;
     const d = placedDevice(lib, design, p);
     if (d && traitsOf(d.category).filler === 'reserved') continue;
     const name = d?.name ?? p.deviceId;

@@ -33,7 +33,7 @@ function computeBuildRackBom(lib: Library, design: RackDesign): BomLine[] {
   }
   const portCablePlugs = new Map<string, number>();
   for (const p of design.placements) {
-    if (rack && isUnmountedPlacement(lib, design, p)) continue;
+    if (isUnmountedPlacement(lib, design, p)) continue;
     const d = placedDevice(lib, design, p);
     if (!d) continue;
     // Reserved space holds units but is not hardware: nothing to buy.

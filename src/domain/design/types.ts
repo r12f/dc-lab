@@ -59,6 +59,11 @@ export interface RackDesign {
   /** Short code (1-4 letters/digits, upper case) shown on DC Layout rack tiles, e.g. "GPU", "T0", "CDU". */
   abbr: string;
   templateId: string;
+  /**
+   * Preserved floor-tile width when a custom `templateId` is deleted, so placed racks on DC Layout do not silently
+   * shrink to 1 tile before the design is re-targeted to a live rack template.
+   */
+  fallbackTileWidth?: number;
   placements: Placement[];
   cables: CableRun[];
   notes?: string;

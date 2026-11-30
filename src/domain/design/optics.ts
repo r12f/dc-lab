@@ -47,13 +47,9 @@ function unwiredPortCableShare(
 function wiredLegsByPort(lib: Library, design: RackDesign | undefined, placementId: string): Map<string, number> {
   const counts = new Map<string, number>();
   if (!design) return counts;
-  const hasRack = Boolean(lib.racks.get(design.templateId));
-  const unmountedIds = hasRack
-    ? new Set(design.placements.filter((p) => isUnmountedPlacement(lib, design, p)).map((p) => p.id))
-    : undefined;
+  const unmountedIds = new Set(design.placements.filter((p) => isUnmountedPlacement(lib, design, p)).map((p) => p.id));
   for (const run of design.cables) {
     if (
-      unmountedIds &&
       [...run.from, ...run.to].some(
         (ep) =>
           unmountedIds.has(basePlacementId(ep.placementId)) ||

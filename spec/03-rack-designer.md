@@ -84,7 +84,7 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
 - Every design has an **abbreviation**: 1–4 upper-case letters/digits (e.g. `GPU`, `T0`, `CDU`),
   suggested from the name (word initials, or the first 4 letters of a single word) and editable in the
   New form and the inspector; shown on DC Layout rack tiles and as the sidebar badge. Older projects get
-  one derived from the design name.
+  one derived from the design name. The inspector also lets the user switch an existing design's **Rack template** (including recovering a design whose custom template was deleted).
 - Sidebar: rack designs grouped by template, with a text filter (name, template, device labels and
   names); New (pick template), Duplicate, Delete.
 - Sidebar layout: rack designs on top, **device palette below taking the rest**; the boundary is draggable

@@ -80,7 +80,7 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
   const rack = lib.racks.get(design.templateId);
   // Links follow the device / cable filters (same object when nothing is hidden, so the drawing stays memoized).
   const cableDesign = useMemo(() => (filter ? visibleCables(lib, design, filter) : design), [lib, design, filter]);
-  if (!rack) return <p className="muted">Unknown rack template {design.templateId}</p>;
+  if (!rack) return <p className="muted">{`Unknown rack template "${design.templateId}" — select a Rack template in the inspector.`}</p>;
   // Cable channels outside the rails on both sides, so runs never cover the unit numbers.
   // The channels widen with the run count so every run keeps its own lane.
   // PDU bays are on the rear: the front panel leaves them out (and the PDUs in them).

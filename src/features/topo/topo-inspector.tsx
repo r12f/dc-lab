@@ -173,10 +173,9 @@ export function compatibleGroupRackDesigns(
   const out: { design: RackDesign; count: number }[] = [];
   for (const design of rackDesigns) {
     if (!isItRackDesign(lib, design)) continue;
-    const hasRack = Boolean(lib.racks.get(design.templateId));
     let count = 0;
     for (const p of design.placements) {
-      if (p.mount.kind !== 'rack' || (hasRack && isUnmountedPlacement(lib, design, p))) continue;
+      if (p.mount.kind !== 'rack' || isUnmountedPlacement(lib, design, p)) continue;
       if (deviceType && p.deviceId !== deviceType) continue;
       const dev = lib.devices.get(p.deviceId);
       if (!deviceType && dev && !isTopoGroupDevice(dev)) continue;

@@ -31,7 +31,7 @@ export function RackPalette({ lib, designs, picked, onPick, freeTiles, onAssign 
   const [msg, setMsg] = useState<{ error: boolean; lines: string[] }>();
   const badge = (d: RackDesign) => `${formatTiles(tileWidthOf(lib, d))}T · ${formatPower(computeRackMetrics(lib, d).typicalW)}`;
   const items: SidebarItem[] = designs.map((d) => ({
-    id: d.id, name: d.name, path: [lib.racks.get(d.templateId)?.name ?? d.templateId],
+    id: d.id, name: d.name, path: [lib.racks.get(d.templateId)?.name ?? (d.templateId ? `${d.templateId} (missing)` : 'Missing rack template')],
     keywords: `${d.abbr} ${d.id}`, badge: badge(d),
   })).filter((i) => matchesFilter(i, q));
   const toggle = (key: string) => setClosed((s) => { const n = new Set(s); if (n.has(key)) n.delete(key); else n.add(key); return n; });
