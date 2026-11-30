@@ -20,6 +20,8 @@ export interface BomLine {
   siAdjustable?: boolean;
   qty: number;
   unitW: number;
+  /** Exact line power (W) when `unitW` is a rounded average over `qty` (e.g. partial breakout cables); defaults to `unitW * qty`. */
+  totalW?: number;
   /** Cable length in metres (cables only). */
   lengthM?: number;
   notes: string[];
@@ -28,5 +30,5 @@ export interface BomLine {
 }
 
 export function lineTotalW(line: BomLine): number {
-  return line.unitW * line.qty;
+  return line.totalW ?? line.unitW * line.qty;
 }

@@ -1,4 +1,4 @@
-import type { BomLine } from './types';
+import { lineTotalW, type BomLine } from './types';
 
 /** Accumulates BOM lines, merging lines with the same key. */
 export class BomBuilder {
@@ -10,7 +10,16 @@ export class BomBuilder {
       this.lines.set(line.key, { ...line, notes: [...line.notes] });
       return this;
     }
-    existing.qty += line.qty;
+    if (existing.unitW !== line.unitW || existing.totalW !== undefined || line.totalW !== undefined) {
+      const nextTotalW = lineTotalW(existing) + lineTotalW(line);
+      existing.qty += line.qty;
+      const roundedUnitW = existing.qty > 0 ? Math.round((nextTotalW / existing.qty) * 100) / 100 : 0;
+      existing.unitW = roundedUnitW;
+      existing.totalW =
+        Math.abs(roundedUnitW * existing.qty - nextTotalW) < 1e-9 ? undefined : nextTotalW;
+    } else {
+      existing.qty += line.qty;
+    }
     if (line.lengthM !== undefined) existing.lengthM = (existing.lengthM ?? 0) + line.lengthM;
     for (const n of line.notes) if (!existing.notes.includes(n)) existing.notes.push(n);
     return this;
@@ -18,7 +27,12 @@ export class BomBuilder {
 
   addAll(lines: BomLine[], multiplier = 1): this {
     for (const l of lines) {
-      this.add({ ...l, qty: l.qty * multiplier, lengthM: l.lengthM === undefined ? undefined : l.lengthM * multiplier });
+      this.add({
+        ...l,
+        qty: l.qty * multiplier,
+        ...(l.totalW !== undefined ? { totalW: l.totalW * multiplier } : {}),
+        lengthM: l.lengthM === undefined ? undefined : l.lengthM * multiplier,
+      });
     }
     return this;
   }

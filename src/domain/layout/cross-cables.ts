@@ -5,7 +5,7 @@ import { isDirectAttach } from '../optics/cable-types';
 import { minEndpointReach, type EndpointReachLimit, type PortLeg } from '../ports/legs';
 import { cablePowerWPerEnd } from '../items/variants';
 import { bomItem } from '../design/bom-items';
-import { unwiredPortCableLegs } from '../design/optics';
+import { addPortCableSideEnd, designPortCableUsage, emptyPortCableSidePlugs, unwiredPortCableLegs, type PortCableSidePlugs } from '../design/optics';
 import { endFits, endpointKey, endpointLeg, usedConnectors } from '../design/cable-assign';
 import { canonicalEndpoint, crossRackKeys, reconcileCrossRack } from '../design/cross-rack';
 import { basePlacementId, expandPlacements, isUnmountedPlacementInstance, placementInstanceLabel, resolveBasePlacement } from '../design/placement';
@@ -15,7 +15,7 @@ import { cableGroupsOnFace, drawOrder, parsePortRef } from '../device/ports';
 import type { PortGroup } from '../device/types';
 import type { CrossRackCable, CrossRackEnd, DcLayout, RackAssignment } from './types';
 import { displayRackLabel } from './assign';
-import { computeFloorPlan, tileRect, trayRect, trayRunsEastWest, type FloorPlan } from './floor-plan';
+import { bandOfPlan, computeFloorPlan, tileRect, trayRect, trayRunsEastWest, type FloorPlan } from './floor-plan';
 import { tileWidthOf, type DesignLookup } from './tiles';
 
 /** Key of a cross-rack end, unique in the layout. */
@@ -140,8 +140,16 @@ export function planCrossCables(
   return { cables: [], error: `${media.name} does not fit the selected connectors` };
 }
 
-function endFitsCross(lib: Library, designs: DesignLookup, layout: DcLayout, media: CableMedia, side: 'a' | 'b', e: CrossRackEnd) {
-  const a = layout.assignments.find((x) => x.id === e.assignmentId);
+function endFitsCross(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  media: CableMedia,
+  side: 'a' | 'b',
+  e: CrossRackEnd,
+  assignmentById?: ReadonlyMap<string, RackAssignment>,
+) {
+  const a = assignmentById ? assignmentById.get(e.assignmentId) : layout.assignments.find((x) => x.id === e.assignmentId);
   const design = a && designs(a.designId);
   if (!design) return false;
   if (isUnmountedPlacementInstance(lib, design, e.placementId)) return false;
@@ -226,7 +234,7 @@ function trayLines(layout: DcLayout, plan: FloorPlan): Seg[] {
     const r = trayRect(plan, t);
     if (!r) continue;
     const floating = !!t.floating;
-    const band = !floating && t.overId ? plan.bands.find((x) => x.id === t.overId) : undefined;
+    const band = !floating ? bandOfPlan(plan, t.overId) : undefined;
     const blocks = band ? (band.cross ? [band.block, band.block + 1] : [band.block]) : undefined;
     if (trayRunsEastWest(plan, t)) {
       out.push({ a: { x: r.x, y: r.y + r.depthMm / 2 }, b: { x: r.x + r.widthMm, y: r.y + r.depthMm / 2 }, floating, blocks });
@@ -432,10 +440,11 @@ export function crossEndsReachLimit(
   designs: DesignLookup,
   layout: DcLayout,
   ends: readonly CrossRackEnd[],
+  assignmentById?: ReadonlyMap<string, RackAssignment>,
 ): EndpointReachLimit | undefined {
   const legs: (PortLeg | undefined)[] = [];
   for (const e of ends) {
-    const rack = layout.assignments.find((x) => x.id === e.assignmentId);
+    const rack = assignmentById ? assignmentById.get(e.assignmentId) : layout.assignments.find((x) => x.id === e.assignmentId);
     const d = rack && designs(rack.designId);
     if (d) legs.push(endpointLeg(lib, d, e));
   }
@@ -443,12 +452,21 @@ export function crossEndsReachLimit(
 }
 
 /** One trace per rack pair with cross-rack cables between them (all cables of the pair aggregated). */
-export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayout, plan = computeFloorPlan(layout)): CrossTrace[] {
+export function crossTraces(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  plan = computeFloorPlan(layout),
+  alreadyPruned = false,
+): CrossTrace[] {
   const byPair = new Map<string, CrossTrace>();
   const pairLens = new Map<string, number>();
-  const pruned = pruneCrossCables(designs, layout, lib);
+  const pruned = alreadyPruned ? layout : pruneCrossCables(designs, layout, lib);
+  const cables = pruned.crossCables ?? [];
+  if (!cables.length) return [];
+  const assignmentById = new Map(pruned.assignments.map((r) => [r.id, r]));
   // Cables whose ends lost their cross-rack mark (or rack / device) or no longer fit the port are not drawn.
-  for (const c of pruned.crossCables ?? []) {
+  for (const c of cables) {
     const ia = c.from[0]?.assignmentId;
     const ib = c.to[0]?.assignmentId;
     if (!ia || !ib || ia === ib) continue;
@@ -456,8 +474,8 @@ export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayou
     const key = `${x}|${y}`;
     let t = byPair.get(key);
     if (!t) {
-      const a = pruned.assignments.find((r) => r.id === x);
-      const b = pruned.assignments.find((r) => r.id === y);
+      const a = assignmentById.get(x);
+      const b = assignmentById.get(y);
       const route = a && b ? clippedRackPairRoute(lib, designs, pruned, plan, a, b) : undefined;
       if (!a || !b || !route) continue;
       t = { key, a, b, points: route.points, cables: 0, fibers: 0, ...(route.unrouted ? { unrouted: true } : {}) };
@@ -467,7 +485,7 @@ export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayou
     const media = lib.cableMedia.get(c.mediaId);
     const len = pairLens.get(key) ?? 0;
     const reachLim = media && !isDirectAttach(media.type) && media.type !== 'power'
-      ? crossEndsReachLimit(lib, designs, pruned, [...c.from, ...c.to])
+      ? crossEndsReachLimit(lib, designs, pruned, [...c.from, ...c.to], assignmentById)
       : undefined;
     if ((media?.maxLengthM && len > media.maxLengthM) || (reachLim && len > reachLim.reachM)) {
       t.hasOverLength = true;
@@ -485,6 +503,7 @@ export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayou
  */
 export function pruneCrossCables(designs: DesignLookup, layout: DcLayout, lib?: Library): DcLayout {
   if (!layout.crossCables?.length) return layout;
+  const assignmentById = new Map(layout.assignments.map((x) => [x.id, x]));
   const designMarks = new Map<RackDesign, Set<string>>();
   const designInRack = new Map<RackDesign, Map<string, string>>();
   const marksOf = (d: RackDesign) => {
@@ -498,7 +517,7 @@ export function pruneCrossCables(designs: DesignLookup, layout: DcLayout, lib?: 
     return m;
   };
   const normalizeEnd = (e: CrossRackEnd): CrossRackEnd | undefined => {
-    const a = layout.assignments.find((x) => x.id === e.assignmentId);
+    const a = assignmentById.get(e.assignmentId);
     const d = a && designs(a.designId);
     if (!d) return undefined;
     const src = resolveBasePlacement(d, e.placementId);
@@ -547,7 +566,7 @@ export function pruneCrossCables(designs: DesignLookup, layout: DcLayout, lib?: 
     if (lib) {
       const media = lib.cableMedia.get(c.mediaId);
       if (!media) { changed = true; continue; }
-      const fit = (side: 'a' | 'b', ends: CrossRackEnd[]) => ends.every((e) => endFitsCross(lib, designs, layout, media, side, e));
+      const fit = (side: 'a' | 'b', ends: CrossRackEnd[]) => ends.every((e) => endFitsCross(lib, designs, layout, media, side, e, assignmentById));
       if (!((fit('a', normFrom) && fit('b', normTo)) || (fit('a', normTo) && fit('b', normFrom)))) {
         changed = true;
         continue;
@@ -579,18 +598,41 @@ function crossWiredPortUsage(
   lib: Library,
   designs: DesignLookup,
   layout: DcLayout,
-): { cables: Map<string, Map<string, number>>; plugs: Map<string, Map<string, number>> } {
-  const pruned = pruneCrossCables(designs, layout, lib);
+  alreadyPruned = false,
+  precomputedLengths?: Map<string, number>,
+): {
+  cables: Map<string, Map<string, number>>;
+  plugs: Map<string, Map<string, number>>;
+  sideUsage: Map<string, Map<string, PortCableSidePlugs>>;
+} {
+  const pruned = alreadyPruned ? layout : pruneCrossCables(designs, layout, lib);
   const cross = pruned.crossCables ?? [];
   const cablesOut = new Map<string, Map<string, number>>();
   const plugsOut = new Map<string, Map<string, number>>();
-  if (!cross.length) return { cables: cablesOut, plugs: plugsOut };
-  const lengths = crossPairLengths(lib, designs, pruned);
+  const sideOut = new Map<string, Map<string, PortCableSidePlugs>>();
+  if (!cross.length) return { cables: cablesOut, plugs: plugsOut, sideUsage: sideOut };
+  const assignmentById = new Map<string, RackAssignment>();
+  const designHasPortCables = new Map<string, boolean>();
+  let anyPortCables = false;
+  for (const a of pruned.assignments) {
+    assignmentById.set(a.id, a);
+    let has = designHasPortCables.get(a.designId);
+    if (has === undefined) {
+      const d = designs(a.designId);
+      has = Boolean(d && designPortCableUsage(lib, d).size > 0);
+      designHasPortCables.set(a.designId, has);
+    }
+    if (has) anyPortCables = true;
+  }
+  if (!anyPortCables) return { cables: cablesOut, plugs: plugsOut, sideUsage: sideOut };
+  const lengths = precomputedLengths ?? crossPairLengths(lib, designs, pruned);
   const byAssignmentPort = new Map<string, Map<string, number>>();
   for (const c of cross) {
     if (!lengths.has(crossPairKey(c)) || !lib.cableMedia.get(c.mediaId)) continue;
     for (const e of [...c.from, ...c.to]) {
       if (!e.portRef) continue;
+      const a = assignmentById.get(e.assignmentId);
+      if (!a || !designHasPortCables.get(a.designId)) continue;
       let ports = byAssignmentPort.get(e.assignmentId);
       if (!ports) {
         ports = new Map<string, number>();
@@ -600,27 +642,45 @@ function crossWiredPortUsage(
       ports.set(pk, (ports.get(pk) ?? 0) + 1);
     }
   }
+  const legCache = new Map<string, Map<string, ReturnType<typeof unwiredPortCableLegs>>>();
   for (const [assignmentId, ports] of byAssignmentPort) {
-    const a = pruned.assignments.find((x) => x.id === assignmentId);
+    const a = assignmentById.get(assignmentId);
     const design = a && designs(a.designId);
-    if (!design) continue;
+    if (!a || !design) continue;
+    let perDesignLegs = legCache.get(a.designId);
+    if (!perDesignLegs) {
+      perDesignLegs = new Map();
+      legCache.set(a.designId, perDesignLegs);
+    }
     const byCable = new Map<string, number>();
     const byPlug = new Map<string, number>();
+    const bySide = new Map<string, PortCableSidePlugs>();
     for (const [pk, crossLegs] of ports) {
-      const sep = pk.indexOf('#');
-      const placementId = pk.slice(0, sep);
-      const portRef = pk.slice(sep + 1);
-      const info = unwiredPortCableLegs(lib, design, placementId, portRef);
+      let info = perDesignLegs.get(pk);
+      if (info === undefined && !perDesignLegs.has(pk)) {
+        const sep = pk.indexOf('#');
+        info = unwiredPortCableLegs(lib, design, pk.slice(0, sep), pk.slice(sep + 1));
+        perDesignLegs.set(pk, info);
+      }
       if (!info) continue;
       const replacedPlugs = Math.min(info.unwiredPlugs, crossLegs);
       const replacedCables = replacedPlugs * info.cablesPerPlug;
       if (replacedCables > 0) byCable.set(info.cableId, (byCable.get(info.cableId) ?? 0) + replacedCables);
-      if (replacedPlugs > 0) byPlug.set(info.cableId, (byPlug.get(info.cableId) ?? 0) + replacedPlugs);
+      if (replacedPlugs > 0) {
+        byPlug.set(info.cableId, (byPlug.get(info.cableId) ?? 0) + replacedPlugs);
+        let u = bySide.get(info.cableId);
+        if (!u) {
+          u = emptyPortCableSidePlugs();
+          bySide.set(info.cableId, u);
+        }
+        addPortCableSideEnd(u, info.endKind, replacedPlugs);
+      }
     }
     if (byCable.size) cablesOut.set(assignmentId, byCable);
     if (byPlug.size) plugsOut.set(assignmentId, byPlug);
+    if (bySide.size) sideOut.set(assignmentId, bySide);
   }
-  return { cables: cablesOut, plugs: plugsOut };
+  return { cables: cablesOut, plugs: plugsOut, sideUsage: sideOut };
 }
 
 export function crossWiredPortCablesByAssignment(
@@ -629,6 +689,16 @@ export function crossWiredPortCablesByAssignment(
   layout: DcLayout,
 ): Map<string, Map<string, number>> {
   return crossWiredPortUsage(lib, designs, layout).cables;
+}
+
+export function crossWiredPortSideUsageByAssignment(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  alreadyPruned = false,
+  precomputedLengths?: Map<string, number>,
+): Map<string, Map<string, PortCableSidePlugs>> {
+  return crossWiredPortUsage(lib, designs, layout, alreadyPruned, precomputedLengths).sideUsage;
 }
 
 /**
@@ -664,8 +734,9 @@ export function crossCablePowerByAssignment(
     addSide(c.from, media.ends.a.count);
     addSide(c.to, media.ends.b.count);
   }
-  for (const [assignmentId, byPlug] of crossWiredPortUsage(lib, designs, pruned).plugs) {
-    const a = pruned.assignments.find((x) => x.id === assignmentId);
+  const assignmentById = new Map(pruned.assignments.map((x) => [x.id, x]));
+  for (const [assignmentId, byPlug] of crossWiredPortUsage(lib, designs, pruned, true, lengths).plugs) {
+    const a = assignmentById.get(assignmentId);
     const design = a && designs(a.designId);
     if (!design) continue;
     let subtractW = 0;
@@ -754,24 +825,38 @@ export function crossCableWarnings(lib: Library, designs: DesignLookup, layout: 
   const pruned = pruneCrossCables(designs, layout, lib);
   const cables = pruned.crossCables ?? [];
   if (!cables.length) return [];
-  const traces = crossTraces(lib, designs, pruned, plan);
+  const traces = crossTraces(lib, designs, pruned, plan, true);
+  const assignmentById = new Map(pruned.assignments.map((x) => [x.id, x]));
+  const rowById = new Map((pruned.rows ?? []).map((r) => [r.id, r]));
+  const pairLabelCache = new Map<string, readonly [string, string]>();
+  const getPairLabels = (pairKey: string): readonly [string, string] => {
+    const cached = pairLabelCache.get(pairKey);
+    if (cached) return cached;
+    const [ia, ib] = pairKey.split('|');
+    const aObj = assignmentById.get(ia);
+    const bObj = assignmentById.get(ib);
+    const rawA = aObj ? displayRackLabel(aObj, rowById.get(aObj.rowId)) : ia;
+    const rawB = bObj ? displayRackLabel(bObj, rowById.get(bObj.rowId)) : ib;
+    const pair: readonly [string, string] =
+      rawA.localeCompare(rawB, undefined, { numeric: true }) <= 0 ? [rawA, rawB] : [rawB, rawA];
+    pairLabelCache.set(pairKey, pair);
+    return pair;
+  };
   const lengths = new Map<string, number>();
   const out: string[] = [];
   for (const t of traces) {
     const len = pairPointsLengthM(lib, designs, t.a, t.b, t.points);
     lengths.set(t.key, len);
     if (t.unrouted) {
-      const rawA = displayRackLabel(t.a, pruned.rows?.find((r) => r.id === t.a.rowId));
-      const rawB = displayRackLabel(t.b, pruned.rows?.find((r) => r.id === t.b.rowId));
-      const [aLabel, bLabel] = rawA.localeCompare(rawB, undefined, { numeric: true }) <= 0 ? [rawA, rawB] : [rawB, rawA];
+      const [aLabel, bLabel] = getPairLabels(t.key);
       out.push(`${aLabel} ↔ ${bLabel}: no connected data tray route (${t.cables} cable${t.cables === 1 ? '' : 's'}, ${len} m direct fallback)`);
     }
   }
-  const byGroup = new Map<string, { aLabel: string; bLabel: string; mediaName: string; len: number; detail: string; count: number }>();
-  const addWarn = (gk: string, aLabel: string, bLabel: string, mediaName: string, len: number, detail: string) => {
+  const byGroup = new Map<string, { pairKey: string; mediaName: string; len: number; detail: string; count: number }>();
+  const addWarn = (gk: string, pairKey: string, mediaName: string, len: number, detail: string) => {
     const existing = byGroup.get(gk);
     if (existing) existing.count += 1;
-    else byGroup.set(gk, { aLabel, bLabel, mediaName, len, detail, count: 1 });
+    else byGroup.set(gk, { pairKey, mediaName, len, detail, count: 1 });
   };
   for (const c of cables) {
     const media = lib.cableMedia.get(c.mediaId);
@@ -779,22 +864,15 @@ export function crossCableWarnings(lib: Library, designs: DesignLookup, layout: 
     const pairKey = crossPairKey(c);
     const len = lengths.get(pairKey);
     if (len === undefined) continue;
-    const [ia, ib] = pairKey.split('|');
-    const aObj = pruned.assignments.find((x) => x.id === ia);
-    const bObj = pruned.assignments.find((x) => x.id === ib);
-    const rawA = aObj ? displayRackLabel(aObj, pruned.rows?.find((r) => r.id === aObj.rowId)) : ia;
-    const rawB = bObj ? displayRackLabel(bObj, pruned.rows?.find((r) => r.id === bObj.rowId)) : ib;
-    const [aLabel, bLabel] = rawA.localeCompare(rawB, undefined, { numeric: true }) <= 0 ? [rawA, rawB] : [rawB, rawA];
     if (media.maxLengthM && len > media.maxLengthM) {
-      addWarn(`${pairKey}\0max\0${media.id}`, aLabel, bLabel, media.name, len, `exceeds max ${media.maxLengthM} m`);
+      addWarn(`${pairKey}\0max\0${media.id}`, pairKey, media.name, len, `exceeds max ${media.maxLengthM} m`);
     }
     if (!isDirectAttach(media.type) && media.type !== 'power') {
-      const reachLim = crossEndsReachLimit(lib, designs, pruned, [...c.from, ...c.to]);
+      const reachLim = crossEndsReachLimit(lib, designs, pruned, [...c.from, ...c.to], assignmentById);
       if (reachLim && len > reachLim.reachM) {
         addWarn(
           `${pairKey}\0reach\0${media.id}\0${reachLim.opticName}\0${reachLim.reachM}`,
-          aLabel,
-          bLabel,
+          pairKey,
           media.name,
           len,
           `exceeds ${reachLim.opticName} max reach ${reachLim.reachM} m`,
@@ -803,8 +881,9 @@ export function crossCableWarnings(lib: Library, designs: DesignLookup, layout: 
     }
   }
   for (const g of byGroup.values()) {
+    const [aLabel, bLabel] = getPairLabels(g.pairKey);
     const prefix = g.count > 1 ? `${g.count}× ${g.mediaName}` : g.mediaName;
-    out.push(`${g.aLabel} ↔ ${g.bLabel}: ${prefix} length ${g.len} m ${g.detail}`);
+    out.push(`${aLabel} ↔ ${bLabel}: ${prefix} length ${g.len} m ${g.detail}`);
   }
   return out;
 }

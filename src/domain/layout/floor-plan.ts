@@ -16,6 +16,8 @@ export interface Band {
 
 export interface FloorPlan {
   bands: Band[];
+  /** Lookup of every row and aisle band by id. */
+  bandById?: Map<string, Band>;
   /** Rect of every row and aisle by id. */
   rects: Map<string, Rect>;
   /** Widest row block (mm). */
@@ -70,14 +72,24 @@ export function computeFloorPlan(l: DcLayout): FloorPlan {
       y += c.widthMm;
     }
   });
-  return { bands, rects: new Map(bands.map((b) => [b.id, b.rect])), usedWidthMm, usedDepthMm: y - ws.y, blocks };
+  const bandById = new Map<string, Band>();
+  const rects = new Map<string, Rect>();
+  for (const b of bands) {
+    bandById.set(b.id, b);
+    rects.set(b.id, b.rect);
+  }
+  return { bands, bandById, rects, usedWidthMm, usedDepthMm: y - ws.y, blocks };
+}
+
+export function bandOfPlan(plan: FloorPlan, id: string | undefined): Band | undefined {
+  if (!id) return undefined;
+  return plan.bandById ? plan.bandById.get(id) : plan.bands.find((x) => x.id === id);
 }
 
 /** True when `tray` runs east–west (a floating tray across rows, or an overhead tray along a cross aisle). */
 export function trayRunsEastWest(plan: FloorPlan, tray: CableTray): boolean {
   if (tray.floating) return true;
-  const band = tray.overId ? plan.bands.find((x) => x.id === tray.overId) : undefined;
-  return Boolean(band?.cross);
+  return Boolean(bandOfPlan(plan, tray.overId)?.cross);
 }
 
 /**
@@ -94,7 +106,7 @@ export function trayRect(plan: FloorPlan, tray: CableTray): Rect | undefined {
     const x1 = Math.max(a.x + a.widthMm, b.x + b.widthMm);
     return { x: x0, y: tray.y, widthMm: x1 - x0, depthMm: tray.widthMm };
   }
-  const band = tray.overId ? plan.bands.find((x) => x.id === tray.overId) : undefined;
+  const band = bandOfPlan(plan, tray.overId);
   if (!band) return undefined;
   const b = band.rect;
   const off = tray.offsetMm ?? 0;
