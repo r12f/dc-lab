@@ -21,7 +21,7 @@ import { rackSummary } from './rack-summary';
 import { useDragMove } from './use-drag-move';
 import { AISLE_COLORS, FACILITY_COLORS, TRAY_COLORS } from './layout-colors';
 import { paint } from '../../theme/paint';
-import { labelTransform, planTransform, viewSize } from '../../domain/layout/view-rotation';
+import { axisResizeCursor, labelTransform, planTransform, viewSize } from '../../domain/layout/view-rotation';
 import { ViewRotationContext } from './view-context';
 import { CrossTraces } from './cross-traces';
 import type { LayoutViewItem } from './layout-view';
@@ -185,7 +185,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
               <rect data-export="skip" className="resize-handle"
                 x={b.cross ? b.rect.x : b.rect.x + b.rect.widthMm - HANDLE_MM / 2} y={b.cross ? b.rect.y + b.rect.depthMm - HANDLE_MM / 2 : b.rect.y}
                 width={b.cross ? b.rect.widthMm : HANDLE_MM} height={b.cross ? HANDLE_MM : b.rect.depthMm}
-                fill={paint.selection} fillOpacity={0} style={{ cursor: b.cross ? 'ns-resize' : 'ew-resize' }}
+                fill={paint.selection} fillOpacity={0} style={{ cursor: axisResizeCursor(rotation, b.cross ? 'y' : 'x') }}
                 onClick={(e) => e.stopPropagation()}
                 onPointerDown={startDrag('aisle-width', a.id)}>
                 <title>{`Drag to change the width (${a.widthMm} mm)`}</title>
@@ -212,7 +212,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
           return rect && (
             <g key={t.id} opacity={ghost(t.id)}>
               <AreaDrawing rect={rect} fill={TRAY_COLORS[t.kind]} opacity={0.35} label={`${t.kind} tray (${t.floating ? 'floating' : 'overhead'})`} dashed labelAt={0.8} overhead
-                cursor={t.floating ? 'ns-resize' : 'move'} selected={isSel('tray', t.id)}
+                cursor={t.floating ? axisResizeCursor(rotation, 'y') : 'move'} selected={isSel('tray', t.id)}
                 onPointerDown={startDrag('tray', t.id)} />
             </g>
           );

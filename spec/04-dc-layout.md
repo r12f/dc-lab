@@ -115,7 +115,7 @@ south (down), units are millimetres.
     just selects.
   - **View rotation**: ⟲ / ⟳ 90° (view controls, before zoom) turn the drawing by 90° (saved with the layout), e.g.
     to show rows running east–west. Only the view turns — rows, aisles, sequence, doors and walls keep their
-    north-up data, and dragging works in the rotated view. A north arrow shows where north is. Labels stay
+    north-up data, and dragging and 1-axis resize/slide cursors (aisle width handles and floating trays) follow the rotated view. A north arrow shows where north is. Labels stay
     readable: row headers and rack tiles stay upright, aisle / tray / door labels keep following their
     element but never read upside down. SVG export uses the current view.
   - **Doors**: **+ Door** adds the entry (1.2 m, centred on the south wall), or with a door selected a
@@ -179,7 +179,7 @@ count at a time, B its B count; tried reversed when the cable runs the other way
 nearest point of the nearest aisle data tray — the tray beside the rack's row, even when a floating tray runs over the rack; a floating tray only when there is no aisle tray (power trays carry none), along trays — an aisle tray ending at a cross aisle runs on to the cross aisle's centre line, so it meets a tray along that cross aisle; switching tray only where two trays
 cross — to the tray point nearest the other rack, then to it (shortest such path); a straight line when there is
 no tray. Hover shows the pair, cable count and fiber count (cable `fiberCount`, else A connectors × fibers). In
-cabling mode the A / B racks get an ink outline and an ink badge with the letter in paper colour (readable on the accent rack fill), and their pair's trace drawn strong. Removing a rack, changing its rack design, deleting a placed device, or unmarking a cross-rack connector drops invalidated cross-rack cables so surviving peer connectors become free again and neither floor-plan traces, DC BOM, nor topo tracing reference deleted endpoints. The trace hover target covers only the tray part (not the legs into the racks), and cabling mode shows no rack tooltip, so racks stay clickable.
+cabling mode the A / B racks get an ink outline and an ink badge with the letter in paper colour (readable on the accent rack fill), and their pair's trace drawn strong. Removing a rack, deleting its rack design, changing its rack design, deleting a placed device, or unmarking a cross-rack connector drops invalidated rack assignments and cross-rack cables so surviving peer connectors become free again and neither floor-plan traces, DC BOM, nor topo tracing reference deleted endpoints. The trace hover target covers only the tray part (not the legs into the racks), and cabling mode shows no rack tooltip, so racks stay clickable.
 
 **BOM**: the DC BOM is a tree in two groups: **In-rack items** — everything the racks hold, summed over the layout, items as picked per rack design in the Rack Designer (read-only here) — and **DC items**, whose items are picked here: **Facility Items** (every facility with an item — floor PDU, cooling unit…; one line per item type, key = item type id, notes list the facilities) and **Cross-rack cables**. It adds every cross-rack cable (`cross-rack` note), one line per cable type and length. Length per
 rack pair = up out of each rack into the trays (rack height at both ends) + the trace's tray route on the plan + 1 m

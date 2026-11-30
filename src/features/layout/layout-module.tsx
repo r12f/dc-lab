@@ -63,7 +63,37 @@ export function LayoutModule() {
   }>({ key: layoutSessionKey, traceSides: {}, sides: {} });
   const active = scoped.key === layoutSessionKey ? scoped : { key: layoutSessionKey, traceSides: {}, sides: {} };
   const validRackIds = layout ? new Set(layout.assignments.map((a) => a.id)) : undefined;
-  const sel = active.sel;
+  const activePicked = picked && rackDesigns.some((d) => d.id === picked) ? picked : undefined;
+  const sel: LayoutSelection | undefined = (() => {
+    const raw = active.sel;
+    if (!layout || !raw) return undefined;
+    if (raw.kind === 'assignment') {
+      const ids = raw.ids.filter((id) => validRackIds!.has(id));
+      return ids.length ? { kind: 'assignment', ids } : undefined;
+    }
+    if (raw.kind === 'tile') {
+      const rowById = new Map(layout.rows.map((r) => [r.id, r]));
+      const tiles = raw.tiles.filter((t) => {
+        const r = rowById.get(t.rowId);
+        return !!r && t.tile >= 0 && t.tile < r.tileCount;
+      });
+      return tiles.length ? { kind: 'tile', tiles } : undefined;
+    }
+    const validIds = new Set(
+      (raw.kind === 'row'
+        ? layout.rows
+        : raw.kind === 'aisle'
+          ? layout.aisles
+          : raw.kind === 'tray'
+            ? layout.trays
+            : raw.kind === 'facility'
+              ? layout.facilities
+              : layout.doors
+      ).map((x) => x.id),
+    );
+    const ids = raw.ids.filter((id) => validIds.has(id));
+    return ids.length ? { kind: raw.kind, ids } : undefined;
+  })();
   const traceSides: TraceSides = {
     a: active.traceSides.a && validRackIds?.has(active.traceSides.a.assignmentId) ? active.traceSides.a : undefined,
     b: active.traceSides.b && validRackIds?.has(active.traceSides.b.assignmentId) ? active.traceSides.b : undefined,
@@ -124,7 +154,7 @@ export function LayoutModule() {
           onDuplicate={duplicate}
           onDelete={(id) => { remove('layouts', id); if (selectedId === id) select('layout', undefined); }}
           emptyText="Create a DC layout."
-          lower={layout && tracing ? <TraceList layoutId={layout.id} traces={layoutTraces} /> : layout && <RackPalette lib={lib} designs={rackDesigns} picked={picked} onPick={setPicked}
+          lower={layout && tracing ? <TraceList layoutId={layout.id} traces={layoutTraces} /> : layout && <RackPalette lib={lib} designs={rackDesigns} picked={activePicked} onPick={setPicked}
             freeTiles={freeTiles} onAssign={(id) => assignTo(selTiles, id)} />}
         />
       }

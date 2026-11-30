@@ -48,3 +48,10 @@ export function labelTransform(r: ViewRotation, x: number, y: number, mode: 'upr
 export function screenBox(r: ViewRotation, w: number, h: number): { w: number; h: number } {
   return r === 90 || r === 270 ? { w: h, h: w } : { w, h };
 }
+
+/** On-screen CSS resize cursor for a 1-axis plan-space drag (`x` = east–west in plan, `y` = north–south in plan). */
+export function axisResizeCursor(r: ViewRotation, planAxis: 'x' | 'y'): 'ew-resize' | 'ns-resize' {
+  const swapped = r === 90 || r === 270;
+  const screenHorizontal = planAxis === 'x' ? !swapped : swapped;
+  return screenHorizontal ? 'ew-resize' : 'ns-resize';
+}

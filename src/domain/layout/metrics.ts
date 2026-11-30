@@ -70,7 +70,12 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
       const a = inRow[i];
       const info = infoOf(a.designId);
       if (!info) {
+        const width = tileWidthOf(lib, undefined);
+        const end = a.startTile + width;
+        if (end > maxPrevEnd) maxPrevEnd = end;
         r.hasProblem = true;
+        m.rackCount++;
+        r.tilesUsed += width;
         m.warnings.push(`${a.label}: unknown rack design`);
         continue;
       }
