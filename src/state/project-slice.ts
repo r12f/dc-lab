@@ -23,6 +23,7 @@ import { mergeProjects } from '../domain/project/serializer';
 import type { PropertyDef, PropertyValue } from '../domain/properties/types';
 import { isValidPropertyValue, normalizePropertyDef, withValue } from '../domain/properties/properties';
 import { useTraces } from './traces';
+import { useTopoExport } from './topo-export';
 import type { UiSlice } from './ui-slice';
 
 export type ListKey = 'devices' | 'racks' | 'optics' | 'cableMedia' | 'variants' | 'rackDesigns' | 'layouts' | 'topologies';
@@ -364,6 +365,7 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
   setProject: (project) => {
     const nextProject = syncLayoutCrossCables(project);
     useTraces.getState().clear();
+    useTopoExport.getState().cancel();
     set((s) => ({
       project: nextProject,
       projectEpoch: s.projectEpoch + 1,
