@@ -2,6 +2,7 @@ import type { StateCreator } from 'zustand';
 import { BUILTIN_CATALOG } from '../catalog';
 import { reconcileDesignPorts } from '../domain/design/cross-rack';
 import { placedDevice } from '../domain/design/sizing';
+import type { Placement } from '../domain/design/types';
 import {
   pruneDeviceProfileSettings,
   pruneGroupSettingsMap,
@@ -11,10 +12,11 @@ import {
 } from '../domain/device/port-settings';
 import { normalizeDeviceForCategory } from '../domain/device/categories';
 import type { DeviceDefinition } from '../domain/device/types';
-import { genericVariantId, type ItemTarget } from '../domain/items/types';
+import { GENERIC_SUFFIX, genericVariantId, type ItemTarget } from '../domain/items/types';
 import { pruneCrossCables } from '../domain/layout/cross-cables';
 import { normalizeFacilityForKind } from '../domain/layout/facility-load';
 import type { DesignLookup } from '../domain/layout/tiles';
+import type { Facility } from '../domain/layout/types';
 import { Library, type CatalogSet } from '../domain/library/library';
 import { isActiveCable, normalizeCableForType } from '../domain/optics/cable-types';
 import type { CableMedia } from '../domain/optics/types';
@@ -41,14 +43,15 @@ const CABLING_KEYS: ReadonlySet<ListKey> = new Set(['devices', 'racks', 'optics'
 
 function cleanBomPicks(
   picks: Record<string, string> | undefined,
-  deletedTypeId: string,
-  removedVariantIds: ReadonlySet<string>,
+  deletedTypeId: string | undefined,
+  shouldDropVariant: (variantId: string) => boolean,
 ): Record<string, string> | undefined {
   if (!picks) return undefined;
   const next: Record<string, string> = {};
   let changed = false;
   for (const [k, v] of Object.entries(picks)) {
-    if (k === deletedTypeId || k.startsWith(`${deletedTypeId}@`) || removedVariantIds.has(v)) {
+    const typeDeleted = !!deletedTypeId && (k === deletedTypeId || k.startsWith(`${deletedTypeId}@`));
+    if (typeDeleted || shouldDropVariant(v)) {
       changed = true;
     } else {
       next[k] = v;
@@ -56,6 +59,118 @@ function cleanBomPicks(
   }
   if (!changed) return picks;
   return Object.keys(next).length ? next : undefined;
+}
+
+function cleanBomSiAdjustable(
+  siMap: Record<string, boolean> | undefined,
+  deletedTypeId: string | undefined,
+  shouldDropVariant: (variantId: string) => boolean,
+): Record<string, boolean> | undefined {
+  if (!siMap) return undefined;
+  const next: Record<string, boolean> = {};
+  let changed = false;
+  for (const [k, v] of Object.entries(siMap)) {
+    const typeDeleted = !!deletedTypeId && (k === deletedTypeId || k.startsWith(`${deletedTypeId}@`));
+    const hashIdx = k.lastIndexOf('#');
+    const fixedVariantId = hashIdx >= 0 ? k.slice(hashIdx + 1) : '';
+    if (typeDeleted || (fixedVariantId !== '' && shouldDropVariant(fixedVariantId))) {
+      changed = true;
+    } else {
+      next[k] = v;
+    }
+  }
+  if (!changed) return siMap;
+  return Object.keys(next).length ? next : undefined;
+}
+
+function pruneVariantRefs(
+  project: Project,
+  deletedTypeId: string | undefined,
+  shouldDropVariant: (variantId: string) => boolean,
+): Project {
+  let designsChanged = false;
+  const rackDesigns = project.rackDesigns.map((d) => {
+    let next = d;
+    let cablesChanged = false;
+    const cables = next.cables.map((c) => {
+      if (!c.itemId || !shouldDropVariant(c.itemId)) return c;
+      cablesChanged = true;
+      const { itemId: _i, ...rest } = c;
+      void _i;
+      return rest;
+    });
+    let placementsChanged = false;
+    const placements = next.placements.map((p) => {
+      const legacyItemId = (p as { itemId?: string }).itemId;
+      if (!legacyItemId || !shouldDropVariant(legacyItemId)) return p;
+      placementsChanged = true;
+      const { itemId: _i, ...rest } = p as Placement & { itemId?: string };
+      void _i;
+      return rest;
+    });
+    if (cablesChanged || placementsChanged) {
+      next = {
+        ...next,
+        ...(cablesChanged ? { cables } : {}),
+        ...(placementsChanged ? { placements } : {}),
+      };
+    }
+    const bomItems = cleanBomPicks(next.bomItems, deletedTypeId, shouldDropVariant);
+    const bomSiAdjustable = cleanBomSiAdjustable(next.bomSiAdjustable, deletedTypeId, shouldDropVariant);
+    if (bomItems !== next.bomItems || bomSiAdjustable !== next.bomSiAdjustable) {
+      next = { ...next, bomItems, bomSiAdjustable };
+    }
+    if (next !== d) designsChanged = true;
+    return next;
+  });
+
+  let layoutsChanged = false;
+  const layouts = project.layouts.map((l) => {
+    let next = l;
+    if (next.facilities.length > 0) {
+      let facChanged = false;
+      const facilities = next.facilities.map((f) => {
+        const legacyItemId = (f as { itemId?: string }).itemId;
+        if (!legacyItemId || !shouldDropVariant(legacyItemId)) return f;
+        facChanged = true;
+        const { itemId: _i, ...rest } = f as Facility & { itemId?: string };
+        void _i;
+        return rest;
+      });
+      if (facChanged) next = { ...next, facilities };
+    }
+    const bomItems = cleanBomPicks(next.bomItems, deletedTypeId, shouldDropVariant);
+    const bomSiAdjustable = cleanBomSiAdjustable(next.bomSiAdjustable, deletedTypeId, shouldDropVariant);
+    if (bomItems !== next.bomItems || bomSiAdjustable !== next.bomSiAdjustable) {
+      next = { ...next, bomItems, bomSiAdjustable };
+    }
+    if (next !== l) layoutsChanged = true;
+    return next;
+  });
+
+  let toposChanged = false;
+  const topologies = project.topologies.map((t) => {
+    if (!t.bom?.items) return t;
+    const items = cleanBomPicks(t.bom.items, deletedTypeId, shouldDropVariant);
+    if (items === t.bom.items) return t;
+    toposChanged = true;
+    const nextBom = { ...t.bom, items };
+    if (!items) delete nextBom.items;
+    return { ...t, bom: Object.keys(nextBom).length ? nextBom : undefined };
+  });
+
+  if (!designsChanged && !layoutsChanged && !toposChanged) return project;
+  return {
+    ...project,
+    ...(designsChanged ? { rackDesigns } : {}),
+    ...(layoutsChanged ? { layouts } : {}),
+    ...(toposChanged ? { topologies } : {}),
+  };
+}
+
+function pruneMissingVariantRefs(project: Project, builtin: CatalogSet = BUILTIN_CATALOG): Project {
+  const lib = new Library(builtin, project, project.hiddenBuiltins, project.builtinProperties, project.builtinProfiles);
+  return pruneVariantRefs(project, undefined, (vId) => !vId.endsWith(GENERIC_SUFFIX) && !lib.variants.get(vId));
 }
 
 /** Reconciles rack-design port/cross-rack endpoints and prunes invalidated or incompatible `crossCables` across DC layouts. */
@@ -154,7 +269,11 @@ export function cascadeCatalogRemoval(
     ...project,
     [key]: (project[key] as { id: string }[]).filter((i) => i.id !== id),
   };
-  if (key === 'rackDesigns') return syncLayoutCrossCables(nextProject);
+  if (key === 'rackDesigns') return syncLayoutCrossCables(nextProject, undefined, builtin);
+  if (key === 'variants') {
+    const removed = new Set([id]);
+    return pruneVariantRefs(nextProject, undefined, (vId) => removed.has(vId));
+  }
 
   const target = CATALOG_TARGET[key];
   if (!target) return nextProject;
@@ -263,14 +382,7 @@ export function cascadeCatalogRemoval(
         return portChanged || groupChanged ? { ...p, portSettings, groupSettings } : p;
       });
       if (cables.length !== d.cables.length || placements.some((p, i) => p !== d.placements[i])) {
-        next = {
-          ...next,
-          cables,
-          placements,
-          ...(cables.some((c) => c.itemId && removedVariantIds.has(c.itemId))
-            ? { cables: cables.map((c) => (c.itemId && removedVariantIds.has(c.itemId) ? { ...c, itemId: undefined } : c)) }
-            : {}),
-        };
+        next = { ...next, cables, placements };
       }
     } else if (key === 'optics') {
       const placements = d.placements.map((p) => {
@@ -300,38 +412,24 @@ export function cascadeCatalogRemoval(
       });
       if (placements.some((p, i) => p !== d.placements[i])) next = { ...next, placements };
     }
-    const bomItems = cleanBomPicks(next.bomItems, id, removedVariantIds);
-    if (bomItems !== next.bomItems) next = { ...next, bomItems };
     return next;
   });
   if (rackDesigns.some((d, i) => d !== nextProject.rackDesigns[i])) {
     nextProject = { ...nextProject, rackDesigns };
   }
 
-  const layouts = nextProject.layouts.map((l) => {
-    let next = l;
-    if (key === 'devices' && l.facilities.some((f) => f.deviceId === id)) {
-      next = {
-        ...next,
-        facilities: l.facilities.map((f) => (f.deviceId === id ? { ...f, deviceId: undefined } : f)),
-      };
+  if (key === 'devices') {
+    const layouts = nextProject.layouts.map((l) =>
+      l.facilities.some((f) => f.deviceId === id)
+        ? { ...l, facilities: l.facilities.map((f) => (f.deviceId === id ? { ...f, deviceId: undefined } : f)) }
+        : l,
+    );
+    if (layouts.some((l, i) => l !== nextProject.layouts[i])) {
+      nextProject = { ...nextProject, layouts };
     }
-    const bomItems = cleanBomPicks(next.bomItems, id, removedVariantIds);
-    if (bomItems !== next.bomItems) next = { ...next, bomItems };
-    return next;
-  });
-  if (layouts.some((l, i) => l !== nextProject.layouts[i])) {
-    nextProject = { ...nextProject, layouts };
   }
 
-  const topologies = nextProject.topologies.map((t) => {
-    if (!t.bom?.items) return t;
-    const items = cleanBomPicks(t.bom.items, id, removedVariantIds);
-    return items !== t.bom.items ? { ...t, bom: { ...t.bom, items } } : t;
-  });
-  if (topologies.some((t, i) => t !== nextProject.topologies[i])) {
-    nextProject = { ...nextProject, topologies };
-  }
+  nextProject = pruneVariantRefs(nextProject, id, (vId) => removedVariantIds.has(vId));
 
   if (key === 'cableMedia') return syncLayoutCrossCables(nextProject, id, builtin);
   if (CABLING_KEYS.has(key)) return syncLayoutCrossCables(nextProject, undefined, builtin);
@@ -363,7 +461,7 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
   projectEpoch: 0,
   layoutEpochs: {},
   setProject: (project) => {
-    const nextProject = syncLayoutCrossCables(project);
+    const nextProject = pruneMissingVariantRefs(syncLayoutCrossCables(project));
     useTraces.getState().clear();
     useTopoExport.getState().cancel();
     set((s) => ({
@@ -382,7 +480,7 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
         : {}),
     }));
   },
-  importProject: (incoming) => set((s) => ({ project: syncLayoutCrossCables(mergeProjects(s.project, incoming)) })),
+  importProject: (incoming) => set((s) => ({ project: pruneMissingVariantRefs(syncLayoutCrossCables(mergeProjects(s.project, incoming))) })),
   renameProject: (name) => set((s) => ({ project: { ...s.project, name } })),
   upsert: (key, item) =>
     set((s) => {
