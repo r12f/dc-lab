@@ -15,6 +15,7 @@ import type { DeviceDefinition } from '../domain/device/types';
 import { GENERIC_SUFFIX, genericVariantId, type ItemTarget } from '../domain/items/types';
 import { pruneCrossCables } from '../domain/layout/cross-cables';
 import { normalizeFacilityForKind } from '../domain/layout/facility-load';
+import { removeAssignments } from '../domain/layout/remove';
 import type { DesignLookup } from '../domain/layout/tiles';
 import type { Facility } from '../domain/layout/types';
 import { Library, type CatalogSet } from '../domain/library/library';
@@ -278,7 +279,17 @@ export function cascadeCatalogRemoval(
     ...project,
     [key]: (project[key] as { id: string }[]).filter((i) => i.id !== id),
   };
-  if (key === 'rackDesigns') return syncLayoutCrossCables(nextProject, undefined, builtin);
+  if (key === 'rackDesigns') {
+    let layoutsChanged = false;
+    const layouts = nextProject.layouts.map((l) => {
+      const removedIds = l.assignments.filter((a) => a.designId === id).map((a) => a.id);
+      if (!removedIds.length) return l;
+      layoutsChanged = true;
+      return removeAssignments(l, removedIds);
+    });
+    if (layoutsChanged) nextProject = { ...nextProject, layouts };
+    return syncLayoutCrossCables(nextProject, undefined, builtin);
+  }
   if (key === 'variants') {
     const removed = new Set([id]);
     return pruneVariantRefs(nextProject, undefined, (vId) => removed.has(vId));
@@ -584,6 +595,12 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
           layoutEpochs: nextLayoutEpoch(s.layoutEpochs, id),
           ...(s.selected && s.selected.layout === id ? { selected: { ...s.selected, layout: undefined } } : {}),
         };
+      }
+      if (key === 'rackDesigns' && s.selected?.designer === id) {
+        return { project: nextProject, selected: { ...s.selected, designer: undefined } };
+      }
+      if (key === 'topologies' && s.selected?.topo === id) {
+        return { project: nextProject, selected: { ...s.selected, topo: undefined } };
       }
       return { project: nextProject };
     });
