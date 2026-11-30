@@ -27,7 +27,7 @@ export function DoorForm({ doors, layout, editor }: { doors: Door[]; layout: DcL
         onChange={(swing) => set({ swing })} />
       <div className="row3">
         <BatchSelect<Wall> label="Wall" value={common(doors, 'wall')} options={wallOptions} onChange={(wall) => set({ wall })} />
-        {one && <BatchNumber label={`Offset mm (of ${wallLength(layout, one.wall)})`} value={one.offsetMm} min={0} onChange={(offsetMm) => set({ offsetMm })} />}
+        {one && <BatchNumber label={`Offset mm (of ${wallLength(layout, one.wall)})`} value={one.offsetMm} min={0} max={Math.max(0, wallLength(layout, one.wall) - one.widthMm)} onChange={(offsetMm) => set({ offsetMm })} />}
         <BatchNumber label="Width mm" value={common(doors, 'widthMm')} min={600} onChange={(widthMm) => set({ widthMm })} />
       </div>
       <p className="muted">Drag a door along the walls; it snaps to the nearest wall.</p>

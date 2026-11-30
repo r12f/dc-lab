@@ -1,3 +1,5 @@
+import { wallLength } from './doors';
+import { rectOutsideRoom } from './geometry';
 import type { CableTray, DcLayout, Rect, Row } from './types';
 
 export type BandKind = 'row' | 'aisle';
@@ -156,22 +158,34 @@ export function rowOrder(l: DcLayout): Row[] {
 const overlaps = (a: Rect, b: Rect) =>
   a.x < b.x + b.widthMm && b.x < a.x + a.widthMm && a.y < b.y + b.depthMm && b.y < a.y + a.depthMm;
 
-/** Arrangement problems: overflowing the rack area, facilities intruding into it, trays over nothing. */
+/** Arrangement problems: overflowing the room or rack area, facilities intruding into it, trays over nothing. */
 export function floorWarnings(l: DcLayout): string[] {
   const plan = computeFloorPlan(l);
   const ws = l.whitespace;
   const out: string[] = [];
+  if (rectOutsideRoom(l.room, ws)) {
+    out.push(`Rack area extends outside the room (${l.room.widthMm} × ${l.room.depthMm} mm)`);
+  }
   if (plan.usedWidthMm > ws.widthMm) out.push(`Rows and aisles need ${plan.usedWidthMm} mm; rack area is ${ws.widthMm} mm wide`);
   if (plan.blocks.length > 1) {
     if (plan.usedDepthMm > ws.depthMm) out.push(`Row blocks and cross aisles need ${plan.usedDepthMm} mm; rack area is ${ws.depthMm} mm deep`);
   } else {
     for (const r of l.rows) if (rowLength(r) > ws.depthMm) out.push(`${r.name} is ${rowLength(r)} mm long; rack area is ${ws.depthMm} mm deep`);
   }
-  for (const f of l.facilities) if (overlaps(f, ws)) out.push(`${f.name} overlaps the rack area`);
+  for (const f of l.facilities) {
+    if (rectOutsideRoom(l.room, f)) out.push(`${f.name} extends outside the room (${l.room.widthMm} × ${l.room.depthMm} mm)`);
+    if (overlaps(f, ws)) out.push(`${f.name} overlaps the rack area`);
+  }
+  for (const d of l.doors) {
+    const wallLen = wallLength(l, d.wall);
+    if (d.offsetMm < 0 || d.offsetMm + d.widthMm > wallLen) {
+      out.push(`Door ${d.name} extends outside the ${d.wall} wall (${wallLen} mm)`);
+    }
+  }
   for (const t of l.trays) {
     const r = trayRect(plan, t);
     if (!r) out.push(`Tray ${t.id} runs over nothing`);
-    else if (t.floating && (r.x < 0 || r.y < 0 || r.x + r.widthMm > l.room.widthMm || r.y + r.depthMm > l.room.depthMm)) {
+    else if (t.floating && rectOutsideRoom(l.room, r)) {
       out.push(`Floating tray ${t.id} extends outside the room`);
     }
   }
