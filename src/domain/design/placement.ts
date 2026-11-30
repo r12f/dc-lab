@@ -43,6 +43,25 @@ function spansOverlap(a: UnitSpan, b: UnitSpan): boolean {
   return a.bottom <= b.top && b.bottom <= a.top && a.faces.some((f) => b.faces.includes(f));
 }
 
+/**
+ * True when `p` cannot be drawn at a physical unit or side-element slot on the design's rack template:
+ * missing template, removed side element, side slot outside `1..el.slots`, or rack unit span outside `1..rack.units`.
+ */
+export function isUnmountedPlacement(lib: Library, design: RackDesign, p: Placement): boolean {
+  const rack = lib.racks.get(design.templateId);
+  if (!rack) return true;
+  const mount = p.mount;
+  if (mount.kind === 'side') {
+    const el = rack.sideElements.find((e) => e.id === mount.elementId);
+    return !el || mount.slot < 1 || mount.slot > el.slots;
+  }
+  const raw = lib.devices.get(p.deviceId);
+  const units = raw ? Math.max(1, unitsIn(sizedDevice(raw, rack, p.repeat).height, rack.unitSystem)) : 1;
+  const bottom = mount.position;
+  const top = bottom + units - 1;
+  return bottom < 1 || top > rack.units;
+}
+
 /** Why `device` cannot go at `mount` in `design` (ignoring `ignoreId`), or undefined if it fits. */
 export function placementProblem(
   lib: Library,

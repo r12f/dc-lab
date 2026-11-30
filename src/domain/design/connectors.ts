@@ -4,7 +4,7 @@ import { minEndpointReach, type PortLeg } from '../ports/legs';
 import { formFactorSpec, moduleFits } from '../ports/form-factors';
 import { isDirectAttach } from '../optics/cable-types';
 import { connectorsMate, genderFits } from '../optics/connectors';
-import { formatGbps } from '../units';
+import { formatGbps, unitsIn } from '../units';
 import { effectiveLengthM, estimateLengthM } from './cabling';
 import { resolvePlacedPort } from './optics';
 import { canonicalEndpoint, crossRackKeys, endpointKey, resolvedPortLegs } from './cross-rack';
@@ -91,9 +91,23 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
       return;
     }
     const mount = p.mount;
-    if (mount.kind === 'side' && rack && !rack.sideElements.some((e) => e.id === mount.elementId)) {
-      issues.push(`${label}: ${p.label} is in unknown side element "${mount.elementId}"`);
-      hasUnmountedEndpoint = true;
+    if (mount.kind === 'side' && rack) {
+      const el = rack.sideElements.find((e) => e.id === mount.elementId);
+      if (!el) {
+        issues.push(`${label}: ${p.label} is in unknown side element "${mount.elementId}"`);
+        hasUnmountedEndpoint = true;
+      } else if (mount.slot < 1 || mount.slot > el.slots) {
+        issues.push(`${label}: ${el.name} has no slot ${mount.slot}`);
+        hasUnmountedEndpoint = true;
+      }
+    } else if (mount.kind === 'rack' && rack) {
+      const units = Math.max(1, unitsIn(d.height, rack.unitSystem));
+      const bottom = mount.position;
+      const top = bottom + units - 1;
+      if (bottom < 1 || top > rack.units) {
+        issues.push(`${label}: ${p.label} does not fit (units ${bottom}-${top} of ${rack.units})`);
+        hasUnmountedEndpoint = true;
+      }
     }
     if (!ep.portRef) return;
     const end = side === 'A' ? media.ends.a : media.ends.b;

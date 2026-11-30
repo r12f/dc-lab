@@ -4,7 +4,7 @@ import type { Library } from '../../domain/library/library';
 import { serializeRack } from '../../domain/project/serializer';
 import { defaultSideElements, footprintTiles, overallWidthMm } from '../../domain/rack/side-elements';
 import type { RackKind, RackTemplate } from '../../domain/rack/types';
-import { RACK_KINDS } from '../../domain/rack/types';
+import { normalizeRack, RACK_KINDS } from '../../domain/rack/types';
 import type { UnitSystem } from '../../domain/units';
 import { downloadText } from '../../io/download';
 import { useAppStore } from '../../state/store';
@@ -38,7 +38,7 @@ function withKind(r: RackTemplate, kind: RackKind): Partial<RackTemplate> {
 }
 
 export function RackInspector({ lib, variants, rack: r, readOnly, onChange, onDuplicate, selectedElementId, onSelectElement }: Props) {
-  const set = (patch: Partial<RackTemplate>) => onChange({ ...r, ...patch });
+  const set = (patch: Partial<RackTemplate>) => onChange(normalizeRack({ ...r, ...patch }));
   const gid = genericVariantId(r.id);
   const genericItem = lib.variants.get(gid) ?? {
     id: gid,
@@ -67,17 +67,17 @@ export function RackInspector({ lib, variants, rack: r, readOnly, onChange, onDu
         </Section>
         <Section title="Dimensions">
           <div className="row3">
-            <NumberField label="Width mm" value={r.widthMm} onChange={(widthMm) => set({ widthMm })} />
-            <NumberField label="Depth mm" value={r.depthMm} onChange={(depthMm) => set({ depthMm })} />
-            <NumberField label="Height mm" value={r.heightMm} onChange={(heightMm) => set({ heightMm })} />
+            <NumberField label="Width mm" value={r.widthMm} min={1} onChange={(widthMm) => set({ widthMm })} />
+            <NumberField label="Depth mm" value={r.depthMm} min={1} onChange={(depthMm) => set({ depthMm })} />
+            <NumberField label="Height mm" value={r.heightMm} min={1} onChange={(heightMm) => set({ heightMm })} />
           </div>
           <p className="muted">{`Footprint ${footprintTiles(r).wide} x ${footprintTiles(r).deep} tiles — computed: ${overallWidthMm(r.widthMm, r.sideElements)} mm wide (body + side elements outside it) x ${r.depthMm} mm deep, over 600 mm tiles.`}</p>
         </Section>
         <Section title="Limits">
           <div className="row3">
-            <NumberField label="Empty kg" value={r.emptyWeightKg} onChange={(emptyWeightKg) => set({ emptyWeightKg })} />
-            <NumberField label="Max load kg" value={r.maxLoadKg} onChange={(maxLoadKg) => set({ maxLoadKg })} />
-            <NumberField label="Max power W" value={r.maxPowerW} onChange={(maxPowerW) => set({ maxPowerW })} />
+            <NumberField label="Empty kg" value={r.emptyWeightKg} min={0} onChange={(emptyWeightKg) => set({ emptyWeightKg })} />
+            <NumberField label="Max load kg" value={r.maxLoadKg} min={0} onChange={(maxLoadKg) => set({ maxLoadKg })} />
+            <NumberField label="Max power W" value={r.maxPowerW} min={0} onChange={(maxPowerW) => set({ maxPowerW })} />
           </div>
           <TextField label="Notes" value={r.notes ?? ''} onChange={(notes) => set({ notes })} />
         </Section>

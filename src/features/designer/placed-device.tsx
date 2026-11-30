@@ -26,10 +26,15 @@ interface Props {
 export function placementRect(p: Placement, device: DeviceDefinition, rack: RackTemplate, geo: RackGeometry) {
   if (p.mount.kind === 'side') {
     const box = sideBox(geo, p.mount.elementId);
-    return box ? sideSlotRect(box, p.mount.slot) : { x: 0, y: 0, w: 0, h: 0 };
+    return box && p.mount.slot >= 1 && p.mount.slot <= box.element.slots
+      ? sideSlotRect(box, p.mount.slot)
+      : { x: 0, y: 0, w: 0, h: 0 };
   }
   const units = Math.max(1, unitsIn(device.height, rack.unitSystem));
-  const top = unitTopY(geo, rack, p.mount.position + units - 1);
+  const bottom = p.mount.position;
+  const topUnit = bottom + units - 1;
+  if (bottom < 1 || topUnit > rack.units) return { x: 0, y: 0, w: 0, h: 0 };
+  const top = unitTopY(geo, rack, topUnit);
   return { x: bodyX(geo), y: top, w: geo.bodyW, h: units * geo.unitPx };
 }
 

@@ -22,6 +22,7 @@ const BOTH_FACES: PortFace[] = ['front', 'rear'];
 import { DesignInspector, type InspectorTab } from './design-inspector';
 import { useDesignEditor } from './use-design-editor';
 import { designIssues } from '../../domain/design/issues';
+import { isUnmountedPlacement } from '../../domain/design/placement';
 
 export function DesignerModule() {
   const lib = useLibrary();
@@ -156,7 +157,14 @@ export function DesignerModule() {
                 lib={lib}
                 design={design}
                 selectedId={placementId}
-                onSelect={(id) => { setPlacementId(id); if (id) setCableId(undefined); }}
+                onSelect={(id) => {
+                  setPlacementId(id);
+                  if (id) {
+                    setCableId(undefined);
+                    const picked = design.placements.find((x) => x.id === id);
+                    if (picked && isUnmountedPlacement(lib, design, picked)) setTab('placement');
+                  }
+                }}
                 selectedCableId={cableId}
                 onSelectCable={(id) => { setCableId(id); if (id) { setPlacementId(undefined); setTab('cables'); } }}
                 onDropDevice={(deviceId, mount) => {

@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import type { Library } from '../../domain/library/library';
-import type { Placement } from '../../domain/design/types';
+import type { Placement, RackDesign } from '../../domain/design/types';
 import type { PortFace } from '../../domain/device/types';
 import { formatHeight, formatPower } from '../../domain/units';
 import { Button } from '../../ui/button';
-import { NumberField, Section, SelectField, TextField } from '../../ui/fields';
+import { Field, NumberField, Section, SelectField, TextField } from '../../ui/fields';
 import { DeviceDrawing } from '../devices/drawing/device-drawing';
 import { resolvePlacedPort } from '../../domain/design/optics';
+import { defaultMount, placementProblem } from '../../domain/design/placement';
 import type { DesignEditor } from './use-design-editor';
 import { isRepeatable } from '../../domain/device/categories';
 import { findProfile } from '../../domain/device/breakout';
@@ -19,6 +20,7 @@ import { PortConfigEditor } from './port-config-editor';
 
 interface Props {
   lib: Library;
+  design?: RackDesign;
   placement: Placement;
   templateId: string;
   editor: DesignEditor;
@@ -29,8 +31,16 @@ interface Props {
 
 const faceOptions = [{ value: 'front' as PortFace, label: 'Front' }, { value: 'rear' as PortFace, label: 'Rear' }];
 
-export function PlacementPanel({ lib, placement: p, templateId, editor, onRemoved, onError }: Props) {
+export function PlacementPanel({ lib, design, placement: p, templateId, editor, onRemoved, onError }: Props) {
   const [port, setPort] = useState<string>();
+  const curPos = p.mount.kind === 'rack' ? p.mount.position : 1;
+  const [posDraft, setPosDraft] = useState(() => String(curPos));
+  const [posFocused, setPosFocused] = useState(false);
+  const [prevPos, setPrevPos] = useState(curPos);
+  if (curPos !== prevPos) {
+    setPrevPos(curPos);
+    if (!posFocused) setPosDraft(String(curPos));
+  }
   const device = lib.devices.get(p.deviceId);
   if (!device) return <p className="muted">Unknown device {p.deviceId}</p>;
   const activePort = (() => {
@@ -44,6 +54,8 @@ export function PlacementPanel({ lib, placement: p, templateId, editor, onRemove
   const placed = sizedDevice(device, rack, p.repeat);
   const n = repeatCount(device, p.repeat);
   const mount = p.mount;
+  const problem = design ? placementProblem(lib, design, device, mount, p.id) : undefined;
+  const fallbackMount = problem && design ? defaultMount(lib, design, device) : undefined;
   const sideOptions = mount.kind === 'side'
     ? (() => {
         const valid = (rack?.sideElements ?? [])
@@ -66,16 +78,58 @@ export function PlacementPanel({ lib, placement: p, templateId, editor, onRemove
       <Section title="Instance">
         <TextField label="Label" value={p.label} onChange={(label) => update((x) => ({ ...x, label }))} />
         <p className="muted">{`${placed.name}${n > 1 ? ` ×${n}` : ''} · ${formatHeight(placed.height)} · ${formatPower(deviceTypicalW(placed))}`}</p>
+        {problem && <p className="warn">{`⚠ ${problem}`}</p>}
+        {fallbackMount && (
+          <Button onClick={() => onError(editor.moveTo(p.id, fallbackMount))}>
+            {fallbackMount.kind === 'side'
+              ? `Move to free side slot (${rack?.sideElements.find((e) => e.id === fallbackMount.elementId)?.name ?? fallbackMount.elementId}, slot ${fallbackMount.slot})`
+              : `Move to free unit (${fallbackMount.position})`}
+          </Button>
+        )}
         {isRepeatable(device) && mount.kind === 'rack' && (
           <NumberField label={`Repeat (× ${formatHeight(sizedDevice(device, rack).height)} each)`} value={n} min={1}
             onChange={(r) => onError(editor.setRepeat(p.id, Math.max(1, Math.round(r))))} />
         )}
         {mount.kind === 'rack' ? (
           <div className="row2">
-            <NumberField label="Bottom unit" value={mount.position} min={1}
-              onChange={(position) => editor.moveTo(p.id, { ...mount, position })} />
+            <Field label="Bottom unit">
+              <input
+                type="number"
+                min={1}
+                value={posFocused ? posDraft : mount.position}
+                onFocus={() => {
+                  setPosFocused(true);
+                  setPosDraft(String(mount.position));
+                }}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  const s = raw.trim();
+                  if (s === '') {
+                    setPosDraft(raw);
+                    return;
+                  }
+                  const n = Number(s);
+                  if (!Number.isFinite(n)) {
+                    setPosDraft(raw);
+                    return;
+                  }
+                  if (n < 1) {
+                    setPosDraft('1');
+                    onError(editor.moveTo(p.id, { ...mount, position: 1 }));
+                    return;
+                  }
+                  const unit = Math.round(n);
+                  setPosDraft(raw);
+                  onError(editor.moveTo(p.id, { ...mount, position: unit }));
+                }}
+                onBlur={() => {
+                  setPosFocused(false);
+                  setPosDraft(String(mount.position));
+                }}
+              />
+            </Field>
             <SelectField<PortFace> label="Face" value={mount.face} options={faceOptions}
-              onChange={(face) => editor.moveTo(p.id, { ...mount, face })} />
+              onChange={(face) => onError(editor.moveTo(p.id, { ...mount, face }))} />
           </div>
         ) : (
           <SelectField label="Side slot" value={`${mount.elementId}:${mount.slot}`} options={sideOptions}

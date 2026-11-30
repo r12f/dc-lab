@@ -49,7 +49,28 @@ export function NumberField({ label, value, onChange, min, max, step, disabled }
         max={max}
         step={step}
         disabled={disabled}
-        onChange={(e) => onChange(Number(e.target.value))}
+        onChange={(e) => {
+          const raw = e.target.value.trim();
+          if (raw === '') {
+            onChange(min !== undefined && min > 0 ? min : 0);
+            return;
+          }
+          const n = Number(raw);
+          if (!Number.isFinite(n)) return;
+          if (min !== undefined && min >= 0 && n < 0) {
+            onChange(min);
+            return;
+          }
+          if (min !== undefined && min >= 1 && (step === undefined || step >= 1) && n < min) {
+            onChange(min);
+            return;
+          }
+          if (max !== undefined && n > max) {
+            onChange(max);
+            return;
+          }
+          onChange(n);
+        }}
       />
     </Field>
   );

@@ -1,4 +1,4 @@
-import type { RackTemplate } from '../../domain/rack/types';
+import { normalizeRack, type RackTemplate } from '../../domain/rack/types';
 import {
   acceptsLabel, elementsOn, FACE_LABELS, newSideElement, overallWidthMm, SIDE_PRESET_IDS, SIDE_PRESETS,
   type SideElement, type SideFaces, type SideName, type SidePresetId,
@@ -40,9 +40,9 @@ function ElementForm({ el, set }: { el: SideElement; set(patch: Partial<SideElem
     <>
       <TextField label="Name" value={el.name} onChange={(name) => set({ name })} />
       <div className="row3">
-        <NumberField label="Width mm" value={el.widthMm} min={1} onChange={(widthMm) => set({ widthMm })} />
-        <NumberField label="Depth mm" value={el.depthMm} min={10} onChange={(depthMm) => set({ depthMm })} />
-        <NumberField label="Weight kg" value={el.weightKg} min={0} onChange={(weightKg) => set({ weightKg })} />
+        <NumberField label="Width mm" value={el.widthMm} min={1} onChange={(widthMm) => set({ widthMm: Math.max(1, widthMm) })} />
+        <NumberField label="Depth mm" value={el.depthMm} min={10} onChange={(depthMm) => set({ depthMm: Math.max(10, depthMm) })} />
+        <NumberField label="Weight kg" value={el.weightKg} min={0} onChange={(weightKg) => set({ weightKg: Math.max(0, weightKg) })} />
       </div>
       <div className="row3">
         <SelectField<SideFaces> label="Faces" value={el.faces} options={faceOptions} onChange={(faces) => set({ faces })} />
@@ -51,7 +51,7 @@ function ElementForm({ el, set }: { el: SideElement; set(patch: Partial<SideElem
             setKeepSomeWhenEmpty(false);
             set({ accepts: m === ANY ? undefined : m === NONE ? [] : (el.accepts?.length ? el.accepts : ['pdu']) });
           }} />
-        <NumberField label="Slots" value={el.slots} min={0} onChange={(slots) => set({ slots })} />
+        <NumberField label="Slots" value={el.slots} min={0} onChange={(slots) => set({ slots: Math.max(0, Math.round(slots)) })} />
       </div>
       {mode === SOME && (
         <div className="check-grid">
@@ -75,7 +75,7 @@ function ElementForm({ el, set }: { el: SideElement; set(patch: Partial<SideElem
 export function SideElementsEditor({ rack, onChange, selectedId, onSelect }: Props) {
   const [kind, setKind] = useState<SidePresetId>('sidepod');
   const list = rack.sideElements;
-  const setList = (sideElements: SideElement[]) => onChange({ ...rack, sideElements });
+  const setList = (sideElements: SideElement[]) => onChange(normalizeRack({ ...rack, sideElements }));
   const add = (side: SideName) => {
     const el = newSideElement(
       uniqueId(`${kind}-${side}`, list.map((e) => e.id)),

@@ -96,6 +96,16 @@ export const onFace = (e: Pick<SideElement, 'faces'>, face: 'front' | 'rear'): b
 /** True when the element sits inside the rack enclosure (PDU bay) and takes no floor space. */
 export const isInternal = (e: Pick<SideElement, 'inside'>): boolean => !!e.inside;
 
+/** Footprints, presets, and numeric bounds for side elements. */
+export function normalizeSideElement(e: SideElement): SideElement {
+  const widthMm = typeof e.widthMm === 'number' ? (Number.isFinite(e.widthMm) ? Math.max(1, e.widthMm) : 1) : e.widthMm;
+  const depthMm = typeof e.depthMm === 'number' ? (Number.isFinite(e.depthMm) ? Math.max(1, e.depthMm) : 1) : e.depthMm;
+  const slots = typeof e.slots === 'number' ? (Number.isFinite(e.slots) ? Math.max(0, Math.round(e.slots)) : 0) : e.slots;
+  const weightKg = typeof e.weightKg === 'number' ? (Number.isFinite(e.weightKg) ? Math.max(0, e.weightKg) : 0) : e.weightKg;
+  if (widthMm === e.widthMm && depthMm === e.depthMm && slots === e.slots && weightKg === e.weightKg) return e;
+  return { ...e, widthMm, depthMm, slots, weightKg };
+}
+
 /** Footprint width: rack body plus the side elements outside it (internal ones such as PDU bays excluded). */
 export function overallWidthMm(bodyWidthMm: number, elements: readonly SideElement[]): number {
   return bodyWidthMm + elements.filter((e) => !isInternal(e)).reduce((n, e) => n + e.widthMm, 0);

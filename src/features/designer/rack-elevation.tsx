@@ -4,14 +4,13 @@ import type { Library } from '../../domain/library/library';
 import type { Mount, Placement, RackDesign } from '../../domain/design/types';
 import type { PortFace } from '../../domain/device/types';
 import { computeRackMetrics } from '../../domain/design/metrics';
-import { isFullDepth } from '../../domain/design/placement';
+import { isFullDepth, isUnmountedPlacement, placementProblem } from '../../domain/design/placement';
 import { formatPower, formatWeight } from '../../domain/units';
 import { RackFrame } from '../../drawing/rack-frame';
 import { rackGeometry, unitTopY } from '../../drawing/rack-geometry';
 import { toSvgPoint } from '../../io/svg-point';
 import { DEVICE_DRAG_TYPE } from './device-palette';
 import { designIssues } from '../../domain/design/issues';
-import { placementProblem } from '../../domain/design/placement';
 import { PlacedDevice, placementRect } from './placed-device';
 import { mountAt } from './mount-at';
 import { paint } from '../../theme/paint';
@@ -97,7 +96,9 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
   const geo = geoRear;
   const metrics = computeRackMetrics(lib, design);
   const issues = designIssues(lib, design);
+  const unmounted = design.placements.filter((p) => isUnmountedPlacement(lib, design, p));
   const visibleOn = (face: PortFace) => design.placements.filter((p) => {
+    if (isUnmountedPlacement(lib, design, p)) return false;
     if (p.mount.kind === 'side') return rackOf(face).sideElements.some((e) => e.id === (p.mount as { elementId: string }).elementId);
     return rackDeviceOnFace(lib, design, p, face);
   });
@@ -174,8 +175,12 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
 
   // Rack info hidden: the drawing starts just above the side element names (top 40 px cut off).
   const top = showInfo ? -10 : 36;
-  const h = geo.height + 14 + issues.rack.length * 12 - (top + 10);
+  const rackIssuesH = issues.rack.length * 12;
+  const unmountedTop = geo.height + 4 + rackIssuesH;
+  const unmountedH = unmounted.length > 0 ? 22 + unmounted.length * 22 : 0;
+  const h = geo.height + 14 + rackIssuesH + unmountedH - (top + 10);
   const totalW = (faces.includes('front') ? panelW : 0) + (faces.includes('rear') ? geoRear.width + 20 : 0);
+  const unmountedCardW = Math.max(220, Math.min(totalW - 20, 440));
   return (
     <svg
       ref={ref}
@@ -216,7 +221,7 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
                 <rect x={geoOf(face).originX - 3} y={geo.originY - 7} width={geo.railW * 2 + geo.bodyW + 6} height={geo.bodyH + 14} rx={4}
                   fill="none" stroke={paint.danger} strokeWidth={3} />
                 {face === faces[0] && issues.rack.map((w, i) => (
-                  <text key={w} x={geoOf(face).originX} y={geo.height + 4 + i * 12} fontSize={10} fontWeight={700} fill={paint.danger}>{`⚠ ${w}`}</text>
+                  <text key={`${i}:${w}`} x={geoOf(face).originX} y={geo.height + 4 + i * 12} fontSize={10} fontWeight={700} fill={paint.danger}>{`⚠ ${w}`}</text>
                 ))}
               </g>
             )}
@@ -227,6 +232,46 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
           </RackFrame>
         </g>
       ))}
+      {unmounted.length > 0 && (
+        <g data-unmounted="true">
+          <text x={0} y={unmountedTop + 10} fontSize={10} fontWeight={700} fill={paint.danger}>
+            {`⚠ Unmounted devices (${unmounted.length}) — click to select, move, or remove:`}
+          </text>
+          {unmounted.map((p, i) => {
+            const dev = placedDevice(lib, design, p);
+            const probs = issues.placements.get(p.id);
+            const reason = probs?.[0] ?? 'Outside rack / side slots';
+            const ry = unmountedTop + 16 + i * 22;
+            const isSelected = p.id === selectedId;
+            return (
+              <g
+                key={p.id}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onSelect(p.id);
+                }}
+                style={{ cursor: 'pointer' }}
+              >
+                <title>{`${p.label} — ${dev?.name ?? p.deviceId}\n⚠ ${reason}`}</title>
+                <rect
+                  x={0}
+                  y={ry}
+                  width={unmountedCardW}
+                  height={19}
+                  rx={3}
+                  fill={paint.danger}
+                  fillOpacity={0.12}
+                  stroke={isSelected ? paint.selection : paint.danger}
+                  strokeWidth={isSelected ? 2.5 : 1.5}
+                />
+                <text x={8} y={ry + 13} fontSize={10} fontWeight={600} fill={paint.ink} pointerEvents="none">
+                  {`${p.label} · ${dev?.name ?? p.deviceId} — ${reason}`}
+                </text>
+              </g>
+            );
+          })}
+        </g>
+      )}
     </svg>
   );
 }

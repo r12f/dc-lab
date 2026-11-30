@@ -4,6 +4,7 @@ import { Button } from '../../ui/button';
 import { Tabs } from '../../ui/tabs';
 import { Section, TextField } from '../../ui/fields';
 import { ABBR_MAX, abbrProblem } from '../../domain/design/abbr';
+import { isUnmountedPlacement } from '../../domain/design/placement';
 import type { DesignEditor } from './use-design-editor';
 import { PlacementPanel } from './placement-panel';
 import { CablesPanel } from './cables-panel';
@@ -26,12 +27,7 @@ interface Props {
 
 export function DesignInspector({ lib, design, editor, placementId, onSelectPlacement, tab, onTabChange, cableId, onSelectCable, onError }: Props) {
   const placement = design.placements.find((p) => p.id === placementId);
-  const rack = lib.racks.get(design.templateId);
-  const knownSideIds = new Set(rack?.sideElements.map((e) => e.id) ?? []);
-  const unmounted = design.placements.filter((p) => {
-    const m = p.mount;
-    return m.kind === 'side' && (!rack || !knownSideIds.has(m.elementId));
-  });
+  const unmounted = design.placements.filter((p) => isUnmountedPlacement(lib, design, p));
   return (
     <div className="inspector-inner">
       <div className="row2">
@@ -46,8 +42,15 @@ export function DesignInspector({ lib, design, editor, placementId, onSelectPlac
       />
       {tab === 'summary' && <RackSummaryPanel lib={lib} design={design} onPick={editor.pickBomItem} onSiAdjustable={editor.setSiAdjustable} />}
       {tab === 'placement' && (placement ? (
-        <PlacementPanel key={placement.id} lib={lib} placement={placement} templateId={design.templateId} editor={editor}
-          onRemoved={() => onSelectPlacement(undefined)} onError={onError} />
+        <>
+          {unmounted.length > 0 && (
+            <button type="button" className="link" onClick={() => onSelectPlacement(undefined)}>
+              {`← Unmounted devices (${unmounted.length})`}
+            </button>
+          )}
+          <PlacementPanel key={placement.id} lib={lib} design={design} placement={placement} templateId={design.templateId} editor={editor}
+            onRemoved={() => onSelectPlacement(undefined)} onError={onError} />
+        </>
       ) : (
         <>
           <p className="muted">Select a device on the rack.</p>
