@@ -8,6 +8,7 @@ import { compatibleLinkCables, isItRackDesign, isLaserSourceOptic, isTopoGroupDe
 import { isEnginePort, opticFitsCage } from '../../domain/ports/optic-match';
 import { categoryPickerLabel, DEVICE_CATEGORIES } from '../../domain/device/categories';
 import type { DeviceCategory } from '../../domain/device/types';
+import { isUnmountedPlacement } from '../../domain/design/placement';
 import { repeatCount } from '../../domain/design/sizing';
 import type { RackDesign } from '../../domain/design/types';
 import type { VirtualTopo } from '../../domain/topo/virtual';
@@ -172,9 +173,10 @@ export function compatibleGroupRackDesigns(
   const out: { design: RackDesign; count: number }[] = [];
   for (const design of rackDesigns) {
     if (!isItRackDesign(lib, design)) continue;
+    const hasRack = Boolean(lib.racks.get(design.templateId));
     let count = 0;
     for (const p of design.placements) {
-      if (p.mount.kind !== 'rack') continue;
+      if (p.mount.kind !== 'rack' || (hasRack && isUnmountedPlacement(lib, design, p))) continue;
       if (deviceType && p.deviceId !== deviceType) continue;
       const dev = lib.devices.get(p.deviceId);
       if (!deviceType && dev && !isTopoGroupDevice(dev)) continue;

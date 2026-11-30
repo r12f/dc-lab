@@ -3,6 +3,7 @@ import type { DcLayout, RackAssignment } from '../../domain/layout/types';
 import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
 import { assignmentProblem, formatTiles, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
 import { computeRackMetrics, rackPowerWarnings } from '../../domain/design/metrics';
+import { isUnmountedPlacement } from '../../domain/design/placement';
 import { formatPower, formatWeight } from '../../domain/units';
 import { placedDevice } from '../../domain/design/sizing';
 
@@ -27,6 +28,7 @@ export function rackSummary(lib: Library, designs: DesignLookup, a: RackAssignme
   const tiles = tileWidthOf(lib, design);
   const counts = new Map<string, number>();
   for (const p of design.placements) {
+    if (rack && isUnmountedPlacement(lib, design, p)) continue;
     const name = placedDevice(lib, design, p)?.name ?? p.deviceId;
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }

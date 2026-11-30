@@ -6,6 +6,7 @@ import { allPortRefs, parsePortRef } from '../device/ports';
 import { findProfile } from '../device/breakout';
 import { resolvePort, type ResolvedPort } from '../device/port-settings';
 import type { Placement, RackDesign } from './types';
+import { isUnmountedPlacement } from './placement';
 import { placedDevice, repeatCount } from './sizing';
 import { isDirectAttach } from '../optics/cable-types';
 import { cablesPerPort, directAttachEndCount } from '../ports/optic-match';
@@ -43,10 +44,14 @@ function unwiredPortCableShare(
   return { unwiredPlugs, cablesPerPlug: 1 };
 }
 
-function wiredLegsByPort(design: RackDesign | undefined, placementId: string): Map<string, number> {
+function wiredLegsByPort(lib: Library, design: RackDesign | undefined, placementId: string): Map<string, number> {
   const counts = new Map<string, number>();
   if (!design) return counts;
+  const unmountedIds = lib.racks.get(design.templateId)
+    ? new Set(design.placements.filter((p) => isUnmountedPlacement(lib, design, p)).map((p) => p.id))
+    : undefined;
   for (const run of design.cables) {
+    if (unmountedIds?.size && [...run.from, ...run.to].some((ep) => unmountedIds.has(ep.placementId))) continue;
     for (const ep of [...run.from, ...run.to]) {
       if (ep.placementId === placementId && ep.portRef) {
         counts.set(ep.portRef, (counts.get(ep.portRef) ?? 0) + run.quantity);
@@ -71,7 +76,7 @@ export function portItemCounts(
   const cables = new Map<string, number>();
   const cablePlugs = new Map<string, number>();
   const copies = repeatCount(device, placement.repeat);
-  const wired = wiredLegsByPort(design, placement.id);
+  const wired = wiredLegsByPort(lib, design, placement.id);
   for (const ref of allPortRefs(device)) {
     const r = resolvePlacedPort(lib, device, placement, ref);
     if (r?.optic) optics.set(r.optic.id, (optics.get(r.optic.id) ?? 0) + copies);
@@ -113,7 +118,7 @@ export function unwiredPortCableLegs(
   const resolved = resolvePlacedPort(lib, dev, p, portRef);
   if (!resolved?.cableId) return undefined;
   const copies = repeatCount(dev, p.repeat);
-  const wired = wiredLegsByPort(design, p.id).get(portRef) ?? 0;
+  const wired = wiredLegsByPort(lib, design, p.id).get(portRef) ?? 0;
   const { unwiredPlugs, cablesPerPlug } = unwiredPortCableShare(lib, resolved, copies, wired);
   return unwiredPlugs > 0
     ? { cableId: resolved.cableId, unwired: unwiredPlugs * cablesPerPlug, unwiredPlugs, cablesPerPlug }

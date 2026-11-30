@@ -5,7 +5,7 @@ import { formatPower, unitsIn } from '../units';
 import type { RackDesign } from './types';
 import { effectiveLengthM } from './cabling';
 import { activeCableW, opticCounts } from './optics';
-import { placementProblem } from './placement';
+import { isUnmountedPlacement, placementProblem } from './placement';
 import { placedDevice } from './sizing';
 import { memoByDesign } from './memo';
 import { bomItem, cableRunItem } from './bom-items';
@@ -51,7 +51,7 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
     deviceWeightKg: 0,
     totalWeightKg: (rack?.emptyWeightKg ?? 0) + (rack?.sideElements.reduce((n, e) => n + e.weightKg, 0) ?? 0),
     maxLoadKg: rack?.maxLoadKg ?? 0,
-    deviceCount: design.placements.length,
+    deviceCount: 0,
     coolingCapacityKw: 0,
     warnings: [],
   };
@@ -64,6 +64,9 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
       continue;
     }
     const problem = placementProblem(lib, design, device, p.mount, p.id);
+    if (problem) m.warnings.push(`${p.label}: ${problem}`);
+    if (rack && isUnmountedPlacement(lib, design, p)) continue;
+    m.deviceCount += 1;
     if (rack && p.mount.kind === 'rack') m.usedUnits += Math.max(1, unitsIn(device.height, rack.unitSystem));
     const cooling = isCoolingCategory(device.category) ? device.cooling : undefined;
     const pumpW = cooling?.pumpW ?? 0;
@@ -87,7 +90,6 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
     const cableW = activeCableW(lib, design, device, p);
     m.typicalW += cableW;
     m.maxW += cableW;
-    if (problem) m.warnings.push(`${p.label}: ${problem}`);
   }
   for (const c of design.cables) {
     const media = lib.cableMedia.get(c.mediaId);

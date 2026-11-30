@@ -1,4 +1,5 @@
 import { computeRackMetrics, type RackMetrics } from '../design/metrics';
+import { isUnmountedPlacement } from '../design/placement';
 import { placedDevice } from '../design/sizing';
 import type { Placement, RackDesign } from '../design/types';
 import type { Library } from '../library/library';
@@ -161,13 +162,15 @@ function roleSynonyms(role: string): string[] {
   return [r];
 }
 
-function rackMountedPlacementsOf(design: RackDesign, deviceType: string): Placement[] {
+function rackMountedPlacementsOf(lib: Library, design: RackDesign, deviceType: string): Placement[] {
+  const hasRack = Boolean(lib.racks.get(design.templateId));
   return design.placements
-    .filter((p) => p.mount.kind === 'rack' && p.deviceId === deviceType)
+    .filter((p) => p.mount.kind === 'rack' && (!hasRack || !isUnmountedPlacement(lib, design, p)) && p.deviceId === deviceType)
     .sort((a, b) => (b.mount.kind === 'rack' ? b.mount.position : 0) - (a.mount.kind === 'rack' ? a.mount.position : 0));
 }
 
 function scoreCandidateDesign(
+  lib: Library,
   group: VGroup,
   design: RackDesign,
   allGroupNames: ReadonlySet<string>,
@@ -202,8 +205,13 @@ function scoreCandidateDesign(
   }
 
   if (matchedProfileId && group.deviceType) {
+    const hasRack = Boolean(lib.racks.get(design.templateId));
     const matchingBreakout = design.placements.some(
-      (p) => p.mount.kind === 'rack' && p.deviceId === group.deviceType && p.breakoutProfileId === matchedProfileId,
+      (p) =>
+        p.mount.kind === 'rack' &&
+        (!hasRack || !isUnmountedPlacement(lib, design, p)) &&
+        p.deviceId === group.deviceType &&
+        p.breakoutProfileId === matchedProfileId,
     );
     if (matchingBreakout) score += 25;
   }
@@ -237,6 +245,7 @@ function designNeedsLiquidCdu(lib: Library, design: RackDesign, metrics: RackMet
     return true;
   }
   for (const p of design.placements) {
+    if (tpl && isUnmountedPlacement(lib, design, p)) continue;
     if (p.deviceId === 'leak-tray' || /(^|-)lc(-|$)/i.test(p.deviceId)) return true;
     const dev = lib.devices.get(p.deviceId);
     if (dev && /liquid[- ]cooled/i.test(dev.name)) return true;
@@ -247,8 +256,10 @@ function designNeedsLiquidCdu(lib: Library, design: RackDesign, metrics: RackMet
 function designNeedsPowerSidecar(lib: Library, design: RackDesign, metrics: RackMetrics): boolean {
   if (metrics.maxW <= 0) return false;
   if (metrics.supplyCapacityW >= metrics.maxW - EPS) return false;
+  const hasRack = Boolean(lib.racks.get(design.templateId));
   let hasBusbarDevice = false;
   for (const p of design.placements) {
+    if (hasRack && isUnmountedPlacement(lib, design, p)) continue;
     const dev = placedDevice(lib, design, p);
     if (!dev || dev.power.maxW <= 0) continue;
     if (dev.psus?.inlet === 'Busbar') {
@@ -1704,8 +1715,9 @@ function synthesizeLabelsAndMapping(
   // Precompute all rack-mounted placement U positions by category in each bundle's design.
   const allCategoryUPositionsByBundle = bundles.map((b) => {
     const byCat = new Map<string, number[]>();
+    const hasRack = Boolean(lib.racks.get(b.design.templateId));
     for (const p of b.design.placements) {
-      if (p.mount.kind !== 'rack') continue;
+      if (p.mount.kind !== 'rack' || (hasRack && isUnmountedPlacement(lib, b.design, p))) continue;
       const dev = lib.devices.get(p.deviceId);
       const cat = dev?.category ?? p.deviceId;
       const list = byCat.get(cat) ?? [];
@@ -1995,23 +2007,44 @@ export function evaluatePhysicalTopoMapping(
   const dcCode = options?.dcCode ?? topo.dc?.id ?? '';
   const devices: EvaluatedPhysicalDevice[] = [];
 
+  const mountedByDesign = new Map<
+    RackDesign,
+    { placementId: string; deviceId: string; category: string; u: number }[] | null
+  >();
+
   for (const a of layout.assignments) {
     const design = designs(a.designId);
     if (!design) continue;
-    const tpl = lib.racks.get(design.templateId);
-    if (tpl && rackRole(tpl.kind) !== 'it') continue;
-    for (const p of design.placements) {
-      if (p.mount.kind !== 'rack') continue;
-      const dev = lib.devices.get(p.deviceId);
-      const category = dev?.category ?? 'other';
+    let mounted = mountedByDesign.get(design);
+    if (mounted === undefined) {
+      const tpl = lib.racks.get(design.templateId);
+      if (tpl && rackRole(tpl.kind) !== 'it') {
+        mounted = null;
+      } else {
+        mounted = [];
+        for (const p of design.placements) {
+          if (p.mount.kind !== 'rack' || (tpl && isUnmountedPlacement(lib, design, p))) continue;
+          const dev = lib.devices.get(p.deviceId);
+          mounted.push({
+            placementId: p.id,
+            deviceId: p.deviceId,
+            category: dev?.category ?? 'other',
+            u: p.mount.position,
+          });
+        }
+      }
+      mountedByDesign.set(design, mounted);
+    }
+    if (!mounted) continue;
+    for (const mp of mounted) {
       devices.push({
         assignmentId: a.id,
-        placementId: p.id,
-        deviceId: p.deviceId,
-        category,
-        role: category,
+        placementId: mp.placementId,
+        deviceId: mp.deviceId,
+        category: mp.category,
+        role: mp.category,
         location: a.label,
-        u: p.mount.position,
+        u: mp.u,
         labels: {},
         labelValueOrder: {},
         labelEntryOrder: {},
@@ -2363,7 +2396,7 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
         warnings.push(`Group "${g.name}" (${g.role}, ${g.count} devices) has no device_type; cannot resolve placements in "${explicit.name}".`);
         continue;
       }
-      if (rackMountedPlacementsOf(explicit, g.deviceType).length === 0) {
+      if (rackMountedPlacementsOf(lib, explicit, g.deviceType).length === 0) {
         warnings.push(`Group "${g.name}": rack design "${explicit.name}" (${explicit.id}) has 0 rack-mounted "${g.deviceType}" placements.`);
         continue;
       }
@@ -2377,11 +2410,11 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     }
 
     const candidates = rackDesigns.filter(
-      (d) => isItRackDesign(lib, d) && rackMountedPlacementsOf(d, g.deviceType!).length > 0,
+      (d) => isItRackDesign(lib, d) && rackMountedPlacementsOf(lib, d, g.deviceType!).length > 0,
     );
     if (!candidates.length) {
       const nonItMatch = rackDesigns.find(
-        (d) => !isItRackDesign(lib, d) && rackMountedPlacementsOf(d, g.deviceType!).length > 0,
+        (d) => !isItRackDesign(lib, d) && rackMountedPlacementsOf(lib, d, g.deviceType!).length > 0,
       );
       if (nonItMatch) {
         const tplKind = lib.racks.get(nonItMatch.templateId)?.kind ?? 'non-IT';
@@ -2396,9 +2429,9 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
 
     const profileId = hw.get(g.name)?.profile?.id;
     let best = candidates[0];
-    let bestScore = scoreCandidateDesign(g, best, allGroupNames, profileId);
+    let bestScore = scoreCandidateDesign(lib, g, best, allGroupNames, profileId);
     for (let i = 1; i < candidates.length; i++) {
-      const s = scoreCandidateDesign(g, candidates[i], allGroupNames, profileId);
+      const s = scoreCandidateDesign(lib, g, candidates[i], allGroupNames, profileId);
       if (s > bestScore) {
         bestScore = s;
         best = candidates[i];
@@ -2444,7 +2477,7 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     const separateOverflowGroups: { group: VGroup; allPositions: number[] }[] = [];
 
     for (const [dt, dtGroups] of byDevType) {
-      const allPositions = rackMountedPlacementsOf(design, dt).map((p) =>
+      const allPositions = rackMountedPlacementsOf(lib, design, dt).map((p) =>
         p.mount.kind === 'rack' ? p.mount.position : 1,
       );
       if (dtGroups.length === 1) {

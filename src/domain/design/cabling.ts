@@ -3,6 +3,7 @@ import type { RackTemplate } from '../rack/types';
 import { elementsOn, isInternal } from '../rack/side-elements';
 import { UNIT_MM, unitsIn } from '../units';
 import type { CableEndpoint, CableRoute, CableRun, RackDesign } from './types';
+import { isUnmountedPlacement } from './placement';
 import { placedDevice } from './sizing';
 import { parsePortRef } from '../device/ports';
 
@@ -63,8 +64,14 @@ export function estimateLengthM(lib: Library, design: RackDesign, run: Pick<Cabl
   return Math.ceil((mm / 1000 + SLACK_M) / ROUND_M) * ROUND_M;
 }
 
-/** Length used for the BOM: positive manual override if set, else the estimate (0 when it cannot be estimated). */
+/** Length used for the BOM: positive manual override if set, else the estimate (0 when it cannot be estimated or touches an unmounted placement). */
 export function effectiveLengthM(lib: Library, design: RackDesign, run: CableRun): number {
+  if (lib.racks.get(design.templateId)) {
+    for (const ep of [...run.from, ...run.to]) {
+      const p = design.placements.find((x) => x.id === ep.placementId);
+      if (p && isUnmountedPlacement(lib, design, p)) return 0;
+    }
+  }
   const manual = run.lengthM !== undefined && run.lengthM > 0 ? run.lengthM : undefined;
   return manual ?? estimateLengthM(lib, design, run) ?? 0;
 }
