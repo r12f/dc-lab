@@ -354,7 +354,7 @@ export function TopoModule() {
 
   /** A new file text; a renamed group carries its moved / collapsed state, split choice and selection along. */
   const setSource = useCallback(
-    (next: string, renamed?: { from: string; to: string }, renamedLink?: { from: string; to: string }) => {
+    (next: string, renamed?: { from: string; to: string }, renamedLink?: { from: string; to: string; index?: number }) => {
       const curTopo = topoRef.current;
       if (!curTopo) return;
       update('topologies', curTopo.id, (t) => {

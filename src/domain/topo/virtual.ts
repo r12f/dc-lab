@@ -221,8 +221,13 @@ export function parseVirtual(source: string): VirtualTopo {
   else for (const [name, g] of Object.entries(dsg)) {
     if (!isObj(g)) { problems.push({ message: `group ${name}: not a map` }); continue; }
     problems.push(...extraKeys(`group ${name}`, g, GROUP_KEYS));
-    const count = num(g.count);
-    if (count === undefined) problems.push({ message: `group ${name}: count missing` });
+    const rawCount = g.count;
+    const count = posInt(rawCount);
+    if (rawCount === undefined || rawCount === null) {
+      problems.push({ message: `group ${name}: count missing` });
+    } else if (count === undefined) {
+      problems.push({ message: `group ${name}: count must be a positive integer (>= 1)` });
+    }
     if (!str(g.role)) problems.push({ message: `group ${name}: role missing` });
     const partitions: Partition[] = [];
     for (const p of Array.isArray(g.partitions) ? g.partitions : []) {
@@ -235,8 +240,15 @@ export function parseVirtual(source: string): VirtualTopo {
         partitions.push({ key: String(p.key), count: Object.keys(sizes).length, size: 0, sizes });
         continue;
       }
-      const c = num(p.count);
-      if (!c) { problems.push({ message: `group ${name}: partition ${p.key} needs a count (or sizes)` }); continue; }
+      if (p.count === undefined || p.count === null) {
+        problems.push({ message: `group ${name}: partition ${p.key} needs a count (or sizes)` });
+        continue;
+      }
+      const c = posInt(p.count);
+      if (c === undefined) {
+        problems.push({ message: `group ${name}: partition ${p.key} count must be a positive integer (>= 1)` });
+        continue;
+      }
       const per = Array.isArray(p.per) ? p.per.map(String) : [];
       partitions.push({ key: String(p.key), count: c, size: 0, ...(per.length ? { per } : {}) });
     }
@@ -292,11 +304,22 @@ export function parseVirtual(source: string): VirtualTopo {
   }
   const byName = new Map(groups.map((g) => [g.name, g]));
   const links: VLink[] = [];
+  const seenLinkNames = new Set<string>();
   const topo = doc.topo;
   if (topo !== undefined && !Array.isArray(topo)) problems.push({ message: 'topo: must be a list' });
   for (const [index, t] of (Array.isArray(topo) ? topo : []).entries()) {
     if (!isObj(t)) continue;
-    const name = str(t.name) ?? `link ${links.length + 1}`;
+    const rawName = str(t.name);
+    const trimmedName = rawName?.trim();
+    if (rawName !== undefined && !trimmedName) {
+      problems.push({ message: `link ${index + 1}: name must not be empty` });
+    }
+    const name = trimmedName ? trimmedName : `link ${index + 1}`;
+    if (seenLinkNames.has(name)) {
+      problems.push({ message: `topo: duplicate link name "${name}"` });
+    } else {
+      seenLinkNames.add(name);
+    }
     problems.push(...extraKeys(name, t, LINK_KEYS));
     const end = (v: YamlValue | undefined, side: string): VEnd | undefined => {
       if (!isObj(v)) { problems.push({ message: `${name}: ${side} missing` }); return undefined; }
@@ -322,6 +345,15 @@ export function parseVirtual(source: string): VirtualTopo {
     const pt = isObj(t.pattern) ? t.pattern : {};
     const type = str(pt.type);
     if (type !== 'mesh' && type !== 'round-robin') problems.push({ message: `${name}: pattern type must be mesh or round-robin` });
+    let perPair = 1;
+    if (pt.per_pair !== undefined && pt.per_pair !== null) {
+      const parsedPerPair = posInt(pt.per_pair);
+      if (parsedPerPair === undefined) {
+        problems.push({ message: `${name}: pattern per_pair must be a positive integer (>= 1)` });
+      } else {
+        perPair = parsedPerPair;
+      }
+    }
     const map = (Array.isArray(t.map) ? t.map : []).filter(isObj).map((m) => ({
       from: (Array.isArray(m.from) ? m.from : [m.from]).map((x) => String(x)), to: String(m.to),
     }));
@@ -333,7 +365,7 @@ export function parseVirtual(source: string): VirtualTopo {
     if (!from || !to) continue;
     const cable = str(t.cable);
     const link: VLink = {
-      index, name, from, to, pattern: type === 'round-robin' ? 'round-robin' : 'mesh', perPair: num(pt.per_pair) ?? 1, map,
+      index, name, from, to, pattern: type === 'round-robin' ? 'round-robin' : 'mesh', perPair, map,
       ...(cable ? { cable } : {}),
     };
     Object.assign(link, linkCount(link, byName));
@@ -361,13 +393,20 @@ export function parseVirtual(source: string): VirtualTopo {
   for (const g of groups) {
     for (const [pool, have] of Object.entries(g.pools)) {
       const uses = links.flatMap((l) => linkPoolDemands(l, byName).filter((d) => d.group === g.name && d.pool === pool));
-      const distinctLinks = [...new Set(uses.map((u) => u.linkName))];
-      if (distinctLinks.length < 2) continue;
+      const distinctLinkIndices = new Set(uses.map((u) => u.linkIndex));
+      if (distinctLinkIndices.size < 2) continue;
       if (uses.some((u) => u.ports > have)) continue;
       const need = maxPoolNeed(g, uses);
       if (need > have) {
+        const seenIdx = new Set<number>();
+        const linkLabels: string[] = [];
+        for (const u of uses) {
+          if (seenIdx.has(u.linkIndex)) continue;
+          seenIdx.add(u.linkIndex);
+          linkLabels.push(u.linkName);
+        }
         problems.push({
-          message: `group ${g.name}: pool ${pool} needs ${need} ports per device across ${distinctLinks.join(', ')}, pool ${pool} has ${have}`,
+          message: `group ${g.name}: pool ${pool} needs ${need} ports per device across ${linkLabels.join(', ')}, pool ${pool} has ${have}`,
         });
       }
     }
