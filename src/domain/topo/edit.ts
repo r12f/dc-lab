@@ -380,9 +380,15 @@ export function renamePool(src: string, group: string, from: string, to: string)
   return out;
 }
 
-/** A link spec name not in the file yet. */
+/** A link spec name not in the file yet (avoiding both explicit `name` entries and default `link <n>` names). */
 export function newLinkName(src: string, base = 'link'): string {
-  return uniqueId(base, linksOf(topoDoc(src)).flatMap((t) => (isObj(t) && typeof t.name === 'string' ? [t.name] : [])));
+  const taken = linksOf(topoDoc(src)).flatMap((t, i) => {
+    const def = `link ${i + 1}`;
+    if (!isObj(t)) return [def];
+    const explicit = t.name !== undefined && t.name !== null && typeof t.name !== 'object' ? String(t.name).trim() : '';
+    return explicit && explicit !== def ? [explicit, def] : [def];
+  });
+  return uniqueId(base, taken);
 }
 
 /** Appends a link spec to `topo` (created when missing); returns the source and the spec's index. */

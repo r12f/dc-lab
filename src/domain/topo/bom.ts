@@ -27,9 +27,39 @@ export interface TopoBomSettings {
   items?: Record<string, string>;
 }
 
-/** Key in `TopoBomSettings.items` for a per-link cable SKU pick (`link:<linkName>`). */
-export function linkPickKey(linkName: string): string {
-  return `link:${linkName}`;
+/** Key in `TopoBomSettings.items` for a per-link cable SKU pick (`link:<linkName>`, or `link:<linkName>#<n>` for duplicate link names). */
+export function linkPickKey(linkName: string, occurrence = 0): string {
+  return occurrence > 0 ? `link:${linkName}#${occurrence + 1}` : `link:${linkName}`;
+}
+
+/** Distinct `TopoBomSettings.items` pick keys for `names` in YAML order (`link:<name>` for the first occurrence, disambiguated on duplicates). */
+export function topoLinkPickKeys(names: readonly string[]): string[] {
+  const counts = new Map<string, number>();
+  const used = new Set<string>();
+  return names.map((name) => {
+    let occ = counts.get(name) ?? 0;
+    let key = linkPickKey(name, occ);
+    while (used.has(key)) {
+      occ += 1;
+      key = linkPickKey(name, occ);
+    }
+    counts.set(name, occ + 1);
+    used.add(key);
+    return key;
+  });
+}
+
+function sameNameMultiset(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  const counts = new Map<string, number>();
+  for (const x of a) counts.set(x, (counts.get(x) ?? 0) + 1);
+  for (const y of b) {
+    const n = counts.get(y);
+    if (!n) return false;
+    if (n === 1) counts.delete(y);
+    else counts.set(y, n - 1);
+  }
+  return counts.size === 0;
 }
 
 /**
@@ -46,12 +76,13 @@ export function withTopoBomPick(
   const next: Record<string, string> = { ...items };
   if (cableId && key.startsWith('link:') && Object.hasOwn(next, cableId)) {
     const legacyId = next[cableId];
-    for (const l of topo.links) {
-      const lk = linkPickKey(l.name);
+    const pickKeys = topoLinkPickKeys(topo.links.map((l) => l.name));
+    topo.links.forEach((l, idx) => {
+      const lk = pickKeys[idx]!;
       if (l.cable === cableId && lk !== key && !Object.hasOwn(next, lk)) {
         next[lk] = legacyId;
       }
-    }
+    });
     delete next[cableId];
   }
   if (itemId) next[key] = itemId;
@@ -80,76 +111,78 @@ export function parseTopoLinkNames(src: string): string[] | undefined {
   if (rawTopo === undefined || rawTopo === null) return [];
   if (!Array.isArray(rawTopo)) return undefined;
   const names: string[] = [];
-  for (const entry of rawTopo) {
+  for (let i = 0; i < rawTopo.length; i += 1) {
+    const entry = rawTopo[i];
     if (!isYamlMap(entry) || !isYamlMap(entry.from) || !isYamlMap(entry.to)) {
       return undefined;
     }
-    const rawName = entry.name === undefined || entry.name === null ? undefined : String(entry.name);
-    names.push(rawName ?? `link ${names.length + 1}`);
+    const rawName = entry.name === undefined || entry.name === null ? undefined : String(entry.name).trim();
+    names.push(rawName ? rawName : `link ${i + 1}`);
   }
   return names;
 }
 
 /**
  * Reconciles `TopoBomSettings.items` across topology source edits:
- * - Carries `link:<from>` picks over to `link:<to>` on explicit Link inspector renames or in-place YAML `name:` edits;
+ * - Carries per-link picks across Link inspector renames or in-place YAML `name:` edits (including disambiguated duplicate names);
  * - Preserves picks untouched when `nextSource` is temporarily unparseable or incomplete while typing;
- * - Prunes orphaned `link:<name>` keys when links (or groups owning them) are deleted so newly added links start at `Generic`.
+ * - Prunes orphaned `link:*` keys when links (or groups owning them) are deleted so newly added links start at `Generic`.
  */
 export function reconcileTopoBomItems(
   prevSource: string,
   nextSource: string,
   items: Record<string, string> | undefined,
-  explicitRename?: { from: string; to: string },
+  explicitRename?: { from: string; to: string; index?: number },
 ): Record<string, string> | undefined {
   if (!items || Object.keys(items).length === 0) return undefined;
 
   const next: Record<string, string> = { ...items };
   const prevNames = parseTopoLinkNames(prevSource);
   const nextNames = parseTopoLinkNames(nextSource);
+  const prevKeys = prevNames ? topoLinkPickKeys(prevNames) : undefined;
+  const nextKeys = nextNames ? topoLinkPickKeys(nextNames) : undefined;
 
-  if (explicitRename && explicitRename.from !== explicitRename.to) {
+  if (!nextNames || !nextKeys) {
+    if (explicitRename && explicitRename.from !== explicitRename.to) {
+      const oldKey =
+        prevKeys && explicitRename.index !== undefined && prevKeys[explicitRename.index]
+          ? prevKeys[explicitRename.index]!
+          : linkPickKey(explicitRename.from);
+      const newKey = linkPickKey(explicitRename.to);
+      if (Object.hasOwn(next, oldKey)) {
+        next[newKey] = next[oldKey];
+        delete next[oldKey];
+      }
+    }
+    return Object.keys(next).length ? next : undefined;
+  }
+
+  if (prevNames && prevKeys && prevKeys.length === nextKeys.length) {
+    if (!sameNameMultiset(prevNames, nextNames)) {
+      const snapshot: Record<string, string> = { ...next };
+      for (const pk of prevKeys) {
+        delete next[pk];
+      }
+      for (let i = 0; i < prevKeys.length; i += 1) {
+        const pk = prevKeys[i]!;
+        const nk = nextKeys[i]!;
+        if (Object.hasOwn(snapshot, pk)) {
+          next[nk] = snapshot[pk];
+        }
+      }
+    }
+  } else if (explicitRename && explicitRename.from !== explicitRename.to) {
     const oldKey = linkPickKey(explicitRename.from);
     const newKey = linkPickKey(explicitRename.to);
     if (Object.hasOwn(next, oldKey)) {
       next[newKey] = next[oldKey];
-      if (!nextNames || !nextNames.includes(explicitRename.from)) {
+      if (!nextNames.includes(explicitRename.from)) {
         delete next[oldKey];
       }
     }
   }
 
-  if (!nextNames) {
-    return Object.keys(next).length ? next : undefined;
-  }
-
-  if (prevNames && prevNames.length === nextNames.length) {
-    const prevSet = new Set(prevNames);
-    const nextSet = new Set(nextNames);
-    const moves: { oldKey: string; newKey: string; val: string }[] = [];
-    for (let i = 0; i < prevNames.length; i += 1) {
-      const fromName = prevNames[i];
-      const toName = nextNames[i];
-      if (fromName === toName) continue;
-      if (!nextSet.has(fromName) && !prevSet.has(toName)) {
-        const oldKey = linkPickKey(fromName);
-        const newKey = linkPickKey(toName);
-        if (Object.hasOwn(next, oldKey)) {
-          moves.push({ oldKey, newKey, val: next[oldKey] });
-        }
-      }
-    }
-    for (const m of moves) {
-      delete next[m.oldKey];
-    }
-    for (const m of moves) {
-      if (!Object.hasOwn(next, m.newKey)) {
-        next[m.newKey] = m.val;
-      }
-    }
-  }
-
-  const activeLinkKeys = new Set(nextNames.map(linkPickKey));
+  const activeLinkKeys = new Set(nextKeys);
   for (const k of Object.keys(next)) {
     if (k.startsWith('link:') && !activeLinkKeys.has(k)) {
       delete next[k];
@@ -285,10 +318,10 @@ function itemFor(lib: Library, s: TopoBomSettings, typeId: string): ItemVariant 
 function linkCableItemFor(
   lib: Library,
   s: TopoBomSettings,
-  linkName: string,
+  pickKey: string,
   cableId: string,
 ): ItemVariant | undefined {
-  const perLink = lib.variants.get(getPickedId(s.items, linkPickKey(linkName)));
+  const perLink = lib.variants.get(getPickedId(s.items, pickKey));
   if (perLink && perLink.itemId === cableId) return perLink;
   const legacy = lib.variants.get(getPickedId(s.items, cableId));
   if (legacy && legacy.itemId === cableId) return legacy;
@@ -415,15 +448,17 @@ function buildCableBom(
 ): CableBomRow[] {
   const byName = new Map(v.groups.map((g) => [g.name, g]));
   const estByLinkIdx = new Map(cables.map((c) => [c.link.index, c]));
+  const pickKeys = topoLinkPickKeys(v.links.map((l) => l.name));
 
-  return v.links.map((l): CableBomRow => {
+  return v.links.map((l, rowIdx): CableBomRow => {
     const ga = byName.get(l.from.group);
     const gb = byName.get(l.to.group);
     const fromOpticId = ga?.poolOptics[l.from.ports];
     const toOpticId = gb?.poolOptics[l.to.ports];
     const est = estByLinkIdx.get(l.index);
     const media = l.cable ? lib.cableMedia.get(l.cable) : undefined;
-    const it = media ? linkCableItemFor(lib, s, l.name, media.id) : undefined;
+    const pickKey = pickKeys[rowIdx]!;
+    const it = media ? linkCableItemFor(lib, s, pickKey, media.id) : undefined;
     const unitW = cableAssemblyPowerW(it, media);
     const qty = est?.qty ?? 0;
 
@@ -444,7 +479,7 @@ function buildCableBom(
       ...(toOpticId ? { toOpticId } : {}),
       ...(l.links !== undefined ? { links: l.links } : {}),
       ...(l.cable ? { cableId: l.cable } : {}),
-      ...(media ? { pickKey: linkPickKey(l.name) } : {}),
+      ...(media ? { pickKey } : {}),
       ...(it ? { itemId: it.id } : {}),
       vendorModel: media ? variantLabel(it) : '',
       ...(it?.properties ? { properties: it.properties } : {}),
