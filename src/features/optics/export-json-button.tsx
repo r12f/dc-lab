@@ -21,7 +21,8 @@ export function ExportJsonButton({
     <Button
       onClick={() => {
         const effProps = effectiveCatalogProperties(lib.variants, item.id, item.properties);
-        downloadText(`${item.id}.json`, serializeCatalogItem(schema, item, effProps, useAppStore.getState().project.propertyDefs));
+        const { propertyDefs } = useAppStore.getState().project;
+        downloadText(`${item.id}.json`, serializeCatalogItem(schema, item, effProps, propertyDefs, lib.variants.of(item.id)));
       }}
     >
       {label}

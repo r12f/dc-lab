@@ -49,7 +49,7 @@ export function RackInspector({ lib, variants, rack: r, readOnly, onChange, onDu
     model: r.name,
     properties: r.properties,
   };
-  const genericBuiltin = variants.isReadOnly(genericItem, readOnly);
+  const genericBuiltin = readOnly && lib.variants.isSynthesized(gid);
   const exportProperties = effectiveCatalogProperties(lib.variants, r.id, r.properties);
 
   return (
@@ -96,7 +96,12 @@ export function RackInspector({ lib, variants, rack: r, readOnly, onChange, onDu
           variants.save({ ...genericItem, properties });
         }}
       />
-      <Button onClick={() => downloadText(`${r.id}.json`, serializeRack(r, exportProperties, useAppStore.getState().project.propertyDefs))}>
+      <Button
+        onClick={() => {
+          const { propertyDefs } = useAppStore.getState().project;
+          downloadText(`${r.id}.json`, serializeRack(r, exportProperties, propertyDefs, lib.variants.of(r.id)));
+        }}
+      >
         Export rack JSON
       </Button>
     </>

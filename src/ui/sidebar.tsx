@@ -13,6 +13,8 @@ interface Props {
   onSelect(id: string): void;
   onNew?(): void;
   onDuplicate?(id: string): void;
+  /** False for items that cannot be duplicated (Generic items); the duplicate button is disabled with the reason. */
+  canDuplicate?(id: string): boolean;
   onDelete?(id: string): void;
   /** False for items that cannot be deleted (built-ins); the delete button is disabled with the reason. */
   canDelete?(id: string): boolean;
@@ -111,7 +113,7 @@ function ChevronsIcon({ out = false }: { out?: boolean }) {
 
 /** Filterable, collapsible tree of items with New / Duplicate / Delete actions. */
 export function Sidebar(props: Props) {
-  const { title, items, selectedId, onSelect, onNew, onDuplicate, onDelete, canDelete, header, footer, emptyText, filterable, lower, defaultCollapsed = false } = props;
+  const { title, items, selectedId, onSelect, onNew, onDuplicate, canDuplicate, onDelete, canDelete, header, footer, emptyText, filterable, lower, defaultCollapsed = false } = props;
   const listHeight = usePreferences((s) => s.sidebarListHeight);
   const setListHeight = usePreferences((s) => s.setSidebarListHeight);
   const [filter, setFilter] = useState('');
@@ -170,8 +172,10 @@ export function Sidebar(props: Props) {
         <div className="sidebar-head-actions">
           {onNew && <Button variant="primary" onClick={onNew}>+ New</Button>}
           {onDuplicate && (
-            <Button className="btn-icon" title={selected ? `Duplicate "${selected.name}"` : 'Duplicate (select an item)'} aria-label="Duplicate"
-              disabled={!selected} onClick={() => selected && onDuplicate(selected.id)}>⧉</Button>
+            <Button className="btn-icon" aria-label="Duplicate"
+              title={!selected ? 'Duplicate (select an item)' : canDuplicate && !canDuplicate(selected.id) ? 'Generic items cannot be duplicated' : `Duplicate "${selected.name}"`}
+              disabled={!selected || (!!canDuplicate && !canDuplicate(selected.id))}
+              onClick={() => selected && (!canDuplicate || canDuplicate(selected.id)) && onDuplicate(selected.id)}>⧉</Button>
           )}
           {onDelete && (
             <Button className="btn-icon" variant="danger" aria-label="Delete"

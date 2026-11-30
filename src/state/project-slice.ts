@@ -512,13 +512,27 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
       let variants = s.project.variants;
       if (clearOrphans) {
         variants = variants.filter((v) => !(v.target === target && v.itemId === normalized.id));
-      } else if (stripPassiveCablePower) {
-        variants = variants.map((v) => {
-          if (v.target !== 'cable' || v.itemId !== normalized.id || v.specs?.typicalW === undefined) return v;
-          const { typicalW: _tw, ...restSpecs } = v.specs;
-          void _tw;
-          return { ...v, specs: Object.keys(restSpecs).length ? restSpecs : undefined };
+      } else if (target !== undefined) {
+        const gid = genericVariantId(normalized.id);
+        const itemName = (normalized as { name?: string }).name ?? normalized.id;
+        let variantsChanged = false;
+        const synced = variants.map((v) => {
+          let next = v;
+          if (v.id === gid && v.itemId === normalized.id && (!v.vendor || v.vendor === 'Generic')) {
+            const nextName = `Generic ${itemName}`;
+            if (v.vendor !== 'Generic' || v.model !== itemName || v.name !== nextName) {
+              next = { ...next, vendor: 'Generic', model: itemName, name: nextName };
+            }
+          }
+          if (stripPassiveCablePower && next.target === 'cable' && next.itemId === normalized.id && next.specs?.typicalW !== undefined) {
+            const { typicalW: _tw, ...restSpecs } = next.specs;
+            void _tw;
+            next = { ...next, specs: Object.keys(restSpecs).length ? restSpecs : undefined };
+          }
+          if (next !== v) variantsChanged = true;
+          return next;
         });
+        if (variantsChanged) variants = synced;
       }
       const nextProject: Project = {
         ...s.project,

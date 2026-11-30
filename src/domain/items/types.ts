@@ -31,3 +31,5 @@ export interface ItemSpecs {
 export const GENERIC_SUFFIX = '--generic';
 
 export const genericVariantId = (itemId: string) => `${itemId}${GENERIC_SUFFIX}`;
+
+export const isGenericVariant = (v: Pick<ItemVariant, 'id'>): boolean => v.id.endsWith(GENERIC_SUFFIX);
