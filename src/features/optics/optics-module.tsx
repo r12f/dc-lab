@@ -5,6 +5,7 @@ import { ModuleLayout } from '../../ui/module-layout';
 import { Sidebar, type SidebarItem } from '../../ui/sidebar';
 import { CanvasFrame, EmptyCanvas } from '../../ui/canvas-frame';
 import { cableTreePlacement, opticTreePlacement } from '../../domain/optics/grouping';
+import { withCableSpecs, withOpticSpecs } from '../../domain/items/variants';
 import { fromKey, toKey } from './catalog-ref';
 import { useOpticsCatalog } from './use-optics-catalog';
 import { NewOpticsMenu } from './new-optics-menu';
@@ -52,10 +53,13 @@ export function OpticsModule() {
   ];
   // Selection is an item type key or an item key; an item shows its item type below the item editor.
   const selKey = useAppStore((s) => s.selected.optics);
-  const variant = lib.variants.get(fromItemKey(selKey));
+  const rawVariant = lib.variants.get(fromItemKey(selKey));
+  const variant = rawVariant && (rawVariant.target === 'optic' || rawVariant.target === 'cable') ? rawVariant : undefined;
   const ref = variant ? { catalog: variant.target === 'cable' ? 'cable' as const : 'optic' as const, id: variant.itemId } : cat.ref;
   const optic = ref?.catalog === 'optic' ? lib.optics.get(ref.id) : undefined;
   const cable = ref?.catalog === 'cable' ? lib.cableMedia.get(ref.id) : undefined;
+  const drawingOptic = optic && withOpticSpecs(optic, variant?.target === 'optic' ? variant : undefined);
+  const drawingCable = cable && withCableSpecs(cable, variant?.target === 'cable' ? variant : undefined);
   const typeReadOnly = !!ref && (ref.catalog === 'optic' ? lib.optics : lib.cableMedia).sourceOf(ref.id) === 'builtin';
   const selectKey = useAppStore((s) => s.select);
   const chooseItem = (id: string) => selectKey('optics', toItemKey(id));
@@ -92,10 +96,10 @@ export function OpticsModule() {
         />
       }
       canvas={
-        optic ? (
-          <CanvasFrame title={optic.name} exportName={optic.id}>{(r) => <OpticDrawing ref={r} optic={optic} />}</CanvasFrame>
-        ) : cable ? (
-          <CanvasFrame title={cable.name} exportName={cable.id}>{(r) => <CableDrawing ref={r} cable={cable} />}</CanvasFrame>
+        drawingOptic && optic ? (
+          <CanvasFrame title={optic.name} exportName={optic.id}>{(r) => <OpticDrawing ref={r} optic={drawingOptic} />}</CanvasFrame>
+        ) : drawingCable && cable ? (
+          <CanvasFrame title={cable.name} exportName={cable.id}>{(r) => <CableDrawing ref={r} cable={drawingCable} />}</CanvasFrame>
         ) : <EmptyCanvas text="Select or create an optic or cable." />
       }
       inspector={
