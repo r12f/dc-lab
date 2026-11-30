@@ -168,6 +168,12 @@ export function floorWarnings(l: DcLayout): string[] {
     for (const r of l.rows) if (rowLength(r) > ws.depthMm) out.push(`${r.name} is ${rowLength(r)} mm long; rack area is ${ws.depthMm} mm deep`);
   }
   for (const f of l.facilities) if (overlaps(f, ws)) out.push(`${f.name} overlaps the rack area`);
-  for (const t of l.trays) if (!trayRect(plan, t)) out.push(`Tray ${t.id} runs over nothing`);
+  for (const t of l.trays) {
+    const r = trayRect(plan, t);
+    if (!r) out.push(`Tray ${t.id} runs over nothing`);
+    else if (t.floating && (r.x < 0 || r.y < 0 || r.x + r.widthMm > l.room.widthMm || r.y + r.depthMm > l.room.depthMm)) {
+      out.push(`Floating tray ${t.id} extends outside the room`);
+    }
+  }
   return out;
 }

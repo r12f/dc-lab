@@ -1,9 +1,9 @@
 import { rackLabel } from './assign';
 import { addDoor } from './doors';
 import { FACILITY_PREFIX, nextFacilityName } from './factory';
-import { clampToRoom } from './geometry';
+import { clampFloatingTrayY, clampToRoom } from './geometry';
 import { uniqueId } from '../ids';
-import type { Aisle, CableTray, DcLayout, Facility, RackAssignment, Row } from './types';
+import type { Aisle, CableTray, CrossRackCable, DcLayout, Facility, RackAssignment, Row } from './types';
 
 export type DuplicableKind = 'row' | 'aisle' | 'tray' | 'facility' | 'door';
 
@@ -15,6 +15,15 @@ function nextRowName(rows: Row[]): string {
   return `Row ${n}`;
 }
 
+/** Next free sequential name ("Compute-A" -> "Compute-A 2", "UPS 2" -> "UPS 3"). */
+function nextSequentialName(used: ReadonlySet<string>, base: string): string {
+  const numbered = base.match(/^(.*\S)\s+(\d+)$/);
+  const stem = numbered ? numbered[1] : base;
+  let n = numbered ? Number(numbered[2]) + 1 : 2;
+  while (used.has(`${stem} ${n}`)) n++;
+  return `${stem} ${n}`;
+}
+
 /** Next free sequential name when duplicating a facility ("PDU 1" -> "PDU 2", "UPS" -> "UPS 2"). */
 function nextDuplicateFacilityName(facilities: readonly Facility[], src: Facility): string {
   const defaultPrefix = FACILITY_PREFIX[src.kind];
@@ -22,20 +31,18 @@ function nextDuplicateFacilityName(facilities: readonly Facility[], src: Facilit
     return nextFacilityName(facilities, src.kind);
   }
   const used = new Set(facilities.map((f) => f.name));
-  const numbered = src.name.match(/^(.*\S)\s+(\d+)$/);
-  const stem = numbered ? numbered[1] : src.name;
-  let n = numbered ? Number(numbered[2]) + 1 : 2;
-  while (used.has(`${stem} ${n}`)) n++;
-  return `${stem} ${n}`;
+  return nextSequentialName(used, src.name);
 }
 
 /**
  * Copies the given elements; returns the new layout and the copies' ids.
- * - row: copy (with its racks: automatic labels updated to the new row, custom labels kept, and intra-selection
- *   power/CDU `serves` remapped to the copied IT racks) added at the east end of the sequence;
+ * - row: copy (with its racks: automatic labels updated to the new row, custom labels sequentially suffixed so floor
+ *   labels stay unique, and intra-selection power/CDU `serves` + `crossCables` remapped to the copied racks) added at
+ *   the east end of the sequence;
  * - aisle: copy added at the east end of the sequence;
  *   several rows/aisles are copied in their west-to-east order, so a selected block repeats as a block;
- * - tray: copy over the nearest aisle to the east that has no tray of the same kind (else same aisle);
+ * - tray: copy over the nearest aisle to the east that has no tray of the same kind (else same aisle); floating tray
+ *   copies shift 1.2 m south and clamp inside the room;
  * - facility: copy offset 200 mm south-east.
  */
 export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string[]): { layout: DcLayout; ids: string[] } {
@@ -56,6 +63,7 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
       if (!src) continue;
       const copy: Row = { ...structuredClone(src), id: uniqueId('row', takenIds()), name: nextRowName(next.rows) };
       const taken = next.assignments.map((x) => x.id);
+      const usedLabels = new Set(next.assignments.map((x) => x.label));
       const racks: RackAssignment[] = next.assignments
         .filter((a) => a.rowId === id)
         .map((a) => {
@@ -63,9 +71,11 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
           taken.push(rid);
           rackIdMap.set(a.id, rid);
           copiedRackIds.add(rid);
-          const label = a.label === rackLabel(src.name, a.startTile)
+          const candidate = a.label === rackLabel(src.name, a.startTile)
             ? rackLabel(copy.name, a.startTile)
             : a.label;
+          const label = usedLabels.has(candidate) ? nextSequentialName(usedLabels, candidate) : candidate;
+          usedLabels.add(label);
           return {
             ...a,
             id: rid,
@@ -91,8 +101,9 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
       const src = next.trays.find((t) => t.id === id);
       if (!src) continue;
       if (src.floating) {
-        // Floating tray copy: same span, 1.2 m further south.
-        const copy: CableTray = { ...src, id: uniqueId('tray', next.trays.map((t) => t.id)), y: (src.y ?? 0) + 1200 };
+        // Floating tray copy: same span, 1.2 m further south, clamped inside the room.
+        const y = clampFloatingTrayY(next, (src.y ?? 0) + 1200, src.widthMm);
+        const copy: CableTray = { ...src, id: uniqueId('tray', next.trays.map((t) => t.id)), y };
         next = { ...next, trays: [...next.trays, copy] };
         created.push(copy.id);
         continue;
@@ -126,6 +137,20 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
 
   if (copiedRackIds.size > 0) {
     const validIds = new Set(next.assignments.map((a) => a.id));
+    const takenCableIds = (next.crossCables ?? []).map((c) => c.id);
+    const copiedCrossCables: CrossRackCable[] = [];
+    for (const c of next.crossCables ?? []) {
+      const ends = [...c.from, ...c.to];
+      if (!ends.length || !ends.every((e) => rackIdMap.has(e.assignmentId))) continue;
+      const cid = uniqueId('xc', takenCableIds);
+      takenCableIds.push(cid);
+      copiedCrossCables.push({
+        ...c,
+        id: cid,
+        from: c.from.map((e) => ({ ...e, assignmentId: rackIdMap.get(e.assignmentId)! })),
+        to: c.to.map((e) => ({ ...e, assignmentId: rackIdMap.get(e.assignmentId)! })),
+      });
+    }
     next = {
       ...next,
       assignments: next.assignments.map((a) => {
@@ -134,6 +159,7 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
         const mapped = [...new Set(a.serves.map((sid) => rackIdMap.get(sid) ?? sid).filter((sid) => validIds.has(sid)))];
         return { ...a, serves: mapped.length > 0 ? mapped : undefined };
       }),
+      ...(copiedCrossCables.length > 0 ? { crossCables: [...(next.crossCables ?? []), ...copiedCrossCables] } : {}),
     };
   }
 
