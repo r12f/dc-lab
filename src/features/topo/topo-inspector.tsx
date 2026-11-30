@@ -23,7 +23,6 @@ const isObj = (v: YamlValue | undefined): v is Obj => !!v && typeof v === 'objec
 const text = (v: YamlValue | undefined) => (v === undefined || v === null ? '' : typeof v === 'object' ? flowYaml(v) : String(v));
 /** A group, pool or partition name the file can use as a plain key. */
 const NAME = /^[A-Za-z_][\w-]*$/;
-const int = (s: string) => (/^\d+$/.test(s.trim()) ? Number(s.trim()) : undefined);
 /** A pool as typed: `[a, b]` is a list of entries (slots), anything else one pattern. */
 const poolValue = (s: string): YamlValue | undefined => {
   const t = s.trim();
@@ -123,10 +122,26 @@ export function insertIdVariable(current: string, token: string, start = current
   return current.slice(0, start) + token + current.slice(end);
 }
 
+/** Effective name of `topo[index]` as `parseVirtual` resolves it (`trimmed name` or `link ${index + 1}`). */
+function effectiveLinkName(entry: YamlValue, index: number): string {
+  if (isObj(entry) && entry.name !== undefined && entry.name !== null && typeof entry.name !== 'object') {
+    const trimmed = String(entry.name).trim();
+    if (trimmed) return trimmed;
+  }
+  return `link ${index + 1}`;
+}
+
 /** Whether `candidate` is a valid, non-duplicate partition key for `partitions[index]` on a group. */
 export function canAcceptPartitionKey(partitions: readonly YamlValue[], index: number, candidate: string): boolean {
   if (!NAME.test(candidate)) return false;
   return !partitions.some((q, j) => j !== index && isObj(q) && text(q.key) === candidate);
+}
+
+/** Whether `candidate` is a non-empty, non-duplicate link name for `topo[index]`. */
+export function canAcceptLinkName(topo: readonly YamlValue[], index: number, candidate: string): boolean {
+  const trimmed = candidate.trim();
+  if (!trimmed) return false;
+  return !topo.some((entry, j) => j !== index && isObj(entry) && effectiveLinkName(entry, j) === trimmed);
 }
 
 /** A text input that commits on Enter or leaving the field (Esc puts the value back), so typing is not an edit. */
@@ -185,7 +200,7 @@ interface Props {
   selection?: TopoSelection;
   onSelect(sel: TopoSelection | undefined): void;
   /** The edited file; `renamed` when a group got a new name (the view and selection follow it); `renamedLink` when a link got a new name. */
-  onSource(source: string, renamed?: { from: string; to: string }, renamedLink?: { from: string; to: string }): void;
+  onSource(source: string, renamed?: { from: string; to: string }, renamedLink?: { from: string; to: string; index?: number }): void;
   /** Optional notification when one of `group`'s partition keys is renamed (`from` -> `to`). */
   onPartitionRename?(group: string, from: string, to: string): void;
 }
@@ -504,7 +519,7 @@ function GroupPanel({
       </Field>
       <div className="row2">
         <Field label="Role"><Draft value={text(g.role)} label="Role" accept={(v) => !!v.trim()} onCommit={(v) => set(['role'], v.trim())} /></Field>
-        <Field label="Count"><Draft value={text(g.count)} label="Count" accept={(v) => int(v) !== undefined} onCommit={(v) => set(['count'], int(v)!)} /></Field>
+        <Field label="Count"><Draft value={text(g.count)} label="Count" accept={(v) => parseOptionalPositiveInt(v) !== undefined} onCommit={(v) => set(['count'], parseOptionalPositiveInt(v)!)} /></Field>
       </div>
       <Field label="Device ID format">
         <input
@@ -610,7 +625,7 @@ function GroupPanel({
                       accept={(v) => !!parseSizes(v)} onCommit={(v) => set(['partitions', i, 'sizes'], parseSizes(v)!)} />
                   ) : (
                     <>
-                      <Draft value={text(p.count)} label={`Partition ${i + 1} count`} accept={(v) => int(v) !== undefined} onCommit={(v) => set(['partitions', i, 'count'], int(v)!)} />
+                      <Draft value={text(p.count)} label={`Partition ${i + 1} count`} accept={(v) => parseOptionalPositiveInt(v) !== undefined} onCommit={(v) => set(['partitions', i, 'count'], parseOptionalPositiveInt(v)!)} />
                       <span className="num muted" aria-label={`Partition ${i + 1} size`} title="Devices per set: the group's count ÷ count">
                         {sizeText(vg?.partitions.find((x) => x.key === curKey)?.size)}
                       </span>
@@ -676,7 +691,8 @@ function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, in
   const invalidCableLabel = cableId && !compatible.some((c) => c.id === cableId)
     ? (lib.cableMedia.get(cableId) ? `${lib.cableMedia.get(cableId)!.name} (incompatible)` : `${cableId} (unknown)`)
     : undefined;
-  const name = text(t.name) || `link ${index + 1}`;
+  const topoList = Array.isArray(doc.topo) ? doc.topo : [];
+  const name = text(t.name).trim() || `link ${index + 1}`;
   const remove = () => {
     if (!confirm(`Delete link ${name}?`)) return;
     onSource(deleteLink(source, index));
@@ -724,11 +740,11 @@ function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, in
         <Draft
           value={text(t.name)}
           label="Link name"
-          accept={(v) => !!v.trim()}
+          accept={(v) => canAcceptLinkName(topoList, index, v)}
           onCommit={(v) => {
             const nextName = v.trim();
-            const prevName = text(t.name) || (vl?.name ?? `link ${index + 1}`);
-            onSource(setLinkField(source, index, ['name'], nextName), undefined, { from: prevName, to: nextName });
+            const prevName = text(t.name).trim() || (vl?.name ?? `link ${index + 1}`);
+            onSource(setLinkField(source, index, ['name'], nextName), undefined, { from: prevName, to: nextName, index });
           }}
         />
       </Field>
@@ -744,7 +760,7 @@ function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, in
             </select>
           </Field>
           <Field label="Per pair">
-            <Draft value={text(pattern.per_pair) || '1'} label="Links per pair" accept={(v) => (int(v) ?? 0) > 0} onCommit={(v) => set(['pattern', 'per_pair'], int(v)!)} />
+            <Draft value={text(pattern.per_pair) || '1'} label="Links per pair" accept={(v) => parseOptionalPositiveInt(v) !== undefined} onCommit={(v) => set(['pattern', 'per_pair'], parseOptionalPositiveInt(v)!)} />
           </Field>
         </div>
         {map.length > 0 && (

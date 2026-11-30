@@ -81,9 +81,9 @@ One entry per tier, keyed by group name.
 | Field | Meaning |
 |---|---|
 | `role` | device role of every member |
-| `count` | number of devices |
+| `count` | number of devices (positive integer `>= 1`) |
 | `id_format` | optional: device ID template (`"{dc.id}-{group.role}-{device.index:3}"`) |
-| `partitions` | list of `{ key, count }` — the group is cut into `count` equal sets by the value of `key`; a set's size is the group's `count` ÷ the partition's, not written; or `{ key, sizes: { "<value>": n, … } }` for uneven sets |
+| `partitions` | list of `{ key, count }` (`count >= 1`) — the group is cut into `count` equal sets by the value of `key`; a set's size is the group's `count` ÷ the partition's, not written; or `{ key, sizes: { "<value>": n, … } }` for uneven sets |
 | `device_type` | optional: the device type of every member — an item type id of the Devices module (`switch-64x800g-osfp`) |
 | `rack_design` | optional: Rack Designer design id binding members to a physical rack template; multiple groups may share one co-located multi-tier rack design |
 | `ports` | named port pools, each in the order its ports are used; a pool is its ports, or `{ ports, optic }` (below) |
@@ -162,7 +162,7 @@ spec is written as several specs.
 
 | Field | Meaning |
 |---|---|
-| `name` | link spec name |
+| `name` | unique link spec name |
 | `from` / `to` | `{ group, key?, ports, filters? }` |
 | `key` | one string template (`"${su}"`, `"${su}.${plane}"`): members with the same key value form one instance. No key = the whole group is one instance. |
 | `filters` | only the members whose key values match: `{ plane: "2" }`, ranges allowed (`{ plane.index: 1-15 }`) |
