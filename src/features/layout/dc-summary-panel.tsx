@@ -5,7 +5,7 @@ import type { DesignLookup } from '../../domain/layout/tiles';
 import { buildDcBomGroups, computeDcMetrics } from '../../domain/layout/metrics';
 import type { BomNode } from '../../domain/bom/rack-bom-tree';
 import { BomTreeTable } from '../../ui/bom-tree-table';
-import { infraGroups } from '../../domain/layout/infra';
+import { buildAssignmentIndex, infraGroups } from '../../domain/layout/infra';
 import { formatPower, formatWeight } from '../../domain/units';
 import { Section } from '../../ui/fields';
 import { StatGrid, WarningList } from '../../ui/stat-grid';
@@ -14,9 +14,10 @@ import type { BomLine } from '../../domain/bom/types';
 
 /** Power / CDU groups: capacity of the sidecars vs max power of the IT racks they serve. */
 function InfraTable({ lib, designs, layout }: { lib: Library; designs: DesignLookup; layout: DcLayout }) {
-  const groups = [...infraGroups(lib, designs, layout, 'power'), ...infraGroups(lib, designs, layout, 'cdu')];
+  const index = buildAssignmentIndex(layout);
+  const groups = [...infraGroups(lib, designs, layout, 'power', index), ...infraGroups(lib, designs, layout, 'cdu', index)];
   if (groups.length === 0) return null;
-  const label = (id: string) => layout.assignments.find((a) => a.id === id)?.label ?? id;
+  const label = (id: string) => index.byId.get(id)?.label ?? id;
   return (
     <table className="table">
       <thead><tr><th>Power / CDU</th><th>Serves</th><th className="num">Capacity / IT max</th></tr></thead>

@@ -11,6 +11,8 @@ import type { BuiltinProfiles } from '../project/types';
 /** One collection of a kind: built-in items shadowed by project items with the same id. */
 export class ItemCollection<T extends CatalogItem> {
   private readonly byId = new Map<string, Sourced<T>>();
+  private cachedAll?: Sourced<T>[];
+  private cachedItems?: T[];
 
   constructor(builtin: readonly T[], project: readonly T[], hidden: ReadonlySet<string> = new Set()) {
     for (const item of builtin) if (!hidden.has(item.id)) this.byId.set(item.id, { item, source: 'builtin' });
@@ -26,11 +28,17 @@ export class ItemCollection<T extends CatalogItem> {
   }
 
   all(): Sourced<T>[] {
-    return [...this.byId.values()].sort((a, b) => a.item.name.localeCompare(b.item.name));
+    if (!this.cachedAll) {
+      this.cachedAll = [...this.byId.values()].sort((a, b) => a.item.name.localeCompare(b.item.name));
+    }
+    return [...this.cachedAll];
   }
 
   items(): T[] {
-    return this.all().map((s) => s.item);
+    if (!this.cachedItems) {
+      this.cachedItems = this.all().map((s) => s.item);
+    }
+    return [...this.cachedItems];
   }
 
   ids(): string[] {

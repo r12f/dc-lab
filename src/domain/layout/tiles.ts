@@ -42,7 +42,7 @@ export function assignmentAt(
 }
 
 /** Tiles used by racks (fractional widths summed). */
-export function tilesUsed(lib: Library, designs: DesignLookup, assignments: RackAssignment[]): number {
+export function tilesUsed(lib: Library, designs: DesignLookup, assignments: readonly RackAssignment[]): number {
   return assignments.reduce((n, a) => n + tileWidthOf(lib, designs(a.designId)), 0);
 }
 
@@ -55,6 +55,7 @@ export function formatTiles(n: number): string {
 export function assignmentProblem(
   lib: Library, designs: DesignLookup, layout: DcLayout, row: Row,
   startTile: number, designId: string, ignoreId?: string,
+  rowAssignments?: readonly RackAssignment[],
 ): string | undefined {
   const design = designs(designId);
   if (!design) return 'Unknown rack design';
@@ -67,7 +68,8 @@ export function assignmentProblem(
   if (end > row.tileCount + EPS) {
     return `Needs ${formatTiles(n)} tiles; row has ${formatTiles(row.tileCount - startTile)} from here`;
   }
-  for (const other of layout.assignments) {
+  const candidates = rowAssignments ?? layout.assignments;
+  for (const other of candidates) {
     if (other.rowId !== row.id || other.id === ignoreId) continue;
     const s = spanOf(lib, designs, other);
     if (startTile < s.end - EPS && s.start < end - EPS) return `Overlaps ${other.label}`;
