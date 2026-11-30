@@ -1,8 +1,9 @@
 import { traitsOf } from '../../domain/device/categories';
 import type { Library } from '../../domain/library/library';
 import type { CableRun, Mount, Placement, RackDesign, CableEndpoint } from '../../domain/design/types';
-import { defaultMount, duplicatePlacement, nextLabel, newPlacement, placementProblem } from '../../domain/design/placement';
+import { basePlacementId, defaultMount, duplicatePlacement, nextLabel, newPlacement, placementInstanceId, placementProblem } from '../../domain/design/placement';
 import { reconcileDesignPorts } from '../../domain/design/cross-rack';
+import { repeatCount } from '../../domain/design/sizing';
 import { uniqueId } from '../../domain/ids';
 import { cleanAbbr } from '../../domain/design/abbr';
 import { useAppStore } from '../../state/store';
@@ -43,7 +44,43 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
     const device = p && lib.devices.get(p.deviceId);
     if (!design || !p || !device) return 'Unknown placement';
     const problem = placementProblem(lib, design, device, p.mount, placementId, repeat);
-    if (!problem) updatePlacement(placementId, (x) => ({ ...x, repeat: repeat > 1 ? repeat : undefined }));
+    if (!problem) {
+      const prevN = repeatCount(device, p.repeat);
+      const nextN = repeatCount(device, repeat);
+      mutate((d) => {
+        const placements = d.placements.map((x) =>
+          x.id === placementId ? { ...x, repeat: repeat > 1 ? repeat : undefined } : x,
+        );
+        if (nextN <= prevN || !d.crossRack?.length || p.mount.kind !== 'rack') {
+          return { ...d, placements };
+        }
+        // When growing `Repeat`, any port/leg marked cross-rack across all existing copies extends to the new copies.
+        const prevIds = Array.from({ length: prevN }, (_, k) => placementInstanceId(placementId, k));
+        const byPort = new Map<string, { portRef: string; connector?: number; holders: Set<string> }>();
+        for (const m of d.crossRack) {
+          if (basePlacementId(m.placementId) !== placementId) continue;
+          const pk = `${m.portRef}|${m.connector ?? ''}`;
+          let entry = byPort.get(pk);
+          if (!entry) {
+            entry = { portRef: m.portRef, connector: m.connector, holders: new Set() };
+            byPort.set(pk, entry);
+          }
+          entry.holders.add(m.placementId);
+        }
+        const added: CableEndpoint[] = [];
+        for (const entry of byPort.values()) {
+          if (!prevIds.every((id) => entry.holders.has(id))) continue;
+          for (let k = prevN; k < nextN; k++) {
+            added.push({
+              placementId: placementInstanceId(placementId, k),
+              portRef: entry.portRef,
+              ...(entry.connector !== undefined ? { connector: entry.connector } : {}),
+            });
+          }
+        }
+        return added.length ? { ...d, placements, crossRack: [...d.crossRack, ...added] } : { ...d, placements };
+      });
+    }
     return problem;
   };
 
@@ -63,8 +100,8 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
     mutate((d) => ({
       ...d,
       placements: d.placements.filter((p) => p.id !== id),
-      crossRack: d.crossRack?.filter((e) => e.placementId !== id),
-      cables: d.cables.filter((c) => [...c.from, ...c.to].every((t) => t.placementId !== id)),
+      crossRack: d.crossRack?.filter((e) => basePlacementId(e.placementId) !== id),
+      cables: d.cables.filter((c) => [...c.from, ...c.to].every((t) => basePlacementId(t.placementId) !== id)),
     }));
 
   /** Adds a run and returns its id. */
@@ -88,6 +125,37 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
   const setCrossRack = (crossRack: CableEndpoint[]) => mutate((d) => ({ ...d, crossRack }));
   const rename = (name: string) => mutate((d) => ({ ...d, name }));
   const setAbbr = (text: string) => mutate((d) => ({ ...d, abbr: cleanAbbr(text) }));
+  /** Switches the rack template this design mounts into, pruning any BOM SKU pick for the previous rack frame. */
+  const setTemplate = (templateId: string) =>
+    mutate((d) => {
+      if (d.templateId === templateId) return d;
+      const prevId = d.templateId;
+      const bomItems =
+        d.bomItems && Object.hasOwn(d.bomItems, prevId)
+          ? (() => {
+              const { [prevId]: _drop, ...rest } = d.bomItems;
+              void _drop;
+              return Object.keys(rest).length ? rest : undefined;
+            })()
+          : d.bomItems;
+      const bomSiAdjustable =
+        d.bomSiAdjustable && Object.hasOwn(d.bomSiAdjustable, prevId)
+          ? (() => {
+              const { [prevId]: _drop, ...rest } = d.bomSiAdjustable;
+              void _drop;
+              return Object.keys(rest).length ? rest : undefined;
+            })()
+          : d.bomSiAdjustable;
+      const { fallbackTileWidth: _fw, ...rest } = d;
+      void _fw;
+      return {
+        ...rest,
+        templateId,
+        ...(lib.racks.get(templateId) || d.fallbackTileWidth === undefined ? {} : { fallbackTileWidth: d.fallbackTileWidth }),
+        bomItems,
+        bomSiAdjustable,
+      };
+    });
   /** Picks the item (vendor product) a BOM line uses; the Generic item clears the pick. */
   const pickBomItem = (pickKey: string, itemId: string | undefined) => mutate((d) => {
     const { [pickKey]: _old, ...rest } = d.bomItems ?? {};
@@ -103,7 +171,8 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
     return { ...d, bomSiAdjustable: Object.keys(next).length ? next : undefined };
   });
 
-  return { addDevice, moveTo, setRepeat, updatePlacement, duplicatePlacement: duplicatePlacementCmd, removePlacement, addCable, addCables, updateCable, removeCable, setCrossRack, rename, setAbbr, pickBomItem, setSiAdjustable };
+  return { addDevice, moveTo, setRepeat, updatePlacement, duplicatePlacement: duplicatePlacementCmd, removePlacement, addCable, addCables, updateCable, removeCable, setCrossRack, rename, setAbbr, setTemplate, pickBomItem, setSiAdjustable };
 }
 
-export type DesignEditor = ReturnType<typeof useDesignEditor>;
+type FullDesignEditor = ReturnType<typeof useDesignEditor>;
+export type DesignEditor = Omit<FullDesignEditor, 'setTemplate'> & { setTemplate?: FullDesignEditor['setTemplate'] };

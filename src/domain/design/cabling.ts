@@ -3,7 +3,7 @@ import type { RackTemplate } from '../rack/types';
 import { elementsOn, isInternal } from '../rack/side-elements';
 import { UNIT_MM, unitsIn } from '../units';
 import type { CableEndpoint, CableRoute, CableRun, RackDesign } from './types';
-import { isUnmountedPlacement } from './placement';
+import { findPlacementInstance, isUnmountedPlacement, isUnmountedPlacementInstance, resolveBasePlacement } from './placement';
 import { placedDevice } from './sizing';
 import { parsePortRef } from '../device/ports';
 
@@ -18,7 +18,8 @@ interface EndpointPos {
 }
 
 function endpointPos(lib: Library, design: RackDesign, rack: RackTemplate, ep: CableEndpoint): EndpointPos | undefined {
-  const p = design.placements.find((x) => x.id === ep.placementId);
+  if (isUnmountedPlacementInstance(lib, design, ep.placementId)) return undefined;
+  const p = findPlacementInstance(lib, design, ep.placementId);
   const d = p && placedDevice(lib, design, p);
   if (!p || !d) return undefined;
   const unitMm = UNIT_MM[rack.unitSystem];
@@ -66,11 +67,10 @@ export function estimateLengthM(lib: Library, design: RackDesign, run: Pick<Cabl
 
 /** Length used for the BOM: positive manual override if set, else the estimate (0 when it cannot be estimated or touches an unmounted placement). */
 export function effectiveLengthM(lib: Library, design: RackDesign, run: CableRun): number {
-  if (lib.racks.get(design.templateId)) {
-    for (const ep of [...run.from, ...run.to]) {
-      const p = design.placements.find((x) => x.id === ep.placementId);
-      if (p && isUnmountedPlacement(lib, design, p)) return 0;
-    }
+  if (!lib.racks.get(design.templateId)) return 0;
+  for (const ep of [...run.from, ...run.to]) {
+    const p = resolveBasePlacement(design, ep.placementId);
+    if (p && (isUnmountedPlacement(lib, design, p) || isUnmountedPlacementInstance(lib, design, ep.placementId))) return 0;
   }
   const manual = run.lengthM !== undefined && run.lengthM > 0 ? run.lengthM : undefined;
   return manual ?? estimateLengthM(lib, design, run) ?? 0;

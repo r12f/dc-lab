@@ -6,7 +6,7 @@ import { allPortRefs, parsePortRef } from '../device/ports';
 import { findProfile } from '../device/breakout';
 import { resolvePort, type ResolvedPort } from '../device/port-settings';
 import type { Placement, RackDesign } from './types';
-import { isUnmountedPlacement } from './placement';
+import { basePlacementId, findPlacementInstance, isUnmountedPlacement, isUnmountedPlacementInstance } from './placement';
 import { placedDevice, repeatCount } from './sizing';
 import { isDirectAttach } from '../optics/cable-types';
 import { cablesPerPort, directAttachEndCount } from '../ports/optic-match';
@@ -47,13 +47,23 @@ function unwiredPortCableShare(
 function wiredLegsByPort(lib: Library, design: RackDesign | undefined, placementId: string): Map<string, number> {
   const counts = new Map<string, number>();
   if (!design) return counts;
-  const unmountedIds = lib.racks.get(design.templateId)
-    ? new Set(design.placements.filter((p) => isUnmountedPlacement(lib, design, p)).map((p) => p.id))
-    : undefined;
+  const unmountedIds = new Set(design.placements.filter((p) => isUnmountedPlacement(lib, design, p)).map((p) => p.id));
   for (const run of design.cables) {
-    if (unmountedIds?.size && [...run.from, ...run.to].some((ep) => unmountedIds.has(ep.placementId))) continue;
+    if (
+      [...run.from, ...run.to].some(
+        (ep) =>
+          unmountedIds.has(basePlacementId(ep.placementId)) ||
+          isUnmountedPlacementInstance(lib, design, ep.placementId),
+      )
+    ) {
+      continue;
+    }
     for (const ep of [...run.from, ...run.to]) {
-      if (ep.placementId === placementId && ep.portRef) {
+      if (
+        basePlacementId(ep.placementId) === placementId &&
+        ep.portRef &&
+        findPlacementInstance(lib, design, ep.placementId)
+      ) {
         counts.set(ep.portRef, (counts.get(ep.portRef) ?? 0) + run.quantity);
       }
     }

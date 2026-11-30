@@ -6,6 +6,7 @@ import { onFace } from '../../domain/rack/side-elements';
 import type { RackTemplate } from '../../domain/rack/types';
 import type { RackGeometry } from '../../drawing/rack-geometry';
 import { placementRect } from './placed-device';
+import { basePlacementId, isUnmountedPlacement, resolveBasePlacement } from '../../domain/design/placement';
 import { sizedDevice } from '../../domain/design/sizing';
 
 /** Lane pitch in the cable channel: at most LANE_MAX, at least LANE_MIN (the channel widens to keep it). */
@@ -33,7 +34,7 @@ export interface CableLink {
  * (reachable from both faces).
  */
 export function endpointFace(lib: Library, design: RackDesign, ep: CableEndpoint): PortFace | undefined {
-  const p = design.placements.find((x) => x.id === ep.placementId);
+  const p = resolveBasePlacement(design, ep.placementId);
   if (!p) return undefined;
   if (p.mount.kind === 'side') {
     const id = p.mount.elementId;
@@ -51,7 +52,7 @@ export function endpointFace(lib: Library, design: RackDesign, ep: CableEndpoint
 export function cableLinks(lib: Library, design: RackDesign): CableLink[] {
   const byKey = new Map<string, CableLink>();
   for (const run of design.cables) {
-    const ids = [...new Set([...run.from, ...run.to].map((e) => e.placementId))].sort();
+    const ids = [...new Set([...run.from, ...run.to].map((e) => basePlacementId(e.placementId)))].sort();
     const faces = [...new Set([...run.from, ...run.to].map((e) => endpointFace(lib, design, e)).filter((f): f is PortFace => !!f))].sort();
     const key = `${ids.join('|')}#${run.route}#${faces.join('+')}`;
     let link = byKey.get(key);
@@ -106,7 +107,10 @@ export function routeCables(lib: Library, design: RackDesign, rack: RackTemplate
   const find = (id: string) => design.placements.find((p) => p.id === id);
   const placed = cableLinks(lib, design).filter((l) => !face || linkOnFace(l, face)).map((link) => {
     const ends = link.placementIds
-      .map((id) => { const p = find(id); return p && exitPoint(lib, rack, geo, p, link.route); })
+      .map((id) => {
+        const p = find(id);
+        return p && !isUnmountedPlacement(lib, design, p) ? exitPoint(lib, rack, geo, p, link.route) : undefined;
+      })
       .filter((e): e is [number, number] => !!e);
     // A device not drawn on this face (e.g. a PDU in a rear-only bay) leaves no end; a link needs two.
     if (ends.length < 2) return undefined;

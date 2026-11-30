@@ -6,7 +6,7 @@ import type { RackDesign } from './types';
 import { effectiveLengthM } from './cabling';
 import { activeCableW, opticCounts } from './optics';
 import { isUnmountedPlacement, placementProblem } from './placement';
-import { placedDevice } from './sizing';
+import { placedDevice, repeatCount } from './sizing';
 import { memoByDesign } from './memo';
 import { bomItem, cableRunItem } from './bom-items';
 
@@ -63,10 +63,12 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
       m.warnings.push(`${p.label}: unknown device "${p.deviceId}"`);
       continue;
     }
-    const problem = placementProblem(lib, design, device, p.mount, p.id);
-    if (problem) m.warnings.push(`${p.label}: ${problem}`);
-    if (rack && isUnmountedPlacement(lib, design, p)) continue;
-    m.deviceCount += 1;
+    const problem = rack ? placementProblem(lib, design, device, p.mount, p.id) : 'Unknown rack template';
+    if (rack && problem) m.warnings.push(`${p.label}: ${problem}`);
+    if (isUnmountedPlacement(lib, design, p)) continue;
+    if (traitsOf(device.category).filler !== 'reserved') {
+      m.deviceCount += repeatCount(device, p.repeat);
+    }
     if (rack && p.mount.kind === 'rack') m.usedUnits += Math.max(1, unitsIn(device.height, rack.unitSystem));
     const cooling = isCoolingCategory(device.category) ? device.cooling : undefined;
     const pumpW = cooling?.pumpW ?? 0;

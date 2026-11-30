@@ -17,9 +17,8 @@ interface FilterProps {
 
 /** "Devices n/m": which placed devices are shown (fillers left out); links of hidden devices are not drawn. */
 export function DeviceFilterMenu({ lib, design, filter, onChange }: FilterProps) {
-  const hasRack = Boolean(lib.racks.get(design.templateId));
   const devices = design.placements.filter((p) => {
-    if (hasRack && isUnmountedPlacement(lib, design, p)) return false;
+    if (isUnmountedPlacement(lib, design, p)) return false;
     const d = lib.devices.get(p.deviceId);
     return d && !traitsOf(d.category).filler;
   });

@@ -93,4 +93,4 @@ Empty slots are drawn as dashed boxes inside the element; slots exist only where
 - Export SVG.
 
 **Built-in templates cannot be deleted**: ✕ is disabled for them (tooltip "Built-in items cannot be deleted");
-only project templates are deleted. Duplicate a built-in to change it.
+only project templates are deleted. Duplicate a built-in to change it. Deleting a custom rack template preserves the last known floor-tile footprint on dependent rack designs, surfaces missing-template warnings in Rack Designer and DC Layout until re-targeted via the Rack Designer `Rack template` selector, and avoids reusing referenced template IDs on subsequent `+ New` creations.

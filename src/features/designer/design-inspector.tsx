@@ -2,10 +2,11 @@ import type { Library } from '../../domain/library/library';
 import type { RackDesign } from '../../domain/design/types';
 import { Button } from '../../ui/button';
 import { Tabs } from '../../ui/tabs';
-import { Section, TextField } from '../../ui/fields';
+import { Section, SelectField, TextField } from '../../ui/fields';
 import { ABBR_MAX, abbrProblem } from '../../domain/design/abbr';
 import { isUnmountedPlacement } from '../../domain/design/placement';
 import type { DesignEditor } from './use-design-editor';
+import { orderedRackTemplatesForNewDesign } from './new-design-form';
 import { PlacementPanel } from './placement-panel';
 import { CablesPanel } from './cables-panel';
 import { RackSummaryPanel } from './rack-summary-panel';
@@ -28,6 +29,14 @@ interface Props {
 export function DesignInspector({ lib, design, editor, placementId, onSelectPlacement, tab, onTabChange, cableId, onSelectCable, onError }: Props) {
   const placement = design.placements.find((p) => p.id === placementId);
   const unmounted = design.placements.filter((p) => isUnmountedPlacement(lib, design, p));
+  const racks = orderedRackTemplatesForNewDesign(lib.racks.items());
+  const currentRack = lib.racks.get(design.templateId);
+  const templateOptions = [
+    ...(!currentRack
+      ? [{ value: design.templateId, label: design.templateId ? `${design.templateId} (missing)` : '— Select rack template —' }]
+      : []),
+    ...racks.map((r) => ({ value: r.id, label: r.name })),
+  ];
   return (
     <div className="inspector-inner">
       <div className="row2">
@@ -35,6 +44,15 @@ export function DesignInspector({ lib, design, editor, placementId, onSelectPlac
         <TextField label={`Abbreviation (≤ ${ABBR_MAX})`} value={design.abbr} onChange={editor.setAbbr} />
       </div>
       {abbrProblem(design.abbr) && <p className="error">{abbrProblem(design.abbr)}</p>}
+      <SelectField
+        label="Rack template"
+        value={design.templateId}
+        options={templateOptions}
+        onChange={(id) => editor.setTemplate?.(id)}
+      />
+      {!currentRack && (
+        <p className="error">{`Unknown rack template "${design.templateId}" — select a rack template above.`}</p>
+      )}
       <Tabs<InspectorTab>
         tabs={[{ id: 'summary', label: 'BOM & metrics' }, { id: 'placement', label: 'Device' }, { id: 'cables', label: `Cables (${design.cables.length})` }]}
         value={tab}

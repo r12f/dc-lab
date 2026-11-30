@@ -1,7 +1,7 @@
 import type { Library } from '../library/library';
 import { isCoolingCategory, traitsOf } from '../device/categories';
 import type { BreakoutProfile, DeviceDefinition, PortGroup } from '../device/types';
-import { isUnmountedPlacement } from '../design/placement';
+import { isUnmountedPlacement, unitSystemProblem } from '../design/placement';
 import type { RackDesign } from '../design/types';
 import type { CableEnd, CableMedia, OpticDefinition } from '../optics/types';
 import { rackRole } from '../rack/types';
@@ -88,7 +88,7 @@ function getDevicePortsInfo(device: DeviceDefinition): CachedDevicePorts {
 /** True when `design` uses an IT rack template (`rackRole(tpl.kind) === 'it'`), rather than a CDU, power, or chiller infrastructure template. */
 export function isItRackDesign(lib: Library, design: RackDesign): boolean {
   const tpl = lib.racks.get(design.templateId);
-  return !tpl || rackRole(tpl.kind) === 'it';
+  return Boolean(tpl && rackRole(tpl.kind) === 'it');
 }
 
 /** True when `d` is IT, network, optical-patch, or console equipment eligible for a topology `device_set_group` (excludes power-distribution, cooling, facility, and filler hardware). */
@@ -2201,20 +2201,32 @@ export function rackDesignProblems(
       problems.push({ message: `group ${g.name}: rack_design "${g.rackDesign}" is not in Rack Designer` });
       continue;
     }
+    const tpl = lib.racks.get(design.templateId);
+    if (!tpl) {
+      problems.push({
+        message: `group ${g.name}: rack_design "${design.name}" (${design.id}) references unknown rack template "${design.templateId}"`,
+      });
+      continue;
+    }
     if (!isItRackDesign(lib, design)) {
-      const tplKind = lib.racks.get(design.templateId)?.kind ?? 'non-IT';
+      const tplKind = tpl.kind;
       problems.push({
         message: `group ${g.name}: rack_design "${design.name}" (${design.id}) uses an infrastructure (${tplKind}) rack template instead of an IT rack template`,
       });
       continue;
     }
-    const hasRack = Boolean(lib.racks.get(design.templateId));
     if (g.deviceType) {
+      const dev = lib.devices.get(g.deviceType);
+      if (dev && unitSystemProblem(dev, tpl)) {
+        problems.push({
+          message: `group ${g.name}: rack_design "${design.name}" (${design.id}) uses a ${tpl.unitSystem} rack template, which does not fit ${dev.height.system} device ${dev.name} (${g.deviceType})`,
+        });
+        continue;
+      }
       const hasRackMounted = design.placements.some(
-        (p) => p.mount.kind === 'rack' && (!hasRack || !isUnmountedPlacement(lib, design, p)) && p.deviceId === g.deviceType,
+        (p) => p.mount.kind === 'rack' && !isUnmountedPlacement(lib, design, p) && p.deviceId === g.deviceType,
       );
       if (!hasRackMounted) {
-        const dev = lib.devices.get(g.deviceType);
         const devDesc = dev ? `${dev.name} (${g.deviceType})` : g.deviceType;
         problems.push({
           message: `group ${g.name}: rack_design "${design.name}" (${design.id}) has no rack-mounted placement of ${devDesc}`,
@@ -2222,7 +2234,7 @@ export function rackDesignProblems(
       }
     } else {
       const hasAnyItPlacement = design.placements.some((p) => {
-        if (p.mount.kind !== 'rack' || (hasRack && isUnmountedPlacement(lib, design, p))) return false;
+        if (p.mount.kind !== 'rack' || isUnmountedPlacement(lib, design, p)) return false;
         const dev = lib.devices.get(p.deviceId);
         return !dev || isTopoGroupDevice(dev);
       });

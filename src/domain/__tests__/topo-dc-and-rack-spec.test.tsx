@@ -67,7 +67,7 @@ function makeDesign(overrides: Partial<RackDesign> & Pick<RackDesign, 'id' | 'na
   return {
     schema: DESIGN_SCHEMA,
     abbr: 'RK',
-    templateId: 'rack-42u-600x1200',
+    templateId: 'network-42ru-600',
     placements: [],
     cables: [],
     ...overrides,

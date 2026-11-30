@@ -9,8 +9,10 @@ const EPS = 1e-9;
 
 /** Tiles an assigned design occupies along the row: its template's computed footprint (may be half tiles, e.g. 1.5). */
 export function tileWidthOf(lib: Library, design: RackDesign | undefined): number {
-  const rack = design && lib.racks.get(design.templateId);
-  return rack ? footprintTiles(rack).wide : 1;
+  if (!design) return 1;
+  const rack = lib.racks.get(design.templateId);
+  if (rack) return footprintTiles(rack).wide;
+  return design.fallbackTileWidth && design.fallbackTileWidth > 0 ? design.fallbackTileWidth : 1;
 }
 
 /** Half-open span [start, end) of an assignment along its row, in tiles. */

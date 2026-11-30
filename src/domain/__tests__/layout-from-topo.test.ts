@@ -888,7 +888,9 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const busbarServerDev = {
       ...lib.devices.get('gpu-tray-1ru-lc-4x800g')!,
       id: 'busbar-lc-server-1ru',
-      name: '1RU Busbar Liquid-Cooled Compute Node',
+      name: '1OU Busbar Liquid-Cooled Compute Node',
+      height: { units: 1, system: 'OU' as const },
+      power: { typicalW: 3000, maxW: 3500 },
       psus: { count: 2, inlet: 'Busbar' as const, ratedW: 0 },
     };
     const busbarLib = new Library(SHIPPED_CATALOG, {

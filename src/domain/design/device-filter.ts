@@ -1,5 +1,6 @@
 import type { Library } from '../library/library';
 import type { CableType } from '../optics/types';
+import { basePlacementId } from './placement';
 import type { CableRun, RackDesign } from './types';
 
 /** Device and cable-type filters of the Rack Designer canvas (session only, per design). */
@@ -17,7 +18,7 @@ export function runCableType(lib: Library, run: CableRun): CableType | undefined
 
 /** A run is shown when every device it touches is shown and its cable item is shown. */
 export function runShown(_lib: Library, run: CableRun, f: ViewFilter): boolean {
-  if ([...run.from, ...run.to].some((e) => f.hiddenDevices.has(e.placementId))) return false;
+  if ([...run.from, ...run.to].some((e) => f.hiddenDevices.has(e.placementId) || f.hiddenDevices.has(basePlacementId(e.placementId)))) return false;
   return !f.hiddenCables.has(run.mediaId);
 }
 
@@ -38,7 +39,7 @@ export function visibleCables(lib: Library, design: RackDesign, f: ViewFilter): 
  */
 export function visibleDesign(lib: Library, design: RackDesign, f: ViewFilter): RackDesign {
   if (noFilter(f)) return design;
-  const shown = (id: string) => !f.hiddenDevices.has(id);
+  const shown = (id: string) => !f.hiddenDevices.has(id) && !f.hiddenDevices.has(basePlacementId(id));
   return {
     ...design,
     placements: design.placements.filter((p) => shown(p.id)),

@@ -1,9 +1,11 @@
 import type { Library } from '../library/library';
 import type { RackDesign } from './types';
 import { placementProblem } from './placement';
-import { cableIssues } from './connectors';
-import { computeRackMetrics } from './metrics';
+import { cableIssues, endpointLabel } from './connectors';
+import { computeRackMetrics, rackPowerWarnings, type RackMetrics } from './metrics';
 import { memoByDesign } from './memo';
+
+const EMPTY_WARNINGS: readonly string[] = [];
 
 /** Every problem of a design, attached to what it is about so the elevation can mark it. */
 export interface DesignIssues {
@@ -19,11 +21,60 @@ export interface DesignIssues {
 /** Every problem of the design; cached per (library, design) snapshot. */
 export const designIssues = memoByDesign(computeDesignIssues);
 
+/** Human-readable in-rack cable warnings (`"<from> → <to>: <msg>"`) for a design; cached per (library, design) snapshot. */
+export const rackDesignCableWarnings = memoByDesign((lib: Library, design: RackDesign): readonly string[] => {
+  if (design.cables.length === 0) return EMPTY_WARNINGS;
+  const out: string[] = [];
+  for (const run of design.cables) {
+    const list = cableIssues(lib, design, run);
+    if (list.length === 0) continue;
+    const from = run.from.map((e) => endpointLabel(design, e)).join(', ') || '?';
+    const to = run.to.map((e) => endpointLabel(design, e)).join(', ') || '?';
+    for (const msg of list) out.push(`${from} → ${to}: ${msg}`);
+  }
+  return out.length > 0 ? out : EMPTY_WARNINGS;
+});
+
+/**
+ * Active rack-design warnings for a placed rack assignment (placement errors, missing template, rack power/supply/load
+ * overloads including optional cross-rack active plug power `crossW`, and in-rack cable issues).
+ */
+export function assignmentDesignWarnings(
+  rm: RackMetrics,
+  cableWarnings: readonly string[],
+  crossW = 0,
+): readonly string[] {
+  if (crossW === 0) {
+    if (rm.warnings.length === 0 && cableWarnings.length === 0) return EMPTY_WARNINGS;
+    if (cableWarnings.length === 0) return rm.warnings;
+    if (rm.warnings.length === 0) return cableWarnings;
+    return [...rm.warnings, ...cableWarnings];
+  }
+  const powerWarns = rackPowerWarnings(rm.maxW + crossW, rm.rackMaxPowerW, rm.supplyCapacityW);
+  if (rm.warnings.length === 0) {
+    if (powerWarns.length === 0 && cableWarnings.length === 0) return EMPTY_WARNINGS;
+    if (cableWarnings.length === 0) return powerWarns;
+    if (powerWarns.length === 0) return cableWarnings;
+    return [...powerWarns, ...cableWarnings];
+  }
+  return [
+    ...rm.warnings.filter((w) => !w.startsWith('Max power ') && !w.startsWith('Payload ')),
+    ...powerWarns,
+    ...rm.warnings.filter((w) => w.startsWith('Payload ')),
+    ...cableWarnings,
+  ];
+}
+
 function computeDesignIssues(lib: Library, design: RackDesign): DesignIssues {
   const placements = new Map<string, string[]>();
+  const hasRack = Boolean(lib.racks.get(design.templateId));
   for (const p of design.placements) {
     const d = lib.devices.get(p.deviceId);
-    const problem = d ? placementProblem(lib, design, d, p.mount, p.id) : `Unknown device "${p.deviceId}"`;
+    const problem = !d
+      ? `Unknown device "${p.deviceId}"`
+      : hasRack
+        ? placementProblem(lib, design, d, p.mount, p.id)
+        : undefined;
     if (problem) placements.set(p.id, [problem]);
   }
   const cables = new Map<string, string[]>();

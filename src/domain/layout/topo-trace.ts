@@ -7,7 +7,7 @@ import type { DcLayout } from './types';
 import { displayRackLabel } from './assign';
 import type { DesignLookup } from './tiles';
 import type { Placement } from '../design/types';
-import { isUnmountedPlacement } from '../design/placement';
+import { expandPlacements, findPlacementInstance, isUnmountedPlacementInstance, placementInstanceLabel } from '../design/placement';
 import { placedDevice } from '../design/sizing';
 import { unitsIn } from '../units';
 import { CATEGORY_TRAITS } from '../device/categories';
@@ -81,8 +81,8 @@ export function normalizeTracePicks(
   };
   const hasRack = Boolean(lib.racks.get(design.templateId));
   for (const p of ports) {
-    const pl = design.placements.find((x) => x.id === p.placementId);
-    if (!pl || (hasRack && isUnmountedPlacement(lib, design, pl))) continue;
+    const pl = findPlacementInstance(lib, design, p.placementId);
+    if (!pl || (hasRack && isUnmountedPlacementInstance(lib, design, p.placementId))) continue;
     const n = portConnectorCount(lib, design, p.placementId, p.portRef);
     if (n <= 0) continue;
     if (n === 1) {
@@ -139,8 +139,8 @@ export function sidePorts(lib: Library, designs: DesignLookup, layout: DcLayout,
   // skip deleted placements, deleted devices, or out-of-range ports/connectors.
   const hasRack = Boolean(lib.racks.get(design.templateId));
   const keys = (placementId: string, portRef: string, connector?: number): string[] => {
-    const pl = design.placements.find((x) => x.id === placementId);
-    if (!pl || (hasRack && isUnmountedPlacement(lib, design, pl))) return [];
+    const pl = findPlacementInstance(lib, design, placementId);
+    if (!pl || (hasRack && isUnmountedPlacementInstance(lib, design, placementId))) return [];
     const n = portConnectorCount(lib, design, placementId, portRef);
     if (n <= 0) return [];
     const base = { assignmentId: a.id, placementId, portRef };
@@ -156,7 +156,7 @@ export function sidePorts(lib: Library, designs: DesignLookup, layout: DcLayout,
     return [...new Set(side.ports.flatMap((x) => keys(x.placementId, x.portRef, x.connector)))];
   }
   const out: string[] = [];
-  for (const p of design.placements) {
+  for (const p of expandPlacements(lib, design)) {
     const d = placedDevice(lib, design, p);
     if (d) for (const portRef of devicePorts(d, false)) out.push(...keys(p.id, portRef));
   }
@@ -198,8 +198,8 @@ export function rackPortLayout(lib: Library, design: RackDesign): RackPortDevice
     return p.mount.position + (d && rack ? Math.max(1, unitsIn(d.height, rack.unitSystem)) : 1) - 1;
   };
   const out: RackPortDevice[] = [];
-  for (const p of [...design.placements].sort((a, b) => top(b) - top(a))) {
-    if (rack && isUnmountedPlacement(lib, design, p)) continue;
+  for (const p of [...expandPlacements(lib, design)].sort((a, b) => top(b) - top(a))) {
+    if (rack && isUnmountedPlacementInstance(lib, design, p.id)) continue;
     const device = placedDevice(lib, design, p);
     if (!device) continue;
     const faces = (['front', 'rear'] as const).map((face) => ({ face, groups: drawOrder(cableGroupsOnFace(device, face)) }))
@@ -246,8 +246,8 @@ export function traceGraph(
   };
   const endpointExists = (aid: string, e: CableEndpoint): boolean => {
     const d = designFor(aid);
-    const p = d?.placements.find((x) => x.id === e.placementId);
-    if (!d || !p || (lib.racks.get(d.templateId) && isUnmountedPlacement(lib, d, p))) return false;
+    const p = d ? findPlacementInstance(lib, d, e.placementId) : undefined;
+    if (!d || !p || (lib.racks.get(d.templateId) && isUnmountedPlacementInstance(lib, d, e.placementId))) return false;
     const n = portLegsCount(aid, e.placementId, e.portRef);
     if (n <= 0) return false;
     return e.connector === undefined || (e.connector >= 1 && e.connector <= n);
@@ -282,7 +282,7 @@ export function traceGraph(
     if (!design) continue;
     // Pass-through groups (from the device model): port i continues as port i of its other face when cabled on both
     // faces (or when one face was explicitly picked alone and its twin face has a physical cable).
-    for (const p of design.placements) {
+    for (const p of expandPlacements(lib, design)) {
       const d = lib.devices.get(p.deviceId);
       for (const g of d?.ports ?? []) {
         if (!g.passThrough) continue;
@@ -334,7 +334,7 @@ function pinnedDevicesFor(
     const pickedKeys = new Set(sidePorts(lib, designs, layout, side));
     const touchedPlacements = new Set(side.ports.map((p) => p.placementId));
     for (const pid of touchedPlacements) {
-      const pl = design.placements.find((p) => p.id === pid);
+      const pl = findPlacementInstance(lib, design, pid);
       const d = pl && placedDevice(lib, design, pl);
       if (!pl || !d) continue;
       let hasUnpickedDataLeg = false;
@@ -372,7 +372,9 @@ function nodeFn(
   // Mgmt, console and power ports are reached but never transited; pass-through groups only continue to their own twin port.
   const transit = new Map<string, Map<string, boolean>>();
   for (const a of layout.assignments) {
-    for (const p of designs(a.designId)?.placements ?? []) {
+    const design = designs(a.designId);
+    if (!design) continue;
+    for (const p of expandPlacements(lib, design)) {
       if (pinnedDevices.has(`${a.id}#${p.id}`)) continue;
       const d = lib.devices.get(p.deviceId);
       if (!d) continue;
@@ -494,7 +496,7 @@ export function traceSideLabel(lib: Library, designs: DesignLookup, layout: DcLa
   const d = a && designs(a.designId);
   const validPorts = normalizeTracePicks(lib, d, side.ports);
   const devs = [...new Set(validPorts.map((x) => x.placementId))].map(
-    (id) => d?.placements.find((p) => p.id === id)?.label ?? id,
+    (id) => (d ? (findPlacementInstance(lib, d, id)?.label ?? placementInstanceLabel(d, id)) : undefined) ?? id,
   );
   const n = validPorts.length;
   return [
@@ -688,7 +690,9 @@ function passGroupLookup(lib: Library, designs?: DesignLookup, layout?: DcLayout
   if (!designs || !layout) return () => false;
   const byDev = new Map<string, Set<string>>();
   for (const a of layout.assignments) {
-    for (const p of designs(a.designId)?.placements ?? []) {
+    const design = designs(a.designId);
+    if (!design) continue;
+    for (const p of expandPlacements(lib, design)) {
       const d = lib.devices.get(p.deviceId);
       if (!d) continue;
       const groups = new Set(d.ports.filter((g) => g.passThrough || g.passThroughOf).map((g) => g.id));
@@ -793,8 +797,8 @@ export function traceDrawing(lib: Library, designs: DesignLookup, layout: DcLayo
     const { assignmentId, placementId, portRef, connector } = parseTracePortKey(portKey);
     const a = layout.assignments.find((x) => x.id === assignmentId);
     const d = a && designs(a.designId);
-    const p = d?.placements.find((x) => x.id === placementId);
-    if (!d || !p || (lib.racks.get(d.templateId) && isUnmountedPlacement(lib, d, p))) return false;
+    const p = d ? findPlacementInstance(lib, d, placementId) : undefined;
+    if (!d || !p || (lib.racks.get(d.templateId) && isUnmountedPlacementInstance(lib, d, placementId))) return false;
     const n = portConnectorCount(lib, d, placementId, portRef);
     return n > 0 && (connector === undefined || (connector >= 1 && connector <= n));
   };
@@ -921,7 +925,8 @@ export function traceDrawing(lib: Library, designs: DesignLookup, layout: DcLayo
   for (const k of ports.keys()) {
     const [aid, pid] = k.split('#');
     const a = layout.assignments.find((x) => x.id === aid);
-    const pl = a && designs(a.designId)?.placements.find((x) => x.id === pid);
+    const d = a ? designs(a.designId) : undefined;
+    const pl = d ? findPlacementInstance(lib, d, pid) : undefined;
     if (!hasPassThrough(pl ? lib.devices.get(pl.deviceId) : undefined)) continue;
     const served = trace.links.flatMap((l) => (deviceKey(l.a) === k ? [l.b] : deviceKey(l.b) === k ? [l.a] : []))
       .map(deviceKey).filter((d) => d !== k && rackOf(d) === rackOf(k) && Number.isFinite(col.get(d)));
@@ -945,7 +950,7 @@ export function traceDrawing(lib: Library, designs: DesignLookup, layout: DcLayo
     const a = layout.assignments.find((x) => x.id === assignmentId);
     const row = a ? layout.rows?.find((r) => r.id === a.rowId) : undefined;
     const design = a && designs(a.designId);
-    const p = design?.placements.find((x) => x.id === placementId);
+    const p = design ? findPlacementInstance(lib, design, placementId) : undefined;
     const device = p ? lib.devices.get(p.deviceId) : undefined;
     devNodes.push({
       key, assignmentId, placementId, rack: a ? displayRackLabel(a, row) : assignmentId, label: p?.label ?? placementId, sub: device?.name ?? '',

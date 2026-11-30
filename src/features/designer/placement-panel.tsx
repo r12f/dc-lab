@@ -62,8 +62,10 @@ export function PlacementPanel({ lib, design, placement: p, templateId, editor, 
           );
         const curKey = `${mount.elementId}:${mount.slot}`;
         if (valid.some((o) => o.value === curKey)) return valid;
-        const curLabel = rack?.sideElements.find((e) => e.id === mount.elementId)?.name ?? mount.elementId;
-        return [{ value: curKey, label: `${curLabel}, slot ${mount.slot} (missing)` }, ...valid];
+        const curEl = rack?.sideElements.find((e) => e.id === mount.elementId);
+        const curLabel = curEl?.name ?? mount.elementId;
+        const status = curEl && mount.slot >= 1 && mount.slot <= curEl.slots ? 'incompatible' : 'missing';
+        return [{ value: curKey, label: `${curLabel}, slot ${mount.slot} (${status})` }, ...valid];
       })()
     : [];
 

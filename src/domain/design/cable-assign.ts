@@ -3,7 +3,7 @@ import type { PortFace } from '../device/types';
 import { cableGroupsOnFace, findGroup, formatPortRef, PSU_GROUP_ID } from '../device/ports';
 import { endpointLegs } from './connectors';
 import { canonicalEndpoint, crossRackKeys, endpointKey, hasLiveRunEndpoints, isEndpointPortPresent, resolvedPortLegs } from './cross-rack';
-import { isUnmountedPlacement } from './placement';
+import { expandPlacements, isUnmountedPlacementInstance, placementInstanceLabel } from './placement';
 import { placedDevice } from './sizing';
 import { estimateLengthM } from './cabling';
 import type { CableEndpoint, CableRoute, CableRun, Placement, RackDesign } from './types';
@@ -126,7 +126,9 @@ export function splitSelection(
     return partitionByIds(new Set(order.filter((pid) => traits.get(pid) === firstTrait)));
   };
 
-  const placementById = design ? new Map(design.placements.map((p) => [p.id, p])) : undefined;
+  const placementById = design
+    ? new Map((lib ? expandPlacements(lib, design) : design.placements).map((p) => [p.id, p]))
+    : undefined;
   const traitCandidates: { a: CableEndpoint[]; b: CableEndpoint[] }[] = [];
   if (lib && design && placementById) {
     const byRole = twoWayByTrait((pid, eps) => {
@@ -234,14 +236,10 @@ export function planAssignments(
   const normA = a.map((e) => canonicalEndpoint(lib, design, e));
   const normB = b.map((e) => canonicalEndpoint(lib, design, e));
   if (lib.racks.get(design.templateId)) {
-    const placementById = new Map(design.placements.map((p) => [p.id, p]));
-    const unmountedEnd = [...normA, ...normB].find((e) => {
-      const p = placementById.get(e.placementId);
-      return !p || isUnmountedPlacement(lib, design, p);
-    });
+    const unmountedEnd = [...normA, ...normB].find((e) => isUnmountedPlacementInstance(lib, design, e.placementId));
     if (unmountedEnd) {
-      const p = placementById.get(unmountedEnd.placementId);
-      return { runs: [], error: `${p?.label ?? unmountedEnd.placementId} is unmounted` };
+      const lbl = placementInstanceLabel(design, unmountedEnd.placementId);
+      return { runs: [], error: `${lbl ?? unmountedEnd.placementId} is unmounted` };
     }
   }
   const used = usedConnectors(design, lib);

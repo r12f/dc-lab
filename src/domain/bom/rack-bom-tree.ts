@@ -37,7 +37,7 @@ export const buildRackBomTree = memoByDesign(computeBuildRackBomTree);
 
 function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | undefined {
   const rack = lib.racks.get(design.templateId);
-  if (!rack) return undefined;
+  if (!rack) return { key: `design:${design.id}`, label: design.name, children: [] };
   const item = (itemTypeId: string, pickKey?: string) => bomItem(lib, design, itemTypeId, pickKey);
   const pick = (itemTypeId: string, v: { id: string } | undefined, pickKey = itemTypeId, siKey = pickKey) =>
     ({ itemTypeId, pickKey, itemId: v?.id, siKey, siAdjustable: !!design.bomSiAdjustable?.[siKey] });

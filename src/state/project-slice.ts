@@ -1,6 +1,7 @@
 import type { StateCreator } from 'zustand';
 import { BUILTIN_CATALOG } from '../catalog';
 import { reconcileDesignPorts } from '../domain/design/cross-rack';
+import { basePlacementId } from '../domain/design/placement';
 import { placedDevice } from '../domain/design/sizing';
 import type { Placement } from '../domain/design/types';
 import {
@@ -25,6 +26,7 @@ import { emptyProject, type BuiltinProfiles, type Project } from '../domain/proj
 import { mergeProjects } from '../domain/project/serializer';
 import type { PropertyDef, PropertyValue } from '../domain/properties/types';
 import { isValidPropertyValue, normalizePropertyDef, withValue } from '../domain/properties/properties';
+import { footprintTiles } from '../domain/rack/side-elements';
 import { normalizeRack, type RackTemplate } from '../domain/rack/types';
 import { useTraces } from './traces';
 import { useTopoExport } from './topo-export';
@@ -279,7 +281,13 @@ function syncLayoutCrossCables(project: Project, deletedCableMediaId?: string, b
   const lib = new Library(builtin, project, project.hiddenBuiltins, project.builtinProperties, project.builtinProfiles);
   let designsChanged = false;
   const rackDesigns = project.rackDesigns.map((d) => {
-    const next = reconcileDesignPorts(lib, d);
+    let base = d;
+    if (base.fallbackTileWidth !== undefined && lib.racks.get(base.templateId)) {
+      const { fallbackTileWidth: _fw, ...rest } = base;
+      void _fw;
+      base = rest;
+    }
+    const next = reconcileDesignPorts(lib, base);
     if (next !== d) designsChanged = true;
     return next;
   });
@@ -373,6 +381,7 @@ export function cascadeCatalogRemoval(
   id: string,
   builtin: CatalogSet = BUILTIN_CATALOG,
 ): Project {
+  const deletedRack = key === 'racks' ? project.racks.find((r) => r.id === id) : undefined;
   let nextProject: Project = {
     ...project,
     [key]: (project[key] as { id: string }[]).filter((i) => i.id !== id),
@@ -464,18 +473,23 @@ export function cascadeCatalogRemoval(
     if (key === 'devices') {
       const removedPlacements = new Set(d.placements.filter((p) => p.deviceId === id).map((p) => p.id));
       if (removedPlacements.size > 0) {
-        const crossRack = d.crossRack?.filter((e) => !removedPlacements.has(e.placementId));
+        const crossRack = d.crossRack?.filter((e) => !removedPlacements.has(basePlacementId(e.placementId)));
         next = {
           ...next,
           placements: d.placements.filter((p) => !removedPlacements.has(p.id)),
           crossRack,
-          cables: d.cables.filter((c) => [...c.from, ...c.to].every((t) => !removedPlacements.has(t.placementId))),
+          cables: d.cables.filter((c) => [...c.from, ...c.to].every((t) => !removedPlacements.has(basePlacementId(t.placementId)))),
         };
       }
     } else if (key === 'cableMedia') {
       const cables = d.cables.filter((c) => c.mediaId !== id);
       if (cables.length !== d.cables.length) {
         next = { ...next, cables };
+      }
+    } else if (key === 'racks' && d.templateId === id && deletedRack) {
+      const fallbackTileWidth = footprintTiles(deletedRack).wide;
+      if (d.fallbackTileWidth !== fallbackTileWidth) {
+        next = { ...next, fallbackTileWidth };
       }
     }
     return next;
