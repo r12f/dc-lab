@@ -3,6 +3,7 @@ import type { PortFace } from '../device/types';
 import { cableGroupsOnFace, findGroup, formatPortRef, PSU_GROUP_ID } from '../device/ports';
 import { endpointLegs } from './connectors';
 import { canonicalEndpoint, crossRackKeys, endpointKey, hasLiveRunEndpoints, isEndpointPortPresent, resolvedPortLegs } from './cross-rack';
+import { isUnmountedPlacement } from './placement';
 import { placedDevice } from './sizing';
 import { estimateLengthM } from './cabling';
 import type { CableEndpoint, CableRoute, CableRun, Placement, RackDesign } from './types';
@@ -232,6 +233,17 @@ export function planAssignments(
   }
   const normA = a.map((e) => canonicalEndpoint(lib, design, e));
   const normB = b.map((e) => canonicalEndpoint(lib, design, e));
+  if (lib.racks.get(design.templateId)) {
+    const placementById = new Map(design.placements.map((p) => [p.id, p]));
+    const unmountedEnd = [...normA, ...normB].find((e) => {
+      const p = placementById.get(e.placementId);
+      return !p || isUnmountedPlacement(lib, design, p);
+    });
+    if (unmountedEnd) {
+      const p = placementById.get(unmountedEnd.placementId);
+      return { runs: [], error: `${p?.label ?? unmountedEnd.placementId} is unmounted` };
+    }
+  }
   const used = usedConnectors(design, lib);
   const taken = [...normA, ...normB].find((e) => used.has(endpointKey(e)));
   if (taken) return { runs: [], error: `${taken.portRef}${taken.connector ? `.${taken.connector}` : ''} is already connected` };

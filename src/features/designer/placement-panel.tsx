@@ -4,7 +4,7 @@ import type { Placement, RackDesign } from '../../domain/design/types';
 import type { PortFace } from '../../domain/device/types';
 import { formatHeight, formatPower } from '../../domain/units';
 import { Button } from '../../ui/button';
-import { Field, NumberField, Section, SelectField, TextField } from '../../ui/fields';
+import { NumberField, Section, SelectField, TextField } from '../../ui/fields';
 import { DeviceDrawing } from '../devices/drawing/device-drawing';
 import { resolvePlacedPort } from '../../domain/design/optics';
 import { defaultMount, placementProblem } from '../../domain/design/placement';
@@ -34,14 +34,6 @@ const faceOptions = [{ value: 'front' as PortFace, label: 'Front' }, { value: 'r
 
 export function PlacementPanel({ lib, design, placement: p, templateId, editor, onRemoved, onError }: Props) {
   const [port, setPort] = useState<string>();
-  const curPos = p.mount.kind === 'rack' ? p.mount.position : 1;
-  const [posDraft, setPosDraft] = useState(() => String(curPos));
-  const [posFocused, setPosFocused] = useState(false);
-  const [prevPos, setPrevPos] = useState(curPos);
-  if (curPos !== prevPos) {
-    setPrevPos(curPos);
-    if (!posFocused) setPosDraft(String(curPos));
-  }
   const device = lib.devices.get(p.deviceId);
   if (!device) return <p className="muted">Unknown device {p.deviceId}</p>;
   const activePort = (() => {
@@ -94,42 +86,8 @@ export function PlacementPanel({ lib, design, placement: p, templateId, editor, 
         )}
         {mount.kind === 'rack' ? (
           <div className="row2">
-            <Field label="Bottom unit">
-              <input
-                type="number"
-                min={1}
-                value={posFocused ? posDraft : mount.position}
-                onFocus={() => {
-                  setPosFocused(true);
-                  setPosDraft(String(mount.position));
-                }}
-                onChange={(e) => {
-                  const raw = e.target.value;
-                  const s = raw.trim();
-                  if (s === '') {
-                    setPosDraft(raw);
-                    return;
-                  }
-                  const n = Number(s);
-                  if (!Number.isFinite(n)) {
-                    setPosDraft(raw);
-                    return;
-                  }
-                  if (n < 1) {
-                    setPosDraft('1');
-                    onError(editor.moveTo(p.id, { ...mount, position: 1 }));
-                    return;
-                  }
-                  const unit = Math.round(n);
-                  setPosDraft(raw);
-                  onError(editor.moveTo(p.id, { ...mount, position: unit }));
-                }}
-                onBlur={() => {
-                  setPosFocused(false);
-                  setPosDraft(String(mount.position));
-                }}
-              />
-            </Field>
+            <NumberField label="Bottom unit" value={mount.position} min={1}
+              onChange={(pos) => onError(editor.moveTo(p.id, { ...mount, position: Math.max(1, Math.round(pos)) }))} />
             <SelectField<PortFace> label="Face" value={mount.face} options={faceOptions}
               onChange={(face) => onError(editor.moveTo(p.id, { ...mount, face }))} />
           </div>
