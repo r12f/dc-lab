@@ -7,7 +7,7 @@ import { applicableCables, deviceFaceSeenFrom, endpointKey, endpointLeg, planCab
 import { estimateLengthM } from '../../domain/design/cabling';
 import { endpointLabel } from '../../domain/design/connectors';
 import { designIssues } from '../../domain/design/issues';
-import { isUnmountedPlacement } from '../../domain/design/placement';
+import { expandPlacements, isUnmountedPlacement, isUnmountedPlacementInstance } from '../../domain/design/placement';
 import { resolvePlacedPort } from '../../domain/design/optics';
 import { cableGroupsOnFace, drawOrder, faceRows, formatPortRef, groupCols, portCell, portName } from '../../domain/device/ports';
 import { isDirectAttach, isFiberShuffle } from '../../domain/optics/cable-types';
@@ -86,8 +86,8 @@ function rackOrder(lib: Library, design: RackDesign) {
     const d = placedDevice(lib, design, p);
     return p.mount.position + (d && rack ? Math.max(1, unitsIn(d.height, rack.unitSystem)) : 1) - 1;
   };
-  return design.placements
-    .filter((p) => p.mount.kind === 'rack' && !isUnmountedPlacement(lib, design, p) && hasCablePorts(lib, design, p))
+  return expandPlacements(lib, design)
+    .filter((p) => p.mount.kind === 'rack' && (!rack || !isUnmountedPlacementInstance(lib, design, p.id)) && hasCablePorts(lib, design, p))
     .sort((a, b) => top(b) - top(a));
 }
 
@@ -199,7 +199,12 @@ export function computeCablingLayout(lib: Library, design: RackDesign, faces: re
   const showFront = faces.includes('front');
   const showRear = faces.includes('rear');
   const used = usedConnectors(design, lib);
-  const mountedIds = new Set(design.placements.filter((p) => !isUnmountedPlacement(lib, design, p)).map((p) => p.id));
+  const hasRack = Boolean(lib.racks.get(design.templateId));
+  const mountedIds = new Set(
+    expandPlacements(lib, design)
+      .filter((p) => !hasRack || !isUnmountedPlacementInstance(lib, design, p.id))
+      .map((p) => p.id),
+  );
   const cross = new Set([...crossRackKeys(design, lib)].filter((k) => mountedIds.has(k.split('|')[0]!)));
   const faultyRuns = designIssues(lib, design).cables;
   const runColor = new Map(design.cables.map((c) => [c.id, faultyRuns.has(c.id) ? paint.danger : lib.cableMedia.get(c.mediaId)?.color ?? paint.inkMuted]));

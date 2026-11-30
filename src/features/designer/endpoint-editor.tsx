@@ -3,7 +3,7 @@ import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, RackDesign } from '../../domain/design/types';
 import { cablePortRefs } from '../../domain/device/ports';
 import { endpointLegs } from '../../domain/design/connectors';
-import { isUnmountedPlacement } from '../../domain/design/placement';
+import { expandPlacements, findPlacementInstance, isUnmountedPlacementInstance, placementInstanceLabel, resolveBasePlacement } from '../../domain/design/placement';
 import { SelectField } from '../../ui/fields';
 
 interface Props {
@@ -16,7 +16,7 @@ interface Props {
 
 /** Device + port + connector (leg) of one cable end. */
 export function EndpointEditor({ lib, design, label, value, onChange }: Props) {
-  const placement = design.placements.find((p) => p.id === value.placementId);
+  const placement = findPlacementInstance(lib, design, value.placementId) ?? resolveBasePlacement(design, value.placementId);
   const device = placement && lib.devices.get(placement.deviceId);
   const ports = device ? cablePortRefs(device) : [];
   const portOptions = value.portRef && !ports.includes(value.portRef) ? [...ports, value.portRef] : ports;
@@ -24,16 +24,21 @@ export function EndpointEditor({ lib, design, label, value, onChange }: Props) {
   const legOptions = legs
     ? Array.from({ length: legs.count }, (_, i) => ({ value: String(i + 1), label: `${i + 1} · ${genderedConnector(legs.connector, legs.cableGender)}` }))
     : [];
-  const mountedPlacements = design.placements.filter((p) => !isUnmountedPlacement(lib, design, p));
+  const hasRack = Boolean(lib.racks.get(design.templateId));
+  const expanded = expandPlacements(lib, design);
+  const mountedPlacements = hasRack
+    ? expanded.filter((p) => !isUnmountedPlacementInstance(lib, design, p.id))
+    : expanded;
   const deviceOptions = mountedPlacements.map((p) => ({
     value: p.id,
     label: `${p.label} · ${lib.devices.get(p.deviceId)?.name ?? ''}`,
   }));
   if (value.placementId && !mountedPlacements.some((p) => p.id === value.placementId)) {
+    const instLabel = placementInstanceLabel(design, value.placementId);
     deviceOptions.unshift({
       value: value.placementId,
-      label: placement
-        ? `${placement.label} · ${lib.devices.get(placement.deviceId)?.name ?? ''} (unmounted)`
+      label: instLabel && placement
+        ? `${instLabel} · ${lib.devices.get(placement.deviceId)?.name ?? ''} (unmounted)`
         : `${value.placementId} (missing)`,
     });
   }

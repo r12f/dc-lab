@@ -1,5 +1,5 @@
 import { computeRackMetrics, type RackMetrics } from '../design/metrics';
-import { isUnmountedPlacement } from '../design/placement';
+import { expandPlacements, isUnmountedPlacement, isUnmountedPlacementInstance } from '../design/placement';
 import { placedDevice } from '../design/sizing';
 import type { Placement, RackDesign } from '../design/types';
 import type { Library } from '../library/library';
@@ -164,8 +164,8 @@ function roleSynonyms(role: string): string[] {
 
 function rackMountedPlacementsOf(lib: Library, design: RackDesign, deviceType: string): Placement[] {
   const hasRack = Boolean(lib.racks.get(design.templateId));
-  return design.placements
-    .filter((p) => p.mount.kind === 'rack' && (!hasRack || !isUnmountedPlacement(lib, design, p)) && p.deviceId === deviceType)
+  return expandPlacements(lib, design)
+    .filter((p) => p.mount.kind === 'rack' && (!hasRack || !isUnmountedPlacementInstance(lib, design, p.id)) && p.deviceId === deviceType)
     .sort((a, b) => (b.mount.kind === 'rack' ? b.mount.position : 0) - (a.mount.kind === 'rack' ? a.mount.position : 0));
 }
 
@@ -1716,8 +1716,8 @@ function synthesizeLabelsAndMapping(
   const allCategoryUPositionsByBundle = bundles.map((b) => {
     const byCat = new Map<string, number[]>();
     const hasRack = Boolean(lib.racks.get(b.design.templateId));
-    for (const p of b.design.placements) {
-      if (p.mount.kind !== 'rack' || (hasRack && isUnmountedPlacement(lib, b.design, p))) continue;
+    for (const p of expandPlacements(lib, b.design)) {
+      if (p.mount.kind !== 'rack' || (hasRack && isUnmountedPlacementInstance(lib, b.design, p.id))) continue;
       const dev = lib.devices.get(p.deviceId);
       const cat = dev?.category ?? p.deviceId;
       const list = byCat.get(cat) ?? [];
@@ -2022,8 +2022,8 @@ export function evaluatePhysicalTopoMapping(
         mounted = null;
       } else {
         mounted = [];
-        for (const p of design.placements) {
-          if (p.mount.kind !== 'rack' || (tpl && isUnmountedPlacement(lib, design, p))) continue;
+        for (const p of expandPlacements(lib, design)) {
+          if (p.mount.kind !== 'rack' || (tpl && isUnmountedPlacementInstance(lib, design, p.id))) continue;
           const dev = lib.devices.get(p.deviceId);
           mounted.push({
             placementId: p.id,

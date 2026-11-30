@@ -44,7 +44,7 @@ describe('size-adjustable fillers', () => {
     expect(placementProblem(lib, d, mgmt, { kind: 'rack', position: 4, face: 'front' })).toBeUndefined();
     // Height scales the filler's own per-unit weight.
     const perUnit = lib.devices.get('blanking-panel')!.weightKg / lib.devices.get('blanking-panel')!.height.units;
-    expect(computeRackMetrics(lib, d)).toMatchObject({ usedUnits: 3, typicalW: 0, deviceWeightKg: perUnit * 3 });
+    expect(computeRackMetrics(lib, d)).toMatchObject({ usedUnits: 3, deviceCount: 3, typicalW: 0, deviceWeightKg: perUnit * 3 });
     expect(buildRackBom(lib, d).find((l) => l.kind === 'device')).toMatchObject({ item: 'Blanking Panel', category: 'Blanking Panel', qty: 3 });
     const o = newDesign('o', 'O', 'orv3-44ou');
     expect(placementProblem(lib, o, lib.devices.get('stiffener')!, { kind: 'rack', position: 1, face: 'front' })).toBeUndefined();
@@ -66,7 +66,7 @@ describe('size-adjustable fillers', () => {
     const d = newDesign('d', 'D', 'network-42ru-600');
     d.placements.push(at('r', 'reserved', 'RSV1', 10, 4));
     expect(placementProblem(lib, d, mgmt, { kind: 'rack', position: 13, face: 'front' })).toBeTruthy();
-    expect(computeRackMetrics(lib, d)).toMatchObject({ usedUnits: 4, typicalW: 0, deviceWeightKg: 0 });
+    expect(computeRackMetrics(lib, d)).toMatchObject({ usedUnits: 4, deviceCount: 0, typicalW: 0, deviceWeightKg: 0 });
     expect(buildRackBom(lib, d).filter((l) => l.kind === 'device')).toEqual([]);
   });
   it('old fixed-size fillers migrate to the adjustable item with that height', () => {
@@ -82,13 +82,13 @@ describe('size-adjustable fillers', () => {
     const l = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), devices: [sw] });
     const d = newDesign('d', 'D', 'network-42ru-600');
     d.placements.push(at('a', 'sw-rep', 'X1', 1, 6));
-    expect(computeRackMetrics(l, d)).toMatchObject({ usedUnits: 6, typicalW: sw.power.typicalW * 6, deviceWeightKg: sw.weightKg * 6 });
+    expect(computeRackMetrics(l, d)).toMatchObject({ usedUnits: 6, deviceCount: 6, typicalW: sw.power.typicalW * 6, deviceWeightKg: sw.weightKg * 6 });
     expect(buildRackBom(l, d).find((x) => x.kind === 'device')).toMatchObject({ item: sw.name, qty: 6, unitW: sw.power.typicalW });
     expect(placementProblem(l, d, mgmt, { kind: 'rack', position: 6, face: 'front' })).toMatch(/Overlaps X1/);
     // Not repeatable: `repeat` is ignored.
     const f = newDesign('f', 'F', 'network-42ru-600');
     f.placements.push(at('b', 'switch-48x1g-mgmt', 'SW1', 1, 6));
-    expect(computeRackMetrics(lib, f).usedUnits).toBe(1);
+    expect(computeRackMetrics(lib, f)).toMatchObject({ usedUnits: 1, deviceCount: 1 });
   });
   it('legacy: device `resizable` -> `repeatable`, placement `units` -> `repeat`', () => {
     const p = normalizeProject({ schema: 'dc-lab/project@1', devices: [{ ...mgmt, id: 'x', resizable: true }], rackDesigns: [{ id: 'd', templateId: 'network-42ru-600', placements: [

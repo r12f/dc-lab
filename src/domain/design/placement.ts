@@ -1,6 +1,6 @@
 import type { DeviceDefinition, PortFace } from '../device/types';
 import { categoryPickerLabel, traitsOf } from '../device/categories';
-import { sizedDevice } from './sizing';
+import { repeatCount, sizedDevice } from './sizing';
 import type { RackTemplate } from '../rack/types';
 import { acceptsLabel, sideAccepts, sidePriority } from '../rack/side-elements';
 import { unitsIn } from '../units';
@@ -123,8 +123,204 @@ export function firstFreePosition(
   return undefined;
 }
 
+export interface PlacementInstance extends Placement {
+  /** Original placement id in `design.placements` (`p.id`). */
+  sourcePlacementId: string;
+  /** 0-based copy index (`0 .. copyCount - 1`, bottom to top). */
+  copyIndex: number;
+  /** Total stacked copies in the source placement (`>= 1`). */
+  copyCount: number;
+}
+
+/** Strips an `@<copyNum>` (`copyNum >= 2`) instance suffix back to the source placement id. */
+export function basePlacementId(placementId: string): string {
+  const m = /^(.*)@(\d+)$/.exec(placementId);
+  return m && Number(m[2]) >= 2 ? m[1] : placementId;
+}
+
+/** Instance id for 0-based `copyIndex` (`0` -> `placementId`, `k > 0` -> `${placementId}@${k + 1}`). */
+export function placementInstanceId(placementId: string, copyIndex: number): string {
+  return copyIndex <= 0 ? placementId : `${placementId}@${copyIndex + 1}`;
+}
+
+/** Source placement in `design.placements` for `placementId` (literal match first, else `basePlacementId`). */
+export function resolveBasePlacement(design: RackDesign, placementId: string): Placement | undefined {
+  return (
+    design.placements.find((p) => p.id === placementId) ??
+    design.placements.find((p) => p.id === basePlacementId(placementId))
+  );
+}
+
+function repeatedLabelsFor(
+  label: string,
+  count: number,
+  takenLabels: Set<string>,
+): string[] {
+  if (count <= 1) return [label];
+  const m = /^(.*?)(\d+)$/.exec(label);
+  if (m) {
+    const prefix = m[1];
+    const pad = m[2].length;
+    const start = Number(m[2]);
+    const cands = Array.from({ length: count }, (_, k) => `${prefix}${String(start + k).padStart(pad, '0')}`);
+    if (cands.slice(1).every((c) => !takenLabels.has(c))) {
+      for (let k = 1; k < cands.length; k++) takenLabels.add(cands[k]);
+      return cands;
+    }
+  }
+  const fallback = Array.from({ length: count }, (_, k) => `${label}#${k + 1}`);
+  for (const f of fallback) takenLabels.add(f);
+  return fallback;
+}
+
+/** Human-readable instance label (`SRV1`..`SRVN`) for `placementId` in `design`, even without `lib`. */
+export function placementInstanceLabel(design: RackDesign, placementId: string): string | undefined {
+  const src = resolveBasePlacement(design, placementId);
+  if (!src) return undefined;
+  let copyIndex = 0;
+  if (placementId !== src.id) {
+    const m = /^(.*)@(\d+)$/.exec(placementId);
+    if (!m || m[1] !== src.id) return undefined;
+    copyIndex = Number(m[2]) - 1;
+  }
+  const total = src.mount.kind === 'rack' ? Math.max(1, Math.floor(src.repeat ?? 1)) : 1;
+  if (copyIndex < 0 || copyIndex >= total) return undefined;
+  if (total <= 1) return src.label;
+  const taken = new Set(design.placements.map((p) => p.label));
+  for (const p of design.placements) {
+    const n = p.mount.kind === 'rack' ? Math.max(1, Math.floor(p.repeat ?? 1)) : 1;
+    const labels = repeatedLabelsFor(p.label, n, taken);
+    if (p.id === src.id) return labels[copyIndex];
+  }
+  return undefined;
+}
+
+interface ExpandedCacheEntry {
+  placementsRef: Placement[];
+  snap: Placement[];
+  repeats: (number | undefined)[];
+  labels: string[];
+  positions: number[];
+  list: PlacementInstance[];
+  byId: Map<string, PlacementInstance>;
+}
+
+const expandedCache = new WeakMap<Library, WeakMap<RackDesign, ExpandedCacheEntry>>();
+
+function getExpandedIndex(lib: Library, design: RackDesign): ExpandedCacheEntry {
+  let perLib = expandedCache.get(lib);
+  if (!perLib) {
+    perLib = new WeakMap();
+    expandedCache.set(lib, perLib);
+  }
+  const cur = perLib.get(design);
+  const pls = design.placements;
+  if (
+    cur &&
+    cur.placementsRef === pls &&
+    cur.snap.length === pls.length &&
+    pls.every(
+      (p, i) =>
+        cur.snap[i] === p &&
+        cur.repeats[i] === p.repeat &&
+        cur.labels[i] === p.label &&
+        cur.positions[i] === (p.mount.kind === 'rack' ? p.mount.position : p.mount.slot),
+    )
+  ) {
+    return cur;
+  }
+
+  const rack = lib.racks.get(design.templateId);
+  const takenLabels = new Set(pls.map((p) => p.label));
+  const list: PlacementInstance[] = [];
+  const byId = new Map<string, PlacementInstance>();
+
+  for (const p of pls) {
+    const raw = lib.devices.get(p.deviceId);
+    const n = raw && p.mount.kind === 'rack' ? repeatCount(raw, p.repeat) : 1;
+    if (n <= 1 || p.mount.kind !== 'rack') {
+      const inst: PlacementInstance = {
+        ...p,
+        repeat: undefined,
+        sourcePlacementId: p.id,
+        copyIndex: 0,
+        copyCount: 1,
+      };
+      list.push(inst);
+      byId.set(inst.id, inst);
+      continue;
+    }
+    const perCopyUnits = raw
+      ? rack
+        ? Math.max(1, unitsIn(sizedDevice(raw, rack, 1).height, rack.unitSystem))
+        : Math.max(1, raw.height.units)
+      : 1;
+    const labels = repeatedLabelsFor(p.label, n, takenLabels);
+    for (let k = 0; k < n; k++) {
+      const id = placementInstanceId(p.id, k);
+      const inst: PlacementInstance = {
+        ...p,
+        id,
+        label: labels[k],
+        mount: { kind: 'rack', position: p.mount.position + k * perCopyUnits, face: p.mount.face },
+        repeat: undefined,
+        sourcePlacementId: p.id,
+        copyIndex: k,
+        copyCount: n,
+      };
+      list.push(inst);
+      byId.set(id, inst);
+    }
+  }
+
+  const entry: ExpandedCacheEntry = {
+    placementsRef: pls,
+    snap: [...pls],
+    repeats: pls.map((p) => p.repeat),
+    labels: pls.map((p) => p.label),
+    positions: pls.map((p) => (p.mount.kind === 'rack' ? p.mount.position : p.mount.slot)),
+    list,
+    byId,
+  };
+  perLib.set(design, entry);
+  return entry;
+}
+
+/**
+ * Expands every placement in `design` into its individual physical device instances (`1` for normal or side-mounted
+ * placements, `repeatCount(device, p.repeat)` stacked bottom-to-top for rack-mounted repeatable placements).
+ */
+export function expandPlacements(lib: Library, design: RackDesign): PlacementInstance[] {
+  return getExpandedIndex(lib, design).list;
+}
+
+/** O(1) lookup of a single expanded physical placement instance (`p.id` or `${p.id}@${copyNum}`) in `design`. */
+export function findPlacementInstance(lib: Library, design: RackDesign, placementId: string): PlacementInstance | undefined {
+  return getExpandedIndex(lib, design).byId.get(placementId);
+}
+
+/** True when `placementId` does not resolve to a live instance or its source placement is unmounted on the rack template. */
+export function isUnmountedPlacementInstance(lib: Library, design: RackDesign, placementId: string): boolean {
+  const inst = findPlacementInstance(lib, design, placementId);
+  if (!inst) return true;
+  const src = design.placements.find((p) => p.id === inst.sourcePlacementId);
+  return !src || isUnmountedPlacement(lib, design, src);
+}
+
 export function nextLabel(design: RackDesign, prefix: string): string {
-  const used = new Set(design.placements.map((p) => p.label));
+  const used = new Set<string>();
+  for (const p of design.placements) {
+    used.add(p.label);
+    const r = p.mount.kind === 'rack' ? Math.max(1, Math.floor(p.repeat ?? 1)) : 1;
+    if (r > 1) {
+      const m = /^(.*?)(\d+)$/.exec(p.label);
+      if (m) {
+        const base = Number(m[2]);
+        const pad = m[2].length;
+        for (let k = 1; k < r; k++) used.add(`${m[1]}${String(base + k).padStart(pad, '0')}`);
+      }
+    }
+  }
   let i = 1;
   while (used.has(`${prefix}${i}`)) i++;
   return `${prefix}${i}`;

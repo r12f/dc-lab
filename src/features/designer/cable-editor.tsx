@@ -3,7 +3,7 @@ import type { CableEndpoint, CableRoute, CableRun, RackDesign } from '../../doma
 import type { CableEnd } from '../../domain/optics/types';
 import { estimateLengthM } from '../../domain/design/cabling';
 import { cableIssues, trimEndpointsForEndCount } from '../../domain/design/connectors';
-import { isUnmountedPlacement } from '../../domain/design/placement';
+import { expandPlacements, findPlacementInstance, isUnmountedPlacementInstance } from '../../domain/design/placement';
 import { isFiber } from '../../domain/optics/cable-types';
 import { cableSummary, describeEnd, fiberMap } from '../../domain/optics/fiber-map';
 import { Button } from '../../ui/button';
@@ -32,13 +32,14 @@ function EndList({ lib, design, side, end, eps, onChange }: {
   const hasRack = Boolean(lib.racks.get(design.templateId));
   const add = () => {
     const prev = eps[eps.length - 1];
-    const prevPl = prev && design.placements.find((p) => p.id === prev.placementId);
+    const prevPl = prev && findPlacementInstance(lib, design, prev.placementId);
+    const expanded = expandPlacements(lib, design);
     const fallbackId =
-      (hasRack ? design.placements.find((p) => !isUnmountedPlacement(lib, design, p))?.id : undefined) ??
-      design.placements[0]?.id ??
+      (hasRack ? expanded.find((p) => !isUnmountedPlacementInstance(lib, design, p.id))?.id : undefined) ??
+      expanded[0]?.id ??
       '';
     const nextEp =
-      prev && (!hasRack || !prevPl || !isUnmountedPlacement(lib, design, prevPl))
+      prev && prevPl && (!hasRack || !isUnmountedPlacementInstance(lib, design, prev.placementId))
         ? { ...prev, connector: undefined }
         : { placementId: fallbackId, portRef: '', connector: undefined };
     onChange([...eps, nextEp]);
