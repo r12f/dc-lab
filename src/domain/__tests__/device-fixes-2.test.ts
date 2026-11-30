@@ -35,8 +35,9 @@ describe('catalog cleanups', () => {
 });
 
 describe('item power / weight overrides', () => {
-  it('an item overrides the item type where set and inherits the rest', () => {
+  it('an item overrides the item type where set, inherits the rest, and never drops effective maxW below typicalW', () => {
     const project = { ...emptyProject(), variants: [
+      { id: 'sw-within-max', name: 'WithinMax', target: 'device' as const, itemId: 'switch-48x1g-mgmt', vendor: 'V', model: 'WM', specs: { typicalW: 60, weightKg: 5 } },
       { id: 'sw-a', name: 'A', target: 'device' as const, itemId: 'switch-48x1g-mgmt', vendor: 'V', model: 'A', specs: { typicalW: 150, weightKg: 5 } },
     ] };
     const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, project);
@@ -46,9 +47,12 @@ describe('item power / weight overrides', () => {
     d.placements.push(newPlacement('q', base.id, 'M2', { kind: 'rack', position: 2, face: 'front' }));
     const generic = computeRackMetrics(lib, d);
     expect(generic.typicalW).toBe(2 * base.power.typicalW);
+    const within = computeRackMetrics(lib, { ...d, bomItems: { [base.id]: 'sw-within-max' } });
+    expect(within.typicalW).toBe(2 * 60);
+    expect(within.maxW).toBe(2 * base.power.maxW);
     const m = computeRackMetrics(lib, { ...d, bomItems: { [base.id]: 'sw-a' } });
     expect(m.typicalW).toBe(2 * 150);
-    expect(m.maxW).toBe(2 * base.power.maxW);
+    expect(m.maxW).toBe(2 * 150);
     expect(m.deviceWeightKg).toBeCloseTo(2 * 5);
     expect(buildRackBom(lib, { ...d, bomItems: { [base.id]: 'sw-a' } }).filter((l) => l.kind === 'device').map((l) => [l.unitW, l.qty])).toEqual([[150, 2]]);
   });

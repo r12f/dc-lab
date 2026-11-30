@@ -67,8 +67,10 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
     if (rack && p.mount.kind === 'rack') m.usedUnits += Math.max(1, unitsIn(device.height, rack.unitSystem));
     const cooling = isCoolingCategory(device.category) ? device.cooling : undefined;
     const pumpW = cooling?.pumpW ?? 0;
-    m.typicalW += device.power.typicalW + pumpW;
-    m.maxW += device.power.maxW + pumpW;
+    const devTypicalW = device.power.typicalW + pumpW;
+    const devMaxW = Math.max(devTypicalW, device.power.maxW + pumpW);
+    m.typicalW += devTypicalW;
+    m.maxW += devMaxW;
     if (!problem) {
       m.coolingCapacityKw += cooling?.capacityKw ?? 0;
       if (traitsOf(device.category).suppliesPower) m.supplyCapacityW += device.power.capacityW ?? 0;

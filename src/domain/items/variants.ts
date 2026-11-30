@@ -4,7 +4,7 @@ import { isActiveCable } from '../optics/cable-types';
 import type { CableType } from '../optics/types';
 import type { PropertyValue } from '../properties/types';
 import type { ItemTarget, ItemVariant } from './types';
-import { GENERIC_SUFFIX, genericVariantId } from './types';
+import { GENERIC_SUFFIX, genericVariantId, isGenericVariant } from './types';
 
 export interface VariantSource {
   variant: ItemVariant;
@@ -101,12 +101,42 @@ export function deviceTypicalW(
   return item?.specs?.typicalW ?? (device.power.typicalW + effectivePumpW(device));
 }
 
-/** Effective 1x max power (W) of a device: `item.specs.maxW` when set, else `device.power.maxW + pumpW`. */
-export function deviceMaxW(
+/** Authored 1x max power (W) of a device: `item.specs.maxW` when set, else `device.power.maxW + pumpW` (unclamped). */
+export function configuredDeviceMaxW(
   device: { category?: DeviceCategory; power: { maxW: number }; cooling?: { pumpW: number } },
   item?: ItemVariant,
 ): number {
   return item?.specs?.maxW ?? (device.power.maxW + effectivePumpW(device));
+}
+
+/** Effective 1x max power (W) of a device: `item.specs.maxW` when set, else `device.power.maxW + pumpW`, never below typical power. */
+export function deviceMaxW(
+  device: { category?: DeviceCategory; power: { typicalW?: number; maxW: number }; cooling?: { pumpW: number } },
+  item?: ItemVariant,
+): number {
+  const rawMax = configuredDeviceMaxW(device, item);
+  const typ = item?.specs?.typicalW ?? ((device.power.typicalW ?? 0) + effectivePumpW(device));
+  return Math.max(typ, rawMax);
+}
+
+/** Validation warnings for a vendor SKU (`ItemVariant`), e.g. when effective `Max W` is below `Typical W`. */
+export function validateItemVariant(
+  lib: { devices: { get(id: string): { category?: DeviceCategory; power: { typicalW: number; maxW: number }; cooling?: { pumpW: number } } | undefined } },
+  variant: ItemVariant,
+): string[] {
+  if (isGenericVariant(variant)) return [];
+  const errors: string[] = [];
+  const s = variant.specs;
+  if (s?.typicalW !== undefined && s.typicalW < 0) errors.push('Typical power must be >= 0');
+  if (s?.maxW !== undefined && s.maxW < 0) errors.push('Max power must be >= 0');
+  if (s?.weightKg !== undefined && s.weightKg < 0) errors.push('Weight must be >= 0');
+  if (variant.target === 'device') {
+    const d = lib.devices.get(variant.itemId);
+    if (d && configuredDeviceMaxW(d, variant) < deviceTypicalW(d, variant)) {
+      errors.push('Max power is below typical power');
+    }
+  }
+  return errors;
 }
 
 /** The device as this item: the item's power / weight where set, else the item type's (including any CDU/chiller pump draw). */
@@ -115,7 +145,7 @@ export function withItemSpecs<
 >(device: T, item: ItemVariant | undefined): T {
   const s = item?.specs;
   const pumpW = effectivePumpW(device);
-  if (!s && !pumpW) return device;
+  if (!s && !pumpW && device.power.maxW >= device.power.typicalW) return device;
   return {
     ...device,
     power: {

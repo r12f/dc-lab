@@ -19,9 +19,9 @@ export function PowerInputForm({ device: d, onChange }: Props) {
       {psu ? (
         <div className="card">
           <div className="row3">
-            <NumberField label="PSUs" value={psu.count} min={0} onChange={(count) => onChange({ ...d, psus: { ...psu, count } })} />
+            <NumberField label="PSUs" value={psu.count} min={0} onChange={(count) => onChange({ ...d, psus: { ...psu, count: Math.max(0, count) } })} />
             <TextField label="Inlet" value={psu.inlet} onChange={(inlet) => onChange({ ...d, psus: { ...psu, inlet } })} />
-            <NumberField label="Rated W" value={psu.ratedW} min={0} onChange={(ratedW) => onChange({ ...d, psus: { ...psu, ratedW } })} />
+            <NumberField label="Rated W" value={psu.ratedW} min={0} onChange={(ratedW) => onChange({ ...d, psus: { ...psu, ratedW: Math.max(0, ratedW) } })} />
           </div>
           <SelectField label="Arrangement" value={psu.layout ?? 'split'}
             options={[{ value: 'split', label: 'Split left / right' }, { value: 'row', label: 'One row' }]}
@@ -40,10 +40,10 @@ export function PowerInputForm({ device: d, onChange }: Props) {
           <div className="row2">
             <SelectField label="Phases" value={String(pdu.phases)} options={[{ value: '1', label: '1-phase' }, { value: '3', label: '3-phase' }]}
               onChange={(v) => onChange({ ...d, pdu: { ...pdu, phases: Number(v) as 1 | 3 } })} />
-            <NumberField label="Voltage V" value={pdu.voltageV} onChange={(voltageV) => onChange({ ...d, pdu: { ...pdu, voltageV } })} />
+            <NumberField label="Voltage V" value={pdu.voltageV} min={0} onChange={(voltageV) => onChange({ ...d, pdu: { ...pdu, voltageV: Math.max(0, voltageV) } })} />
           </div>
           <div className="row2">
-            <NumberField label="Input A" value={pdu.inputCurrentA} onChange={(inputCurrentA) => onChange({ ...d, pdu: { ...pdu, inputCurrentA } })} />
+            <NumberField label="Input A" value={pdu.inputCurrentA} min={0} onChange={(inputCurrentA) => onChange({ ...d, pdu: { ...pdu, inputCurrentA: Math.max(0, inputCurrentA) } })} />
             <TextField label="Input plug" value={pdu.inputPlug} onChange={(inputPlug) => onChange({ ...d, pdu: { ...pdu, inputPlug } })} />
           </div>
           <Button variant="danger" onClick={() => {
