@@ -2,6 +2,7 @@ import type { Library } from '../domain/library/library';
 import type { PortGroup, PortSetting } from '../domain/device/types';
 import type { ResolvedPort } from '../domain/device/port-settings';
 import { modesOf, speedLabel } from '../domain/device/breakout';
+import { supportsBreakoutModes } from '../domain/device/ports';
 import { ROLE_TRAITS } from '../domain/device/roles';
 import { cableConnector, compatibleCables, compatibleOptics, directAttachType, isEnginePort, moduleType, moduleTypeLabel, modulesOfType, reachOptions } from '../domain/ports/optic-match';
 import { reachOrder } from '../domain/optics/grouping';
@@ -43,7 +44,29 @@ export function PortSettingFields({ lib, group, value, onChange, effective, inhe
   if (!ROLE_TRAITS[group.role].pluggable) {
     return <p className="muted">{`${ROLE_TRAITS[group.role].label} ports have no speed or reach settings.`}</p>;
   }
-  const engine = isEnginePort(group);
+  const inh = (s?: string) => `inherit (${s ?? 'none'})`;
+  const connector = connectorText(group, effective);
+  const set = (patch: PortSetting) => onChange({ ...value, ...patch });
+  if (!supportsBreakoutModes(group) || group.passThroughOf) {
+    if (profile) {
+      return <p className="muted">Passive fiber ports have no speed or reach settings.</p>;
+    }
+    const passiveCables = compatibleCables(lib, group, undefined, undefined, undefined);
+    return (
+      <>
+        <p className="muted">{`Connector Type: ${connector}`}</p>
+        <SelectField label={`Cable (fits ${connector})`}
+          value={field(value.cableId)}
+          options={[
+            { value: INHERIT, label: inh(lib.cableMedia.get(inherited?.cableId)?.name) },
+            { value: NONE, label: 'none' },
+            ...passiveCables.map((c) => ({ value: c.id, label: c.name })),
+          ]}
+          onChange={(v) => set({ cableId: unfield(v) })} />
+      </>
+    );
+  }
+  const engine = Boolean(group.opticalEngine);
   const mode = effective?.mode ?? value.mode ?? modesOf(group)[0];
   const types = reachOptions(lib, group, mode).filter((r) => !profile || !directAttachType(r))
     .sort((x, y) => Number(!!directAttachType(y)) - Number(!!directAttachType(x)) || reachOrder(x) - reachOrder(y));
@@ -51,16 +74,13 @@ export function PortSettingFields({ lib, group, value, onChange, effective, inhe
   const label = (r?: string) => (r && !directAttachType(r) ? moduleTypeLabel(moduleType(r), group.speedGbps) : r);
   const modules = type && !engine ? modulesOfType(lib, group, type) : [];
   const cables = compatibleCables(lib, group, effective?.optic, effective?.reach, mode);
-  const set = (patch: PortSetting) => onChange({ ...value, ...patch });
-  const inh = (s?: string) => `inherit (${s ?? 'none'})`;
-  const connector = connectorText(group, effective);
 
   return (
     <>
       <SelectField label="Speed / breakout" value={field(value.mode)}
         options={[{ value: INHERIT, label: inh(inherited && speedLabel(inherited.mode)) }, ...modesOf(group).map((m) => ({ value: m, label: speedLabel(m) || m }))]}
         onChange={(v) => set({ mode: unfield(v), opticId: undefined })} />
-      <SelectField label={engine ? `Reach (${group.opticalEngine?.toUpperCase() ?? 'fiber'} engine)` : 'Module Type'} value={field(engine ? value.reach : label(value.reach))}
+      <SelectField label={engine ? `Reach (${group.opticalEngine!.toUpperCase()} engine)` : 'Module Type'} value={field(engine ? value.reach : label(value.reach))}
         options={[
           { value: INHERIT, label: inh(inherited?.reach ? label(inherited.reach) : inherited ? 'None' : undefined) },
           { value: NONE, label: engine ? 'unset' : 'None' },
