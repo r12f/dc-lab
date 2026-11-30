@@ -158,10 +158,12 @@ Drawing strategy is selected by device shape:
   at the bottom (both ask to confirm; also in Optics & Cables).
 - **Repeatable** (`repeatable`): one placement can stack **n copies** of the device (placement `repeat`). The
   placement occupies n x the item's height and is drawn as **one block** in the elevation (label `×n`); rack
-  metrics take n x power and weight, and the BOM counts n of the item (one line, unit power per copy). Off by
-  default and enabled per device in the Devices inspector — a switch repeated makes no sense (each copy is cabled
-  differently); only one copy's ports are cabled. Fillers (below) default to on. Legacy `resizable` (Variable
-  height) and placement `units` load as `repeatable` / `repeat`.
+  metrics count n hardware devices (0 for non-hardware `Empty (Reserved)`) and take n x power and weight, the BOM
+  counts n of the item (one line, unit power per copy), Cabling / Cross-rack cabling / Topo tracing expose n
+  stacked device instances (`SRV1..SRVn` across the n occupied unit slots), and Topo Builder layout synthesis,
+  `device_labels`, and `mapping` treat the placement as n rack-mounted device slots. Off by default and enabled
+  per device in the Devices inspector. Fillers (below) default to on. Legacy `resizable` (Variable height) and
+  placement `units` load as `repeatable` / `repeat`.
 - **PSU arrangement** (`psus.layout`): `split` (default, half on each rear edge) or `row` (one row side by side,
   e.g. power shelves).
 - **Misc — size-adjustable fillers**: blanking panel, brush panel, stiffener and Empty (Reserved) are listed

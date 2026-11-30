@@ -5,8 +5,9 @@ import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
 import { assignmentProblem, formatTiles, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
 import { computeRackMetrics, rackPowerWarnings } from '../../domain/design/metrics';
 import { isUnmountedPlacement } from '../../domain/design/placement';
+import { traitsOf } from '../../domain/device/categories';
 import { formatPower, formatWeight } from '../../domain/units';
-import { placedDevice } from '../../domain/design/sizing';
+import { placedDevice, repeatCount } from '../../domain/design/sizing';
 
 /** Multi-line summary of an assigned rack, shown as a hover tooltip. */
 export function rackSummary(lib: Library, designs: DesignLookup, a: RackAssignment, layout?: DcLayout): string[] {
@@ -36,8 +37,11 @@ export function rackSummary(lib: Library, designs: DesignLookup, a: RackAssignme
   const counts = new Map<string, number>();
   for (const p of design.placements) {
     if (rack && isUnmountedPlacement(lib, design, p)) continue;
-    const name = placedDevice(lib, design, p)?.name ?? p.deviceId;
-    counts.set(name, (counts.get(name) ?? 0) + 1);
+    const d = placedDevice(lib, design, p);
+    if (d && traitsOf(d.category).filler === 'reserved') continue;
+    const name = d?.name ?? p.deviceId;
+    const n = d ? repeatCount(d, p.repeat) : 1;
+    counts.set(name, (counts.get(name) ?? 0) + n);
   }
   return [
     `${shownLabel} — ${design.abbr} · ${design.name}`,

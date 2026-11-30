@@ -1,8 +1,9 @@
 import { traitsOf } from '../../domain/device/categories';
 import type { Library } from '../../domain/library/library';
 import type { CableRun, Mount, Placement, RackDesign, CableEndpoint } from '../../domain/design/types';
-import { defaultMount, duplicatePlacement, nextLabel, newPlacement, placementProblem } from '../../domain/design/placement';
+import { basePlacementId, defaultMount, duplicatePlacement, nextLabel, newPlacement, placementInstanceId, placementProblem } from '../../domain/design/placement';
 import { reconcileDesignPorts } from '../../domain/design/cross-rack';
+import { repeatCount } from '../../domain/design/sizing';
 import { uniqueId } from '../../domain/ids';
 import { cleanAbbr } from '../../domain/design/abbr';
 import { useAppStore } from '../../state/store';
@@ -43,7 +44,43 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
     const device = p && lib.devices.get(p.deviceId);
     if (!design || !p || !device) return 'Unknown placement';
     const problem = placementProblem(lib, design, device, p.mount, placementId, repeat);
-    if (!problem) updatePlacement(placementId, (x) => ({ ...x, repeat: repeat > 1 ? repeat : undefined }));
+    if (!problem) {
+      const prevN = repeatCount(device, p.repeat);
+      const nextN = repeatCount(device, repeat);
+      mutate((d) => {
+        const placements = d.placements.map((x) =>
+          x.id === placementId ? { ...x, repeat: repeat > 1 ? repeat : undefined } : x,
+        );
+        if (nextN <= prevN || !d.crossRack?.length || p.mount.kind !== 'rack') {
+          return { ...d, placements };
+        }
+        // When growing `Repeat`, any port/leg marked cross-rack across all existing copies extends to the new copies.
+        const prevIds = Array.from({ length: prevN }, (_, k) => placementInstanceId(placementId, k));
+        const byPort = new Map<string, { portRef: string; connector?: number; holders: Set<string> }>();
+        for (const m of d.crossRack) {
+          if (basePlacementId(m.placementId) !== placementId) continue;
+          const pk = `${m.portRef}|${m.connector ?? ''}`;
+          let entry = byPort.get(pk);
+          if (!entry) {
+            entry = { portRef: m.portRef, connector: m.connector, holders: new Set() };
+            byPort.set(pk, entry);
+          }
+          entry.holders.add(m.placementId);
+        }
+        const added: CableEndpoint[] = [];
+        for (const entry of byPort.values()) {
+          if (!prevIds.every((id) => entry.holders.has(id))) continue;
+          for (let k = prevN; k < nextN; k++) {
+            added.push({
+              placementId: placementInstanceId(placementId, k),
+              portRef: entry.portRef,
+              ...(entry.connector !== undefined ? { connector: entry.connector } : {}),
+            });
+          }
+        }
+        return added.length ? { ...d, placements, crossRack: [...d.crossRack, ...added] } : { ...d, placements };
+      });
+    }
     return problem;
   };
 
@@ -63,8 +100,8 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
     mutate((d) => ({
       ...d,
       placements: d.placements.filter((p) => p.id !== id),
-      crossRack: d.crossRack?.filter((e) => e.placementId !== id),
-      cables: d.cables.filter((c) => [...c.from, ...c.to].every((t) => t.placementId !== id)),
+      crossRack: d.crossRack?.filter((e) => basePlacementId(e.placementId) !== id),
+      cables: d.cables.filter((c) => [...c.from, ...c.to].every((t) => basePlacementId(t.placementId) !== id)),
     }));
 
   /** Adds a run and returns its id. */

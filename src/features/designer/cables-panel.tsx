@@ -2,7 +2,7 @@ import type { Library } from '../../domain/library/library';
 import type { CableRun, RackDesign } from '../../domain/design/types';
 import { endpointLabel } from '../../domain/design/connectors';
 import { designIssues } from '../../domain/design/issues';
-import { isUnmountedPlacement } from '../../domain/design/placement';
+import { expandPlacements, isUnmountedPlacementInstance } from '../../domain/design/placement';
 import { Button } from '../../ui/button';
 import { Section } from '../../ui/fields';
 import type { DesignEditor } from './use-design-editor';
@@ -26,9 +26,10 @@ function runTitle(design: RackDesign, c: CableRun): string {
 /** In-rack cable runs, connector to connector; breakout cables have several B ends. */
 export function CablesPanel({ lib, design, editor, selectedId, onSelect, startPlacementId }: Props) {
   const hasRack = Boolean(lib.racks.get(design.templateId));
+  const expanded = expandPlacements(lib, design);
   const mountedPlacements = hasRack
-    ? design.placements.filter((p) => !isUnmountedPlacement(lib, design, p))
-    : design.placements;
+    ? expanded.filter((p) => !isUnmountedPlacementInstance(lib, design, p.id))
+    : expanded;
   const issues = designIssues(lib, design).cables;
   const media = lib.cableMedia.items();
   const add = () => {

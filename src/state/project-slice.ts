@@ -1,6 +1,7 @@
 import type { StateCreator } from 'zustand';
 import { BUILTIN_CATALOG } from '../catalog';
 import { reconcileDesignPorts } from '../domain/design/cross-rack';
+import { basePlacementId } from '../domain/design/placement';
 import { placedDevice } from '../domain/design/sizing';
 import type { Placement } from '../domain/design/types';
 import {
@@ -464,12 +465,12 @@ export function cascadeCatalogRemoval(
     if (key === 'devices') {
       const removedPlacements = new Set(d.placements.filter((p) => p.deviceId === id).map((p) => p.id));
       if (removedPlacements.size > 0) {
-        const crossRack = d.crossRack?.filter((e) => !removedPlacements.has(e.placementId));
+        const crossRack = d.crossRack?.filter((e) => !removedPlacements.has(basePlacementId(e.placementId)));
         next = {
           ...next,
           placements: d.placements.filter((p) => !removedPlacements.has(p.id)),
           crossRack,
-          cables: d.cables.filter((c) => [...c.from, ...c.to].every((t) => !removedPlacements.has(t.placementId))),
+          cables: d.cables.filter((c) => [...c.from, ...c.to].every((t) => !removedPlacements.has(basePlacementId(t.placementId)))),
         };
       }
     } else if (key === 'cableMedia') {

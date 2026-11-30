@@ -8,7 +8,7 @@ import { bomItem } from '../design/bom-items';
 import { unwiredPortCableLegs } from '../design/optics';
 import { endFits, endpointKey, endpointLeg, usedConnectors } from '../design/cable-assign';
 import { canonicalEndpoint, crossRackKeys, reconcileCrossRack } from '../design/cross-rack';
-import { isUnmountedPlacement } from '../design/placement';
+import { basePlacementId, expandPlacements, isUnmountedPlacementInstance, placementInstanceLabel, resolveBasePlacement } from '../design/placement';
 import { placedDevice } from '../design/sizing';
 import { unitsIn } from '../units';
 import { cableGroupsOnFace, drawOrder, parsePortRef } from '../device/ports';
@@ -62,8 +62,8 @@ export function crossRackLayout(lib: Library, design: RackDesign): CrossDevice[]
     return p.mount.position + (d && rack ? Math.max(1, unitsIn(d.height, rack.unitSystem)) : 1) - 1;
   };
   const out: CrossDevice[] = [];
-  for (const p of [...design.placements].sort((a, b) => top(b) - top(a))) {
-    if (rack && isUnmountedPlacement(lib, design, p)) continue;
+  for (const p of [...expandPlacements(lib, design)].sort((a, b) => top(b) - top(a))) {
+    if (rack && isUnmountedPlacementInstance(lib, design, p.id)) continue;
     const mine = marks.filter((m) => m.placementId === p.id);
     const device = mine.length ? placedDevice(lib, design, p) : undefined;
     if (!device) continue;
@@ -143,8 +143,12 @@ export function planCrossCables(
 function endFitsCross(lib: Library, designs: DesignLookup, layout: DcLayout, media: CableMedia, side: 'a' | 'b', e: CrossRackEnd) {
   const a = layout.assignments.find((x) => x.id === e.assignmentId);
   const design = a && designs(a.designId);
-  const p = design?.placements.find((x) => x.id === e.placementId);
-  if (!design || !p || (lib.racks.get(design.templateId) && isUnmountedPlacement(lib, design, p))) return false;
+  if (!design) return false;
+  if (lib.racks.get(design.templateId)) {
+    if (isUnmountedPlacementInstance(lib, design, e.placementId)) return false;
+  } else if (!resolveBasePlacement(design, e.placementId) || placementInstanceLabel(design, e.placementId) === undefined) {
+    return false;
+  }
   return endFits(media, side, endpointLeg(lib, design, toEndpoint(e)));
 }
 
@@ -437,8 +441,17 @@ export function pruneCrossCables(designs: DesignLookup, layout: DcLayout, lib?: 
   const normalizeEnd = (e: CrossRackEnd): CrossRackEnd | undefined => {
     const a = layout.assignments.find((x) => x.id === e.assignmentId);
     const d = a && designs(a.designId);
-    const p = d?.placements.find((x) => x.id === e.placementId);
-    if (!d || !p || (lib && (!lib.devices.get(p.deviceId) || (lib.racks.get(d.templateId) && isUnmountedPlacement(lib, d, p))))) return undefined;
+    if (!d) return undefined;
+    const src = resolveBasePlacement(d, e.placementId);
+    if (!src) return undefined;
+    if (lib) {
+      if (!lib.devices.get(src.deviceId)) return undefined;
+      if (lib.racks.get(d.templateId) ? isUnmountedPlacementInstance(lib, d, e.placementId) : placementInstanceLabel(d, e.placementId) === undefined) {
+        return undefined;
+      }
+    } else if (placementInstanceLabel(d, e.placementId) === undefined) {
+      return undefined;
+    }
     const canon = lib ? canonicalEndpoint(lib, d, toEndpoint(e)) : toEndpoint(e);
     const key = endpointKey(canon);
     if (!marksOf(d).has(key) || inRackOf(d).has(key)) return undefined;
@@ -524,7 +537,7 @@ function crossWiredPortUsage(
         ports = new Map<string, number>();
         byAssignmentPort.set(e.assignmentId, ports);
       }
-      const pk = `${e.placementId}#${e.portRef}`;
+      const pk = `${basePlacementId(e.placementId)}#${e.portRef}`;
       ports.set(pk, (ports.get(pk) ?? 0) + 1);
     }
   }

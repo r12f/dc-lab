@@ -5,7 +5,7 @@ import { portLegs, type PortLeg } from '../ports/legs';
 import { trimEndpointsForEndCount } from './connectors';
 import type { CableEndpoint, CableRun, Placement, RackDesign } from './types';
 import { resolvePlacedPort } from './optics';
-import { isUnmountedPlacement } from './placement';
+import { findPlacementInstance, isUnmountedPlacementInstance, placementInstanceLabel } from './placement';
 import { placedDevice } from './sizing';
 
 /** Stable key of a connector endpoint ("p1|osfp/3|2"). */
@@ -21,7 +21,7 @@ export function resolvedPortLegs(
   portRef: string,
 ): PortLeg[] | undefined {
   if (!portRef) return undefined;
-  const p = design.placements.find((x) => x.id === placementId);
+  const p = findPlacementInstance(lib, design, placementId);
   const d = p && placedDevice(lib, design, p);
   const ref = parsePortRef(portRef);
   const g = d && ref && ref.index >= 1 ? findGroup(d, ref.groupId) : undefined;
@@ -34,7 +34,7 @@ export function resolvedPortLegs(
  * device definition (or when `deviceId` itself is unknown in `lib`, preserving raw loaded endpoints until resolved).
  */
 export function isEndpointPortPresent(lib: Library, design: RackDesign, ep: CableEndpoint): boolean {
-  const p = design.placements.find((x) => x.id === ep.placementId);
+  const p = findPlacementInstance(lib, design, ep.placementId);
   if (!p) return false;
   if (!ep.portRef) return true;
   const d = placedDevice(lib, design, p);
@@ -239,14 +239,10 @@ export function toggleCrossRack(design: RackDesign, selection: CableEndpoint[], 
   const keys = normSel.map(endpointKey);
   if (keys.every((k) => marked.has(k))) return { crossRack: current.filter((e) => !keys.includes(endpointKey(e))) };
   if (lib && lib.racks.get(design.templateId)) {
-    const placementById = new Map(design.placements.map((p) => [p.id, p]));
-    const unmountedEnd = normSel.find((e) => {
-      const p = placementById.get(e.placementId);
-      return !p || isUnmountedPlacement(lib, design, p);
-    });
+    const unmountedEnd = normSel.find((e) => isUnmountedPlacementInstance(lib, design, e.placementId));
     if (unmountedEnd) {
-      const p = placementById.get(unmountedEnd.placementId);
-      return { crossRack: current, error: `${p?.label ?? unmountedEnd.placementId} is unmounted` };
+      const lbl = placementInstanceLabel(design, unmountedEnd.placementId);
+      return { crossRack: current, error: `${lbl ?? unmountedEnd.placementId} is unmounted` };
     }
   }
   const used = inRackConnectorKeys(lib, design);
