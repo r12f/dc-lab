@@ -695,11 +695,20 @@ describe('synthesizeDcLayoutFromTopo', () => {
       }).cpuMs;
     measureRefCpuMs(); // JIT tier-up
 
+    // Tier up V8 JIT on a fresh VirtualTopo before collecting 5 cold WeakMap-miss samples.
+    synthesizeDcLayoutFromTopo({
+      topo: parseVirtual(
+        railProject.topologies[0].source.replace('rail-32plane-512su-8x100g', 'rail-32plane-512su-8x100g-jit-warmup'),
+      ),
+      rackDesigns: railProject.rackDesigns,
+      lib: railLib,
+    });
+
     const coldNormSamplesMs: number[] = [];
     const coldRawSamplesMs: number[] = [];
     let topo = parseVirtual(railProject.topologies[0].source);
     let res!: ReturnType<typeof synthesizeDcLayoutFromTopo>;
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 5; i++) {
       const editedSource = railProject.topologies[0].source.replace(
         'rail-32plane-512su-8x100g',
         `rail-32plane-512su-8x100g-cold-${i}`,

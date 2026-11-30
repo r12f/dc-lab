@@ -351,35 +351,55 @@ function buildGroupMemberRuns(
     count: number;
     values: Readonly<Record<string, string>>;
   }
+  const nParts = group.partitions.length;
   const blocks: PartBlock[] = [];
-  if (!group.partitions.length) {
+  if (nParts === 0) {
     blocks.push({ count: group.count, values: {} });
   } else {
-    const walk = (depth: number, subCount: number, acc: Record<string, string>): boolean => {
+    let maxIdx = 0;
+    for (let d = 0; d < nParts; d++) {
+      const c = group.partitions[d].count;
+      if (c && c > maxIdx) maxIdx = c;
+    }
+    const numStr = new Array<string>(maxIdx + 1);
+    for (let i = 1; i <= maxIdx; i++) numStr[i] = String(i);
+
+    const curAcc: Record<string, string> = {};
+    const walk = (depth: number, subCount: number): boolean => {
       if (!Number.isInteger(subCount) || subCount < 0) return false;
-      if (depth === group.partitions.length) {
-        if (subCount > 0) blocks.push({ count: subCount, values: { ...acc } });
+      if (depth === nParts) {
+        if (subCount > 0) blocks.push({ count: subCount, values: { ...curAcc } });
         return true;
       }
       const p = group.partitions[depth];
+      const pKey = p.key;
       if (p.sizes) {
         const entries = Object.entries(p.sizes);
-        const totalSizes = entries.reduce((s, [, sz]) => s + sz, 0);
+        let totalSizes = 0;
+        for (let i = 0; i < entries.length; i++) totalSizes += entries[i][1];
         if (totalSizes <= 0 || totalSizes !== group.count) return false;
-        for (const [val, sz] of entries) {
+        for (let i = 0; i < entries.length; i++) {
+          const [val, sz] = entries[i];
           const childCount = depth === 0 ? sz : (sz * subCount) / totalSizes;
-          if (!walk(depth + 1, childCount, { ...acc, [p.key]: val })) return false;
+          curAcc[pKey] = val;
+          if (!walk(depth + 1, childCount)) return false;
         }
         return true;
       }
       if (!Number.isInteger(p.count) || p.count <= 0) return false;
       const childCount = subCount / p.count;
       for (let i = 1; i <= p.count; i++) {
-        if (!walk(depth + 1, childCount, { ...acc, [p.key]: String(i) })) return false;
+        curAcc[pKey] = numStr[i];
+        if (!walk(depth + 1, childCount)) return false;
       }
       return true;
     };
-    const totalBuilt = walk(0, group.count, {}) ? blocks.reduce((s, b) => s + b.count, 0) : -1;
+    let totalBuilt = 0;
+    if (walk(0, group.count)) {
+      for (let i = 0; i < blocks.length; i++) totalBuilt += blocks[i].count;
+    } else {
+      totalBuilt = -1;
+    }
     if (totalBuilt !== group.count) {
       blocks.length = 0;
       blocks.push({ count: group.count, values: {} });
@@ -390,27 +410,34 @@ function buildGroupMemberRuns(
   const bucketCounters = new Map<string, number>();
   const runs: MemberRun[] = [];
   let memberCursor = 0;
+  const bucketScratch = new Array<string>(nParts);
 
-  for (const blk of blocks) {
+  for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+    const blk = blocks[bIdx];
     let rem = blk.count;
-    const bucketKeys: { key: string; bucket: string }[] = group.partitions.map((p) => {
-      const scopeParts = p.per?.length ? p.per.map((pk) => blk.values[pk] ?? '') : [];
-      return {
-        key: p.key,
-        bucket: `${p.key}\u0000${scopeParts.join('\u0000')}\u0000${blk.values[p.key] ?? ''}`,
-      };
-    });
+    for (let d = 0; d < nParts; d++) {
+      const p = group.partitions[d];
+      const per = p.per;
+      if (per && per.length > 0) {
+        let scope = blk.values[per[0]] ?? '';
+        for (let k = 1; k < per.length; k++) scope += '\u0000' + (blk.values[per[k]] ?? '');
+        bucketScratch[d] = `${p.key}\u0000${scope}\u0000${blk.values[p.key] ?? ''}`;
+      } else {
+        bucketScratch[d] = `${p.key}\u0000\u0000${blk.values[p.key] ?? ''}`;
+      }
+    }
 
     while (rem > 0) {
       const rackOffset = Math.floor(memberCursor / slotsPerRack);
-      const offsetInRack = memberCursor % slotsPerRack;
-      const take = Math.min(rem, slotsPerRack - offsetInRack);
+      const offsetInRack = memberCursor - rackOffset * slotsPerRack;
+      const take = rem < slotsPerRack - offsetInRack ? rem : slotsPerRack - offsetInRack;
 
       const startIndices: Record<string, number> = {};
-      for (const bk of bucketKeys) {
-        const cur = bucketCounters.get(bk.bucket) ?? 0;
-        startIndices[bk.key] = cur + 1;
-        bucketCounters.set(bk.bucket, cur + take);
+      for (let d = 0; d < nParts; d++) {
+        const bKey = bucketScratch[d];
+        const cur = bucketCounters.get(bKey) ?? 0;
+        startIndices[group.partitions[d].key] = cur + 1;
+        bucketCounters.set(bKey, cur + take);
       }
 
       runs.push({
@@ -1196,44 +1223,16 @@ function orderRacksFromGraph(
       }
 
       const nullScale = (gamma * ku) / twoM;
-      // Compute exact upper bound contributed by biclique sides whose vertices are all in distinct singleton clusters.
+      // Scan multi-cluster biclique sides first, then check if singleton biclique sides (`liveClusterSize === 1`)
+      // could possibly exceed the best score already achieved.
       let singletonBcUpperW = 0;
-      let hasMultiClusterBc = false;
+      let hasSingletonBc = false;
       for (let b = bStart; b < bEnd; b++) {
         const k = bcIdx[b];
         const side = bcSide[b];
         const otherSide = side === 0 ? 1 : 0;
+        const bc = bicliques[k];
         if (bcSideHasMultiCluster[k * 2 + otherSide]) {
-          hasMultiClusterBc = true;
-        } else {
-          const bc = bicliques[k];
-          const maxOther = side === 0 ? bc.maxMultB : bc.maxMultA;
-          singletonBcUpperW += bc.unitWeight * bcMult[b] * maxOther;
-        }
-      }
-
-      // Scan non-singleton biclique sides unconditionally; scan singleton biclique sides only if their combined
-      // upper bound `singletonBcUpperW` could possibly overturn the direct-edge leader.
-      let directBestScore = (stamp[oldC] === curStamp ? accW[oldC] : 0) - nullScale * sigmaTot[oldC];
-      if (!hasMultiClusterBc && singletonBcUpperW > 0 && tLen > 0) {
-        for (let t = 0; t < tLen; t++) {
-          const sc = accW[touched[t]] - nullScale * sigmaTot[touched[t]];
-          if (sc > directBestScore) directBestScore = sc;
-        }
-      }
-      const needSingletonScan =
-        hasMultiClusterBc ||
-        (singletonBcUpperW > 0 &&
-          maxDirectW + singletonBcUpperW >= (kEff[u] > 16 ? 0.25 * ku : 0) &&
-          singletonBcUpperW + 1e-6 >= directBestScore);
-
-      if (bEnd > bStart && (hasMultiClusterBc || needSingletonScan)) {
-        for (let b = bStart; b < bEnd; b++) {
-          const k = bcIdx[b];
-          const side = bcSide[b];
-          const otherSide = side === 0 ? 1 : 0;
-          if (!needSingletonScan && !bcSideHasMultiCluster[k * 2 + otherSide]) continue;
-          const bc = bicliques[k];
           const otherRacks = side === 0 ? bc.racksB : bc.racksA;
           const otherMult = side === 0 ? bc.multB : bc.multA;
           const scale = bc.unitWeight * bcMult[b];
@@ -1242,12 +1241,63 @@ function orderRacksFromGraph(
             if (degW[nb] <= 0) continue;
             const w = scale * otherMult[j];
             const c = clusterOf[nb];
+            let nextVal: number;
             if (stamp[c] !== curStamp) {
               stamp[c] = curStamp;
-              accW[c] = w;
+              nextVal = w;
+              accW[c] = nextVal;
               touched[tLen++] = c;
             } else {
-              accW[c] += w;
+              nextVal = accW[c] + w;
+              accW[c] = nextVal;
+            }
+            if (nextVal > maxDirectW) maxDirectW = nextVal;
+          }
+        } else {
+          hasSingletonBc = true;
+          const maxOther = side === 0 ? bc.maxMultB : bc.maxMultA;
+          singletonBcUpperW += bc.unitWeight * bcMult[b] * maxOther;
+        }
+      }
+
+      if (hasSingletonBc && singletonBcUpperW > 0) {
+        let bestSoFar = (stamp[oldC] === curStamp ? accW[oldC] : 0) - nullScale * sigmaTot[oldC];
+        let bestSingletonBase = liveClusterSize[oldC] <= 1 ? Math.max(0, bestSoFar) : 0;
+        let maxSingletonTouchedW = liveClusterSize[oldC] <= 1 && stamp[oldC] === curStamp ? accW[oldC] : 0;
+        for (let t = 0; t < tLen; t++) {
+          const c = touched[t];
+          const sc = accW[c] - nullScale * sigmaTot[c];
+          if (sc > bestSoFar) bestSoFar = sc;
+          if (liveClusterSize[c] <= 1) {
+            if (sc > bestSingletonBase) bestSingletonBase = sc;
+            if (accW[c] > maxSingletonTouchedW) maxSingletonTouchedW = accW[c];
+          }
+        }
+        const needSingletonScan =
+          maxSingletonTouchedW + singletonBcUpperW >= (kEff[u] > 16 ? 0.25 * ku : 0) &&
+          bestSingletonBase + singletonBcUpperW + 1e-6 >= bestSoFar;
+        if (needSingletonScan) {
+          for (let b = bStart; b < bEnd; b++) {
+            const k = bcIdx[b];
+            const side = bcSide[b];
+            const otherSide = side === 0 ? 1 : 0;
+            if (bcSideHasMultiCluster[k * 2 + otherSide]) continue;
+            const bc = bicliques[k];
+            const otherRacks = side === 0 ? bc.racksB : bc.racksA;
+            const otherMult = side === 0 ? bc.multB : bc.multA;
+            const scale = bc.unitWeight * bcMult[b];
+            for (let j = 0; j < otherRacks.length; j++) {
+              const nb = otherRacks[j];
+              if (degW[nb] <= 0) continue;
+              const w = scale * otherMult[j];
+              const c = clusterOf[nb];
+              if (stamp[c] !== curStamp) {
+                stamp[c] = curStamp;
+                accW[c] = w;
+                touched[tLen++] = c;
+              } else {
+                accW[c] += w;
+              }
             }
           }
         }
@@ -1279,6 +1329,11 @@ function orderRacksFromGraph(
         if (newSz >= 2) {
           for (let b = bStart; b < bEnd; b++) {
             bcSideHasMultiCluster[bcIdx[b] * 2 + bcSide[b]] = 1;
+          }
+          if (newSz === 2) {
+            for (let b = bcOffsets[bestC], bE = bcOffsets[bestC + 1]; b < bE; b++) {
+              bcSideHasMultiCluster[bcIdx[b] * 2 + bcSide[b]] = 1;
+            }
           }
         }
         nextDirty[u] = 1;
@@ -3893,6 +3948,47 @@ function optimizeGlobalRackPlacement(
     }
 
     // 2. Optimize each row's heterogeneous IT rack ordering + sidecar interleaving + `startTile` offset.
+    // Preallocate row-level L1 scratch buffers once outside the row loop to avoid per-row GC pressure.
+    const equivRepOfLocal = new Int32Array(maxRowRacks);
+    const equivIdOfLocal = new Int32Array(maxRowRacks);
+    const intraEqIdOfLocal = new Int32Array(maxRowRacks);
+    const candRel = new Int32Array(maxRowRacks);
+    const workRel = new Int32Array(maxRowRacks);
+    const localY = new Float64Array(maxRowRacks);
+    const workPosOfLocal = new Int32Array(maxRowRacks);
+    const workExtByOff = new Float64Array(maxHalfSpan);
+    const rIntraDeg = new Int32Array(maxRowRacks);
+    const rIntraOff = new Int32Array(maxRowRacks + 1);
+    const rIntraCur = new Int32Array(maxRowRacks + 1);
+
+    let intraCap = Math.max(256, maxRowRacks * 8);
+    let intraLA = new Int32Array(intraCap);
+    let intraLB = new Int32Array(intraCap);
+    let intraW = new Float64Array(intraCap);
+    let intraPadMm = new Float64Array(intraCap);
+    let rIntraNbLocal = new Int32Array(intraCap * 2);
+    let rIntraW = new Float64Array(intraCap * 2);
+    let rIntraPad = new Float64Array(intraCap * 2);
+    const ensureIntraCap = (need: number) => {
+      if (need <= intraCap) return;
+      while (intraCap < need) intraCap *= 2;
+      const nextLA = new Int32Array(intraCap);
+      const nextLB = new Int32Array(intraCap);
+      const nextW = new Float64Array(intraCap);
+      const nextP = new Float64Array(intraCap);
+      nextLA.set(intraLA);
+      nextLB.set(intraLB);
+      nextW.set(intraW);
+      nextP.set(intraPadMm);
+      intraLA = nextLA;
+      intraLB = nextLB;
+      intraW = nextW;
+      intraPadMm = nextP;
+      rIntraNbLocal = new Int32Array(intraCap * 2);
+      rIntraW = new Float64Array(intraCap * 2);
+      rIntraPad = new Float64Array(intraCap * 2);
+    };
+
     for (let r = 0; r < nRows; r++) {
       if (targetRows && !targetRows.has(r)) continue;
       const seedOrd = rowOrd[r];
@@ -3903,11 +3999,10 @@ function optimizeGlobalRackPlacement(
       for (let i = 0; i < m; i++) localIdxOf[seedOrd[i].idx] = i;
 
       // Group symmetry-identical racks in `seedOrd` (even across intervening switch bundles like `[compute, T0, compute]`).
-      const equivRepOfLocal = new Int32Array(m).fill(-1);
-      const equivIdOfLocal = new Int32Array(m);
       const reps: number[] = [];
       let eqCounter = 0;
       for (let i = 0; i < m; i++) {
+        equivRepOfLocal[i] = -1;
         const bId = seedOrd[i].bundleIdx;
         const uIdx = seedOrd[i].idx;
         let matchedRep = -1;
@@ -3995,21 +4090,21 @@ function optimizeGlobalRackPlacement(
         );
       }
 
-      // Collect intra-row edges `(uIdx, vIdx, w)` on vertex IDs in row `r`.
-      const intraA: number[] = [];
-      const intraB: number[] = [];
-      const intraW: number[] = [];
-      const intraPadMm: number[] = [];
+      // Collect intra-row edges `(la, lb, w, padMm)` in local indices `0 .. m - 1`.
+      let nIntra = 0;
       for (let i = 0; i < m; i++) {
         const u = seedOrd[i].idx;
+        const uPad = padMmOf[u];
         for (let e = graph.adjOffsets[u], end = graph.adjOffsets[u + 1]; e < end; e++) {
           const nb = graph.adjTo[e];
           const j = localIdxOf[nb];
           if (j > i) {
-            intraA.push(u);
-            intraB.push(nb);
-            intraW.push(graph.adjW[e]);
-            intraPadMm.push(padMmOf[u] + padMmOf[nb]);
+            if (nIntra >= intraCap) ensureIntraCap(nIntra + 1);
+            intraLA[nIntra] = i;
+            intraLB[nIntra] = j;
+            intraW[nIntra] = graph.adjW[e];
+            intraPadMm[nIntra] = uPad + padMmOf[nb];
+            nIntra += 1;
           }
         }
         for (let b = graph.bcOffsets[u], bEnd = graph.bcOffsets[u + 1]; b < bEnd; b++) {
@@ -4025,23 +4120,21 @@ function optimizeGlobalRackPlacement(
             const nb = otherRacks[q];
             const j = localIdxOf[nb];
             if (j > i) {
-              intraA.push(u);
-              intraB.push(nb);
-              intraW.push(scale * otherMult[q]);
-              intraPadMm.push(padMmOf[u] + padMmOf[nb]);
+              if (nIntra >= intraCap) ensureIntraCap(nIntra + 1);
+              intraLA[nIntra] = i;
+              intraLB[nIntra] = j;
+              intraW[nIntra] = scale * otherMult[q];
+              intraPadMm[nIntra] = uPad + padMmOf[nb];
+              nIntra += 1;
             }
           }
         }
       }
-      const nIntra = intraA.length;
 
       const cduCnt = rowCduCount[r];
       const pwrCnt = rowPwrCount[r];
       const liqCnt = rowLiqItCount[r];
       const pwrItCnt = rowPwrItCount[r];
-      const candRel = new Int32Array(m);
-      const workRel = new Int32Array(m);
-      const posOfVertexInCand = new Int32Array(m);
 
       let bestOrd = seedOrd.slice();
       let bestHalfOffset = rowBaseHalf[r];
@@ -4063,34 +4156,40 @@ function optimizeGlobalRackPlacement(
         let intraCost = 0;
         if (nIntra > 0) {
           for (let i = 0; i < m; i++) {
-            posOfVertexInCand[localIdxOf[cand[i].idx]] = i;
+            const uIdx = cand[i].idx;
+            localY[localIdxOf[uIdx]] = candRel[i] * 300 + halfWidthMmOf[uIdx];
           }
           for (let e = 0; e < nIntra; e++) {
-            const pa = posOfVertexInCand[localIdxOf[intraA[e]]];
-            const pb = posOfVertexInCand[localIdxOf[intraB[e]]];
-            const ya = candRel[pa] * 300 + halfWidthMmOf[intraA[e]];
-            const yb = candRel[pb] * 300 + halfWidthMmOf[intraB[e]];
-            const totalMm = Math.round(intraPadMm[e] + Math.abs(ya - yb));
+            const d = localY[intraLA[e]] - localY[intraLB[e]];
+            const totalMm = (intraPadMm[e] + (d < 0 ? -d : d) + 0.5) | 0;
             intraCost += intraW[e] * ((((totalMm + 1499) * INV_500) | 0) * 0.5);
           }
         }
 
         let bestExt = Infinity;
         let bestOff = 0;
-        for (let off = 0; off <= maxSlackHalf; off += hStep) {
+        if (maxSlackHalf === 0) {
           let ext = 0;
           for (let i = 0; i < m; i++) {
-            const seedPos = localIdxOf[cand[i].idx];
-            ext += extCostScratch[seedPos * H + off + candRel[i]];
+            ext += extCostScratch[localIdxOf[cand[i].idx] * H + candRel[i]];
           }
-          const targetOff = ext > 0 ? maxSlackHalf / 2 : 0;
-          if (
-            ext < bestExt - 1e-9 ||
-            (Math.abs(ext - bestExt) <= 1e-9 &&
-              Math.abs(off - targetOff) < Math.abs(bestOff - targetOff) - 1e-9)
-          ) {
-            bestExt = ext;
-            bestOff = off;
+          bestExt = ext;
+        } else {
+          for (let off = 0; off <= maxSlackHalf; off += hStep) {
+            let ext = 0;
+            for (let i = 0; i < m; i++) {
+              const seedPos = localIdxOf[cand[i].idx];
+              ext += extCostScratch[seedPos * H + off + candRel[i]];
+            }
+            const targetOff = ext > 0 ? maxSlackHalf / 2 : 0;
+            if (
+              ext < bestExt - 1e-9 ||
+              (Math.abs(ext - bestExt) <= 1e-9 &&
+                Math.abs(off - targetOff) < Math.abs(bestOff - targetOff) - 1e-9)
+            ) {
+              bestExt = ext;
+              bestOff = off;
+            }
           }
         }
         return { score: intraCost + bestExt, halfOffset: bestOff };
@@ -4203,20 +4302,19 @@ function optimizeGlobalRackPlacement(
         }
 
         // 4. Local adjacent swaps + same-bundle intra-row ordering passes (with O(deg_intra) exact same-bundle delta).
-        const rIntraDeg = new Int32Array(m);
+        for (let i = 0; i < m; i++) rIntraDeg[i] = 0;
         for (let e = 0; e < nIntra; e++) {
-          rIntraDeg[localIdxOf[intraA[e]]] += 1;
-          rIntraDeg[localIdxOf[intraB[e]]] += 1;
+          rIntraDeg[intraLA[e]] += 1;
+          rIntraDeg[intraLB[e]] += 1;
         }
-        const rIntraOff = new Int32Array(m + 1);
-        for (let i = 0; i < m; i++) rIntraOff[i + 1] = rIntraOff[i] + rIntraDeg[i];
-        const rIntraCur = rIntraOff.slice();
-        const rIntraNbLocal = new Int32Array(nIntra * 2);
-        const rIntraW = new Float64Array(nIntra * 2);
-        const rIntraPad = new Float64Array(nIntra * 2);
+        rIntraOff[0] = 0;
+        for (let i = 0; i < m; i++) {
+          rIntraOff[i + 1] = rIntraOff[i] + rIntraDeg[i];
+          rIntraCur[i] = rIntraOff[i];
+        }
         for (let e = 0; e < nIntra; e++) {
-          const la = localIdxOf[intraA[e]];
-          const lb = localIdxOf[intraB[e]];
+          const la = intraLA[e];
+          const lb = intraLB[e];
           const w = intraW[e];
           const pad = intraPadMm[e];
           const pa = rIntraCur[la]++;
@@ -4229,9 +4327,38 @@ function optimizeGlobalRackPlacement(
           rIntraPad[pb] = pad;
         }
 
+        // Identify same-bundle racks that share identical intra-row neighbor sets/weights (`intraDelta === 0` on swap).
+        if (nIntra > 0) {
+          let intraEqCount = 0;
+          for (let i = 0; i < m; i++) {
+            const bId = seedOrd[i].bundleIdx;
+            const iS = rIntraOff[i];
+            const degI = rIntraDeg[i];
+            let matched = -1;
+            for (let p = i - 1; p >= 0; p--) {
+              if (seedOrd[p].bundleIdx !== bId || rIntraDeg[p] !== degI) continue;
+              const pS = rIntraOff[p];
+              let same = true;
+              for (let k = 0; k < degI; k++) {
+                if (
+                  rIntraNbLocal[iS + k] !== rIntraNbLocal[pS + k] ||
+                  rIntraW[iS + k] !== rIntraW[pS + k] ||
+                  rIntraPad[iS + k] !== rIntraPad[pS + k]
+                ) {
+                  same = false;
+                  break;
+                }
+              }
+              if (same) {
+                matched = p;
+                break;
+              }
+            }
+            intraEqIdOfLocal[i] = matched >= 0 ? intraEqIdOfLocal[matched] : ++intraEqCount;
+          }
+        }
+
         const working = bestOrd.slice();
-        const workPosOfLocal = new Int32Array(m);
-        const workExtByOff = new Float64Array(H);
         let workIntraCost = 0;
         let workSlack = 0;
         let workIdealCenterHalf = 0;
@@ -4251,16 +4378,18 @@ function optimizeGlobalRackPlacement(
           workIdealCenterHalf = hStep === 2
             ? Math.floor(workSlack / 4) * 2
             : Math.floor(workSlack / 2);
-          for (let i = 0; i < m; i++) workPosOfLocal[localIdxOf[working[i].idx]] = i;
+          for (let i = 0; i < m; i++) {
+            const uIdx = working[i].idx;
+            const lIdx = localIdxOf[uIdx];
+            workPosOfLocal[lIdx] = i;
+            localY[lIdx] = workRel[i] * 300 + halfWidthMmOf[uIdx];
+          }
 
           workIntraCost = 0;
           if (nIntra > 0) {
             for (let e = 0; e < nIntra; e++) {
-              const pa = workPosOfLocal[localIdxOf[intraA[e]]];
-              const pb = workPosOfLocal[localIdxOf[intraB[e]]];
-              const ya = workRel[pa] * 300 + halfWidthMmOf[intraA[e]];
-              const yb = workRel[pb] * 300 + halfWidthMmOf[intraB[e]];
-              const totalMm = Math.round(intraPadMm[e] + Math.abs(ya - yb));
+              const d = localY[intraLA[e]] - localY[intraLB[e]];
+              const totalMm = (intraPadMm[e] + (d < 0 ? -d : d) + 0.5) | 0;
               workIntraCost += intraW[e] * ((((totalMm + 1499) * INV_500) | 0) * 0.5);
             }
           }
@@ -4281,7 +4410,7 @@ function optimizeGlobalRackPlacement(
           if (equivIdOfLocal[la] === equivIdOfLocal[lb]) return false;
 
           let intraDelta = 0;
-          if (nIntra > 0) {
+          if (nIntra > 0 && intraEqIdOfLocal[la] !== intraEqIdOfLocal[lb]) {
             const hw = halfWidthMmOf[working[i].idx];
             const ya = workRel[i] * 300 + hw;
             const yb = workRel[j] * 300 + hw;
@@ -4291,8 +4420,10 @@ function optimizeGlobalRackPlacement(
               const pc = workPosOfLocal[lc];
               const yc = workRel[pc] * 300 + halfWidthMmOf[working[pc].idx];
               const pad = rIntraPad[e];
-              const beforeM = ((((Math.round(pad + Math.abs(ya - yc)) + 1499) * INV_500) | 0) * 0.5);
-              const afterM = ((((Math.round(pad + Math.abs(yb - yc)) + 1499) * INV_500) | 0) * 0.5);
+              const da = ya - yc;
+              const db = yb - yc;
+              const beforeM = (((((pad + (da < 0 ? -da : da) + 0.5) | 0) + 1499) * INV_500) | 0) * 0.5;
+              const afterM = (((((pad + (db < 0 ? -db : db) + 0.5) | 0) + 1499) * INV_500) | 0) * 0.5;
               intraDelta += rIntraW[e] * (afterM - beforeM);
             }
             for (let e = rIntraOff[lb], end = rIntraOff[lb + 1]; e < end; e++) {
@@ -4301,30 +4432,44 @@ function optimizeGlobalRackPlacement(
               const pc = workPosOfLocal[lc];
               const yc = workRel[pc] * 300 + halfWidthMmOf[working[pc].idx];
               const pad = rIntraPad[e];
-              const beforeM = ((((Math.round(pad + Math.abs(yb - yc)) + 1499) * INV_500) | 0) * 0.5);
-              const afterM = ((((Math.round(pad + Math.abs(ya - yc)) + 1499) * INV_500) | 0) * 0.5);
+              const db = yb - yc;
+              const da = ya - yc;
+              const beforeM = (((((pad + (db < 0 ? -db : db) + 0.5) | 0) + 1499) * INV_500) | 0) * 0.5;
+              const afterM = (((((pad + (da < 0 ? -da : da) + 0.5) | 0) + 1499) * INV_500) | 0) * 0.5;
               intraDelta += rIntraW[e] * (afterM - beforeM);
             }
           }
 
           const ra = workRel[i];
           const rb = workRel[j];
-          let candBestExt = Infinity;
-          let candBestOff = workIdealCenterHalf;
-          for (let off = 0; off <= workSlack; off += hStep) {
-            const dExt =
-              extCostScratch[la * H + off + rb] -
-              extCostScratch[la * H + off + ra] +
-              extCostScratch[lb * H + off + ra] -
-              extCostScratch[lb * H + off + rb];
-            const ext = workExtByOff[off] + dExt;
-            if (
-              ext < candBestExt - 1e-9 ||
-              (Math.abs(ext - candBestExt) <= 1e-9 &&
-                Math.abs(off - workSlack / 2) < Math.abs(candBestOff - workSlack / 2) - 1e-9)
-            ) {
-              candBestExt = ext;
-              candBestOff = off;
+          let candBestExt: number;
+          let candBestOff: number;
+          if (workSlack === 0) {
+            candBestOff = 0;
+            candBestExt =
+              workExtByOff[0] +
+              extCostScratch[la * H + rb] -
+              extCostScratch[la * H + ra] +
+              extCostScratch[lb * H + ra] -
+              extCostScratch[lb * H + rb];
+          } else {
+            candBestExt = Infinity;
+            candBestOff = workIdealCenterHalf;
+            for (let off = 0; off <= workSlack; off += hStep) {
+              const dExt =
+                extCostScratch[la * H + off + rb] -
+                extCostScratch[la * H + off + ra] +
+                extCostScratch[lb * H + off + ra] -
+                extCostScratch[lb * H + off + rb];
+              const ext = workExtByOff[off] + dExt;
+              if (
+                ext < candBestExt - 1e-9 ||
+                (Math.abs(ext - candBestExt) <= 1e-9 &&
+                  Math.abs(off - workSlack / 2) < Math.abs(candBestOff - workSlack / 2) - 1e-9)
+              ) {
+                candBestExt = ext;
+                candBestOff = off;
+              }
             }
           }
 
