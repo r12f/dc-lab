@@ -1,8 +1,9 @@
 import type { Library } from '../library/library';
 import type { PortFace } from '../device/types';
-import { cableGroupsOnFace, formatPortRef } from '../device/ports';
+import { cableGroupsOnFace, findGroup, formatPortRef, PSU_GROUP_ID } from '../device/ports';
 import { endpointLegs } from './connectors';
 import { canonicalEndpoint, crossRackKeys, endpointKey, hasLiveRunEndpoints, isEndpointPortPresent, resolvedPortLegs } from './cross-rack';
+import { placedDevice } from './sizing';
 import { estimateLengthM } from './cabling';
 import type { CableEndpoint, CableRoute, CableRun, Placement, RackDesign } from './types';
 import type { CableMedia } from '../optics/types';
@@ -50,16 +51,160 @@ export function usedConnectors(design: RackDesign, lib?: Library): Map<string, s
 }
 
 /**
- * Splits a connector selection into A and B ends: A = the connectors of the first selected device, B = the
- * rest (in selection order). A selection on a single device is split in halves (first half A).
+ * Splits a connector selection into A and B ends, grouping each placement's selected connectors in first-seen
+ * placement order:
+ * - 1 placement: split in halves (first half A).
+ * - 2 placements: first placement A, second placement B.
+ * - >= 3 placements: partitions into two sides by uniform semantic trait (port role, connector, device category,
+ *   deviceId, or port group) or clean contiguous placement cuts (`|A| === |B|`, `1 vs K-1`, `K-1 vs 1`, etc.),
+ *   preferring splits for which at least one cable in `lib` fits.
  */
-export function splitSelection(selection: CableEndpoint[]): { a: CableEndpoint[]; b: CableEndpoint[] } {
-  const first = selection[0]?.placementId;
-  const a = selection.filter((e) => e.placementId === first);
-  const b = selection.filter((e) => e.placementId !== first);
-  if (b.length > 0) return { a, b };
-  const half = Math.ceil(a.length / 2);
-  return { a: a.slice(0, half), b: a.slice(half) };
+export function splitSelection(
+  selection: CableEndpoint[],
+  lib?: Library,
+  design?: RackDesign,
+): { a: CableEndpoint[]; b: CableEndpoint[] } {
+  if (selection.length === 0) return { a: [], b: [] };
+
+  const order: string[] = [];
+  const byPlacement = new Map<string, CableEndpoint[]>();
+  for (const ep of selection) {
+    let list = byPlacement.get(ep.placementId);
+    if (!list) {
+      list = [];
+      byPlacement.set(ep.placementId, list);
+      order.push(ep.placementId);
+    }
+    list.push(ep);
+  }
+
+  if (order.length === 1) {
+    const half = Math.ceil(selection.length / 2);
+    return { a: selection.slice(0, half), b: selection.slice(half) };
+  }
+  if (order.length === 2) {
+    return {
+      a: byPlacement.get(order[0])!,
+      b: byPlacement.get(order[1])!,
+    };
+  }
+
+  const partitionByIds = (aSet: ReadonlySet<string>) => ({
+    a: order.filter((id) => aSet.has(id)).flatMap((id) => byPlacement.get(id)!),
+    b: order.filter((id) => !aSet.has(id)).flatMap((id) => byPlacement.get(id)!),
+  });
+
+  const fitsAny = (cand: { a: CableEndpoint[]; b: CableEndpoint[] }) =>
+    cand.a.length > 0 &&
+    cand.b.length > 0 &&
+    !!lib &&
+    !!design &&
+    applicableCables(lib, design, cand.a, cand.b).length > 0;
+
+  const uniformOf = (eps: CableEndpoint[], fn: (ep: CableEndpoint) => string | undefined): string | undefined => {
+    const vals = new Set<string>();
+    for (const ep of eps) {
+      const v = fn(ep);
+      if (!v) return undefined;
+      vals.add(v);
+      if (vals.size > 1) return undefined;
+    }
+    return [...vals][0];
+  };
+
+  const twoWayByTrait = (traitOf: (pid: string, eps: CableEndpoint[]) => string | undefined) => {
+    const traits = new Map<string, string>();
+    for (const pid of order) {
+      const t = traitOf(pid, byPlacement.get(pid)!);
+      if (!t) return undefined;
+      traits.set(pid, t);
+    }
+    const distinct = new Set(traits.values());
+    if (distinct.size !== 2) return undefined;
+    const firstTrait = traits.get(order[0])!;
+    return partitionByIds(new Set(order.filter((pid) => traits.get(pid) === firstTrait)));
+  };
+
+  const placementById = design ? new Map(design.placements.map((p) => [p.id, p])) : undefined;
+  const traitCandidates: { a: CableEndpoint[]; b: CableEndpoint[] }[] = [];
+  if (lib && design && placementById) {
+    const byRole = twoWayByTrait((pid, eps) => {
+      const p = placementById.get(pid);
+      const dev = p ? placedDevice(lib, design, p) : undefined;
+      return uniformOf(eps, (ep) => {
+        const gid = ep.portRef.split('/')[0];
+        if (gid === PSU_GROUP_ID) return 'inlet';
+        return dev ? findGroup(dev, gid)?.role : undefined;
+      });
+    });
+    if (byRole) traitCandidates.push(byRole);
+
+    const byConnector = twoWayByTrait((_pid, eps) =>
+      uniformOf(eps, (ep) => endpointLeg(lib, design, ep)?.connector),
+    );
+    if (byConnector) traitCandidates.push(byConnector);
+
+    const byCategory = twoWayByTrait((pid) => {
+      const p = placementById.get(pid);
+      return p ? lib.devices.get(p.deviceId)?.category : undefined;
+    });
+    if (byCategory) traitCandidates.push(byCategory);
+
+    const byDeviceId = twoWayByTrait((pid) => placementById.get(pid)?.deviceId);
+    if (byDeviceId) traitCandidates.push(byDeviceId);
+  } else {
+    const byPortGroup = twoWayByTrait((_pid, eps) =>
+      uniformOf(eps, (ep) => ep.portRef.split('/')[0]),
+    );
+    if (byPortGroup) traitCandidates.push(byPortGroup);
+  }
+
+  for (const cand of traitCandidates) {
+    if (fitsAny(cand)) return cand;
+  }
+
+  const distinctDeviceIds = placementById
+    ? new Set(order.map((pid) => placementById.get(pid)?.deviceId).filter((id): id is string => !!id))
+    : undefined;
+  const isCleanCut = (m: number) => {
+    if (!placementById || !distinctDeviceIds || distinctDeviceIds.size < 2) return true;
+    const aDevs = new Set(order.slice(0, m).map((pid) => placementById.get(pid)?.deviceId));
+    return order.slice(m).every((pid) => !aDevs.has(placementById.get(pid)?.deviceId));
+  };
+
+  const total = selection.length;
+  const contiguousCut = (m: number) => partitionByIds(new Set(order.slice(0, m)));
+  const cutIndices = Array.from({ length: order.length - 1 }, (_, i) => i + 1);
+  let prefixCount = 0;
+  const prefixCounts = new Map<number, number>();
+  for (let m = 1; m < order.length; m++) {
+    prefixCount += byPlacement.get(order[m - 1])!.length;
+    prefixCounts.set(m, prefixCount);
+  }
+
+  const equalCut = cutIndices.find((m) => prefixCounts.get(m)! * 2 === total && isCleanCut(m));
+  if (equalCut !== undefined) {
+    const eqCand = contiguousCut(equalCut);
+    if (fitsAny(eqCand) || traitCandidates.length === 0) return eqCand;
+  }
+
+  if (lib && design) {
+    const rankedCuts = cutIndices
+      .filter(isCleanCut)
+      .sort((x, y) => {
+        const score = (m: number) => (m === 1 || m === order.length - 1 ? 0 : Math.abs(prefixCounts.get(m)! * 2 - total));
+        return score(x) - score(y);
+      });
+    for (const m of rankedCuts) {
+      const cand = contiguousCut(m);
+      if (fitsAny(cand)) return cand;
+    }
+  }
+
+  if (traitCandidates.length > 0) return traitCandidates[0];
+  const anyEqualCut = cutIndices.find((m) => prefixCounts.get(m)! * 2 === total);
+  if (anyEqualCut !== undefined) return contiguousCut(anyEqualCut);
+  return contiguousCut(Math.ceil(order.length / 2));
 }
 
 export interface AssignmentPlan {
