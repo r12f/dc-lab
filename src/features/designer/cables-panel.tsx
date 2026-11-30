@@ -42,7 +42,13 @@ export function CablesPanel({ lib, design, editor, selectedId, onSelect, startPl
       {design.cables.length === 0 && <p className="muted">No cables yet. Add a run, then pick its A and B connectors and side.</p>}
       {design.cables.map((c) => (
         <details key={c.id} className="card" open={c.id === selectedId}
-          onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && c.id !== selectedId && onSelect(c.id)}>
+          onToggle={(e) => {
+            if ((e.currentTarget as HTMLDetailsElement).open) {
+              if (c.id !== selectedId) onSelect(c.id);
+            } else if (c.id === selectedId) {
+              onSelect(undefined);
+            }
+          }}>
           <summary>
             <span className="swatch" style={{ background: lib.cableMedia.get(c.mediaId)?.color, display: 'inline-block', marginRight: 6 }} />
             {`${runTitle(design, c)} · ×${c.quantity}${issues.has(c.id) ? ' ⚠' : ''}`}

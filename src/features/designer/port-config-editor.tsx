@@ -18,8 +18,8 @@ interface Props {
 /** Instance-level setting for one port. */
 export function PortConfigEditor({ lib, device, placement, portRef, onChange }: Props) {
   const ref = parsePortRef(portRef);
-  const group = ref && findGroup(device, ref.groupId);
-  if (!group) return null;
+  const group = ref && ref.index >= 1 ? findGroup(device, ref.groupId) : undefined;
+  if (!ref || !group || ref.index > group.count) return null;
   const inh = resolvePlacedPort(lib, device, { ...placement, portSettings: {} }, portRef);
   const eff = resolvePlacedPort(lib, device, placement, portRef);
   return (

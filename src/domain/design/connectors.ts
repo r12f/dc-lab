@@ -52,6 +52,20 @@ export function endpointLabel(design: RackDesign, ep: CableEndpoint): string {
 }
 
 /**
+ * Trims unbound (`portRef === ''`) excess endpoints from the end of `eps` down to `maxCount` (at least 1).
+ * Explicitly bound endpoints (`portRef !== ''`) are preserved so switching cables never silently drops wired ports.
+ */
+export function trimEndpointsForEndCount(eps: CableEndpoint[], maxCount: number): CableEndpoint[] {
+  const max = Math.max(1, maxCount);
+  if (eps.length <= max) return eps;
+  const next = [...eps];
+  for (let i = next.length - 1; i >= 0 && next.length > max; i--) {
+    if (!next[i].portRef) next.splice(i, 1);
+  }
+  return next.length === eps.length ? eps : next;
+}
+
+/**
  * Problems with a run: connector/cage mismatch, direct-attach speed mismatch, SMF/MMF fiber mismatch,
  * max cable length exceeded, too many endpoints, pinned-to-pinned gender, cross-rack port collision, or ports/legs used twice.
  */
