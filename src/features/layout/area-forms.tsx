@@ -1,20 +1,19 @@
 import type { Aisle, CableTray, DcLayout, Facility, FacilityKind, Rect } from '../../domain/layout/types';
-import { NumberField } from '../../ui/fields';
 import type { LayoutEditor } from './use-layout-editor';
 import type { Library } from '../../domain/library/library';
 import { FACILITY_ITEM_CATEGORIES, facilityCapacityKw } from '../../domain/layout/facility-load';
-import { BatchNumber, BatchSelect, BatchText, common } from './batch-fields';
+import { BatchNumber, BatchSelect, BatchText, common, isMixed } from './batch-fields';
 
 export function RectFields({ rect, onChange }: { rect: Rect; onChange(patch: Partial<Rect>): void }) {
   return (
     <>
       <div className="row2">
-        <NumberField label="X mm" value={rect.x} onChange={(x) => onChange({ x })} />
-        <NumberField label="Y mm" value={rect.y} onChange={(y) => onChange({ y })} />
+        <BatchNumber label="X mm" value={rect.x} min={0} onChange={(x) => onChange({ x })} />
+        <BatchNumber label="Y mm" value={rect.y} min={0} onChange={(y) => onChange({ y })} />
       </div>
       <div className="row2">
-        <NumberField label="Width mm" value={rect.widthMm} onChange={(widthMm) => onChange({ widthMm })} />
-        <NumberField label="Depth mm" value={rect.depthMm} onChange={(depthMm) => onChange({ depthMm })} />
+        <BatchNumber label="Width mm" value={rect.widthMm} min={1} onChange={(widthMm) => onChange({ widthMm })} />
+        <BatchNumber label="Depth mm" value={rect.depthMm} min={1} onChange={(depthMm) => onChange({ depthMm })} />
       </div>
     </>
   );
@@ -73,13 +72,16 @@ export function TrayForm({ trays, layout, editor }: { trays: CableTray[]; layout
       </>
     );
   }
+  const normalizedOffsets = trays.map((t) => ({ offsetMm: t.offsetMm ?? 0 }));
+  const offsetMixed = isMixed(normalizedOffsets, 'offsetMm');
+  const sharedOffset = offsetMixed ? undefined : normalizedOffsets[0]?.offsetMm;
   return (
     <>
       <div className="row3">
         <BatchSelect<CableTray['kind']> label="Tray" value={common(trays, 'kind')}
           options={[{ value: 'data', label: 'Data' }, { value: 'power', label: 'Power' }]} onChange={(kind) => set({ kind })} />
         <BatchNumber label="Width mm" value={common(trays, 'widthMm')} min={50} onChange={(widthMm) => set({ widthMm })} />
-        <BatchNumber label="Offset mm (+ east/south)" value={common(trays, 'offsetMm') ?? (trays.every((t) => !t.offsetMm) ? 0 : undefined)}
+        <BatchNumber label="Offset mm (+ east/south)" value={sharedOffset} mixed={offsetMixed}
           onChange={(offsetMm) => set({ offsetMm: offsetMm || undefined })} />
       </div>
       {trays.length === 1 && (
@@ -105,6 +107,8 @@ export function FacilityForm({ lib, facilities, editor }: { lib: Library; facili
   const commonDeviceId = common(facilities, 'deviceId');
   const validDeviceId = commonDeviceId && items.some((d) => d.id === commonDeviceId) ? commonDeviceId : '';
   const itemMax = one ? facilityCapacityKw(lib, { ...one, capacityKw: undefined }) : undefined;
+  const capacityMixed = isMixed(facilities, 'capacityKw');
+  const sharedCapacity = common(facilities, 'capacityKw');
   return (
     <>
       <div className="row2">
@@ -113,15 +117,21 @@ export function FacilityForm({ lib, facilities, editor }: { lib: Library; facili
       </div>
       {one && (
         <div className="row2">
-          <NumberField label="X mm" value={one.x} onChange={(x) => set({ x })} />
-          <NumberField label="Y mm" value={one.y} onChange={(y) => set({ y })} />
+          <BatchNumber label="X mm" value={one.x} min={0} onChange={(x) => set({ x })} />
+          <BatchNumber label="Y mm" value={one.y} min={0} onChange={(y) => set({ y })} />
         </div>
       )}
       <div className="row3">
-        <BatchNumber label="Width mm" value={common(facilities, 'widthMm')} onChange={(widthMm) => set({ widthMm })} />
-        <BatchNumber label="Depth mm" value={common(facilities, 'depthMm')} onChange={(depthMm) => set({ depthMm })} />
-        <BatchNumber label={`Max power kW${itemMax !== undefined && one?.capacityKw === undefined ? ` (item: ${itemMax})` : ''}`} value={common(facilities, 'capacityKw')} min={0}
-          onChange={(capacityKw) => set({ capacityKw: capacityKw || undefined })} />
+        <BatchNumber label="Width mm" value={common(facilities, 'widthMm')} min={1} onChange={(widthMm) => set({ widthMm })} />
+        <BatchNumber label="Depth mm" value={common(facilities, 'depthMm')} min={1} onChange={(depthMm) => set({ depthMm })} />
+        <BatchNumber
+          label={`Max power kW${itemMax !== undefined && !capacityMixed && sharedCapacity === undefined ? ` (item: ${itemMax})` : ''}`}
+          value={sharedCapacity}
+          mixed={capacityMixed}
+          min={0}
+          onChange={(capacityKw) => set({ capacityKw })}
+          onClear={() => set({ capacityKw: undefined })}
+        />
       </div>
       {cats && (
         <BatchSelect label={kind === 'pdu' ? 'DC PDU item' : 'Cooling item'} value={validDeviceId}

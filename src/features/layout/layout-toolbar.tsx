@@ -3,13 +3,20 @@ import { Button } from '../../ui/button';
 import type { LayoutEditor } from './use-layout-editor';
 import { isElementSelection, type ElementKind, type LayoutSelection } from './selection';
 import type { DcLayout } from '../../domain/layout/types';
-import { insertAnchor } from '../../domain/layout/insert';
+import { canAddFloatingTray, canAddTray, insertAnchor } from '../../domain/layout/insert';
 
 interface Props {
   layout: DcLayout;
   editor: LayoutEditor;
   selection?: LayoutSelection;
   onSelect(sel: LayoutSelection | undefined): void;
+}
+
+interface AddMenuItem {
+  label: string;
+  hint: string;
+  disabled?: boolean;
+  run(): void;
 }
 
 /** Canvas title-bar edit actions: "+ Add ▾" (rows, aisles, trays, facilities, doors), duplicate, delete. */
@@ -21,12 +28,24 @@ export function LayoutToolbar({ layout, editor, selection, onSelect }: Props) {
   const anchor = insertAnchor(layout, selection);
   const added = (kind: ElementKind, id: string | undefined) => { if (id) onSelect({ kind, ids: [id] }); };
   const list = elements && ({ row: 'rows', aisle: 'aisles', tray: 'trays', facility: 'facilities', door: 'doors' } as const)[elements.kind];
-  const items: { label: string; hint: string; run(): void }[] = [
+  const hasAisle = canAddTray(layout);
+  const hasBand = canAddFloatingTray(layout);
+  const items: AddMenuItem[] = [
     { label: 'Row', hint: 'after the selected row / aisle, else at the east end', run: () => added('row', editor.addRow(anchor)) },
     { label: 'Aisle', hint: 'after the selected row / aisle, else at the east end', run: () => added('aisle', editor.addAisle(anchor)) },
     { label: 'Cross aisle', hint: 'across the rack area; what follows forms the next row block', run: () => added('aisle', editor.addCrossAisle(anchor)) },
-    { label: 'Tray', hint: 'along the selected aisle / cross aisle, else the next aisle', run: () => added('tray', editor.addTray(anchor)) },
-    { label: 'Floating tray', hint: 'across the selected rows, over the rack tops', run: () => added('tray', editor.addFloating(anchor)) },
+    {
+      label: 'Tray',
+      hint: hasAisle ? 'along the selected aisle / cross aisle, else the next aisle' : 'add an aisle or cross aisle first',
+      disabled: !hasAisle,
+      run: () => added('tray', editor.addTray(anchor)),
+    },
+    {
+      label: 'Floating tray',
+      hint: hasBand ? 'across the selected rows, over the rack tops' : 'add a row or aisle first',
+      disabled: !hasBand,
+      run: () => added('tray', editor.addFloating(anchor)),
+    },
     { label: 'PDU', hint: 'next to the selected facility', run: () => added('facility', editor.addFacility('pdu', anchor)) },
     { label: 'Cooling', hint: 'next to the selected facility', run: () => added('facility', editor.addFacility('cooling', anchor)) },
     { label: 'Door', hint: 'entry on the south wall, or next to the selected door', run: () => added('door', editor.addDoor(anchor)) },
@@ -69,7 +88,7 @@ export function LayoutViewControls({ editor }: { editor: LayoutEditor }) {
 }
 
 /** "+ Add ▾": one menu of everything that can be added; closes on pick, outside click or Escape. */
-function AddMenu({ items }: { items: { label: string; hint: string; run(): void }[] }) {
+function AddMenu({ items }: { items: AddMenuItem[] }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLSpanElement | null>(null);
   useEffect(() => {
@@ -86,8 +105,8 @@ function AddMenu({ items }: { items: { label: string; hint: string; run(): void 
       {open && (
         <div className="dropdown-menu compact" role="menu">
           {items.map((i) => (
-            <button key={i.label} type="button" role="menuitem" className="dropdown-item" title={i.hint}
-              onClick={() => { setOpen(false); i.run(); }}>
+            <button key={i.label} type="button" role="menuitem" className="dropdown-item" disabled={i.disabled} title={i.hint}
+              onClick={() => { if (i.disabled) return; setOpen(false); i.run(); }}>
               <span>{i.label}</span><small>{i.hint}</small>
             </button>
           ))}
