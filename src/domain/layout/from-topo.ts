@@ -775,7 +775,7 @@ function buildRackGraph(
     }
   }
 
-  const collector = new EdgeCollector(vertexCount > 1024 ? vertexCount * 64 : 4096);
+  const collector = new EdgeCollector(vertexCount > 1024 ? Math.max(vertexCount * 64, 1_048_576) : 4096);
   for (const link of topo.links) {
     const fromRuns = runsByGroup.get(link.from.group);
     const toRuns = runsByGroup.get(link.to.group);
@@ -813,9 +813,19 @@ function buildRackGraph(
         continue;
       }
 
+      const tLen = tSlice.rackCounts.size;
+      const tRacks = new Int32Array(tLen);
+      const tCounts = new Float64Array(tLen);
+      let ti = 0;
+      for (const [rb, cb] of tSlice.rackCounts) {
+        tRacks[ti] = rb;
+        tCounts[ti] = cb;
+        ti += 1;
+      }
       for (const [ra, ca] of fSlice.rackCounts) {
-        for (const [rb, cb] of tSlice.rackCounts) {
-          collector.add(ra, rb, ca * cb * unitWeight);
+        const caW = ca * unitWeight;
+        for (let j = 0; j < ti; j++) {
+          collector.add(ra, tRacks[j], caW * tCounts[j]);
         }
       }
     }
@@ -894,13 +904,24 @@ function classifyPodsAndHubs(
   //   is a global hub (placed in the 2D hall centre).
   // - When `basePodCount > 1`, a higher-tier rack whose downward link weight concentrates `>= 80%` on a single
   //   pod joins that pod (e.g. per-SU T0 racks); otherwise it is a cross-pod global hub (e.g. T1/T2 spine racks).
-  const maxTier = racks.reduce((m, r) => Math.max(m, r.maxTier), 0);
+  const nRacks = racks.length;
+  const minTierOf = new Int32Array(nRacks);
+  const podIdOf = new Int32Array(nRacks);
+  let maxTier = 0;
+  for (let i = 0; i < nRacks; i++) {
+    const r = racks[i];
+    minTierOf[i] = r.minTier;
+    podIdOf[i] = r.podId;
+    if (r.maxTier > maxTier) maxTier = r.maxTier;
+  }
+
   for (let t = 1; t <= maxTier; t++) {
     if (!hasPartitionedBasePods || basePodCount === 1) {
-      for (const r of racks) {
-        if (r.minTier === t) {
-          r.isGlobalHub = true;
-          r.podId = -1;
+      for (let i = 0; i < nRacks; i++) {
+        if (minTierOf[i] === t) {
+          racks[i].isGlobalHub = true;
+          racks[i].podId = -1;
+          podIdOf[i] = -1;
         }
       }
       continue;
@@ -908,9 +929,9 @@ function classifyPodsAndHubs(
 
     // Two-pass Boyer-Moore heavy-hitter check in flat typed arrays (zero Map allocations):
     // any pod carrying `>= 80%` (> 50%) of a rack's downward link weight is guaranteed to survive pass 1 as `candPod[r]`.
-    const candPod = new Int32Array(racks.length).fill(-1);
-    const candDiff = new Float64Array(racks.length);
-    const totalDownByRack = new Float64Array(racks.length);
+    const candPod = new Int32Array(nRacks).fill(-1);
+    const candDiff = new Float64Array(nRacks);
+    const totalDownByRack = new Float64Array(nRacks);
 
     const votePass1 = (hiIdx: number, loPod: number, w: number) => {
       totalDownByRack[hiIdx] += w;
@@ -924,45 +945,50 @@ function classifyPodsAndHubs(
       }
     };
 
-    for (let e = 0; e < graph.edgeCount; e++) {
-      const u = graph.edgeU[e];
-      const v = graph.edgeV[e];
-      const ru = racks[u];
-      const rv = racks[v];
-      if (ru.minTier === t && rv.minTier < t && rv.podId >= 0) {
-        votePass1(u, rv.podId, graph.edgeW[e]);
-      } else if (rv.minTier === t && ru.minTier < t && ru.podId >= 0) {
-        votePass1(v, ru.podId, graph.edgeW[e]);
+    const { edgeU, edgeV, edgeW, edgeCount } = graph;
+    for (let e = 0; e < edgeCount; e++) {
+      const u = edgeU[e];
+      const v = edgeV[e];
+      const tu = minTierOf[u];
+      const tv = minTierOf[v];
+      if (tu === t && tv < t && podIdOf[v] >= 0) {
+        votePass1(u, podIdOf[v], edgeW[e]);
+      } else if (tv === t && tu < t && podIdOf[u] >= 0) {
+        votePass1(v, podIdOf[u], edgeW[e]);
       }
     }
 
-    const candExactW = new Float64Array(racks.length);
-    for (let e = 0; e < graph.edgeCount; e++) {
-      const u = graph.edgeU[e];
-      const v = graph.edgeV[e];
-      const ru = racks[u];
-      const rv = racks[v];
-      if (ru.minTier === t && rv.minTier < t && rv.podId === candPod[u]) {
-        candExactW[u] += graph.edgeW[e];
-      } else if (rv.minTier === t && ru.minTier < t && ru.podId === candPod[v]) {
-        candExactW[v] += graph.edgeW[e];
+    const candExactW = new Float64Array(nRacks);
+    for (let e = 0; e < edgeCount; e++) {
+      const u = edgeU[e];
+      const v = edgeV[e];
+      const tu = minTierOf[u];
+      const tv = minTierOf[v];
+      if (tu === t && tv < t && podIdOf[v] === candPod[u]) {
+        candExactW[u] += edgeW[e];
+      } else if (tv === t && tu < t && podIdOf[u] === candPod[v]) {
+        candExactW[v] += edgeW[e];
       }
     }
 
-    for (const r of racks) {
-      if (r.minTier !== t) continue;
-      const totalDownW = totalDownByRack[r.idx];
-      if (totalDownW <= 0 || candPod[r.idx] < 0) {
+    for (let i = 0; i < nRacks; i++) {
+      if (minTierOf[i] !== t) continue;
+      const r = racks[i];
+      const totalDownW = totalDownByRack[i];
+      if (totalDownW <= 0 || candPod[i] < 0) {
         r.isGlobalHub = true;
         r.podId = -1;
+        podIdOf[i] = -1;
         continue;
       }
-      if (candExactW[r.idx] / totalDownW >= 0.8) {
-        r.podId = candPod[r.idx];
+      if (candExactW[i] / totalDownW >= 0.8) {
+        r.podId = candPod[i];
         r.isGlobalHub = false;
+        podIdOf[i] = candPod[i];
       } else {
-        r.podId = -1;
         r.isGlobalHub = true;
+        r.podId = -1;
+        podIdOf[i] = -1;
       }
     }
   }
@@ -1427,17 +1453,64 @@ function computeCableLengthStatsFromGraph(
   let minCrossRackLengthM = Infinity;
   let maxCrossRackLengthM = 0;
 
-  for (let e = 0; e < graph.edgeCount; e++) {
-    const u = graph.edgeU[e];
-    const v = graph.edgeV[e];
-    const w = graph.edgeW[e];
-    const lenM = pairRoutedLengthM(
-      slotOfRack[u],
-      racks[u].heightMm,
-      slotOfRack[v],
-      racks[v].heightMm,
-      horizTrayYs,
-    );
+  const nRacks = racks.length;
+  const trayXOf = new Float64Array(nRacks);
+  const centerYOf = new Float64Array(nRacks);
+  const padMmOf = new Float64Array(nRacks);
+  for (let i = 0; i < nRacks; i++) {
+    const s = slotOfRack[i];
+    trayXOf[i] = s.trayX;
+    centerYOf[i] = s.centerY;
+    padMmOf[i] = s.legFromRackEdgeMm + racks[i].heightMm;
+  }
+
+  const { edgeU, edgeV, edgeW, edgeCount } = graph;
+  const nHoriz = horizTrayYs.length;
+  for (let e = 0; e < edgeCount; e++) {
+    const u = edgeU[e];
+    const v = edgeV[e];
+    const w = edgeW[e];
+    const txA = trayXOf[u];
+    const txB = trayXOf[v];
+    const ya = centerYOf[u];
+    const yb = centerYOf[v];
+    const dx = Math.abs(txA - txB);
+    let planVertAndDx: number;
+    if (dx < 1e-6) {
+      planVertAndDx = Math.abs(ya - yb);
+    } else {
+      const loY = ya < yb ? ya : yb;
+      const hiY = ya < yb ? yb : ya;
+      let bestVert: number;
+      if (nHoriz === 0) {
+        bestVert = hiY - loY;
+      } else {
+        let lo = 0;
+        let hi = nHoriz;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (horizTrayYs[mid] < loY) lo = mid + 1;
+          else hi = mid;
+        }
+        if (lo < nHoriz && horizTrayYs[lo] <= hiY) {
+          bestVert = hiY - loY;
+        } else {
+          bestVert = Infinity;
+          if (lo < nHoriz) {
+            const yh = horizTrayYs[lo];
+            bestVert = Math.abs(ya - yh) + Math.abs(yb - yh);
+          }
+          if (lo > 0) {
+            const yh = horizTrayYs[lo - 1];
+            const d = Math.abs(ya - yh) + Math.abs(yb - yh);
+            if (d < bestVert) bestVert = d;
+          }
+        }
+      }
+      planVertAndDx = dx + bestVert;
+    }
+    const totalMm = planVertAndDx + padMmOf[u] + padMmOf[v];
+    const lenM = Math.ceil((totalMm / 1000 + CROSS_SLACK_M) / CROSS_ROUND_M) * CROSS_ROUND_M;
     crossRackCables += w;
     totalCrossRackLengthM += w * lenM;
     if (lenM < minCrossRackLengthM) minCrossRackLengthM = lenM;
@@ -1650,35 +1723,38 @@ function synthesizeLabelsAndMapping(
     const runs = runsByGroup.get(group.name)!;
     const firstRack = racks[runs[0].rackIdx];
     const bundleIdx = firstRack.bundleIdx;
-    const allPositions = firstRack.slices.find((s) => s.group.name === group.name)!.uAllAssigned;
+    const sliceIdx = firstRack.slices.findIndex((s) => s.group.name === group.name);
+    const allPositions = firstRack.slices[sliceIdx].uAllAssigned;
     const targetDev = group.deviceType ? lib.devices.get(group.deviceType) : undefined;
     const targetCat = targetDev?.category ?? group.deviceType ?? '';
 
     const allSameCatInRack = allCategoryUPositionsByBundle[bundleIdx]?.get(targetCat) ?? allPositions;
     const fullRackHasNoExcluded = allSameCatInRack.length === allPositions.length;
+    const emptyUPatterns: string[] = [];
+    const uPatternCache = new Map<number, string[]>();
 
     const buildSlotRun = (rackIdx: number, localOffsetStart: number, takeCount: number): SlotRunSpec => {
       const loc = assignmentLabelOfRack[rackIdx];
       if (fullRackHasNoExcluded && localOffsetStart === 0 && takeCount === allPositions.length) {
-        return { location: loc, uPatterns: [] };
+        return { location: loc, uPatterns: emptyUPatterns };
       }
-      const usedPositions = allPositions.slice(localOffsetStart, localOffsetStart + takeCount);
-      const usedSet = new Set(usedPositions);
-      const excluded = allSameCatInRack.filter((u) => !usedSet.has(u));
-      if (excluded.length === 0) {
-        return { location: loc, uPatterns: [] };
+      const cacheKey = localOffsetStart * 4096 + takeCount;
+      let uPatterns = uPatternCache.get(cacheKey);
+      if (!uPatterns) {
+        const usedPositions = allPositions.slice(localOffsetStart, localOffsetStart + takeCount);
+        const usedSet = new Set(usedPositions);
+        const excluded = allSameCatInRack.filter((u) => !usedSet.has(u));
+        uPatterns = excluded.length === 0 ? emptyUPatterns : uRangesAvoidingExcluded(usedPositions, excluded);
+        uPatternCache.set(cacheKey, uPatterns);
       }
-      return {
-        location: loc,
-        uPatterns: uRangesAvoidingExcluded(usedPositions, excluded),
-      };
+      return { location: loc, uPatterns };
     };
 
     if (group.partitions.length === 0) {
       const labelName = pickUniqueLabelName(`${group.name}_slot`);
       const slotRuns: SlotRunSpec[] = [];
       for (const run of runs) {
-        const slice = racks[run.rackIdx].slices.find((s) => s.group.name === group.name)!;
+        const slice = racks[run.rackIdx].slices[sliceIdx];
         const localOffset = run.memberStart - slice.memberStart;
         slotRuns.push(buildSlotRun(run.rackIdx, localOffset, run.count));
       }
@@ -1710,7 +1786,7 @@ function synthesizeLabelsAndMapping(
       const byVal = new Map<string, SlotRunSpec[]>();
       for (const run of runs) {
         const val = run.values[partKey] ?? '1';
-        const slice = racks[run.rackIdx].slices.find((s) => s.group.name === group.name)!;
+        const slice = racks[run.rackIdx].slices[sliceIdx];
         const localOffset = run.memberStart - slice.memberStart;
         const sr = buildSlotRun(run.rackIdx, localOffset, run.count);
         let list = byVal.get(val);
