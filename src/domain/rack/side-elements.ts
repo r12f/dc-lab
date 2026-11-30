@@ -1,5 +1,6 @@
 import type { DeviceDefinition, DeviceCategory } from '../device/types';
 import { DEVICE_CATEGORIES, traitsOf } from '../device/categories';
+import { uniqueName } from '../ids';
 
 export type SideName = 'left' | 'right';
 
@@ -58,9 +59,16 @@ export function defaultSideElements(kind: string, depthMm: number, sidepods = fa
   });
 }
 
-export function newSideElement(id: string, preset: SidePresetId, side: SideName, depthMm: number): SideElement {
+export function newSideElement(
+  id: string,
+  preset: SidePresetId,
+  side: SideName,
+  depthMm: number,
+  existingNames: Iterable<string> = [],
+): SideElement {
   const p: SidePreset = SIDE_PRESETS[preset];
-  return { id, name: `${p.label} ${side === 'left' ? 'L' : 'R'}`, side, depthMm, ...structuredClone(p.values) };
+  const baseName = `${p.label} ${side === 'left' ? 'L' : 'R'}`;
+  return { id, name: uniqueName(baseName, existingNames), side, depthMm, ...structuredClone(p.values) };
 }
 
 /** Elements on one side, ordered from the rack body outward. */
