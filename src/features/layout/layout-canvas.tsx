@@ -5,6 +5,9 @@ import type { Library } from '../../domain/library/library';
 import type { DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { computeDcMetrics } from '../../domain/layout/metrics';
+import { computeRackMetrics, type RackMetrics } from '../../domain/design/metrics';
+import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
+import { assignmentRole, buildAssignmentIndex, servedRacks } from '../../domain/layout/infra';
 import { computeFacilityLoads, facilityCapacityKw } from '../../domain/layout/facility-load';
 import { computeFloorPlan, tileRect, trayRect } from '../../domain/layout/floor-plan';
 import { tileWidthOf } from '../../domain/layout/tiles';
@@ -65,6 +68,36 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
   // Fixed drawing scale (100 % = 0.1 px/mm); the canvas zoom fits it to the pane (fitKey in the module).
   const pxPerMm = PX_PER_MM;
   const rowPower = new Map(computeDcMetrics(lib, designs, layout).rows.map((r) => [r.rowId, r.typicalW]));
+  const assignIndex = buildAssignmentIndex(layout);
+  const rowById = new Map(layout.rows.map((r) => [r.id, r]));
+  const aisleById = new Map(layout.aisles.map((a) => [a.id, a]));
+  const itDesignIndex = new Map(
+    [...new Set(layout.assignments.filter((x) => assignmentRole(lib, designs, x) === 'it').map((x) => x.designId))]
+      .sort()
+      .map((id, idx) => [id, idx]),
+  );
+  const crossPowerMap = crossCablePowerByAssignment(lib, designs, layout);
+  const designMetrics = new Map<string, RackMetrics>();
+  for (const a of layout.assignments) {
+    if (!designMetrics.has(a.designId)) {
+      const d = designs(a.designId);
+      if (d) designMetrics.set(a.designId, computeRackMetrics(lib, d));
+    }
+  }
+  const selectedInfraServed = (() => {
+    const selInfra =
+      selection?.kind === 'assignment' && selection.ids.length === 1
+        ? assignIndex.byId.get(selection.ids[0])
+        : undefined;
+    if (!selInfra) return undefined;
+    const selRole = assignmentRole(lib, designs, selInfra);
+    if (selRole === 'it') return undefined;
+    return {
+      infraId: selInfra.id,
+      role: selRole,
+      ids: new Set(servedRacks(lib, designs, layout, selInfra, assignIndex).map((x) => x.id)),
+    };
+  })();
   const isSel = (kind: ElementKind, id: string) => isSelected(selection, kind, id);
   // Selection happens on pointer-down: the SVG captures the pointer for dragging, so element clicks never fire.
   const startDrag = (kind: DragKind, id: string) => (e: Parameters<ReturnType<typeof drag.start>>[0]) => {
@@ -140,7 +173,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
           </g>
         ))}
         {plan.bands.filter((b) => b.kind === 'aisle').map((b) => {
-          const a = layout.aisles.find((x) => x.id === b.id)!;
+          const a = aisleById.get(b.id)!;
           return (
             <g key={a.id} opacity={ghost(a.id)}>
               <AreaDrawing rect={b.rect} fill={AISLE_COLORS[a.kind]} label={`${a.kind}${b.cross ? ' cross' : ''} aisle ${a.widthMm} mm`} cursor={b.cross ? 'pointer' : 'move'}
@@ -159,10 +192,12 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
           );
         })}
         {plan.bands.filter((b) => b.kind === 'row').map((b) => {
-          const r = layout.rows.find((x) => x.id === b.id)!;
+          const r = rowById.get(b.id)!;
           return (
             <g key={r.id} opacity={ghost(r.id)}>
               <RowDrawing lib={lib} designs={designs} layout={layout} row={r} rect={b.rect} powerW={rowPower.get(r.id) ?? 0} showHeader={!hidden.has('row-labels')}
+                rowAssignments={assignIndex.byRow.get(r.id) ?? []} itDesignIndex={itDesignIndex} crossPowerMap={crossPowerMap}
+                designMetrics={designMetrics} selectedInfraServed={selectedInfraServed}
                 selection={selection} onSelect={onSelect} onHeaderPointerDown={startDrag('row', r.id)} onRackPointerDown={rackDown} onDropRack={onDropRack}
                 onRackHover={(id, box) => setHover(id && box ? { id, box } : undefined)} />
             </g>

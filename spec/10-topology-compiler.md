@@ -279,15 +279,21 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
 `dc-lab/topology@1`; the source is the YAML text, saved as typed).
 
 - **Sidebar**: the project's topologies (+ New starts from the full example below, ⧉ duplicate, ✕ delete), and the
-  selected one's name. Under the list (divider draggable), the **panel** of what is selected in the diagram:
-  - a device set group: name, role, count, category (switch, server, …: the current device type's, else every
-    category) and device type (the Devices module's types of that category with a port that is not power; the
-    category only narrows the list, the file keeps `device_type: <id>`; the matched breakout profile under it), partitions (key and count with the set size shown, or `sizes` as `1: 54, 2: 18`) and port pools — ports, port count, and
+  selected one's `Topology name` (`topo.left-top.meta`). Under the list (divider draggable), the **inspector** (`topo.left-bottom`):
+  - when nothing is selected in the diagram, **DC spec** (`topo.left-bottom.dc-spec`): edits top-level `dc:` in place
+    (`DC id`, `Row blocks`, `Rows / block`, `Tiles / row`, `Row power (kW)`) and shows derived hall totals (rows, rack
+    tiles, and hall power budget) when configured;
+  - a device set group: name, role, count, `id_format`, category (switch, server, …: the current device type's, else every
+    category), device type (the Devices module's types of that category with a port that is not power; the
+    category only narrows the list, the file keeps `device_type: <id>`; the matched breakout profile under it), `rack_design`
+    (`Auto (match from Rack Designer)` or compatible `RackDesign`), partitions (key and count with the set size shown, or `sizes` as `1: 54, 2: 18`) and port pools — ports, port count, and
     under each the optic (those its cages take);
     a pool given an optic is written `{ ports, optic }`, back to its ports when cleared;
-    + adds a row, ✕ removes it; **Delete** removes the group with the link specs and mapping entries naming it;
+    + adds a row, ✕ removes it; **Delete** removes the group with the link specs and mapping entries naming it, and **✕**
+    deselects back to **DC spec**;
   - a link spec: name and its link count, per end the group, port pool and key, the pattern (mesh / round-robin,
-    per pair), and the cable; filters and `map` are shown and edited in the code. **Delete** removes it.
+    per pair), and the cable; filters and `map` are shown and edited in the code. **Delete** removes it, and **✕**
+    deselects back to **DC spec**.
 
   A text field commits on Enter or leaving it (Esc restores). Each edit rewrites only the lines (or, in a flow
   `{ }` / `[ ]`, only the value) it changes, so comments and alignment stay; a new key goes where the file's key
@@ -489,3 +495,16 @@ mapping:
       - { select: { t2_plane: "*" }, set_keys: { plane: "${label.t2_plane}" } }
     order: [ { by: t2_plane }, { by: u, dir: desc } ]
 ```
+
+---
+
+## 9. Generating a DC Layout from a Virtual Topology
+
+A virtual topology can also synthesize an optimized `DC Layout` and populate its own `device_labels` and `mapping` sections automatically:
+
+1. **Floorplan & rack-design hints in YAML**:
+   - Optional top-level `dc:` keys (`id`, `row_blocks`, `rows_per_block`, `tiles_per_row`, `row_power_kw`) constrain hall geometry and row power budgets; unset fields are auto-derived from the rack count and peak rack power.
+   - Optional per-group `rack_design: <design-id>` pins a `device_set_group` to a specific `RackDesign` in the project (multiple groups may share a single multi-tier `RackDesign`); when omitted, the best matching `RackDesign` for the group's `device_type` is selected automatically.
+2. **`Generate Layout` dialog (`Topo Builder` canvas toolbar)**:
+   - Previews total racks (IT racks plus auto-inserted CDU / power sidecars), hall dimensions, average cross-rack cable length, per-group `RackDesign` matches (including shared multi-tier racks and unused spare device slots), and capacity warnings.
+   - Confirming upserts the synthesized `DcLayout` into the project, losslessly writes `dc:`, `device_labels:`, and `mapping:` back into the topology YAML, and opens the generated floor plan in `DC Layout`.
