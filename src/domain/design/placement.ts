@@ -1,5 +1,5 @@
 import type { DeviceDefinition, PortFace } from '../device/types';
-import { traitsOf } from '../device/categories';
+import { categoryPickerLabel, traitsOf } from '../device/categories';
 import { sizedDevice } from './sizing';
 import type { RackTemplate } from '../rack/types';
 import { acceptsLabel, sideAccepts, sidePriority } from '../rack/side-elements';
@@ -34,9 +34,9 @@ export function unitSystemProblem(device: DeviceDefinition, rack: RackTemplate):
   return `${device.height.system} device does not fit a ${rack.unitSystem} rack`;
 }
 
-/** Devices that can go into `rack` (same unit system, or 0U). */
+/** Devices that can go into `rack` (non-facility, same unit system or 0U). */
 export function fitsRackUnits(device: DeviceDefinition, rack: RackTemplate): boolean {
-  return !unitSystemProblem(device, rack);
+  return !traitsOf(device.category).facility && !unitSystemProblem(device, rack);
 }
 
 function spansOverlap(a: UnitSpan, b: UnitSpan): boolean {
@@ -55,17 +55,25 @@ export function placementProblem(
 ): string | undefined {
   const rack = lib.racks.get(design.templateId);
   if (!rack) return 'Unknown rack template';
+  const resolved = lib.devices.get(device.id) ?? device;
+  const traits = traitsOf(resolved.category);
+  if (traits.facility) {
+    return `${categoryPickerLabel(resolved.category)} is room-level facility equipment, not rack-mounted`;
+  }
+  if (resolved.height.units === 0 && !traits.allowsZeroU) {
+    return `${categoryPickerLabel(resolved.category)} height must be at least 1 ${resolved.height.system}`;
+  }
   if (mount.kind === 'side') {
     const el = rack.sideElements.find((e) => e.id === mount.elementId);
     if (!el) return 'Unknown side element';
-    if (!sideAccepts(el, device)) return `${el.name} does not accept ${traitsOf(device.category).label} (takes ${acceptsLabel(el)})`;
+    if (!sideAccepts(el, resolved)) return `${el.name} does not accept ${traits.label} (takes ${acceptsLabel(el)})`;
     if (mount.slot < 1 || mount.slot > el.slots) return `${el.name} has no slot ${mount.slot}`;
     const taken = design.placements.some(
       (p) => p.id !== ignoreId && p.mount.kind === 'side' && p.mount.elementId === mount.elementId && p.mount.slot === mount.slot,
     );
     return taken ? 'Side slot occupied' : undefined;
   }
-  device = sizedDevice(lib.devices.get(device.id) ?? device, rack, repeat);
+  device = sizedDevice(resolved, rack, repeat);
   if (device.height.units === 0) return '0U device mounts in a side element (PDU bay / sidepod), not in the rack body';
   const sys = unitSystemProblem(device, rack);
   if (sys) return sys;

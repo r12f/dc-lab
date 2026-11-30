@@ -1,5 +1,5 @@
 import { cableAssemblyPowerW, opticPowerW } from '../items/variants';
-import { traitsOf } from '../device/categories';
+import { isCoolingCategory, traitsOf } from '../device/categories';
 import type { Library } from '../library/library';
 import { formatPower, unitsIn } from '../units';
 import type { RackDesign } from './types';
@@ -64,10 +64,11 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
       continue;
     }
     if (rack && p.mount.kind === 'rack') m.usedUnits += Math.max(1, unitsIn(device.height, rack.unitSystem));
-    const pumpW = device.cooling?.pumpW ?? 0;
+    const cooling = isCoolingCategory(device.category) ? device.cooling : undefined;
+    const pumpW = cooling?.pumpW ?? 0;
     m.typicalW += device.power.typicalW + pumpW;
     m.maxW += device.power.maxW + pumpW;
-    m.coolingCapacityKw += device.cooling?.capacityKw ?? 0;
+    m.coolingCapacityKw += cooling?.capacityKw ?? 0;
     m.deviceWeightKg += device.weightKg;
     if (traitsOf(device.category).suppliesPower) m.supplyCapacityW += device.power.capacityW ?? 0;
     for (const [opticId, n] of opticCounts(lib, device, p)) {

@@ -1,5 +1,13 @@
 import type { DeviceCategory, DeviceDefinition } from '../../domain/device/types';
-import { categoryPickerLabel, DEVICE_CATEGORIES, isRepeatable, traitsOf } from '../../domain/device/categories';
+import {
+  canHaveZeroHeight,
+  categoryPickerLabel,
+  DEVICE_CATEGORIES,
+  isCoolingCategory,
+  isRepeatable,
+  normalizeDeviceForCategory,
+  traitsOf,
+} from '../../domain/device/categories';
 import type { UnitSystem } from '../../domain/units';
 import { NumberField, Section, SelectField, TextField } from '../../ui/fields';
 import { InfoTip } from '../../ui/info-tip';
@@ -17,15 +25,16 @@ const systemOptions = [{ value: 'RU' as UnitSystem, label: 'RU' }, { value: 'OU'
 
 export function DeviceGeneralForm({ device: d, onChange }: Props) {
   const set = (patch: Partial<DeviceDefinition>) => onChange({ ...d, ...patch });
+  const minHeight = canHaveZeroHeight(d.category) ? 0 : 1;
   return (
     <Section title="General">
       <TextField label="Id" value={d.id} onChange={() => undefined} disabled />
       <TextField label="Name" value={d.name} onChange={(name) => set({ name })} />
       <SelectField<DeviceCategory> label="Category" value={d.category} options={categoryOptions}
-        onChange={(category) => set({ category })} />
+        onChange={(category) => onChange(normalizeDeviceForCategory({ ...d, category }))} />
       <div className="row2">
-        <NumberField label="Height" value={d.height.units} min={0}
-          onChange={(units) => set({ height: { ...d.height, units } })} />
+        <NumberField label="Height" value={d.height.units} min={minHeight}
+          onChange={(units) => set({ height: { ...d.height, units: Math.max(minHeight, units) } })} />
         <SelectField<UnitSystem> label="Unit" value={d.height.system} options={systemOptions}
           onChange={(system) => set({ height: { ...d.height, system } })} />
       </div>
@@ -46,7 +55,7 @@ export function DeviceGeneralForm({ device: d, onChange }: Props) {
         <NumberField label="Max W" value={d.power.maxW} min={0}
           onChange={(maxW) => set({ power: { ...d.power, maxW } })} />
       </div>
-      {(d.category === 'cdu' || d.category === 'chiller') && (
+      {isCoolingCategory(d.category) && (
         <div className="row2">
           <NumberField label="Cooling capacity kW" value={d.cooling?.capacityKw ?? 0} min={0}
             onChange={(capacityKw) => set({ cooling: { pumpW: d.cooling?.pumpW ?? 0, capacityKw } })} />

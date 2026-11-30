@@ -70,7 +70,7 @@ export function elementsOn(elements: readonly SideElement[], side: SideName): Si
 
 /** True when the device's category may mount in the space. */
 export const sideAccepts = (e: Pick<SideElement, 'accepts'>, device: Pick<DeviceDefinition, 'category'>): boolean =>
-  !e.accepts || e.accepts.includes(device.category);
+  !traitsOf(device.category).facility && (!e.accepts || e.accepts.includes(device.category));
 
 /** Categories a space accepts, for display: "any", "none" or the labels. */
 export function acceptsLabel(e: Pick<SideElement, 'accepts'>): string {

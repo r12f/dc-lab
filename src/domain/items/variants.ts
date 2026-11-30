@@ -1,3 +1,5 @@
+import { isCoolingCategory } from '../device/categories';
+import type { DeviceCategory } from '../device/types';
 import { isActiveCable } from '../optics/cable-types';
 import type { CableType } from '../optics/types';
 import type { PropertyValue } from '../properties/types';
@@ -72,28 +74,33 @@ export class VariantIndex {
   }
 }
 
+function effectivePumpW(device: { category?: DeviceCategory; cooling?: { pumpW: number } }): number {
+  if (device.category && !isCoolingCategory(device.category)) return 0;
+  return device.cooling?.pumpW ?? 0;
+}
+
 /** Effective 1x typical power (W) of a device: `item.specs.typicalW` when set, else `device.power.typicalW + pumpW`. */
 export function deviceTypicalW(
-  device: { power: { typicalW: number }; cooling?: { pumpW: number } },
+  device: { category?: DeviceCategory; power: { typicalW: number }; cooling?: { pumpW: number } },
   item?: ItemVariant,
 ): number {
-  return item?.specs?.typicalW ?? (device.power.typicalW + (device.cooling?.pumpW ?? 0));
+  return item?.specs?.typicalW ?? (device.power.typicalW + effectivePumpW(device));
 }
 
 /** Effective 1x max power (W) of a device: `item.specs.maxW` when set, else `device.power.maxW + pumpW`. */
 export function deviceMaxW(
-  device: { power: { maxW: number }; cooling?: { pumpW: number } },
+  device: { category?: DeviceCategory; power: { maxW: number }; cooling?: { pumpW: number } },
   item?: ItemVariant,
 ): number {
-  return item?.specs?.maxW ?? (device.power.maxW + (device.cooling?.pumpW ?? 0));
+  return item?.specs?.maxW ?? (device.power.maxW + effectivePumpW(device));
 }
 
 /** The device as this item: the item's power / weight where set, else the item type's (including any CDU/chiller pump draw). */
 export function withItemSpecs<
-  T extends { power: { typicalW: number; maxW: number }; weightKg: number; cooling?: { capacityKw: number; pumpW: number } },
+  T extends { category?: DeviceCategory; power: { typicalW: number; maxW: number }; weightKg: number; cooling?: { capacityKw: number; pumpW: number } },
 >(device: T, item: ItemVariant | undefined): T {
   const s = item?.specs;
-  const pumpW = device.cooling?.pumpW ?? 0;
+  const pumpW = effectivePumpW(device);
   if (!s && !pumpW) return device;
   return {
     ...device,
