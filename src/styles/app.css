@@ -38,7 +38,8 @@ html, body, #root { height: 100%; margin: 0; }
 .dropdown-empty { padding: 6px 8px; color: var(--dialog-muted); }
 .dropdown-item { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 6px 8px; border: 0; border-radius: 4px;
   background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.dropdown-item:hover { background: var(--dialog-selected-bg); color: var(--dialog-selected-fg); }
+.dropdown-item:hover:not(:disabled) { background: var(--dialog-selected-bg); color: var(--dialog-selected-fg); }
+.dropdown-item:disabled { opacity: .45; cursor: default; }
 .dropdown-item small { color: var(--dialog-muted); white-space: nowrap; }
 .dropdown-item > span { white-space: nowrap; }
 .project-name { background: var(--surface-input); border: 1px solid var(--surface-input-border); color: var(--text); padding: 4px 7px; border-radius: 4px; width: 112px; flex: none; }

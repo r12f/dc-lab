@@ -12,11 +12,11 @@ export function RowForm({ rows, editor }: { rows: Row[]; editor: LayoutEditor })
       {rows.length === 1 && <BatchText label="Row name" value={rows[0].name} onChange={(name) => set({ name })} />}
       <div className="row3">
         <BatchNumber label="Tiles" value={common(rows, 'tileCount')} min={1} onChange={(tileCount) => set({ tileCount })} />
-        <BatchNumber label="Tile pitch mm" value={common(rows, 'tileWidthMm')} onChange={(tileWidthMm) => set({ tileWidthMm })} />
-        <BatchNumber label="Row depth mm" value={common(rows, 'tileDepthMm')} onChange={(tileDepthMm) => set({ tileDepthMm })} />
+        <BatchNumber label="Tile pitch mm" value={common(rows, 'tileWidthMm')} min={1} onChange={(tileWidthMm) => set({ tileWidthMm })} />
+        <BatchNumber label="Row depth mm" value={common(rows, 'tileDepthMm')} min={1} onChange={(tileDepthMm) => set({ tileDepthMm })} />
       </div>
       <div className="row2">
-        <BatchNumber label="Power budget kW" value={common(rows, 'powerBudgetKw')} onChange={(powerBudgetKw) => set({ powerBudgetKw })} />
+        <BatchNumber label="Power budget kW" value={common(rows, 'powerBudgetKw')} min={0} onChange={(powerBudgetKw) => set({ powerBudgetKw })} />
         <BatchSelect<RowFront> label="Front (cold aisle)" value={common(rows, 'frontFacing')} options={facing} onChange={(frontFacing) => set({ frontFacing })} />
       </div>
     </>

@@ -23,6 +23,17 @@ export interface InsertAnchor {
 
 const pos = (l: DcLayout, id: string) => l.sequence.indexOf(id);
 const isAisle = (l: DcLayout, id: string) => l.aisles.some((a) => a.id === id && !a.cross);
+const isAnyAisle = (l: DcLayout, id: string) => l.aisles.some((a) => a.id === id);
+
+/** Whether the layout has at least one aisle or cross aisle in its sequence for `+ Add -> Tray`. */
+export function canAddTray(l: DcLayout): boolean {
+  return l.sequence.some((id) => isAnyAisle(l, id));
+}
+
+/** Whether the layout has at least one non-cross row or aisle band for `+ Add -> Floating tray`. */
+export function canAddFloatingTray(l: DcLayout): boolean {
+  return l.sequence.some((id) => l.rows.some((r) => r.id === id) || isAisle(l, id));
+}
 
 /** First aisle at or east of sequence index `from`, else the last aisle west of it. */
 function aisleFrom(l: DcLayout, from: number): string | undefined {
@@ -67,10 +78,12 @@ export function addFloatingTray(l: DcLayout, rows?: string[], y?: number): { lay
   return { id, layout: { ...l, trays: [...l.trays, tray] } };
 }
 
-/** Adds an aisle tray over `overId`; without one, over the first aisle that has no tray yet (else the first aisle). */
+/** Adds an aisle tray over `overId`; without one, over the first aisle that has no tray yet (else the first aisle / cross aisle). */
 export function addTrayOver(l: DcLayout, overId?: string): { layout: DcLayout; id?: string } {
+  const validOver = overId && isAnyAisle(l, overId) ? overId : undefined;
   const aisles = l.sequence.filter((id) => isAisle(l, id));
-  const target = overId ?? aisles.find((a) => !l.trays.some((t) => t.overId === a)) ?? aisles[0];
+  const candidates = aisles.length ? aisles : l.sequence.filter((id) => isAnyAisle(l, id));
+  const target = validOver ?? candidates.find((a) => !l.trays.some((t) => t.overId === a)) ?? candidates[0];
   if (!target) return { layout: l };
   const id = uniqueId('tray', l.trays.map((t) => t.id));
   return { id, layout: { ...l, trays: [...l.trays, newTray(id, target)] } };

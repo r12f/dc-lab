@@ -85,8 +85,8 @@ south (down), units are millimetres.
   - **Add after the selection**: + Row / + Aisle insert right after the selected row or aisle (the
     easternmost when several; a selected tile/rack counts as its row, a tray as its aisle), else at the
     east end. **+ Cross aisle** inserts there too: rows and aisles after it form the next row block. + Tray goes
-    over the selected row (rack tops) / aisle / cross aisle (a selected tile or rack counts as its row), the next
-    aisle east of a selected tray, else the first aisle without a tray. **+ Floating tray** spans the selected rows
+    over the selected aisle / cross aisle, the next aisle east of a selected row / tile / rack / tray, else the first
+    aisle without a tray (disabled when the layout has no aisles). **+ Floating tray** spans the selected rows
     (or the rows of the selected tiles / racks; at the selected tile), else every band of the first row block at its
     middle; with a floating tray selected the next one goes 1.2 m south with the same span. + PDU / + Cooling go right of the selected facility. The new element becomes
     the selection, so repeated clicks build row / aisle / row… in place.

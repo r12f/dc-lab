@@ -1,17 +1,82 @@
+import { useState } from 'react';
 import { Field } from '../../ui/fields';
 
+const COMPLETE_NUMBER_RE = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/;
+
 /** Value shared by all items, or undefined when they differ ("mixed"). */
-export function common<T, K extends keyof T>(items: T[], key: K): T[K] | undefined {
+export function common<T, K extends keyof T>(items: readonly T[], key: K): T[K] | undefined {
   const v = items[0]?.[key];
   return items.every((i) => i[key] === v) ? v : undefined;
 }
 
-/** Number input over several items; empty shows "mixed" and leaves values untouched until edited. */
-export function BatchNumber({ label, value, min, onChange }: { label: string; value: number | undefined; min?: number; onChange(v: number): void }) {
+/** True when two or more items disagree on `key` (distinguishes "mixed" from a shared `undefined`). */
+export function isMixed<T, K extends keyof T>(items: readonly T[], key: K): boolean {
+  return items.length > 1 && !items.every((i) => i[key] === items[0]?.[key]);
+}
+
+export interface BatchNumberProps {
+  label: string;
+  value: number | undefined;
+  /** Whether the selection has conflicting values across multiple items. Defaults to `value === undefined && !onClear`. */
+  mixed?: boolean;
+  placeholder?: string;
+  min?: number;
+  onChange(v: number): void;
+  /** Called when the user clears the input to empty on an optional numeric field. */
+  onClear?(): void;
+}
+
+/**
+ * Controlled numeric input for single or multi-element DC Layout inspectors.
+ * Keeps a local text draft while focused so Backspace-to-empty, replacement typing, and leading `"-"` on signed
+ * fields (`-300`) are never clobbered mid-edit.
+ */
+export function BatchNumber({ label, value, mixed, placeholder, min, onChange, onClear }: BatchNumberProps) {
+  const showMixed = mixed ?? (value === undefined && !onClear);
+  const [draft, setDraft] = useState(() => (value === undefined ? '' : String(value)));
+  const [focused, setFocused] = useState(false);
+  const [prevValue, setPrevValue] = useState(value);
+
+  if (value !== prevValue) {
+    setPrevValue(value);
+    if (!focused) {
+      setDraft(value === undefined ? '' : String(value));
+    }
+  }
+
+  const allowNegative = min === undefined || min < 0;
+
   return (
     <Field label={label}>
-      <input type="number" min={min} value={value ?? ''} placeholder="mixed"
-        onChange={(e) => e.target.value !== '' && onChange(Number(e.target.value))} />
+      <input
+        type="text"
+        inputMode={allowNegative ? 'text' : 'decimal'}
+        value={draft}
+        placeholder={showMixed ? 'mixed' : placeholder}
+        onFocus={() => setFocused(true)}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          const s = raw.trim();
+          if (s === '') {
+            onClear?.();
+            return;
+          }
+          if (!COMPLETE_NUMBER_RE.test(s)) return;
+          const n = Number(s);
+          if (!Number.isFinite(n)) return;
+          if (min !== undefined && n < min) return;
+          onChange(n);
+        }}
+        onBlur={() => {
+          setFocused(false);
+          if (draft.trim() === '' && onClear) {
+            setDraft('');
+            return;
+          }
+          setDraft(value === undefined ? '' : String(value));
+        }}
+      />
     </Field>
   );
 }
