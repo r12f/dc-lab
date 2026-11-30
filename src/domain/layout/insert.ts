@@ -1,8 +1,7 @@
 import { uniqueId } from '../ids';
-import { clampToRoom } from './geometry';
+import { clampFloatingTrayY, clampToRoom } from './geometry';
 import { newAisle, newCrossAisle, newFacility, newFloatingTray, newRow, newTray, nextFacilityName } from './factory';
 import { computeFloorPlan } from './floor-plan';
-import { snap } from './geometry';
 import type { DcLayout, FacilityKind } from './types';
 
 /**
@@ -62,8 +61,10 @@ export function addFloatingTray(l: DcLayout, rows?: string[], y?: number): { lay
   if (!span.length) return { layout: l };
   const first = plan.rects.get(span[0])!;
   const id = uniqueId('tray', l.trays.map((t) => t.id));
-  const at = snap(y ?? first.y + Math.min(first.depthMm, plan.blocks[0]?.depthMm ?? first.depthMm) / 2);
-  return { id, layout: { ...l, trays: [...l.trays, newFloatingTray(id, span[0], span[span.length - 1], at)] } };
+  const rawY = y ?? first.y + Math.min(first.depthMm, plan.blocks[0]?.depthMm ?? first.depthMm) / 2;
+  const tray = newFloatingTray(id, span[0], span[span.length - 1], 0);
+  tray.y = clampFloatingTrayY(l, rawY, tray.widthMm);
+  return { id, layout: { ...l, trays: [...l.trays, tray] } };
 }
 
 /** Adds an aisle tray over `overId`; without one, over the first aisle that has no tray yet (else the first aisle). */

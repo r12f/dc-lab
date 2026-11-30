@@ -88,11 +88,11 @@ describe('DC Layout row rename, out-of-bounds rack warnings, and DC BOM SI may a
     expect(l.rows[0].name).toBe('R01');
     expect(l.assignments.map((a) => a.label)).toEqual(['R01-02', 'R01-05', 'TOR-EDGE-A']);
 
-    // Duplicating `R01` into `Row 2` produces `Row2-02` and `Row2-05` (no collision with `R01-*`), while keeping `TOR-EDGE-A`:
+    // Duplicating `R01` into `Row 2` produces `Row2-02` and `Row2-05` (no collision with `R01-*`), while suffixing `TOR-EDGE-A` to `TOR-EDGE-A 2`:
     const dup = duplicateElements(l, 'row', ['r1']);
     const row2Id = dup.ids[0];
     const row2Racks = dup.layout.assignments.filter((a) => a.rowId === row2Id);
-    expect(row2Racks.map((a) => a.label)).toEqual(['Row2-02', 'Row2-05', 'TOR-EDGE-A']);
+    expect(row2Racks.map((a) => a.label)).toEqual(['Row2-02', 'Row2-05', 'TOR-EDGE-A 2']);
 
     // Moving `Row2-02` to tile 3 (`startTile = 2`) auto-relabels it to `Row2-03`:
     const moved = moveAssignments(lib, designs, dup.layout, [row2Racks[0].id], 0, 1);

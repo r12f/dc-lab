@@ -13,3 +13,8 @@ export function clampToRoom(l: DcLayout, x: number, y: number, w: number, h: num
     y: Math.min(Math.max(0, y), Math.max(0, l.room.depthMm - h)),
   };
 }
+
+/** Snaps and clamps a floating tray's north edge `y` so its `widthMm` span stays inside the room (`0 .. depthMm - widthMm`). */
+export function clampFloatingTrayY(l: DcLayout, y: number, widthMm: number): number {
+  return Math.max(0, Math.min(Math.max(0, l.room.depthMm - widthMm), snap(y)));
+}

@@ -5,7 +5,7 @@ import { rotateBy } from '../../domain/layout/view-rotation';
 import { addAisleAfter, addFacilityNear, addFloatingTray, addRowAfter, addTrayOver, type InsertAnchor } from '../../domain/layout/insert';
 import { assignmentProblem, type DesignLookup } from '../../domain/layout/tiles';
 import { assignTiles as assignTilesTo, duplicateRacks as duplicateRacksIn, rackLabel, type AssignResult, type TileRef } from '../../domain/layout/assign';
-import { clampToRoom, snap } from '../../domain/layout/geometry';
+import { clampFloatingTrayY, clampToRoom, snap } from '../../domain/layout/geometry';
 import { reorderTo } from '../../domain/layout/floor-plan';
 import { duplicateElements, type DuplicableKind } from '../../domain/layout/duplicate';
 import { changeDesigns, moveAssignments, updateRows } from '../../domain/layout/move';
@@ -82,7 +82,7 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
   const setSequence = (sequence: string[]) => mutate((l) => ({ ...l, sequence }));
   /** Moves a floating tray north–south: north edge at `y`, snapped to 100 mm and kept in the room. */
   const moveFloatingTray = (id: string, y: number) => mutate((l) => ({
-    ...l, trays: l.trays.map((t) => (t.id === id ? { ...t, y: Math.max(0, Math.min(l.room.depthMm - t.widthMm, snap(y))) } : t)),
+    ...l, trays: l.trays.map((t) => (t.id === id ? { ...t, y: clampFloatingTrayY(l, y, t.widthMm) } : t)),
   }));
   /** Moves an aisle tray over another aisle (centred there). */
   const moveTray = (id: string, overId: string) => mutate((l) => ({

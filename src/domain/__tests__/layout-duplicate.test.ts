@@ -7,7 +7,10 @@ import { newPlacement } from '../design/placement';
 import { assignTiles } from '../layout/assign';
 import { duplicateElements } from '../layout/duplicate';
 import { newAisle, newFloatingTray, newLayout, newRow, newTray } from '../layout/factory';
+import { floorWarnings } from '../layout/floor-plan';
+import { addFloatingTray, insertAnchor } from '../layout/insert';
 import { infraGroups, infraWarnings } from '../layout/infra';
+import { buildDcBomGroups, computeDcMetrics } from '../layout/metrics';
 import { moveAssignments } from '../layout/move';
 import { removeAssignments, removeLayoutElements } from '../layout/remove';
 import type { DcLayout, RackAssignment } from '../layout/types';
@@ -46,7 +49,7 @@ describe('duplicate and delete layout elements', () => {
     expect(layout.trays.find((t) => t.id === ids[0])!.overId).toBe('a2');
   });
 
-  it('labels fractional-tile racks as Row2-02 (so subsequent moves auto-relabel), preserves custom labels, and remaps intra-selection Power/CDU serves', () => {
+  it('labels fractional-tile racks as Row2-02 (so subsequent moves auto-relabel), suffixes custom labels uniquely, and remaps intra-selection Power/CDU serves', () => {
     const baseNetRack = BUILTIN_CATALOG_FOR_TESTS.racks.find((r) => r.id === 'network-48ru-600')!;
     const wideRack: RackTemplate = {
       ...baseNetRack,
@@ -101,7 +104,7 @@ describe('duplicate and delete layout elements', () => {
       [0, 'Row2-01'],
       [1.5, 'Row2-02'],
       [3, 'Row2-04'],
-      [5, 'TOR-A'],
+      [5, 'TOR-A 2'],
     ]);
 
     const [r2It1, r2It2, r2Cdu, r2Custom] = row2Racks;
@@ -115,11 +118,11 @@ describe('duplicate and delete layout elements', () => {
     ]);
     expect(infraWarnings(lib, designs, dup.layout)).toEqual([]);
 
-    // Moving `Row2-02` (`startTile = 1.5`) auto-relabels it to `Row2-08` (`startTile = 7.5`), while `TOR-A` stays `TOR-A`.
+    // Moving `Row2-02` (`startTile = 1.5`) auto-relabels it to `Row2-08` (`startTile = 7.5`), while `TOR-A 2` stays `TOR-A 2`.
     const moved = moveAssignments(lib, designs, dup.layout, [r2It2.id, r2Custom.id], 0, 6);
     expect(moved.error).toBeUndefined();
     expect(moved.layout.assignments.find((a) => a.id === r2It2.id)?.label).toBe('Row2-08');
-    expect(moved.layout.assignments.find((a) => a.id === r2Custom.id)?.label).toBe('TOR-A');
+    expect(moved.layout.assignments.find((a) => a.id === r2Custom.id)?.label).toBe('TOR-A 2');
   });
 
   it('remaps cross-row intra-selection serves when duplicating a multi-row pod block', () => {
@@ -200,5 +203,135 @@ describe('duplicate and delete layout elements', () => {
     // Unassigning `r2-it` directly also resets `r2-cdu-both.serves` to `undefined`.
     const afterUnassign = removeAssignments(afterDelete, ['r2-it']);
     expect(afterUnassign.assignments.find((a) => a.id === 'r2-cdu-both')?.serves).toBeUndefined();
+  });
+
+  it('suffixes custom rack labels sequentially, copies intra-selection crossCables (updating DC BOM Qty), and clamps duplicated Floating trays inside the room', () => {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
+    const rackAt = (u: number) => ({ kind: 'rack' as const, position: u, face: 'front' as const });
+    const swDesign = {
+      ...newDesign('sw-rack', 'Switch Rack', 'network-42ru-600'),
+      placements: [newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', rackAt(1))],
+      crossRack: [
+        { placementId: 'sw1', portRef: 'osfp/1' },
+        { placementId: 'sw1', portRef: 'osfp/2' },
+      ],
+    };
+    const designs = (id: string) => (id === 'sw-rack' ? swDesign : undefined);
+    // Find a valid OSFP AOC (long reach, no transceiver required) in BUILTIN_CATALOG_FOR_TESTS
+    const osfpCableId = BUILTIN_CATALOG_FOR_TESTS.cableMedia.find(
+      (c) => c.ends.a.connector === 'OSFP' && c.ends.b.connector === 'OSFP' && (c.maxLengthM ?? 100) >= 20,
+    )!.id;
+
+    let l: DcLayout = {
+      ...newLayout('dc-dup', 'Pod Hall'),
+      rows: [newRow('row1', 'Row 1'), newRow('row2', 'Row 2'), newRow('spine', 'Spine Row')],
+      aisles: [newAisle('a1'), newAisle('a2')],
+      sequence: ['row1', 'a1', 'row2', 'a2', 'spine'],
+      trays: [
+        newTray('t-a1', 'a1'),
+        newTray('t-a2', 'a2'),
+        newFloatingTray('ft-1', 'row1', 'spine', 8000),
+      ],
+    };
+    l = assignTiles(
+      lib,
+      designs,
+      l,
+      [
+        { rowId: 'row1', tile: 0 },
+        { rowId: 'row1', tile: 1 },
+        { rowId: 'row2', tile: 0 },
+        { rowId: 'spine', tile: 0 },
+      ],
+      'sw-rack',
+    ).layout;
+
+    const [r1a, r1b, r2a, spineRack] = l.assignments;
+    l = {
+      ...l,
+      assignments: l.assignments.map((a) => (a.id === r1a.id ? { ...a, label: 'Compute-A' } : a)),
+      crossCables: [
+        // 1. Intra-row cable inside Row 1 (`Compute-A` <-> `Row1-02`)
+        {
+          id: 'xc-intra-r1',
+          mediaId: osfpCableId,
+          from: [{ assignmentId: r1a.id, placementId: 'sw1', portRef: 'osfp/1' }],
+          to: [{ assignmentId: r1b.id, placementId: 'sw1', portRef: 'osfp/1' }],
+        },
+        // 2. Cross-row pod cable between Row 1 and Row 2 (`Compute-A` <-> `Row2-01`)
+        {
+          id: 'xc-pod-r1-r2',
+          mediaId: osfpCableId,
+          from: [{ assignmentId: r1a.id, placementId: 'sw1', portRef: 'osfp/2' }],
+          to: [{ assignmentId: r2a.id, placementId: 'sw1', portRef: 'osfp/1' }],
+        },
+        // 3. External uplink from Row 2 to unselected Spine Row (`Row2-01` <-> `SpineRow-01`) — must NOT duplicate onto occupied Spine port
+        {
+          id: 'xc-ext-spine',
+          mediaId: osfpCableId,
+          from: [{ assignmentId: r2a.id, placementId: 'sw1', portRef: 'osfp/2' }],
+          to: [{ assignmentId: spineRack.id, placementId: 'sw1', portRef: 'osfp/1' }],
+        },
+      ],
+    };
+
+    const bomCableQty = (layout: DcLayout) =>
+      buildDcBomGroups(lib, designs, layout).dc.crossRack.reduce((sum, ln) => sum + ln.qty, 0);
+
+    expect(bomCableQty(l)).toBe(3);
+
+    // Duplicate Row 1 alone -> `Compute-A 2`, `Row4-02`, and copies `xc-intra-r1` (while skipping `xc-pod-r1-r2` & `xc-ext-spine`)
+    const singleRowDup = duplicateElements(l, 'row', ['row1']);
+    const copiedRowId = singleRowDup.ids[0];
+    const copiedRowRacks = singleRowDup.layout.assignments.filter((a) => a.rowId === copiedRowId);
+    expect(copiedRowRacks.map((a) => a.label)).toEqual(['Compute-A 2', 'Row4-02']);
+    expect(new Set(singleRowDup.layout.assignments.map((a) => a.label)).size).toBe(singleRowDup.layout.assignments.length);
+    expect(singleRowDup.layout.crossCables).toHaveLength(4);
+    expect(bomCableQty(singleRowDup.layout)).toBe(4);
+    expect(computeDcMetrics(lib, designs, singleRowDup.layout).warnings).toEqual([]);
+
+    // Duplicate Row 1 again -> `Compute-A 3`
+    const thirdRowDup = duplicateElements(singleRowDup.layout, 'row', [copiedRowId]);
+    const thirdRowRacks = thirdRowDup.layout.assignments.filter((a) => a.rowId === thirdRowDup.ids[0]);
+    expect(thirdRowRacks.map((a) => a.label)).toEqual(['Compute-A 3', 'Row5-02']);
+
+    // Duplicate multi-row pod block `['row1', 'row2']` -> copies both `xc-intra-r1` and `xc-pod-r1-r2`, skipping `xc-ext-spine`
+    const podDup = duplicateElements(l, 'row', ['row2', 'row1']);
+    expect(podDup.layout.crossCables).toHaveLength(5);
+    expect(new Set(podDup.layout.crossCables!.map((c) => c.id)).size).toBe(5);
+    // Add floating tray span across the new rows too so cross-row routing has zero warnings
+    const podLayoutWithSpan: DcLayout = {
+      ...podDup.layout,
+      trays: podDup.layout.trays.map((t) => (t.id === 'ft-1' ? { ...t, toId: podDup.ids[1] } : t)),
+    };
+    expect(bomCableQty(podLayoutWithSpan)).toBe(5);
+    expect(computeDcMetrics(lib, designs, podLayoutWithSpan).warnings).toEqual([]);
+
+    // Duplicate Floating tray (`y = 8000`, `widthMm = 300`, `room.depthMm = 16000`) 7 times -> clamps at `15700` inside room
+    let trayLayout = l;
+    let lastTrayId = 'ft-1';
+    for (let i = 0; i < 7; i++) {
+      const r = duplicateElements(trayLayout, 'tray', [lastTrayId]);
+      trayLayout = r.layout;
+      lastTrayId = r.ids[0];
+    }
+    const lastTray = trayLayout.trays.find((t) => t.id === lastTrayId)!;
+    expect(lastTray.y).toBe(15700);
+    expect(lastTray.y! + lastTray.widthMm).toBeLessThanOrEqual(trayLayout.room.depthMm);
+    expect(floorWarnings(trayLayout)).toEqual([]);
+
+    // `addFloatingTray` via `insertAnchor` on a south-wall tray also clamps inside the room
+    const anchor = insertAnchor(trayLayout, { kind: 'tray', ids: [lastTrayId] });
+    const added = addFloatingTray(trayLayout, anchor.rows, anchor.y);
+    const addedTray = added.layout.trays.find((t) => t.id === added.id)!;
+    expect(addedTray.y).toBe(15700);
+    expect(floorWarnings(added.layout)).toEqual([]);
+
+    // Hand-authored out-of-room floating tray is flagged by `floorWarnings`
+    const outOfRoom: DcLayout = {
+      ...l,
+      trays: [...l.trays, newFloatingTray('ft-out', 'row1', 'row2', 16400)],
+    };
+    expect(floorWarnings(outOfRoom)).toContain('Floating tray ft-out extends outside the room');
   });
 });
