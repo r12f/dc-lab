@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 import type { Library } from '../../domain/library/library';
 import type { DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
-import { defaultCollapsed, moveBlocks, topBlockOf, TRACE_GEOM, traceDrawing, type TopoTrace, type TraceEdge } from '../../domain/layout/topo-trace';
+import { defaultCollapsed, moveBlocks, topBlockOf, TRACE_GEOM, traceDisplayName, traceDrawing, type TopoTrace, type TraceEdge } from '../../domain/layout/topo-trace';
 import { useTraces, type BlockOffset } from '../../state/traces';
 import { categoryStyle, LAYOUT_PAINT, paint, RACK_FRAME } from '../../theme/paint';
 
@@ -114,11 +114,12 @@ export function TraceView({ ref, lib, designs, layout, trace, initialCollapsed }
     return { e, pts, badge };
   });
   const height = d.height + title;
+  const heading = traceDisplayName(lib, designs, layout, trace);
   return (
     <svg ref={setRef} width={d.width} viewBox={`0 ${-title} ${d.width} ${height}`} fontSize={FONT} style={{ display: 'block' }}>
       <rect x={0} y={-title} width={d.width} height={height} fill={paint.paper} />
       <text x={G.margin} y={-title + 18} fontSize={14} fontWeight={700} fill={paint.ink}>
-        {`${trace.name} · ${d.racks.filter((r) => r.level === 0).reduce((n, r) => n + r.devices, 0)} devices · ${d.edges.reduce((n, e) => n + e.cables, 0)} cables · ${d.edges.reduce((n, e) => n + e.count, 0)} ports`}
+        {`${heading} · ${d.racks.filter((r) => r.level === 0).reduce((n, r) => n + r.devices, 0)} devices · ${d.edges.reduce((n, e) => n + e.cables, 0)} cables · ${d.edges.reduce((n, e) => n + e.count, 0)} ports`}
       </text>
       {/* Legend: one swatch per cable type, after the title. */}
       {types.map((m, i) => (

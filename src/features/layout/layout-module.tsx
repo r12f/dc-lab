@@ -18,6 +18,7 @@ import { CheckMenu } from '../../ui/check-menu';
 import { LAYOUT_VIEW_ITEMS, type LayoutViewItem } from './layout-view';
 import { RackPalette } from './rack-palette';
 import { assignmentAt } from '../../domain/layout/tiles';
+import { reconcileLayoutTraces } from '../../domain/layout/topo-trace';
 import type { TileRef } from '../../domain/layout/assign';
 import { TraceList, TracePanel, type TraceSides } from './trace-panel';
 import { TraceView } from './trace-view';
@@ -78,7 +79,8 @@ export function LayoutModule() {
   const setSides = (next: CrossSides) =>
     setScoped((cur) => ({ ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, traceSides: {}, sides: {} }), sides: next }));
 
-  const shownTrace = tracing ? allTraces.find((t) => t.id === traceId && t.layoutId === layout?.id) : undefined;
+  const layoutTraces = layout ? reconcileLayoutTraces(lib, designs, layout, allTraces) : [];
+  const shownTrace = tracing ? layoutTraces.find((t) => t.id === traceId) : undefined;
   const editor = useLayoutEditor(lib, designs, layout);
   useLayoutShortcuts(editor, sel, setSel, !!layout);
 
@@ -122,7 +124,7 @@ export function LayoutModule() {
           onDuplicate={duplicate}
           onDelete={(id) => { remove('layouts', id); if (selectedId === id) select('layout', undefined); }}
           emptyText="Create a DC layout."
-          lower={layout && tracing ? <TraceList layoutId={layout.id} /> : layout && <RackPalette lib={lib} designs={rackDesigns} picked={picked} onPick={setPicked}
+          lower={layout && tracing ? <TraceList layoutId={layout.id} traces={layoutTraces} /> : layout && <RackPalette lib={lib} designs={rackDesigns} picked={picked} onPick={setPicked}
             freeTiles={freeTiles} onAssign={(id) => assignTo(selTiles, id)} />}
         />
       }

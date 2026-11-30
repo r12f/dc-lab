@@ -1,5 +1,8 @@
 import { create } from 'zustand';
-import type { TopoTrace } from '../domain/layout/topo-trace';
+import type { Library } from '../domain/library/library';
+import type { DesignLookup } from '../domain/layout/tiles';
+import type { DcLayout } from '../domain/layout/types';
+import { reconcileTrace, type TopoTrace } from '../domain/layout/topo-trace';
 
 /** Drag offset of a top-level block of a trace drawing. */
 export interface BlockOffset { dx: number; dy: number }
@@ -16,6 +19,7 @@ interface TraceState {
   add(t: TopoTrace): void;
   remove(id: string): void;
   removeLayout(layoutId: string): void;
+  reconcile(lib: Library, designs: DesignLookup, layouts: readonly DcLayout[]): void;
   clear(): void;
   rename(id: string, name: string): void;
   open(id: string | undefined): void;
@@ -43,8 +47,36 @@ export const useTraces = create<TraceState>()((set) => ({
       offsets,
     };
   }),
+  reconcile: (lib, designs, layouts) =>
+    set((s) => {
+      if (!s.traces.length) return s;
+      const byLayout = new Map(layouts.map((l) => [l.id, l]));
+      const nextTraces: TopoTrace[] = [];
+      const removedIds = new Set<string>();
+      let changed = false;
+      for (const t of s.traces) {
+        const layout = byLayout.get(t.layoutId);
+        const next = layout ? reconcileTrace(lib, designs, layout, t) : undefined;
+        if (!next) {
+          removedIds.add(t.id);
+          changed = true;
+        } else {
+          if (next !== t) changed = true;
+          nextTraces.push(next);
+        }
+      }
+      if (!changed) return s;
+      const offsets = removedIds.size
+        ? Object.fromEntries(Object.entries(s.offsets).filter(([k]) => !removedIds.has(k)))
+        : s.offsets;
+      return {
+        traces: nextTraces,
+        openId: s.openId !== undefined && removedIds.has(s.openId) ? undefined : s.openId,
+        offsets,
+      };
+    }),
   clear: () => set({ traces: [], openId: undefined, offsets: {} }),
-  rename: (id, name) => set((s) => ({ traces: s.traces.map((t) => (t.id === id ? { ...t, name } : t)) })),
+  rename: (id, name) => set((s) => ({ traces: s.traces.map((t) => (t.id === id ? { ...t, name, customName: true } : t)) })),
   open: (openId) => set({ openId }),
   setOffset: (traceId, block, o) => set((s) => ({
     offsets: { ...s.offsets, [traceId]: { ...(Object.hasOwn(s.offsets, traceId) ? s.offsets[traceId] : {}), [block]: o } },

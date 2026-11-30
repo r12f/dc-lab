@@ -12,7 +12,7 @@ import { addRowAfter } from '../layout/insert';
 import { changeDesigns } from '../layout/move';
 import { applicableCrossCables, crossEndKey, planCrossCables, pruneCrossCables, usedCrossEnds } from '../layout/cross-cables';
 import { buildDcBom } from '../layout/metrics';
-import { bypassPassThrough, cablePairs, defaultCollapsed, moveBlocks, portConnectorCount, rackPortLayout, topBlockOf, traceDrawing, traceTopology, tracePortKey } from '../layout/topo-trace';
+import { bypassPassThrough, cablePairs, defaultCollapsed, moveBlocks, portConnectorCount, rackPortLayout, reconcileTrace, topBlockOf, traceDrawing, traceTopology, tracePortKey } from '../layout/topo-trace';
 import { planCable } from '../design/cable-assign';
 import { toggleCrossRack } from '../design/cross-rack';
 import { CrossCablingPanel, type CrossSides } from '../../features/layout/cross-cabling-panel';
@@ -692,5 +692,46 @@ describe('topo tracing', () => {
       };
       expect(portConnectorCount(lib, variantRack, 'sw1', 'osfp/1')).toBe(2);
     }
+  });
+
+  it('drops deleted in-rack / cross-rack cables and cut downstream hops in traceDrawing & TraceView while updating relabeled rack titles', () => {
+    const r = traceTopology(lib, designs, layout, { assignmentId: 'r1' });
+    const savedTrace = { id: 't-stale', name: 'R1 → all', layoutId: 'l', a: { assignmentId: 'r1' }, ...r };
+
+    // Remove the cross-rack trunk `xc` and relabel `r1` -> `Core-01`:
+    // only the in-rack DAC (`SW1 <-> SW2`) inside `Core-01` remains reachable; `r3` and `FH1` (whose rear trunk is gone) drop out.
+    const layoutWithoutTrunk = {
+      ...layout,
+      assignments: layout.assignments.map((a) => (a.id === 'r1' ? { ...a, label: 'Core-01' } : a)),
+      crossCables: [],
+    } as unknown as DcLayout;
+
+    // Direct `traceDrawing` & `<TraceView>` on the previously saved `savedTrace` drop the deleted cross-rack cable and update the title.
+    const dAfterCrossRemove = traceDrawing(lib, designs, layoutWithoutTrunk, savedTrace);
+    expect(dAfterCrossRemove.nodes.some((n) => n.assignmentId === 'r3')).toBe(false);
+    expect(dAfterCrossRemove.edges.some((e) => e.mediaId === 'mmc-smf')).toBe(false);
+    const svgAfterRelabel = renderToStaticMarkup(
+      <TraceView lib={lib} designs={designs} layout={layoutWithoutTrunk} trace={savedTrace} />,
+    );
+    expect(svgAfterRelabel).toContain('Core-01 → all ·');
+    expect(svgAfterRelabel).not.toContain('R1 → all ·');
+
+    // `reconcileTrace` updates `name` + `links` when links remain, preserves `customName`, and returns `undefined` when all cables are removed.
+    const reconciled = reconcileTrace(lib, designs, layoutWithoutTrunk, savedTrace);
+    expect(reconciled).toBeDefined();
+    expect(reconciled!.name).toBe('Core-01 → all');
+    expect(reconciled!.links.some((l) => l.kind === 'cross')).toBe(false);
+
+    const customNamed = reconcileTrace(lib, designs, layoutWithoutTrunk, {
+      ...savedTrace,
+      name: 'Pinned Fabric View',
+      customName: true,
+    });
+    expect(customNamed?.name).toBe('Pinned Fabric View');
+
+    const emptyD1: RackDesign = { ...d1, cables: [] };
+    const emptyDesigns = (id: string) => (id === 'd1' ? emptyD1 : designs(id));
+    expect(traceDrawing(lib, emptyDesigns, layoutWithoutTrunk, savedTrace).edges).toEqual([]);
+    expect(reconcileTrace(lib, emptyDesigns, layoutWithoutTrunk, savedTrace)).toBeUndefined();
   });
 });
