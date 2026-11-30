@@ -1,7 +1,9 @@
 import type { CatalogItem } from '../../domain/catalog-item';
 import type { ItemCollection, Library } from '../../domain/library/library';
 import { slugify, uniqueId } from '../../domain/ids';
+import type { PropertyValue } from '../../domain/properties/types';
 import { useAppStore } from '../../state/store';
+import { duplicateCatalogItemVariants } from '../../state/use-catalog-editor';
 import { fromKey, toKey, type CatalogRef, type OpticsCatalog } from './catalog-ref';
 
 const STORE_KEY = { optic: 'optics', cable: 'cableMedia' } as const;
@@ -28,8 +30,18 @@ export function useOpticsCatalog(lib: Library) {
   const duplicate = (r: CatalogRef) => {
     const src = collection(r.catalog).get(r.id);
     if (!src) return;
-    const copy = { ...structuredClone(src), id: uniqueId(slugify(`${src.id}-copy`), collection(r.catalog).ids()), name: `${src.name} (copy)` };
+    const cloned = structuredClone(src) as CatalogItem & { properties?: Record<string, PropertyValue> };
+    const srcProps = cloned.properties;
+    delete cloned.properties;
+    const copy = { ...cloned, id: uniqueId(slugify(`${src.id}-copy`), collection(r.catalog).ids()), name: `${src.name} (copy)` };
     save(r.catalog, copy);
+    duplicateCatalogItemVariants(
+      useAppStore.getState().project,
+      (v) => upsert('variants', v),
+      r.catalog,
+      { id: src.id, name: src.name, properties: srcProps },
+      copy,
+    );
     choose({ catalog: r.catalog, id: copy.id });
   };
   const del = (r: CatalogRef) => {

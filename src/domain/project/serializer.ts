@@ -1,10 +1,11 @@
 import { DEVICE_SCHEMA, type DeviceDefinition } from '../device/types';
 import { withoutPassThroughTwins } from '../device/ports';
-import { RACK_SCHEMA } from '../rack/types';
+import { RACK_SCHEMA, type RackTemplate } from '../rack/types';
 import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
 import { DESIGN_SCHEMA } from '../design/types';
 import { LAYOUT_SCHEMA } from '../layout/types';
 import { ITEM_SCHEMA } from '../items/types';
+import type { PropertyValue } from '../properties/types';
 import { TOPOLOGY_SCHEMA } from '../topo/virtual';
 import { migrateProjectJson } from './migrate';
 import { emptyProject, PROJECT_SCHEMA, type Project } from './types';
@@ -16,12 +17,23 @@ export function serializeProject(project: Project): string {
   return JSON.stringify(devices === project.devices ? project : { ...project, devices }, null, 2);
 }
 
-/** Serializes a single device definition (`dc-lab/device@1`), omitting runtime-derived `passThroughOf` twin port groups. */
-export function serializeDevice(device: DeviceDefinition): string {
-  const clean = withoutPassThroughTwins(device) as DeviceDefinition & { schema?: string };
-  const { schema: _s, ...rest } = clean;
+/** Serializes a single device definition (`dc-lab/device@1`), omitting runtime-derived `passThroughOf` twin port groups and including effective custom properties. */
+export function serializeDevice(device: DeviceDefinition, properties?: Record<string, PropertyValue>): string {
+  const clean = withoutPassThroughTwins(device) as DeviceDefinition & { schema?: string; properties?: Record<string, PropertyValue> };
+  const { schema: _s, properties: ownProps, ...rest } = clean;
   void _s;
-  return JSON.stringify({ schema: DEVICE_SCHEMA, ...rest }, null, 2);
+  const effProps = properties ?? ownProps;
+  const hasProps = !!effProps && Object.keys(effProps).length > 0;
+  return JSON.stringify({ schema: DEVICE_SCHEMA, ...rest, ...(hasProps ? { properties: effProps } : {}) }, null, 2);
+}
+
+/** Serializes a single rack template (`dc-lab/rack@1`), including effective custom properties when present. */
+export function serializeRack(rack: RackTemplate, properties?: Record<string, PropertyValue>): string {
+  const { schema: _s, properties: ownProps, ...rest } = rack as RackTemplate & { schema?: string };
+  void _s;
+  const effProps = properties ?? ownProps;
+  const hasProps = !!effProps && Object.keys(effProps).length > 0;
+  return JSON.stringify({ schema: RACK_SCHEMA, ...rest, ...(hasProps ? { properties: effProps } : {}) }, null, 2);
 }
 
 type ListKey = 'devices' | 'racks' | 'optics' | 'cableMedia' | 'variants' | 'rackDesigns' | 'layouts' | 'topologies';
