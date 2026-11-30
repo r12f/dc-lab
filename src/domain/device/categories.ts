@@ -1,3 +1,4 @@
+import { normalizePortGroup } from './ports';
 import type { DeviceCategory, DeviceDefinition } from './types';
 
 /** Behaviour and presentation traits per device category (registry pattern). */
@@ -90,8 +91,10 @@ export function normalizeDeviceForCategory(d: DeviceDefinition): DeviceDefinitio
   const dropPdu = !keepPdu && 'pdu' in d;
   const dropCapacity = !keepCapacityW && 'capacityW' in d.power;
   const fixHeight = nextUnits !== d.height.units;
+  const normalizedPorts = d.ports.map(normalizePortGroup);
+  const fixPorts = normalizedPorts.some((p, i) => p !== d.ports[i]);
 
-  if (!dropCooling && !dropPdu && !dropCapacity && !fixHeight) return d;
+  if (!dropCooling && !dropPdu && !dropCapacity && !fixHeight && !fixPorts) return d;
 
   const { cooling: _cooling, pdu: _pdu, ...rest } = d;
   void _cooling;
@@ -101,6 +104,7 @@ export function normalizeDeviceForCategory(d: DeviceDefinition): DeviceDefinitio
 
   return {
     ...rest,
+    ...(fixPorts ? { ports: normalizedPorts } : {}),
     height: fixHeight ? { ...d.height, units: nextUnits } : d.height,
     power: dropCapacity ? restPower : d.power,
     ...(keepCooling && d.cooling !== undefined ? { cooling: d.cooling } : {}),

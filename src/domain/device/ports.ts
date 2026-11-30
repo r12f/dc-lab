@@ -1,3 +1,6 @@
+import { uniqueId } from '../ids';
+import { formFactorSpec } from '../ports/form-factors';
+import { ROLE_TRAITS } from './roles';
 import type { DeviceDefinition, PortGroup, PortFace } from './types';
 
 export interface PortRef {
@@ -137,23 +140,116 @@ export function deviceSortKey(device: DeviceDefinition): number | undefined {
   return device.category === 'switch' ? -dataBandwidthGbps(device) : undefined;
 }
 
+/** True when a port group physically supports breakout modes (pluggable role on a cage or CPO/NPO optical engine). */
+export function supportsBreakoutModes(g: Pick<PortGroup, 'role' | 'formFactor' | 'opticalEngine'>): boolean {
+  if (!ROLE_TRAITS[g.role].pluggable) return false;
+  const kind = formFactorSpec(g.formFactor).kind;
+  return kind === 'cage' || (kind === 'fiber' && !!g.opticalEngine);
+}
+
+/** Strips hidden role / form-factor / engine fields from a port group so hidden settings never trigger stale validation errors. */
+export function normalizePortGroup(g: PortGroup): PortGroup {
+  const pluggable = ROLE_TRAITS[g.role].pluggable;
+  const kind = formFactorSpec(g.formFactor).kind;
+  const isFiber = kind === 'fiber';
+  const isCage = kind === 'cage';
+  const keepEngine = isFiber ? g.opticalEngine : undefined;
+  const keepReaches = isFiber && keepEngine ? g.reaches : undefined;
+  const keepHeatSink = pluggable && isCage ? g.heatSink : undefined;
+  const keepBreakout = supportsBreakoutModes({ role: g.role, formFactor: g.formFactor, opticalEngine: keepEngine })
+    ? g.breakoutModes
+    : [];
+  const keepCableGender = isFiber ? g.cableGender : undefined;
+  const keepConnectorsPerPort = isFiber ? g.connectorsPerPort : undefined;
+  const keepConnectorLayout = isFiber ? g.connectorLayout : undefined;
+  const keepPassThrough = g.passThrough
+    ? isFiber || g.passThrough.rearCableGender === undefined
+      ? g.passThrough
+      : {
+          rearId: g.passThrough.rearId,
+          ...(g.passThrough.rearLabel !== undefined ? { rearLabel: g.passThrough.rearLabel } : {}),
+        }
+    : undefined;
+  const isOutlet = g.role === 'outlet';
+  const keepBank = isOutlet ? g.bank : undefined;
+  const keepPhase = isOutlet ? g.phase : undefined;
+  const keepBreakerA = isOutlet ? g.breakerA : undefined;
+
+  if (
+    keepEngine === g.opticalEngine &&
+    keepReaches === g.reaches &&
+    keepHeatSink === g.heatSink &&
+    (keepBreakout === g.breakoutModes || (keepBreakout.length === 0 && g.breakoutModes.length === 0)) &&
+    keepCableGender === g.cableGender &&
+    keepConnectorsPerPort === g.connectorsPerPort &&
+    keepConnectorLayout === g.connectorLayout &&
+    keepPassThrough === g.passThrough &&
+    keepBank === g.bank &&
+    keepPhase === g.phase &&
+    keepBreakerA === g.breakerA
+  ) {
+    return g;
+  }
+
+  const {
+    opticalEngine: _oe,
+    reaches: _re,
+    heatSink: _hs,
+    cableGender: _cg,
+    connectorsPerPort: _cpp,
+    connectorLayout: _cl,
+    passThrough: _pt,
+    bank: _bk,
+    phase: _ph,
+    breakerA: _ba,
+    ...rest
+  } = g;
+  void _oe; void _re; void _hs; void _cg; void _cpp; void _cl; void _pt; void _bk; void _ph; void _ba;
+
+  return {
+    ...rest,
+    breakoutModes: keepBreakout,
+    ...(keepEngine !== undefined ? { opticalEngine: keepEngine } : {}),
+    ...(keepReaches !== undefined ? { reaches: keepReaches } : {}),
+    ...(keepHeatSink !== undefined ? { heatSink: keepHeatSink } : {}),
+    ...(keepCableGender !== undefined ? { cableGender: keepCableGender } : {}),
+    ...(keepConnectorsPerPort !== undefined ? { connectorsPerPort: keepConnectorsPerPort } : {}),
+    ...(keepConnectorLayout !== undefined ? { connectorLayout: keepConnectorLayout } : {}),
+    ...(keepPassThrough !== undefined ? { passThrough: keepPassThrough } : {}),
+    ...(keepBank !== undefined ? { bank: keepBank } : {}),
+    ...(keepPhase !== undefined ? { phase: keepPhase } : {}),
+    ...(keepBreakerA !== undefined ? { breakerA: keepBreakerA } : {}),
+  };
+}
+
 /** The other face of a pass-through group: same grid and numbering, opposite face, mirrored left to right. */
-export function passThroughTwin(g: PortGroup): PortGroup | undefined {
+export function passThroughTwin(g: PortGroup, resolvedId?: string): PortGroup | undefined {
   const pt = g.passThrough;
   if (!pt) return undefined;
   const { passThrough: _p, ...rest } = g;
   void _p;
+  const twinId = resolvedId ?? (pt.rearId.trim() || `${g.id}-r`);
   return {
-    ...rest, id: pt.rearId, label: pt.rearLabel ?? g.label,
+    ...rest, id: twinId, label: pt.rearLabel ?? g.label,
     face: g.face === 'front' ? 'rear' : 'front', rightToLeft: g.rightToLeft ? undefined : true,
     cableGender: pt.rearCableGender ?? g.cableGender, passThroughOf: g.id,
   };
 }
 
-/** A device with the derived twin groups of its pass-through groups added (idempotent). */
+/** A device with the derived twin groups of its pass-through groups added (idempotent, with collision-free ids). */
 export function withPassThrough<T extends { ports: PortGroup[] }>(device: T): T {
   if (!device.ports.some((g) => g.passThrough) || device.ports.some((g) => g.passThroughOf)) return device;
-  return { ...device, ports: [...device.ports, ...device.ports.flatMap((g) => passThroughTwin(g) ?? [])] };
+  const taken = new Set<string>([PSU_GROUP_ID, ...device.ports.map((g) => g.id)]);
+  const twins: PortGroup[] = [];
+  for (const g of device.ports) {
+    if (!g.passThrough) continue;
+    const desired = g.passThrough.rearId.trim() || `${g.id}-r`;
+    const twinId = taken.has(desired) ? uniqueId(desired, taken) : desired;
+    taken.add(twinId);
+    const twin = passThroughTwin(g, twinId);
+    if (twin) twins.push(twin);
+  }
+  return { ...device, ports: [...device.ports, ...twins] };
 }
 
 /** A device as stored: derived pass-through twins removed. */
@@ -164,9 +260,13 @@ export function withoutPassThroughTwins<T extends { ports: PortGroup[] }>(device
 /** Port on the other face of a pass-through port (`fm1/3` <-> `rm1/3`), or undefined for a normal port. */
 export function passThroughPeer(device: DeviceDefinition, portRef: string): string | undefined {
   const r = parsePortRef(portRef);
-  const g = r && device.ports.find((x) => x.id === r.groupId);
+  const expanded = withPassThrough(device);
+  const g = r && expanded.ports.find((x) => x.id === r.groupId);
   if (!r || !g) return undefined;
-  if (g.passThrough) return formatPortRef({ groupId: g.passThrough.rearId, index: r.index });
+  if (g.passThrough) {
+    const twin = expanded.ports.find((x) => x.passThroughOf === g.id);
+    return formatPortRef({ groupId: twin?.id ?? (g.passThrough.rearId.trim() || `${g.id}-r`), index: r.index });
+  }
   if (g.passThroughOf) return formatPortRef({ groupId: g.passThroughOf, index: r.index });
   return undefined;
 }
