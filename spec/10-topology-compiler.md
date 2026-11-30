@@ -507,4 +507,4 @@ A virtual topology can also synthesize an optimized `DC Layout` and populate its
    - Optional per-group `rack_design: <design-id>` pins a `device_set_group` to a specific `RackDesign` in the project (multiple groups may share a single multi-tier `RackDesign`); when omitted, the best matching `RackDesign` for the group's `device_type` is selected automatically.
 2. **`Generate Layout` dialog (`Topo Builder` canvas toolbar)**:
    - Previews total racks (IT racks plus auto-inserted CDU / power sidecars), hall dimensions, average cross-rack cable length, per-group `RackDesign` matches (including shared multi-tier racks and unused spare device slots), and capacity warnings.
-   - Confirming upserts the synthesized `DcLayout` into the project, losslessly writes `dc:`, `device_labels:`, and `mapping:` back into the topology YAML, and opens the generated floor plan in `DC Layout`.
+   - Confirming (enabled once at least one group maps to an IT rack design, `Total racks > 0`) upserts the synthesized `DcLayout` into the project, losslessly writes `dc:`, `device_labels:`, and `mapping:` back into the topology YAML, and opens the generated floor plan in `DC Layout`.
