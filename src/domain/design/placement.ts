@@ -45,18 +45,27 @@ function spansOverlap(a: UnitSpan, b: UnitSpan): boolean {
 
 /**
  * True when `p` cannot be drawn at a physical unit or side-element slot on the design's rack template:
- * missing template, removed side element, side slot outside `1..el.slots`, or rack unit span outside `1..rack.units`.
+ * missing template, room-level facility or invalid 0U device, removed/incompatible side element (`!sideAccepts`),
+ * side slot outside `1..el.slots`, RU/OU unit-system mismatch, or rack unit span outside `1..rack.units`.
  */
 export function isUnmountedPlacement(lib: Library, design: RackDesign, p: Placement): boolean {
   const rack = lib.racks.get(design.templateId);
   if (!rack) return true;
+  const raw = lib.devices.get(p.deviceId);
+  if (raw) {
+    const traits = traitsOf(raw.category);
+    if (traits.facility) return true;
+    if (raw.height.units === 0 && !traits.allowsZeroU) return true;
+  }
   const mount = p.mount;
   if (mount.kind === 'side') {
     const el = rack.sideElements.find((e) => e.id === mount.elementId);
-    return !el || mount.slot < 1 || mount.slot > el.slots;
+    if (!el || mount.slot < 1 || mount.slot > el.slots) return true;
+    return Boolean(raw && !sideAccepts(el, raw));
   }
-  const raw = lib.devices.get(p.deviceId);
-  const units = raw ? Math.max(1, unitsIn(sizedDevice(raw, rack, p.repeat).height, rack.unitSystem)) : 1;
+  const sized = raw ? sizedDevice(raw, rack, p.repeat) : undefined;
+  if (sized && unitSystemProblem(sized, rack)) return true;
+  const units = sized ? Math.max(1, unitsIn(sized.height, rack.unitSystem)) : 1;
   const bottom = mount.position;
   const top = bottom + units - 1;
   return bottom < 1 || top > rack.units;
@@ -88,7 +97,12 @@ export function placementProblem(
     if (!sideAccepts(el, resolved)) return `${el.name} does not accept ${traits.label} (takes ${acceptsLabel(el)})`;
     if (mount.slot < 1 || mount.slot > el.slots) return `${el.name} has no slot ${mount.slot}`;
     const taken = design.placements.some(
-      (p) => p.id !== ignoreId && p.mount.kind === 'side' && p.mount.elementId === mount.elementId && p.mount.slot === mount.slot,
+      (p) =>
+        p.id !== ignoreId &&
+        !isUnmountedPlacement(lib, design, p) &&
+        p.mount.kind === 'side' &&
+        p.mount.elementId === mount.elementId &&
+        p.mount.slot === mount.slot,
     );
     return taken ? 'Side slot occupied' : undefined;
   }

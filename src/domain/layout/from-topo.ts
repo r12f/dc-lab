@@ -1,5 +1,5 @@
 import { computeRackMetrics, type RackMetrics } from '../design/metrics';
-import { expandPlacements, isUnmountedPlacement, isUnmountedPlacementInstance } from '../design/placement';
+import { expandPlacements, isUnmountedPlacement, isUnmountedPlacementInstance, unitSystemProblem } from '../design/placement';
 import { placedDevice } from '../design/sizing';
 import type { Placement, RackDesign } from '../design/types';
 import type { Library } from '../library/library';
@@ -2401,6 +2401,14 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
         warnings.push(`Group "${g.name}" (${g.role}, ${g.count} devices) has no device_type; cannot resolve placements in "${explicit.name}".`);
         continue;
       }
+      const explicitDev = lib.devices.get(g.deviceType);
+      const explicitTpl = lib.racks.get(explicit.templateId)!;
+      if (explicitDev && unitSystemProblem(explicitDev, explicitTpl)) {
+        warnings.push(
+          `Group "${g.name}": rack design "${explicit.name}" (${explicit.id}) uses a ${explicitTpl.unitSystem} rack template, which does not fit ${explicitDev.height.system} device "${g.deviceType}".`,
+        );
+        continue;
+      }
       if (rackMountedPlacementsOf(lib, explicit, g.deviceType).length === 0) {
         warnings.push(`Group "${g.name}": rack design "${explicit.name}" (${explicit.id}) has 0 rack-mounted "${g.deviceType}" placements.`);
         continue;
@@ -2414,14 +2422,34 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
       continue;
     }
 
-    const candidates = rackDesigns.filter(
-      (d) => isItRackDesign(lib, d) && rackMountedPlacementsOf(lib, d, g.deviceType!).length > 0,
-    );
+    const targetDev = lib.devices.get(g.deviceType);
+    const candidates = rackDesigns.filter((d) => {
+      if (!isItRackDesign(lib, d)) return false;
+      const tpl = lib.racks.get(d.templateId);
+      if (targetDev && tpl && unitSystemProblem(targetDev, tpl)) return false;
+      return rackMountedPlacementsOf(lib, d, g.deviceType!).length > 0;
+    });
     if (!candidates.length) {
+      const unitMismatchMatch = targetDev
+        ? rackDesigns.find((d) => {
+            if (!isItRackDesign(lib, d)) return false;
+            const tpl = lib.racks.get(d.templateId);
+            return Boolean(
+              tpl &&
+                unitSystemProblem(targetDev, tpl) &&
+                d.placements.some((p) => p.mount.kind === 'rack' && p.deviceId === g.deviceType),
+            );
+          })
+        : undefined;
       const nonItMatch = rackDesigns.find(
         (d) => !isItRackDesign(lib, d) && rackMountedPlacementsOf(lib, d, g.deviceType!).length > 0,
       );
-      if (nonItMatch) {
+      if (unitMismatchMatch) {
+        const tplSys = lib.racks.get(unitMismatchMatch.templateId)?.unitSystem ?? 'incompatible';
+        warnings.push(
+          `Group "${g.name}" (${g.count} × ${g.deviceType}): rack design "${unitMismatchMatch.name}" uses a ${tplSys} rack template, which does not fit ${targetDev!.height.system} device "${g.deviceType}".`,
+        );
+      } else if (nonItMatch) {
         const tplKind = lib.racks.get(nonItMatch.templateId)?.kind ?? 'non-IT';
         warnings.push(
           `Group "${g.name}" (${g.count} × ${g.deviceType}): rack design "${nonItMatch.name}" uses an infrastructure (${tplKind}) rack template; select an IT rack template for "${g.deviceType}".`,

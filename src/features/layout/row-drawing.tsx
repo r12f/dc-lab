@@ -3,6 +3,7 @@ import type { Library } from '../../domain/library/library';
 import type { DcLayout, RackAssignment, Rect, Row } from '../../domain/layout/types';
 import { assignmentProblem, formatTiles, tilesUsed, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
 import { tileRect } from '../../domain/layout/floor-plan';
+import { assignmentDesignWarnings, rackDesignCableWarnings } from '../../domain/design/issues';
 import { computeRackMetrics, type RackMetrics } from '../../domain/design/metrics';
 import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
 import { formatPower } from '../../domain/units';
@@ -101,7 +102,7 @@ export function RowDrawing({
       ? `Duplicate row name "${rowTrimmed}"`
       : undefined;
   const used = formatTiles(tilesUsed(lib, designs, assignments));
-  const problemsById = new Map<string, string | undefined>();
+  const problemsById = new Map<string, readonly string[]>();
   let rowTileProblem = Boolean(rowNameProb);
   for (const a of assignments) {
     const geomProb = assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id, assignments);
@@ -112,10 +113,21 @@ export function RowDrawing({
         ? `Duplicate rack label "${labelTrimmed}"`
         : undefined;
     const d = designs(a.designId);
-    const tplProb = d && !lib.racks.get(d.templateId) ? `Unknown rack template "${d.templateId}"` : undefined;
-    const prob = geomProb ?? labelProb ?? tplProb;
-    problemsById.set(a.id, prob);
-    if (prob) rowTileProblem = true;
+    const rackM = d ? (designMetrics?.get(a.designId) ?? computeRackMetrics(lib, d)) : undefined;
+    const designWarns = d && rackM
+      ? assignmentDesignWarnings(rackM, rackDesignCableWarnings(lib, d), crossPower?.get(a.id) ?? 0)
+      : [];
+    if (geomProb || labelProb || designWarns.length > 0) {
+      const probs = !geomProb && !labelProb
+        ? designWarns
+        : [
+            ...(geomProb ? [geomProb] : []),
+            ...(labelProb ? [labelProb] : []),
+            ...designWarns,
+          ];
+      problemsById.set(a.id, probs);
+      rowTileProblem = true;
+    }
   }
   const budgetW = row.powerBudgetKw * 1000;
   const over = powerW > budgetW;
@@ -184,7 +196,8 @@ export function RowDrawing({
       <line x1={frontX} x2={frontX} y1={rect.y} y2={rect.y + length} stroke={paint.accent} strokeWidth={50} />
       {assignments.map((a) => {
         const design = designs(a.designId);
-        const problem = problemsById.get(a.id);
+        const problems = problemsById.get(a.id);
+        const hasProblem = Boolean(problems && problems.length > 0);
         const r = tileRect(rect, row, a.startTile, tileWidthOf(lib, design));
         const rackM = design ? (designMetrics?.get(a.designId) ?? computeRackMetrics(lib, design)) : undefined;
         const power = rackM ? rackM.typicalW + (crossPower?.get(a.id) ?? 0) : 0;
@@ -205,12 +218,18 @@ export function RowDrawing({
         const badgeY = r.y + 110;
         const shownLabel = displayRackLabel(a, row);
         return (
-          <g key={a.id} data-rack-assignment={a.id} data-rack-problem={problem ? 'true' : undefined} style={{ cursor: 'move' }}
+          <g key={a.id} data-rack-assignment={a.id} data-rack-problem={hasProblem ? 'true' : undefined} style={{ cursor: 'move' }}
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => onRackPointerDown(a.id, e)}
             onPointerEnter={(e) => onRackHover(a.id, (e.currentTarget as Element).getBoundingClientRect())}
             onPointerLeave={() => onRackHover(undefined)}>
-            {problem && <title>{`${shownLabel} — ⚠ ${problem}`}</title>}
+            {problems && problems.length > 0 && (
+              <title>
+                {problems.length === 1
+                  ? `${shownLabel} — ⚠ ${problems[0]}`
+                  : [`${shownLabel} — ⚠ ${problems[0]}`, ...problems.slice(1).map((p) => `⚠ ${p}`)].join('\n')}
+              </title>
+            )}
             <rect x={r.x + 30} y={r.y + 30} width={r.widthMm - 60} height={r.depthMm - 60} rx={40}
               fill={look.fill} stroke={sel ? paint.selection : look.stroke} strokeWidth={sel ? 60 : 24} />
             {servedBySel && selRole !== 'it' && (
@@ -223,7 +242,7 @@ export function RowDrawing({
               <text x={mx} y={my + font * 0.75} fontSize={font * 0.8} textAnchor="middle" fill={look.text} fontWeight={600} pointerEvents="none">{shownLabel}</text>
               <text x={mx} y={my + font * 1.7} fontSize={font * 0.75} textAnchor="middle" fill={look.text} opacity={0.85} pointerEvents="none">{role === 'it' ? formatPower(power) : role === 'power' ? 'POWER' : role === 'cdu' ? 'CDU' : 'CHILLER'}</text>
             </g>
-            {problem && (
+            {hasProblem && (
               <g pointerEvents="none">
                 <rect x={r.x + 15} y={r.y + 15} width={r.widthMm - 30} height={r.depthMm - 30} rx={48}
                   fill={paint.danger} fillOpacity={0.12} stroke={paint.danger} strokeWidth={36} />

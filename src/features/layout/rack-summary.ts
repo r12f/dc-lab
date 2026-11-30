@@ -3,7 +3,8 @@ import type { DcLayout, RackAssignment } from '../../domain/layout/types';
 import { displayRackLabel, rackLabelProblem } from '../../domain/layout/assign';
 import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
 import { assignmentProblem, formatTiles, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
-import { computeRackMetrics, rackPowerWarnings } from '../../domain/design/metrics';
+import { assignmentDesignWarnings, rackDesignCableWarnings } from '../../domain/design/issues';
+import { computeRackMetrics } from '../../domain/design/metrics';
 import { isUnmountedPlacement } from '../../domain/design/placement';
 import { traitsOf } from '../../domain/device/categories';
 import { formatPower, formatWeight } from '../../domain/units';
@@ -19,13 +20,7 @@ export function rackSummary(lib: Library, designs: DesignLookup, a: RackAssignme
   const m = computeRackMetrics(lib, design);
   const crossW = layout ? (crossCablePowerByAssignment(lib, designs, layout).get(a.id) ?? 0) : 0;
   const totalMaxW = m.maxW + crossW;
-  const baseWarnings = crossW === 0
-    ? m.warnings
-    : [
-        ...m.warnings.filter((w) => !w.startsWith('Max power ') && !w.startsWith('Payload ')),
-        ...rackPowerWarnings(totalMaxW, m.rackMaxPowerW, m.supplyCapacityW),
-        ...m.warnings.filter((w) => w.startsWith('Payload ')),
-      ];
+  const baseWarnings = assignmentDesignWarnings(m, rackDesignCableWarnings(lib, design), crossW);
   const locProblem = layout && row ? assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id) : undefined;
   const nameProblem = layout ? rackLabelProblem(layout, a.id, a.label) : (!a.label.trim() ? 'Rack label cannot be empty' : undefined);
   const warnings = [

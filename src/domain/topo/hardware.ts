@@ -1,7 +1,7 @@
 import type { Library } from '../library/library';
 import { isCoolingCategory, traitsOf } from '../device/categories';
 import type { BreakoutProfile, DeviceDefinition, PortGroup } from '../device/types';
-import { isUnmountedPlacement } from '../design/placement';
+import { isUnmountedPlacement, unitSystemProblem } from '../design/placement';
 import type { RackDesign } from '../design/types';
 import type { CableEnd, CableMedia, OpticDefinition } from '../optics/types';
 import { rackRole } from '../rack/types';
@@ -2216,11 +2216,17 @@ export function rackDesignProblems(
       continue;
     }
     if (g.deviceType) {
+      const dev = lib.devices.get(g.deviceType);
+      if (dev && unitSystemProblem(dev, tpl)) {
+        problems.push({
+          message: `group ${g.name}: rack_design "${design.name}" (${design.id}) uses a ${tpl.unitSystem} rack template, which does not fit ${dev.height.system} device ${dev.name} (${g.deviceType})`,
+        });
+        continue;
+      }
       const hasRackMounted = design.placements.some(
         (p) => p.mount.kind === 'rack' && !isUnmountedPlacement(lib, design, p) && p.deviceId === g.deviceType,
       );
       if (!hasRackMounted) {
-        const dev = lib.devices.get(g.deviceType);
         const devDesc = dev ? `${dev.name} (${g.deviceType})` : g.deviceType;
         problems.push({
           message: `group ${g.name}: rack_design "${design.name}" (${design.id}) has no rack-mounted placement of ${devDesc}`,

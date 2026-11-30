@@ -1,4 +1,5 @@
 import type { Library } from '../library/library';
+import { assignmentDesignWarnings, rackDesignCableWarnings } from '../design/issues';
 import { computeRackMetrics, type RackMetrics } from '../design/metrics';
 import { buildRackBom } from '../bom/rack-bom';
 import { BomBuilder } from '../bom/bom-builder';
@@ -38,7 +39,7 @@ export interface DcMetrics {
 
 export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout: DcLayout): DcMetrics {
   const designs = memoizeDesigns(rawDesigns);
-  const cache = new Map<string, { rm: RackMetrics; width: number; missingTemplateId?: string } | null>();
+  const cache = new Map<string, { rm: RackMetrics; cableWarnings: readonly string[]; width: number } | null>();
   const infoOf = (id: string) => {
     if (cache.has(id)) return cache.get(id) ?? undefined;
     const d = designs(id);
@@ -48,8 +49,8 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
     }
     const entry = {
       rm: computeRackMetrics(lib, d),
+      cableWarnings: rackDesignCableWarnings(lib, d),
       width: tileWidthOf(lib, d),
-      missingTemplateId: lib.racks.get(d.templateId) ? undefined : d.templateId,
     };
     cache.set(id, entry);
     return entry;
@@ -127,11 +128,14 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
         }
       }
       if (end > maxPrevEnd) maxPrevEnd = end;
-      if (info.missingTemplateId !== undefined) {
-        r.hasProblem = true;
-        m.warnings.push(`${shownRackLabel}: Unknown rack template "${info.missingTemplateId}"`);
-      }
       const crossW = crossPower.get(a.id) ?? 0;
+      const designWarnings = assignmentDesignWarnings(rm, info.cableWarnings, crossW);
+      if (designWarnings.length > 0) {
+        r.hasProblem = true;
+        for (const w of designWarnings) {
+          m.warnings.push(`${shownRackLabel}: ${w}`);
+        }
+      }
       m.rackCount++;
       r.tilesUsed += width;
       r.typicalW += rm.typicalW + crossW;
