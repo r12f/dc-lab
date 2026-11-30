@@ -906,17 +906,22 @@ function classifyPodsAndHubs(
       continue;
     }
 
-    const podWeightsByRack = new Map<number, Map<number, number>>();
+    // Two-pass Boyer-Moore heavy-hitter check in flat typed arrays (zero Map allocations):
+    // any pod carrying `>= 80%` (> 50%) of a rack's downward link weight is guaranteed to survive pass 1 as `candPod[r]`.
+    const candPod = new Int32Array(racks.length).fill(-1);
+    const candDiff = new Float64Array(racks.length);
     const totalDownByRack = new Float64Array(racks.length);
 
-    const accum = (hiIdx: number, loPod: number, w: number) => {
+    const votePass1 = (hiIdx: number, loPod: number, w: number) => {
       totalDownByRack[hiIdx] += w;
-      let m = podWeightsByRack.get(hiIdx);
-      if (!m) {
-        m = new Map();
-        podWeightsByRack.set(hiIdx, m);
+      if (candPod[hiIdx] === loPod) {
+        candDiff[hiIdx] += w;
+      } else if (candDiff[hiIdx] <= w) {
+        candPod[hiIdx] = loPod;
+        candDiff[hiIdx] = w - candDiff[hiIdx];
+      } else {
+        candDiff[hiIdx] -= w;
       }
-      m.set(loPod, (m.get(loPod) ?? 0) + w);
     };
 
     for (let e = 0; e < graph.edgeCount; e++) {
@@ -925,31 +930,35 @@ function classifyPodsAndHubs(
       const ru = racks[u];
       const rv = racks[v];
       if (ru.minTier === t && rv.minTier < t && rv.podId >= 0) {
-        accum(u, rv.podId, graph.edgeW[e]);
+        votePass1(u, rv.podId, graph.edgeW[e]);
       } else if (rv.minTier === t && ru.minTier < t && ru.podId >= 0) {
-        accum(v, ru.podId, graph.edgeW[e]);
+        votePass1(v, ru.podId, graph.edgeW[e]);
+      }
+    }
+
+    const candExactW = new Float64Array(racks.length);
+    for (let e = 0; e < graph.edgeCount; e++) {
+      const u = graph.edgeU[e];
+      const v = graph.edgeV[e];
+      const ru = racks[u];
+      const rv = racks[v];
+      if (ru.minTier === t && rv.minTier < t && rv.podId === candPod[u]) {
+        candExactW[u] += graph.edgeW[e];
+      } else if (rv.minTier === t && ru.minTier < t && ru.podId === candPod[v]) {
+        candExactW[v] += graph.edgeW[e];
       }
     }
 
     for (const r of racks) {
       if (r.minTier !== t) continue;
       const totalDownW = totalDownByRack[r.idx];
-      if (totalDownW <= 0) {
+      if (totalDownW <= 0 || candPod[r.idx] < 0) {
         r.isGlobalHub = true;
         r.podId = -1;
         continue;
       }
-      const podWeights = podWeightsByRack.get(r.idx)!;
-      let bestPod = -1;
-      let bestW = 0;
-      for (const [pid, w] of podWeights) {
-        if (w > bestW) {
-          bestW = w;
-          bestPod = pid;
-        }
-      }
-      if (bestW / totalDownW >= 0.8) {
-        r.podId = bestPod;
+      if (candExactW[r.idx] / totalDownW >= 0.8) {
+        r.podId = candPod[r.idx];
         r.isGlobalHub = false;
       } else {
         r.podId = -1;

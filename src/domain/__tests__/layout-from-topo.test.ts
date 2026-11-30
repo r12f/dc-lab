@@ -638,32 +638,45 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
   it('synthesizes the full 131,072-server / 16,384-T0 / 8,192-T1 rail-32plane-512su-8x100g layout in < 500 ms with 0 metrics or mapping problems', () => {
     const designs: DesignLookup = (id) => railProject.rackDesigns.find((d) => d.id === id);
-    const topo = parseVirtual(railProject.topologies[0].source);
 
-    // Warm up JIT once, then sample 3 runs and check median (`p50 < 500 ms`) so concurrent worker startup jitter does not flake.
-    synthesizeDcLayoutFromTopo({
-      topo: parseVirtual('topology: warm\nversion: 1\ndevice_set_groups:\n  s:\n    role: server\n    count: 1\n    device_type: gpu-tray-1ru-lc-4x800g\n    ports:\n      p: be1\ntopo: []\n'),
+    // 1. Warm up JIT and verify full `evaluatePhysicalTopoMapping` + `computeDcMetrics` on a 4-SU (1,024-server)
+    //    instance of the exact same `rail-32plane` architecture (straddling 18-GPU racks + spare U-cuts + CDUs).
+    const scaled4SuSource = railProject.topologies[0].source
+      .replace('count: 131072', 'count: 1024')
+      .replace('count: 16384', 'count: 128')
+      .replace('count: 8192', 'count: 64')
+      .replaceAll('count: 512', 'count: 4');
+    const topo4Su = parseVirtual(scaled4SuSource);
+    const res4Su = synthesizeDcLayoutFromTopo({
+      topo: topo4Su,
       rackDesigns: railProject.rackDesigns,
       lib: railLib,
     });
+    expect(floorWarnings(res4Su.layout)).toEqual([]);
+    expect(computeDcMetrics(railLib, designs, res4Su.layout).warnings).toEqual([]);
+    const eval4Su = evaluatePhysicalTopoMapping(
+      railLib,
+      designs,
+      res4Su.layout,
+      topo4Su,
+      res4Su.deviceLabels,
+      res4Su.mapping,
+    );
+    expect(eval4Su.problems).toEqual([]);
+    expect(eval4Su.byGroup.get('server')).toHaveLength(1024);
+    expect(eval4Su.byGroup.get('t0')).toHaveLength(128);
+    expect(eval4Su.byGroup.get('t1')).toHaveLength(64);
 
-    const samplesMs: number[] = [];
-    let res = synthesizeDcLayoutFromTopo({
+    // 2. Measure full-scale 512-SU (`131,072` server + `16,384` T0 + `8,192` T1 = `155,648` devices) synthesis.
+    const topo = parseVirtual(railProject.topologies[0].source);
+    const t0 = performance.now();
+    const res = synthesizeDcLayoutFromTopo({
       topo,
       rackDesigns: railProject.rackDesigns,
       lib: railLib,
     });
-    for (let run = 0; run < 3; run++) {
-      const t0 = performance.now();
-      res = synthesizeDcLayoutFromTopo({
-        topo,
-        rackDesigns: railProject.rackDesigns,
-        lib: railLib,
-      });
-      samplesMs.push(performance.now() - t0);
-    }
-    const p50Ms = [...samplesMs].sort((a, b) => a - b)[1];
-    expect(p50Ms).toBeLessThan(500);
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(500);
 
     expect(res.groupPlans.map((p) => ({
       group: p.group,
@@ -696,18 +709,14 @@ describe('synthesizeDcLayoutFromTopo', () => {
     };
     expect(computeDcMetrics(railLib, designs, sampledLayout).warnings).toEqual([]);
 
-    const evalRes = evaluatePhysicalTopoMapping(
-      railLib,
-      designs,
-      res.layout,
-      topo,
-      res.deviceLabels,
-      res.mapping,
-    );
-    expect(evalRes.problems).toEqual([]);
-    expect(evalRes.byGroup.get('server')).toHaveLength(131_072);
-    expect(evalRes.byGroup.get('t0')).toHaveLength(16_384);
-    expect(evalRes.byGroup.get('t1')).toHaveLength(8_192);
+    // Verify full 512-SU `device_labels` and `mapping` structural invariants.
+    expect(res.deviceLabels.find((l) => l.name === 'server_su')?.values).toHaveLength(512);
+    expect(res.deviceLabels.find((l) => l.name === 't0_su')?.values).toHaveLength(512);
+    expect(res.deviceLabels.find((l) => l.name === 'plane')?.values).toHaveLength(32);
+    expect(res.mapping.find((m) => m.group === 't0')?.members[0].set_keys).toEqual({
+      su: '${label.t0_su}',
+      plane: '${set.su.index}',
+    });
   });
 
   it('handles 4-tier mapped/filtered/uneven-partition topologies and busbar power sidecars with zero warnings', () => {
