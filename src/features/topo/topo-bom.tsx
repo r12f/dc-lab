@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { PropertyDef } from '../../domain/properties/types';
 import type { VirtualTopo } from '../../domain/topo/virtual';
@@ -11,19 +11,13 @@ import {
   type TopoBom,
   type TopoBomSettings,
 } from '../../domain/topo/bom';
-import {
-  MAX_EXPORT_CONNECTIONS_LINKS,
-  connectionsToCsv,
-  connectionsToCsvChunks,
-  expandTopoConnections,
-} from '../../domain/topo/connections';
-import { topoDeviceIdMap } from '../../domain/topo/devices';
+import { streamTopoConnectionsCsv } from '../../domain/topo/connections';
 import { setLinkField } from '../../domain/topo/edit';
 import { topoHardware, type GroupHardware } from '../../domain/topo/hardware';
 import { parseYaml } from '../../domain/topo/yaml';
 import { lineTotalW } from '../../domain/bom/types';
 import { formatGbps, formatPower } from '../../domain/units';
-import { downloadChunks, downloadText } from '../../io/download';
+import { downloadText, saveCsvStream } from '../../io/download';
 import { useAppStore } from '../../state/store';
 import { BomTable } from '../../ui/bom-table';
 import { Button } from '../../ui/button';
@@ -79,17 +73,17 @@ export interface TopoBomActionsProps {
   defs?: readonly PropertyDef[];
   filename: string;
   download?(filename: string, text: string, mime?: string): void;
+  /** Active streaming export progress percentage (`0..100`), or `null`/`undefined` when idle. */
+  exportingProgress?: number | null;
+  /** Synchronous re-entrancy guard checked before React commits `exportingProgress`. */
+  isExportLocked?(): boolean;
+  /** Optional callback invoked as streaming export starts (`0..100`) and finishes (`null`). */
+  onExportProgress?(progress: number | null): void;
 }
 
 /** Human-readable reason `Export Connections CSV` is unavailable, or `undefined` when enabled. */
-export function connectionsExportDisabledReason(
-  totalLinks: number,
-  maxLinks = MAX_EXPORT_CONNECTIONS_LINKS,
-): string | undefined {
+export function connectionsExportDisabledReason(totalLinks: number): string | undefined {
   if (totalLinks <= 0) return 'Define at least one link in topo to export connections.';
-  if (totalLinks > maxLinks) {
-    return `Per-port Connections CSV is capped at ${fmt(maxLinks)} links (current topology has ${fmt(totalLinks)}); use Export BOM CSV for full-scale totals.`;
-  }
   return undefined;
 }
 
@@ -102,8 +96,11 @@ export function TopoBomActions({
   defs = [],
   filename,
   download,
+  exportingProgress,
+  isExportLocked,
+  onExportProgress,
 }: TopoBomActionsProps) {
-  const overLimit = bom.links > MAX_EXPORT_CONNECTIONS_LINKS;
+  const isExporting = typeof exportingProgress === 'number';
   const disabledReason = connectionsExportDisabledReason(bom.links);
 
   const handleExportBom = () => {
@@ -111,18 +108,33 @@ export function TopoBomActions({
   };
 
   const handleExportConnections = () => {
-    if (bom.links <= 0 || overLimit) return;
+    if (bom.links <= 0 || isExporting || isExportLocked?.()) return;
     const resolvedHw = hardware ?? topoHardware(lib, topo);
-    const rows = expandTopoConnections(lib, topo, resolvedHw, topoDeviceIdMap(topo));
     const cablePnByLink = new Map(
       bom.cableBom.map((row) => [row.linkIndex, row.perCable !== undefined ? row.vendorModel : '']),
     );
     const outName = `${filename}-connections.csv`;
+    const makeStream = () => streamTopoConnectionsCsv(lib, topo, { hardware: resolvedHw, cablePnByLink });
+
     if (download) {
-      download(outName, connectionsToCsv(rows, cablePnByLink), 'text/csv');
-    } else {
-      downloadChunks(outName, connectionsToCsvChunks(rows, cablePnByLink), 'text/csv');
+      const decoder = new TextDecoder();
+      const textParts: string[] = [];
+      for (const { chunk } of makeStream()) {
+        textParts.push(decoder.decode(chunk, { stream: true }));
+      }
+      const tail = decoder.decode();
+      if (tail) textParts.push(tail);
+      download(outName, textParts.join(''), 'text/csv');
+      return;
     }
+
+    onExportProgress?.(0);
+    void saveCsvStream(outName, bom.links, makeStream, (written, total) => {
+      const pct = total > 0 ? Math.min(100, Math.floor((written * 100) / total)) : 100;
+      onExportProgress?.(pct);
+    }).finally(() => {
+      onExportProgress?.(null);
+    });
   };
 
   return (
@@ -130,18 +142,13 @@ export function TopoBomActions({
       <Button onClick={handleExportBom}>Export BOM CSV</Button>
       <span className="topo-export-btn-wrap" title={disabledReason}>
         <Button
-          disabled={bom.links <= 0 || overLimit}
+          disabled={bom.links <= 0 || isExporting}
           title={disabledReason}
           onClick={handleExportConnections}
         >
-          Export Connections CSV
+          {isExporting ? `Exporting Connections (${exportingProgress}%)…` : 'Export Connections CSV'}
         </Button>
       </span>
-      {overLimit && (
-        <span className="topo-export-limit-note" title={disabledReason}>
-          {`≤ ${fmt(MAX_EXPORT_CONNECTIONS_LINKS)} links max`}
-        </span>
-      )}
     </div>
   );
 }
@@ -169,6 +176,13 @@ export const TopoBomPane = memo(function TopoBomPane({
   download,
 }: Props) {
   const defs = useAppStore((s) => s.project.propertyDefs);
+  const [exportingProgress, setExportingProgress] = useState<number | null>(null);
+  const exportingLockRef = useRef(false);
+  const handleExportProgress = useCallback((progress: number | null) => {
+    exportingLockRef.current = progress !== null;
+    setExportingProgress(progress);
+  }, []);
+
   const resolvedHw = useMemo(() => hardware ?? topoHardware(lib, topo), [hardware, lib, topo]);
   const bom = useMemo(() => estimateTopoBom(lib, topo, settings, resolvedHw), [lib, topo, settings, resolvedHw]);
   const columns = useMemo(() => topoBomColumns(defs), [defs]);
@@ -223,6 +237,9 @@ export const TopoBomPane = memo(function TopoBomPane({
           defs={defs}
           filename={filename}
           download={download}
+          exportingProgress={exportingProgress}
+          isExportLocked={() => exportingLockRef.current}
+          onExportProgress={handleExportProgress}
         />
       </div>
       <div className="topo-bom-body">

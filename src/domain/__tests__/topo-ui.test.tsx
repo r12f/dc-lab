@@ -460,6 +460,7 @@ topo:
     };
 
     const expandSpy = vi.spyOn(connectionsMod, 'expandTopoConnections');
+    const streamSpy = vi.spyOn(connectionsMod, 'streamTopoConnectionsCsv');
     try {
       const html0 = renderToStaticMarkup(
         <TopoBomPane
@@ -479,6 +480,7 @@ topo:
       expect(html0).not.toContain('class="subtabs"');
       expect(html0).not.toContain('Port Connections');
       expect(expandSpy).not.toHaveBeenCalled();
+      expect(streamSpy).not.toHaveBeenCalled();
 
       // 2. Three stacked sections in exact order: `Hardware per group` -> `Device BOM` -> `Link BOM`.
       const hwIdx = html0.indexOf('<h3>Hardware per group</h3>');
@@ -633,8 +635,26 @@ topo:
       expect(downloads[1].text).toContain('800G OSFP AEC,Cable,Generic Interconnect Co CAB-AEC-800G-5M,32,peer-link 32,18,576');
 
       expect(expandSpy).not.toHaveBeenCalled();
+      expect(streamSpy).not.toHaveBeenCalled();
       findButtonByText(actionsTree2, 'Export Connections CSV')!.onClick!();
-      expect(expandSpy).toHaveBeenCalledTimes(1);
+      expect(expandSpy).not.toHaveBeenCalled();
+      expect(streamSpy).toHaveBeenCalledTimes(1);
+
+      // In-flight streaming state disables the button and displays live percentage progress, preventing duplicate clicks:
+      const inFlightTree = TopoBomActions({
+        lib,
+        topo: v,
+        hardware: hw,
+        bom: bom2,
+        filename: 'cluster-su',
+        exportingProgress: 42,
+        download: (fn, text, mime) => downloads.push({ filename: fn, text, mime }),
+      });
+      const inFlightBtn = findButtonByText(inFlightTree, 'Exporting Connections (42%)…')!;
+      expect(inFlightBtn).toBeDefined();
+      expect(inFlightBtn.disabled).toBe(true);
+      inFlightBtn.onClick!();
+      expect(streamSpy).toHaveBeenCalledTimes(1);
       expect(downloads).toHaveLength(3);
       expect(downloads[2].filename).toBe('cluster-su-connections.csv');
       const csvLines = downloads[2].text.split('\n');
@@ -789,6 +809,7 @@ topo:
       expect(fanoutCsvLines.slice(1).every((line) => line.endsWith(',,,'))).toBe(true);
     } finally {
       expandSpy.mockRestore();
+      streamSpy.mockRestore();
     }
   });
 });
