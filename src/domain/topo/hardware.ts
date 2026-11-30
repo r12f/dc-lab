@@ -2704,3 +2704,360 @@ export function assignLinkCableInstanceIds(
   }
   return { valid: true, ids, qty: assemblies };
 }
+
+/** Mutable 5-integer cable-packing state carried across receptacle connected components and slices. */
+export interface StreamingPackState {
+  open: boolean;
+  curU: number;
+  curV: number;
+  curL: number;
+  assemblies: number;
+}
+
+/** Flat typed-array representation of physical receptacle connected components for a slice or link. */
+export interface IndexedReceptacleComponents {
+  readonly usedFromReceptacles: number;
+  readonly usedToReceptacles: number;
+  readonly components: ReceptacleComponent[];
+  /** Concatenated local edge indices (`0 .. edgeCount - 1`) grouped by component `c` via `compOffsets[c .. c + 1]`. */
+  readonly compEdgesFlat: Int32Array;
+  readonly compOffsets: Int32Array;
+}
+
+/** Build `PoolReceptacleTable` pair for `(ga, link.from.ports)` and `(gb, link.to.ports)` on `cable`. */
+export function buildStreamingPoolTables(
+  lib: Library,
+  ga: VGroup,
+  gb: VGroup,
+  link: VLink,
+  cable: CableMedia,
+  hw: ReadonlyMap<string, GroupHardware>,
+): { direct: boolean; tableA: PoolReceptacleTable; tableB: PoolReceptacleTable } {
+  const direct = isDirectAttach(cable.type);
+  const ghwA = hw.get(ga.name);
+  const ghwB = hw.get(gb.name);
+  const opticA = ga.poolOptics[link.from.ports] ? lib.optics.get(ga.poolOptics[link.from.ports]) : undefined;
+  const opticB = gb.poolOptics[link.to.ports] ? lib.optics.get(gb.poolOptics[link.to.ports]) : undefined;
+  return {
+    direct,
+    tableA: buildPoolReceptacleTable(ga, link.from.ports, opticA, ghwA, direct),
+    tableB: buildPoolReceptacleTable(gb, link.to.ports, opticB, ghwB, direct),
+  };
+}
+
+/**
+ * Build connected components and flat `compEdgesFlat` / `compOffsets` from slot typed arrays in `O(edgeCount)` time
+ * without allocating `RawPortPair[]` or `number[][]` per-component JS arrays.
+ */
+export function buildIndexedComponentsFromSlots(
+  edgeCount: number,
+  fromMembers: Int32Array,
+  fromSlots: Int32Array,
+  toMembers: Int32Array,
+  toSlots: Int32Array,
+  maxMemberA: number,
+  maxMemberB: number,
+  tableA: PoolReceptacleTable,
+  tableB: PoolReceptacleTable,
+): IndexedReceptacleComponents {
+  if (edgeCount === 0) {
+    return {
+      usedFromReceptacles: 0,
+      usedToReceptacles: 0,
+      components: [],
+      compEdgesFlat: new Int32Array(0),
+      compOffsets: new Int32Array([0]),
+    };
+  }
+
+  const strideA = Math.max(1, tableA.localCount);
+  const strideB = Math.max(1, tableB.localCount);
+  const overflowBaseA = Math.max(1, maxMemberA) * strideA;
+  const overflowBaseB = Math.max(1, maxMemberB) * strideB;
+
+  const uKeyToDense = new Map<number, number>();
+  const vKeyToDense = new Map<number, number>();
+  const uDenseLpr: (number | undefined)[] = [];
+  const vDenseLpr: (number | undefined)[] = [];
+  const uDensePhys: number[] = [];
+  const vDensePhys: number[] = [];
+  const uAdjTargets: number[][] = [];
+  const uAdjLanes: number[][] = [];
+  const uAdjIndexMaps: (Map<number, number> | undefined)[] = [];
+  const vAdjTargets: number[][] = [];
+  const uHeadEdge: number[] = [];
+  const uTailEdge: number[] = [];
+  const nextEdge = new Int32Array(edgeCount).fill(-1);
+
+  let usedFromReceptacles = 0;
+  let usedToReceptacles = 0;
+
+  for (let e = 0; e < edgeCount; e++) {
+    const sA = fromSlots[e];
+    const uKey = sA < tableA.slotCount ? fromMembers[e] * strideA + tableA.slotToLocal[sA] : overflowBaseA + e;
+    const sB = toSlots[e];
+    const vKey = sB < tableB.slotCount ? toMembers[e] * strideB + tableB.slotToLocal[sB] : overflowBaseB + e;
+
+    let u = uKeyToDense.get(uKey);
+    if (u === undefined) {
+      u = uDenseLpr.length;
+      uKeyToDense.set(uKey, u);
+      const locA = uKey < overflowBaseA ? uKey % strideA : -1;
+      uDenseLpr.push(locA >= 0 ? tableA.localLpr[locA] : undefined);
+      const pU = locA >= 0 ? tableA.localPhys[locA] : 1;
+      uDensePhys.push(pU);
+      usedFromReceptacles += pU;
+      uAdjTargets.push([]);
+      uAdjLanes.push([]);
+      uAdjIndexMaps.push(undefined);
+      uHeadEdge.push(e);
+      uTailEdge.push(e);
+    } else {
+      nextEdge[uTailEdge[u]] = e;
+      uTailEdge[u] = e;
+    }
+
+    let v = vKeyToDense.get(vKey);
+    if (v === undefined) {
+      v = vDenseLpr.length;
+      vKeyToDense.set(vKey, v);
+      const locB = vKey < overflowBaseB ? vKey % strideB : -1;
+      vDenseLpr.push(locB >= 0 ? tableB.localLpr[locB] : undefined);
+      const pV = locB >= 0 ? tableB.localPhys[locB] : 1;
+      vDensePhys.push(pV);
+      usedToReceptacles += pV;
+      vAdjTargets.push([]);
+    }
+
+    const targets = uAdjTargets[u];
+    const lanes = uAdjLanes[u];
+    let idxMap = uAdjIndexMaps[u];
+    let pos = -1;
+    if (idxMap) {
+      pos = idxMap.get(v) ?? -1;
+    } else {
+      pos = targets.indexOf(v);
+    }
+    if (pos === -1) {
+      const nextPos = targets.length;
+      targets.push(v);
+      lanes.push(1);
+      vAdjTargets[v].push(u);
+      if (idxMap) {
+        idxMap.set(v, nextPos);
+      } else if (targets.length === 16) {
+        idxMap = new Map();
+        for (let k = 0; k < targets.length; k++) idxMap.set(targets[k], k);
+        uAdjIndexMaps[u] = idxMap;
+      }
+    } else {
+      lanes[pos] += 1;
+    }
+  }
+
+  const uTotal = uDenseLpr.length;
+  const vTotal = vDenseLpr.length;
+  const visitedU = new Uint8Array(uTotal);
+  const visitedV = new Uint8Array(vTotal);
+  const qU = new Int32Array(uTotal);
+  const qV = new Int32Array(vTotal);
+  const components: ReceptacleComponent[] = [];
+  const compEdgesFlat = new Int32Array(edgeCount);
+  const offsetsList: number[] = [0];
+  let flatWrite = 0;
+
+  for (let uStart = 0; uStart < uTotal; uStart++) {
+    if (visitedU[uStart]) continue;
+    visitedU[uStart] = 1;
+    let uHead = 0;
+    let uTail = 0;
+    let vHead = 0;
+    let vTail = 0;
+    qU[uTail++] = uStart;
+
+    while (uHead < uTail || vHead < vTail) {
+      while (uHead < uTail) {
+        const u = qU[uHead++];
+        const targets = uAdjTargets[u];
+        for (let k = 0; k < targets.length; k++) {
+          const v = targets[k];
+          if (!visitedV[v]) {
+            visitedV[v] = 1;
+            qV[vTail++] = v;
+          }
+        }
+      }
+      while (vHead < vTail) {
+        const v = qV[vHead++];
+        const rev = vAdjTargets[v];
+        for (let k = 0; k < rev.length; k++) {
+          const u = rev[k];
+          if (!visitedU[u]) {
+            visitedU[u] = 1;
+            qU[uTail++] = u;
+          }
+        }
+      }
+    }
+
+    const multiPairs: {
+      lanes: number;
+      fromLanesPerReceptacle?: number;
+      toLanesPerReceptacle?: number;
+    }[] = [];
+    let uPhys = 0;
+    let vPhys = 0;
+    const startOff = flatWrite;
+
+    for (let idx = 0; idx < vTail; idx++) {
+      vPhys += vDensePhys[qV[idx]];
+    }
+    for (let idx = 0; idx < uTail; idx++) {
+      const u = qU[idx];
+      uPhys += uDensePhys[u];
+      for (let e = uHeadEdge[u]; e !== -1; e = nextEdge[e]) {
+        compEdgesFlat[flatWrite++] = e;
+      }
+      const fromLpr = uDenseLpr[u];
+      const targets = uAdjTargets[u];
+      const lanes = uAdjLanes[u];
+      for (let k = 0; k < targets.length; k++) {
+        const ln = lanes[k];
+        if (ln > 1) {
+          multiPairs.push({
+            lanes: ln,
+            fromLanesPerReceptacle: fromLpr,
+            toLanesPerReceptacle: vDenseLpr[targets[k]],
+          });
+        }
+      }
+    }
+
+    // Sort multi-uSize component edges once in ascending order (used iff `singleAssemblies > 1`).
+    if (uTail > 1 && flatWrite - startOff > 1) {
+      compEdgesFlat.subarray(startOff, flatWrite).sort();
+    }
+
+    components.push({
+      uSize: uTail,
+      vSize: vTail,
+      uPhys,
+      vPhys,
+      links: flatWrite - startOff,
+      multiPairs,
+    });
+    offsetsList.push(flatWrite);
+  }
+
+  return {
+    usedFromReceptacles,
+    usedToReceptacles,
+    components,
+    compEdgesFlat,
+    compOffsets: Int32Array.from(offsetsList),
+  };
+}
+
+/** Advance `StreamingPackState` for one component `(cUPhys, cVPhys, cLinks)`, matching `assignLinkCableInstanceIds`. */
+export function advanceStreamingPackState(
+  st: StreamingPackState,
+  cUPhys: number,
+  cVPhys: number,
+  cLinks: number,
+  maxU: number,
+  maxV: number,
+  maxL: number,
+): { singleAssemblies: number; baseAssembly: number } {
+  const singleAssemblies = Math.max(
+    1,
+    cUPhys > 0 ? Math.ceil(cUPhys / maxU) : 1,
+    cVPhys > 0 ? Math.ceil(cVPhys / maxV) : 1,
+    cLinks > 0 ? Math.ceil(cLinks / maxL) : 1,
+  );
+  if (singleAssemblies > 1) {
+    st.open = false;
+    st.curU = 0;
+    st.curV = 0;
+    st.curL = 0;
+    const baseAssembly = st.assemblies + 1;
+    st.assemblies += singleAssemblies;
+    return { singleAssemblies, baseAssembly };
+  }
+  if (!st.open || st.curU + cUPhys > maxU || st.curV + cVPhys > maxV || st.curL + cLinks > maxL) {
+    st.assemblies += 1;
+    st.open = true;
+    st.curU = cUPhys;
+    st.curV = cVPhys;
+    st.curL = cLinks;
+  } else {
+    st.curU += cUPhys;
+    st.curV += cVPhys;
+    st.curL += cLinks;
+  }
+  return { singleAssemblies: 1, baseAssembly: st.assemblies };
+}
+
+/** Orient `cable` on `link` against pre-aggregated receptacle graph stats and return packing bounds `(maxU, maxV, perCable)`. */
+export function orientStreamingLinkCable(
+  lib: Library,
+  v: VirtualTopo,
+  ga: VGroup,
+  gb: VGroup,
+  link: VLink,
+  cable: CableMedia,
+  hw: ReadonlyMap<string, GroupHardware>,
+  usedFromReceptacles: number,
+  usedToReceptacles: number,
+  components: readonly ReceptacleComponent[],
+): { valid: boolean; maxU: number; maxV: number; perCable: number } {
+  const deduped = dedupComponentShapes(components);
+  const graph: LinkReceptacleGraph = {
+    usedFromReceptacles,
+    usedToReceptacles,
+    components: deduped,
+  };
+  const { fromEnd, toEnd, problem } = orientLinkCable(lib, v, link, cable, hw, undefined, graph);
+  if (problem) {
+    return { valid: false, maxU: 1, maxV: 1, perCable: 1 };
+  }
+  const direct = isDirectAttach(cable.type);
+  const perCable = computeLinkPerCable(lib, ga, gb, link, hw, fromEnd, toEnd, direct);
+  return {
+    valid: true,
+    maxU: Math.max(1, fromEnd.count),
+    maxV: Math.max(1, toEnd.count),
+    perCable,
+  };
+}
+
+/** Pack `indexed` components into `edgeAssembly` (`0 .. edgeCount - 1`), mutating `st` across slices. */
+export function packIndexedComponentsIntoAssemblies(
+  indexed: IndexedReceptacleComponents,
+  st: StreamingPackState,
+  maxU: number,
+  maxV: number,
+  maxL: number,
+  edgeAssembly: Int32Array,
+): void {
+  const { components, compEdgesFlat, compOffsets } = indexed;
+  for (let cIdx = 0; cIdx < components.length; cIdx++) {
+    const comp = components[cIdx];
+    const start = compOffsets[cIdx];
+    const end = compOffsets[cIdx + 1];
+    const len = end - start;
+    const cUPhys = comp.uPhys ?? comp.uSize;
+    const cVPhys = comp.vPhys ?? comp.vSize;
+    const cLinks = comp.links ?? len;
+    const { singleAssemblies, baseAssembly } = advanceStreamingPackState(st, cUPhys, cVPhys, cLinks, maxU, maxV, maxL);
+    if (singleAssemblies > 1) {
+      for (let i = 0; i < len; i++) {
+        const bucket = Math.min(singleAssemblies - 1, Math.floor((i * singleAssemblies) / len));
+        edgeAssembly[compEdgesFlat[start + i]] = baseAssembly + bucket;
+      }
+    } else {
+      for (let i = start; i < end; i++) {
+        edgeAssembly[compEdgesFlat[i]] = baseAssembly;
+      }
+    }
+  }
+}

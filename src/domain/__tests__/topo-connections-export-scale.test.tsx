@@ -1,17 +1,17 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
-import * as downloadMod from '../../io/download';
+import { STREAM_BLOB_REVOKE_DELAY_MS, saveCsvStream } from '../../io/download';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { estimateTopoBom } from '../topo/bom';
 import * as connMod from '../topo/connections';
 import {
   CONNECTION_CSV_HEADERS,
-  MAX_EXPORT_CONNECTIONS_LINKS,
   connectionsToCsv,
   connectionsToCsvChunks,
   expandTopoConnections,
+  streamTopoConnectionsCsv,
 } from '../topo/connections';
 import { topoHardware } from '../topo/hardware';
 import { parseVirtual } from '../topo/virtual';
@@ -76,9 +76,10 @@ function findButtonByText(
   return findButtonByText(el.props?.children, label);
 }
 
-describe('Topo Builder Export Connections CSV scale & chunked serialization', () => {
-  it('disables Export Connections CSV with a clear explanation above MAX_EXPORT_CONNECTIONS_LINKS while keeping Export BOM CSV fast on 3.6M links', () => {
+describe('Topo Builder Export Connections CSV streaming save & UI behavior', () => {
+  it('keeps Export Connections CSV enabled with no link cap on 3.6M-link topologies and renders TopoBomPane without eager expansion', () => {
     const expandSpy = vi.spyOn(connMod, 'expandTopoConnections');
+    const streamSpy = vi.spyOn(connMod, 'streamTopoConnectionsCsv');
     try {
       const t0 = performance.now();
       const v = parseVirtual(RAIL_SCALE_3_6M_YAML);
@@ -87,11 +88,8 @@ describe('Topo Builder Export Connections CSV scale & chunked serialization', ()
 
       expect(v.problems).toEqual([]);
       expect(bom.links).toBe(3_600_000);
-      expect(bom.links).toBeGreaterThan(MAX_EXPORT_CONNECTIONS_LINKS);
-
-      const expectedReason =
-        'Per-port Connections CSV is capped at 100,000 links (current topology has 3,600,000); use Export BOM CSV for full-scale totals.';
-      expect(connectionsExportDisabledReason(bom.links)).toBe(expectedReason);
+      expect(connectionsExportDisabledReason(0)).toBe('Define at least one link in topo to export connections.');
+      expect(connectionsExportDisabledReason(bom.links)).toBeUndefined();
 
       const html = renderToStaticMarkup(
         <TopoBomPane
@@ -107,50 +105,107 @@ describe('Topo Builder Export Connections CSV scale & chunked serialization', ()
       const renderMs = performance.now() - t0;
       expect(renderMs).toBeLessThan(200);
 
-      // Export BOM CSV remains enabled; Export Connections CSV is disabled with explanation and visible cap badge.
+      expect(expandSpy).not.toHaveBeenCalled();
+      expect(streamSpy).not.toHaveBeenCalled();
       expect(html).toMatch(/<button[^>]*>Export BOM CSV<\/button>/);
-      expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Export BOM CSV<\/button>/);
-      expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Export Connections CSV<\/button>/);
-      expect(html).toContain('≤ 100,000 links max');
-      expect(html).toContain(expectedReason);
+      expect(html).toMatch(/<button[^>]*>Export Connections CSV<\/button>/);
+      expect(html).not.toMatch(/<button[^>]*disabled=""[^>]*>Export Connections CSV<\/button>/);
+      expect(html).not.toContain('links max');
 
-      const downloads: { filename: string; text: string; mime?: string }[] = [];
+      // Synchronous duplicate-click lock (`isExportLocked`) prevents re-entrant clicks before React commits state:
+      let locked = false;
+      let startedCount = 0;
+      const lockedDownloads: string[] = [];
       const actionsTree = TopoBomActions({
         lib,
-        topo: v,
-        hardware: hw,
-        bom,
-        filename: 'rail-scale',
-        download: (fn, text, mime) => downloads.push({ filename: fn, text, mime }),
+        topo: parseVirtual('topology: tiny\ndevice_set_groups:\n  a: { role: tor, count: 1, ports: { p: e1 } }\n  b: { role: leaf, count: 1, ports: { p: e1 } }\ntopo:\n  - { name: l1, from: { group: a, ports: p }, to: { group: b, ports: p }, pattern: { type: mesh, per_pair: 1 } }\n'),
+        bom: { lines: [], cableBom: [], links: 1 },
+        filename: 'tiny',
+        isExportLocked: () => locked,
+        download: (fn) => {
+          startedCount += 1;
+          locked = true;
+          lockedDownloads.push(fn);
+        },
       });
-
-      // Even if a caller invokes onClick programmatically on the disabled button, it returns immediately without expanding 3.6M links.
-      const connBtn = findButtonByText(actionsTree, 'Export Connections CSV')!;
-      expect(connBtn.disabled).toBe(true);
-      expect(connBtn.title).toBe(expectedReason);
-      connBtn.onClick!();
-      expect(expandSpy).not.toHaveBeenCalled();
-      expect(downloads).toEqual([]);
-
-      // Export BOM CSV exports full 3.6M-cable / 7.2M-optic / 120k-switch BOM immediately.
-      findButtonByText(actionsTree, 'Export BOM CSV')!.onClick!();
-      expect(downloads).toHaveLength(1);
-      expect(downloads[0].filename).toBe('rail-scale-bom.csv');
-      expect(downloads[0].text).toContain('64x800G OSFP Switch (2PSU),Switch,Generic 64x800G OSFP Switch (2PSU),120000,"t0 60,000 + t1 60,000"');
-      expect(downloads[0].text).toContain('800G OSFP DR8 IHS,Optic,Generic 800G OSFP DR8 IHS,7200000');
-      expect(downloads[0].text).toContain('"MPO-16F to MPO-16F SMF patch (16F, Type B)",Cable,"Generic MPO-16F to MPO-16F SMF patch (16F, Type B)",3600000,"t0-t1 3,600,000"');
+      const btn = findButtonByText(actionsTree, 'Export Connections CSV')!;
+      expect(btn.disabled).toBe(false);
+      btn.onClick!();
+      btn.onClick!();
+      expect(startedCount).toBe(1);
+      expect(lockedDownloads).toEqual(['tiny-connections.csv']);
     } finally {
       expandSpy.mockRestore();
+      streamSpy.mockRestore();
     }
   });
 
-  it('exports chunked BlobPart[] up to MAX_EXPORT_CONNECTIONS_LINKS without concatenating a single monolithic V8 string', async () => {
-    // Exact boundary check: 100,000 links is enabled, 100,001 links is disabled.
-    expect(connectionsExportDisabledReason(MAX_EXPORT_CONNECTIONS_LINKS)).toBeUndefined();
-    expect(connectionsExportDisabledReason(MAX_EXPORT_CONNECTIONS_LINKS + 1)).toContain('capped at 100,000 links');
+  it('streams >= 100k links via showSaveFilePicker + createWritable when supported, handles AbortError cleanly, and falls back to 60s Blob download', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const prevWindow = g.window;
 
-    // 40,000-link multi-SU topology exercises multi-chunk Blob export (`1 + ceil(40,000 / 16,384) = 4` chunks).
-    const boundaryYaml = `topology: pod-40k
+    try {
+      // 1. File System Access API path (`totalLinks >= 100_000` and `supportsFsAccess()`):
+      const writtenByteSizes: number[] = [];
+      let closed = false;
+      let pickerSuggestedName = '';
+      g.window = {
+        showOpenFilePicker: async () => [],
+        showSaveFilePicker: async (opts: { suggestedName?: string }) => {
+          pickerSuggestedName = opts.suggestedName ?? '';
+          return {
+            createWritable: async () => ({
+              write: async (chunk: Uint8Array) => {
+                writtenByteSizes.push(chunk.byteLength);
+              },
+              close: async () => {
+                closed = true;
+              },
+            }),
+          };
+        },
+      };
+
+      const progressReports: [number, number][] = [];
+      await saveCsvStream(
+        'cluster-connections.csv',
+        100_000,
+        function* () {
+          yield { chunk: new Uint8Array([65, 66, 10]), writtenRows: 50_000, totalRows: 100_000 };
+          yield { chunk: new Uint8Array([67, 68]), writtenRows: 100_000, totalRows: 100_000 };
+        },
+        (w, t) => progressReports.push([w, t]),
+      );
+
+      expect(pickerSuggestedName).toBe('cluster-connections.csv');
+      expect(writtenByteSizes).toEqual([3, 2]);
+      expect(closed).toBe(true);
+      expect(progressReports).toEqual([
+        [50_000, 100_000],
+        [100_000, 100_000],
+      ]);
+
+      // 2. User cancels `showSaveFilePicker` (`AbortError`) -> clean no-op without throwing:
+      let streamStartedOnAbort = false;
+      g.window = {
+        showOpenFilePicker: async () => [],
+        showSaveFilePicker: async () => {
+          const err = new Error('The user aborted a request.');
+          err.name = 'AbortError';
+          throw err;
+        },
+      };
+      await expect(
+        saveCsvStream('cancelled.csv', 250_000, function* () {
+          streamStartedOnAbort = true;
+          yield { chunk: new Uint8Array([1]), writtenRows: 1, totalRows: 1 };
+        }),
+      ).resolves.toBeUndefined();
+      expect(streamStartedOnAbort).toBe(false);
+
+      // 3. `< 100,000` links (or non-FS-Access browser) -> collects Uint8Array[] into Blob via `downloadChunks` with 60_000ms revoke delay:
+      delete g.window;
+      const boundaryYaml = `topology: pod-40k
 version: 1
 dc:
   id: dc1
@@ -180,46 +235,80 @@ topo:
     pattern: { type: mesh, per_pair: 1 }
     cable: mpo16-smf
 `;
-    const v = parseVirtual(boundaryYaml);
-    const hw = topoHardware(lib, v);
-    const bom = estimateTopoBom(lib, v, {}, hw);
-    expect(bom.links).toBe(40_000);
+      const v = parseVirtual(boundaryYaml);
+      const hw = topoHardware(lib, v);
+      const bom = estimateTopoBom(lib, v, {}, hw);
+      expect(bom.links).toBe(40_000);
 
-    let capturedFilename = '';
-    let capturedChunks: readonly BlobPart[] = [];
-    let capturedMime = '';
-    const chunksSpy = vi.spyOn(downloadMod, 'downloadChunks').mockImplementation((fn, chunks, mime) => {
-      capturedFilename = fn;
-      capturedChunks = chunks;
-      capturedMime = mime ?? '';
-    });
+      let clickedHref = '';
+      let clickedDownload = '';
+      let createdBlob: Blob | undefined;
+      let revokedUrl = '';
+      let capturedRevokeDelay = 0;
 
-    try {
-      const actionsTree = TopoBomActions({
-        lib,
-        topo: v,
-        hardware: hw,
-        bom,
-        filename: 'pod-40k',
-      });
-      const connBtn = findButtonByText(actionsTree, 'Export Connections CSV')!;
-      expect(connBtn.disabled).toBe(false);
-      connBtn.onClick!();
+      const origCreateObjectURL = URL.createObjectURL;
+      const origRevokeObjectURL = URL.revokeObjectURL;
+      const origSetTimeout = globalThis.setTimeout;
 
-      expect(chunksSpy).toHaveBeenCalledTimes(1);
-      expect(capturedFilename).toBe('pod-40k-connections.csv');
-      expect(capturedMime).toBe('text/csv');
-      // Header chunk + 3 batches of <= 16,384 rows.
-      expect(capturedChunks.length).toBe(4);
-      expect(capturedChunks[0]).toBe(`${CONNECTION_CSV_HEADERS.join(',')},Cable PN`);
+      URL.createObjectURL = ((blob: Blob) => {
+        createdBlob = blob;
+        return 'blob:test-pod-40k';
+      }) as typeof URL.createObjectURL;
+      URL.revokeObjectURL = ((url: string) => {
+        revokedUrl = url;
+      }) as typeof URL.revokeObjectURL;
+      g.document = {
+        createElement: (tag: string) => {
+          expect(tag).toBe('a');
+          return {
+            href: '',
+            download: '',
+            click() {
+              clickedHref = this.href;
+              clickedDownload = this.download;
+            },
+          };
+        },
+      };
+      globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+        if (ms === STREAM_BLOB_REVOKE_DELAY_MS) {
+          capturedRevokeDelay = ms;
+          fn();
+          return 0 as unknown as ReturnType<typeof setTimeout>;
+        }
+        return origSetTimeout(fn, ms);
+      }) as typeof setTimeout;
 
-      const blobText = await new Blob(capturedChunks as BlobPart[], { type: 'text/csv' }).text();
-      const lines = blobText.split('\n');
-      expect(lines).toHaveLength(40_001);
-      expect(lines[1]).toContain('1,t0-t1,dc1-su001-t0-01,t0,tor,up,osfp1,osfp/1,1x800G,800G OSFP DR8');
-      expect(lines[40_000]).toContain('40000,t0-t1,dc1-su100-t0-20,t0,tor,up,osfp20,osfp/20,1x800G,800G OSFP DR8');
+      try {
+        await saveCsvStream('pod-40k-connections.csv', bom.links, () =>
+          streamTopoConnectionsCsv(lib, v, {
+            hardware: hw,
+            cablePnByLink: new Map([[0, 'Generic MPO-16F to MPO-16F SMF patch (16F, Type B)']]),
+            targetChunkBytes: 2 * 1024 * 1024,
+          }),
+        );
+        expect(clickedHref).toBe('blob:test-pod-40k');
+        expect(clickedDownload).toBe('pod-40k-connections.csv');
+        expect(capturedRevokeDelay).toBe(STREAM_BLOB_REVOKE_DELAY_MS);
+        expect(revokedUrl).toBe('blob:test-pod-40k');
+        expect(createdBlob).toBeDefined();
+        expect(createdBlob!.type).toBe('text/csv;charset=utf-8');
+
+        const blobText = await createdBlob!.text();
+        const lines = blobText.split('\n');
+        expect(lines).toHaveLength(40_001);
+        expect(lines[0]).toBe(`${CONNECTION_CSV_HEADERS.join(',')},Cable PN`);
+        expect(lines[1]).toContain('1,t0-t1,dc1-su001-t0-01,t0,tor,up,osfp1,osfp/1,1x800G,800G OSFP DR8');
+        expect(lines[40_000]).toContain('40000,t0-t1,dc1-su100-t0-20,t0,tor,up,osfp20,osfp/20,1x800G,800G OSFP DR8');
+      } finally {
+        URL.createObjectURL = origCreateObjectURL;
+        URL.revokeObjectURL = origRevokeObjectURL;
+        globalThis.setTimeout = origSetTimeout;
+        delete g.document;
+      }
     } finally {
-      chunksSpy.mockRestore();
+      if (prevWindow === undefined) delete g.window;
+      else g.window = prevWindow;
     }
   });
 
@@ -233,13 +322,12 @@ topo:
 `);
     const rows = expandTopoConnections(lib, sample);
     expect(rows.length).toBe(12);
-    const pnMap = new Map([[0, 'VendorA "MPO16",\n5M']]);
+    const pnMap = new Map([[0, 'Acme "MPO16",\n5M']]);
     const chunks = connectionsToCsvChunks(rows, pnMap, 2);
-    expect(chunks.length).toBe(7); // header + 6 chunks of 2 rows each
+    expect(chunks.length).toBe(7);
     expect(chunks.join('')).toBe(connectionsToCsv(rows, pnMap));
 
-    // Exceeding single-string char ceiling throws a clear, descriptive RangeError pointing to connectionsToCsvChunks.
     expect(() => connectionsToCsv(rows, pnMap, 100)).toThrow(RangeError);
-    expect(() => connectionsToCsv(rows, pnMap, 100)).toThrow(/connectionsToCsvChunks/);
+    expect(() => connectionsToCsv(rows, pnMap, 100)).toThrow(/streamTopoConnectionsCsv/);
   });
 });

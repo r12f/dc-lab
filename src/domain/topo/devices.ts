@@ -776,6 +776,185 @@ export function topoDeviceIdMap(topo: DeviceTopoInput): Map<string, string[]> {
   return new Map(topo.groups.map((group) => [group.name, buildGroupDevices(group, topo).map((d) => d.id)]));
 }
 
+/**
+ * Compile an `O(|partitions|)` per-member device ID formatter (`memberIdx -> string`) for `group` without allocating
+ * `group.count` `LeafCoord` / `TopoDevice` objects on equal-sized partitions; falls back to `${group.name}-${memberIdx + 1}`
+ * when partitions are invalid, out of range, or render empty (matching `expandTopoConnections`).
+ */
+export function createGroupDeviceIdFormatter(
+  group: DeviceGroupInput,
+  topo: TopoContextInput = { name: '' },
+): (memberIdx: number) => string {
+  const total = group.count;
+  const fallback = (memberIdx: number): string => `${group.name}-${memberIdx + 1}`;
+  if (!Number.isInteger(total) || total <= 0) return fallback;
+
+  const dcId = resolveDcId(topo);
+  const topologyId = topo.name;
+  const segments = parseIdTemplate(effectiveIdFormat(group.idFormat));
+  const partitions = group.partitions;
+
+  if (partitions.length === 0) {
+    const emptyRecord: Readonly<Record<string, never>> = {};
+    return (memberIdx: number): string => {
+      if (memberIdx < 0 || memberIdx >= total) return fallback(memberIdx);
+      const oneBased = memberIdx + 1;
+      const rendered = renderParsedSegments(
+        segments,
+        {
+          dcId,
+          topologyId,
+          groupId: group.name,
+          role: group.role,
+          deviceIndex: oneBased,
+          setIndex: 1,
+          setDeviceIndex: oneBased,
+          partitionValues: emptyRecord,
+          partitionIndices: emptyRecord,
+        },
+        topo,
+      );
+      return rendered || fallback(memberIdx);
+    };
+  }
+
+  const validated = validatePartitions(total, partitions);
+  if (!validated) return fallback;
+
+  if (partitions.every((p) => !p.sizes)) {
+    const { byKey, derivedSizes, scopeKeysByPartition } = validated;
+    const stepSize = makeStepSizeFn(total, byKey, derivedSizes);
+    const k = partitions.length;
+    const strides = new Int32Array(k);
+    const counts = new Int32Array(k);
+    let curSize = total;
+    let outerKey: string | undefined;
+    for (let d = 0; d < k; d++) {
+      const p = partitions[d];
+      const nextSize = stepSize(p, '1', outerKey, curSize);
+      if (!Number.isInteger(nextSize) || nextSize < 1 || nextSize * p.count !== curSize) {
+        return fallback;
+      }
+      strides[d] = nextSize;
+      counts[d] = p.count;
+      curSize = nextSize;
+      outerKey = p.key;
+    }
+    const leafSize = curSize;
+    const freeDimsByPart: Int32Array[] = partitions.map((p) => {
+      const scope = new Set(scopeKeysByPartition.get(p.key) ?? [p.key]);
+      const free: number[] = [];
+      for (let m = 0; m < k; m++) {
+        if (!scope.has(partitions[m].key)) free.push(m);
+      }
+      return Int32Array.from(free);
+    });
+
+    const valIdxScratch = new Int32Array(k);
+    return (memberIdx: number): string => {
+      if (memberIdx < 0 || memberIdx >= total) return fallback(memberIdx);
+      const posInLeaf = memberIdx % leafSize;
+      const setIndex = Math.floor(memberIdx / leafSize) + 1;
+      const setDeviceIndex = posInLeaf + 1;
+      for (let d = 0; d < k; d++) {
+        valIdxScratch[d] = Math.floor(memberIdx / strides[d]) % counts[d];
+      }
+
+      let out = '';
+      for (const seg of segments) {
+        if (seg.kind === 'literal') {
+          out += seg.text;
+        } else if (seg.kind === 'invalid') {
+          out += seg.raw;
+        } else {
+          let resolved: string | undefined;
+          switch (seg.name) {
+            case 'dc.id':
+              resolved = dcId;
+              break;
+            case 'topology.id':
+              resolved = topologyId;
+              break;
+            case 'group.id':
+              resolved = group.name;
+              break;
+            case 'group.role':
+              resolved = group.role;
+              break;
+            case 'device.index':
+              resolved = String(memberIdx + 1);
+              break;
+            case 'set.index':
+              resolved = String(setIndex);
+              break;
+            case 'set.device.index':
+              resolved = String(setDeviceIndex);
+              break;
+            default: {
+              const pPos = partitions.findIndex((p) => p.key === seg.name);
+              if (pPos >= 0) {
+                resolved = String(valIdxScratch[pPos] + 1);
+              } else if (seg.name.endsWith('.index')) {
+                const baseKey = seg.name.slice(0, -6);
+                const idxPos = partitions.findIndex((p) => p.key === baseKey);
+                if (idxPos >= 0) {
+                  const freeDims = freeDimsByPart[idxPos];
+                  let rank = 0;
+                  for (let f = 0; f < freeDims.length; f++) {
+                    const dim = freeDims[f];
+                    rank = rank * counts[dim] + valIdxScratch[dim];
+                  }
+                  rank = rank * leafSize + posInLeaf;
+                  resolved = String(rank + 1);
+                }
+              }
+              break;
+            }
+          }
+          if (resolved === undefined) {
+            out += seg.raw;
+          } else {
+            out += seg.width !== undefined ? resolved.padStart(seg.width, '0') : resolved;
+          }
+        }
+      }
+      return out || fallback(memberIdx);
+    };
+  }
+
+  const coords = decomposeGroup(group);
+  if (coords.length === 0) return fallback;
+  return (memberIdx: number): string => {
+    const coord = coords[memberIdx];
+    if (!coord) return fallback(memberIdx);
+    const rendered = renderParsedSegments(
+      segments,
+      {
+        dcId,
+        topologyId,
+        groupId: group.name,
+        role: group.role,
+        deviceIndex: coord.deviceIndex,
+        setIndex: coord.setIndex,
+        setDeviceIndex: coord.setDeviceIndex,
+        partitionValues: coord.partitionValues,
+        partitionIndices: coord.partitionIndices,
+      },
+      topo,
+    );
+    return rendered || fallback(memberIdx);
+  };
+}
+
+/** Format a single 0-based `memberIdx` device ID in `group` without building the full `TopoDevice[]` list. */
+export function formatGroupDeviceId(
+  group: DeviceGroupInput,
+  topo: TopoContextInput | undefined,
+  memberIdx: number,
+): string {
+  return createGroupDeviceIdFormatter(group, topo)(memberIdx);
+}
+
 function formatRangeExample(max: number): string {
   if (!Number.isInteger(max) || max <= 1) return '1';
   return `1..${max}`;

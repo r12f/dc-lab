@@ -343,7 +343,9 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
   - header actions: **Export BOM CSV** (`<filename>-bom.csv`, unified `Device BOM` + `Link BOM` lines using
     `topoBomColumns`, merging same-SKU cables across links, keeping distinct vendor SKUs separate, and listing
     unconfigured links as `<link> (no cable)`) and **Export Connections CSV** (`<filename>-connections.csv`, disabled
-    when total links = 0, expanding point-to-point port connections on demand with globally unique physical `Cable ID`s
+    when total links = 0, streaming `~4 MiB` UTF-8 CSV chunks slice-by-slice via `streamTopoConnectionsCsv` — writing
+    straight to disk via `showSaveFilePicker` when `links >= 100,000` where supported or a `60s` chunked `Blob` fallback,
+    with live button progress feedback — assigning globally unique physical `Cable ID`s
     `<linkPrefix>-<paddedSeq>` shared across co-bundled shuffle/breakout/trunk/multi-lane connections and `; `-joined
     IDs when a single logical link spans multiple cables, with strict 1:1 count conservation against `Link BOM` `Qty`);
   - totals: devices, links, optics, cables (sum of the `Link BOM` quantities), typical power (`Device BOM` power +
