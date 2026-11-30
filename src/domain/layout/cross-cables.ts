@@ -15,7 +15,7 @@ import { cableGroupsOnFace, drawOrder, parsePortRef } from '../device/ports';
 import type { PortGroup } from '../device/types';
 import type { CrossRackCable, CrossRackEnd, DcLayout, RackAssignment } from './types';
 import { displayRackLabel } from './assign';
-import { computeFloorPlan, tileRect, trayRect, type FloorPlan } from './floor-plan';
+import { computeFloorPlan, tileRect, trayRect, trayRunsEastWest, type FloorPlan } from './floor-plan';
 import { tileWidthOf, type DesignLookup } from './tiles';
 
 /** Key of a cross-rack end, unique in the layout. */
@@ -186,22 +186,37 @@ export function rackCenter(lib: Library, designs: DesignLookup, layout: DcLayout
 type Box = { x: number; y: number; widthMm: number; depthMm: number };
 const inside = (b: Box, p: Pt) => p.x > b.x + 1e-6 && p.x < b.x + b.widthMm - 1e-6 && p.y > b.y + 1e-6 && p.y < b.y + b.depthMm - 1e-6;
 
-/** Cuts the start of an orthogonal path (which begins inside `box`) where it leaves the box. */
+/** Cuts the start of a path (which begins inside `box`) where it leaves the box. */
 export function clipStart(points: Pt[], box: Box): Pt[] {
   for (let i = 1; i < points.length; i++) {
     if (inside(box, points[i])) continue;
     const a = points[i - 1];
     const b = points[i];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
     let p: Pt = b;
-    if (a.x === b.x) p = { x: a.x, y: Math.min(Math.max(b.y > a.y ? box.y + box.depthMm : box.y, Math.min(a.y, b.y)), Math.max(a.y, b.y)) };
-    else if (a.y === b.y) p = { x: Math.min(Math.max(b.x > a.x ? box.x + box.widthMm : box.x, Math.min(a.x, b.x)), Math.max(a.x, b.x)), y: a.y };
+    if (dx === 0) {
+      p = { x: a.x, y: Math.min(Math.max(dy > 0 ? box.y + box.depthMm : box.y, Math.min(a.y, b.y)), Math.max(a.y, b.y)) };
+    } else if (dy === 0) {
+      p = { x: Math.min(Math.max(dx > 0 ? box.x + box.widthMm : box.x, Math.min(a.x, b.x)), Math.max(a.x, b.x)), y: a.y };
+    } else {
+      const wallX = dx > 0 ? box.x + box.widthMm : box.x;
+      const wallY = dy > 0 ? box.y + box.depthMm : box.y;
+      const tx = (wallX - a.x) / dx;
+      const ty = (wallY - a.y) / dy;
+      const t = Math.max(0, Math.min(tx, ty, 1));
+      p = {
+        x: t === tx ? wallX : Math.round(a.x + dx * t),
+        y: t === ty ? wallY : Math.round(a.y + dy * t),
+      };
+    }
     return [p, ...points.slice(i)];
   }
   return points;
 }
 
 
-interface Seg { a: Pt; b: Pt; floating?: boolean }
+interface Seg { a: Pt; b: Pt; floating?: boolean; blocks?: readonly number[] }
 
 /** Centre line of each data tray (power trays carry no data cables). */
 function trayLines(layout: DcLayout, plan: FloorPlan): Seg[] {
@@ -211,21 +226,22 @@ function trayLines(layout: DcLayout, plan: FloorPlan): Seg[] {
     const r = trayRect(plan, t);
     if (!r) continue;
     const floating = !!t.floating;
-    if (r.widthMm >= r.depthMm) out.push({ a: { x: r.x, y: r.y + r.depthMm / 2 }, b: { x: r.x + r.widthMm, y: r.y + r.depthMm / 2 }, floating });
-    else {
+    const band = !floating && t.overId ? plan.bands.find((x) => x.id === t.overId) : undefined;
+    const blocks = band ? (band.cross ? [band.block, band.block + 1] : [band.block]) : undefined;
+    if (trayRunsEastWest(plan, t)) {
+      out.push({ a: { x: r.x, y: r.y + r.depthMm / 2 }, b: { x: r.x + r.widthMm, y: r.y + r.depthMm / 2 }, floating, blocks });
+    } else {
       // An aisle tray ending at a cross aisle runs on into it, to the cross aisle's centre line, so it meets a tray
       // laid along that cross aisle (the tray drawn in the aisle stops at the block edge).
       let y0 = r.y;
       let y1 = r.y + r.depthMm;
-      if (!floating) {
-        for (const c of plan.bands) {
-          if (!c.cross) continue;
-          const mid = c.rect.y + c.rect.depthMm / 2;
-          if (Math.abs(c.rect.y + c.rect.depthMm - y0) < 1) y0 = mid;
-          if (Math.abs(c.rect.y - y1) < 1) y1 = mid;
-        }
+      for (const c of plan.bands) {
+        if (!c.cross) continue;
+        const mid = c.rect.y + c.rect.depthMm / 2;
+        if (Math.abs(c.rect.y + c.rect.depthMm - y0) < 1) y0 = mid;
+        if (Math.abs(c.rect.y - y1) < 1) y1 = mid;
       }
-      out.push({ a: { x: r.x + r.widthMm / 2, y: y0 }, b: { x: r.x + r.widthMm / 2, y: y1 }, floating });
+      out.push({ a: { x: r.x + r.widthMm / 2, y: y0 }, b: { x: r.x + r.widthMm / 2, y: y1 }, floating, blocks });
     }
   }
   return out;
@@ -252,20 +268,30 @@ function cross(s: Seg, t: Seg): Pt | undefined {
   return inH && inV ? { x, y } : undefined;
 }
 
-/**
- * Path of a cable between two racks: from rack A straight to the nearest point of the nearest aisle data tray (a
- * floating tray only when there is no aisle tray), along trays
- * (switching trays only where they cross) to the tray point nearest rack B, then to rack B. Shortest by length
- * (Dijkstra over tray crossings and the two entry points). Straight line when the racks share no tray network.
- */
-export function crossRoute(layout: DcLayout, plan: FloorPlan, from: Pt, to: Pt): Pt[] {
+function routeBetweenPoints(layout: DcLayout, plan: FloorPlan, from: Pt, to: Pt): { points: Pt[]; viaTray: boolean } {
   const lines = trayLines(layout, plan);
-  if (!lines.length) return [from, to];
-  // A rack enters the nearest tray along an aisle (the one beside its row); a floating tray only when there is none.
-  const near = (p: Pt) => lines.map((s, i) => ({ i, q: project(s, p), f: s.floating ? 1 : 0 }))
-    .sort((u, v) => u.f - v.f || dist(u.q, p) - dist(v.q, p))[0];
+  if (!lines.length) return { points: [from, to], viaTray: false };
+  const pointBlock = (p: Pt): number => {
+    if (plan.blocks.length <= 1) return 0;
+    let best = 0;
+    let bestDist = Infinity;
+    plan.blocks.forEach((b, i) => {
+      const d = Math.max(b.y - p.y, 0, p.y - (b.y + b.depthMm));
+      if (d < bestDist) { bestDist = d; best = i; }
+    });
+    return best;
+  };
+  // A rack enters the nearest tray along an aisle in its row block or adjacent cross aisle (a floating tray only when there is none).
+  const near = (p: Pt) => {
+    const blk = pointBlock(p);
+    return lines
+      .map((s, i) => ({ i, q: project(s, p), f: s.floating ? 1 : 0, ok: !s.blocks || s.blocks.includes(blk) }))
+      .filter((x) => x.ok)
+      .sort((u, v) => u.f - v.f || dist(u.q, p) - dist(v.q, p))[0];
+  };
   const ea = near(from);
   const eb = near(to);
+  if (!ea || !eb) return { points: [from, to], viaTray: false };
   // Nodes per tray: crossings with other trays plus the entry points on it.
   const nodes: Pt[] = [];
   const onLine: number[][] = lines.map(() => []);
@@ -302,12 +328,22 @@ export function crossRoute(layout: DcLayout, plan: FloorPlan, from: Pt, to: Pt):
     done[u] = true;
     for (const e of adj[u]) if (d[u] + e.w < d[e.to]) { d[e.to] = d[u] + e.w; prev[e.to] = u; }
   }
-  if (d[nb] === Infinity) return [from, to];
+  if (d[nb] === Infinity) return { points: [from, to], viaTray: false };
   const path: Pt[] = [];
   for (let k = nb; k >= 0; k = prev[k]) path.unshift(nodes[k]);
   // Rack to tray: one leg along x or y (an L when the tray is diagonal from the rack centre).
   const leg = (r: Pt, q: Pt): Pt[] => (r.x === q.x || r.y === q.y ? [] : [{ x: q.x, y: r.y }]);
-  return [from, ...leg(from, path[0]), ...path, ...leg(to, path[path.length - 1]).reverse(), to];
+  return { points: [from, ...leg(from, path[0]), ...path, ...leg(to, path[path.length - 1]).reverse(), to], viaTray: true };
+}
+
+/**
+ * Path of a cable between two racks: from rack A straight to the nearest point of the nearest aisle data tray (a
+ * floating tray only when there is no aisle tray), along trays
+ * (switching trays only where they cross) to the tray point nearest rack B, then to rack B. Shortest by length
+ * (Dijkstra over tray crossings and the two entry points). Straight line when the racks share no tray network.
+ */
+export function crossRoute(layout: DcLayout, plan: FloorPlan, from: Pt, to: Pt): Pt[] {
+  return routeBetweenPoints(layout, plan, from, to).points;
 }
 
 export interface CrossTrace {
@@ -318,23 +354,33 @@ export interface CrossTrace {
   points: Pt[];
   cables: number;
   fibers: number;
-  /** True when at least one cable on this pair exceeds its `maxLengthM`. */
+  /** True when at least one cable on this pair exceeds its `maxLengthM` or endpoint optical `reachM`. */
   hasOverLength?: boolean;
+  /** True when the racks are in different rows and share no connected data tray route. */
+  unrouted?: boolean;
 }
 
 /** Slack added to every cross-rack cable (service loop, both ends) and the length step (m). */
 const CROSS_SLACK_M = 1;
 const CROSS_ROUND_M = 0.5;
 
-function clippedRackPairPoints(lib: Library, designs: DesignLookup, layout: DcLayout, plan: FloorPlan, a: RackAssignment, b: RackAssignment): Pt[] | undefined {
+function clippedRackPairRoute(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  plan: FloorPlan,
+  a: RackAssignment,
+  b: RackAssignment,
+): { points: Pt[]; unrouted: boolean } | undefined {
   const ra = rackRect(lib, designs, layout, plan, a);
   const rb = rackRect(lib, designs, layout, plan, b);
   if (!ra || !rb) return undefined;
   const mid = (r: Box) => ({ x: r.x + r.widthMm / 2, y: r.y + r.depthMm / 2 });
   // Routed centre to centre, then cut at each rack's edge: the first / last leg is straight from the centre, so
   // the cut lands on the midpoint of the edge facing the route and the line never covers the rack label.
-  const full = crossRoute(layout, plan, mid(ra), mid(rb));
-  return clipStart(clipStart(full, ra).reverse(), rb).reverse();
+  const { points: full, viaTray } = routeBetweenPoints(layout, plan, mid(ra), mid(rb));
+  const points = clipStart(clipStart(full, ra).reverse(), rb).reverse();
+  return { points, unrouted: a.rowId !== b.rowId && !viaTray };
 }
 
 function pairPointsLengthM(lib: Library, designs: DesignLookup, a: RackAssignment, b: RackAssignment, points: Pt[]): number {
@@ -343,6 +389,23 @@ function pairPointsLengthM(lib: Library, designs: DesignLookup, a: RackAssignmen
   const h = (r: RackAssignment) => { const d = designs(r.designId); return (d && lib.racks.get(d.templateId)?.heightMm) ?? 0; };
   mm += h(a) + h(b);
   return Math.ceil((mm / 1000 + CROSS_SLACK_M) / CROSS_ROUND_M) * CROSS_ROUND_M;
+}
+
+/** True when `rackIdA` and `rackIdB` are in the same row or connected via data cable trays on `plan`. */
+export function hasRackPairTrayRoute(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  rackIdA: string,
+  rackIdB: string,
+  plan = computeFloorPlan(layout),
+): boolean {
+  if (!rackIdA || !rackIdB || rackIdA === rackIdB) return true;
+  const a = layout.assignments.find((r) => r.id === rackIdA);
+  const b = layout.assignments.find((r) => r.id === rackIdB);
+  if (!a || !b || a.rowId === b.rowId) return true;
+  const route = clippedRackPairRoute(lib, designs, layout, plan, a, b);
+  return route ? !route.unrouted : true;
 }
 
 /** Estimated routed cable length (m) between two rack assignments on the floor plan, or undefined when either rack is missing. */
@@ -359,8 +422,8 @@ export function estimateRackPairLengthM(
   const a = layout.assignments.find((r) => r.id === x);
   const b = layout.assignments.find((r) => r.id === y);
   if (!a || !b) return undefined;
-  const points = clippedRackPairPoints(lib, designs, layout, plan, a, b);
-  return points ? pairPointsLengthM(lib, designs, a, b, points) : undefined;
+  const route = clippedRackPairRoute(lib, designs, layout, plan, a, b);
+  return route ? pairPointsLengthM(lib, designs, a, b, route.points) : undefined;
 }
 
 /** Tightest optical reach limit (`reachM > 0`) among cross-rack endpoints in `layout`, if any. */
@@ -395,11 +458,11 @@ export function crossTraces(lib: Library, designs: DesignLookup, layout: DcLayou
     if (!t) {
       const a = pruned.assignments.find((r) => r.id === x);
       const b = pruned.assignments.find((r) => r.id === y);
-      const points = a && b ? clippedRackPairPoints(lib, designs, pruned, plan, a, b) : undefined;
-      if (!a || !b || !points) continue;
-      t = { key, a, b, points, cables: 0, fibers: 0 };
+      const route = a && b ? clippedRackPairRoute(lib, designs, pruned, plan, a, b) : undefined;
+      if (!a || !b || !route) continue;
+      t = { key, a, b, points: route.points, cables: 0, fibers: 0, ...(route.unrouted ? { unrouted: true } : {}) };
       byPair.set(key, t);
-      pairLens.set(key, pairPointsLengthM(lib, designs, a, b, points));
+      pairLens.set(key, pairPointsLengthM(lib, designs, a, b, route.points));
     }
     const media = lib.cableMedia.get(c.mediaId);
     const len = pairLens.get(key) ?? 0;
@@ -686,12 +749,24 @@ export function crossPairLengths(lib: Library, designs: DesignLookup, layout: Dc
   return out;
 }
 
-/** Warnings for cross-rack cables whose routed length exceeds the cable media's `maxLengthM` or endpoint optical `reachM`. */
+/** Warnings for cross-rack cables lacking a connected tray route across rows or exceeding `maxLengthM` / endpoint optical `reachM`. */
 export function crossCableWarnings(lib: Library, designs: DesignLookup, layout: DcLayout, plan = computeFloorPlan(layout)): string[] {
   const pruned = pruneCrossCables(designs, layout, lib);
   const cables = pruned.crossCables ?? [];
   if (!cables.length) return [];
-  const lengths = crossPairLengths(lib, designs, pruned, plan);
+  const traces = crossTraces(lib, designs, pruned, plan);
+  const lengths = new Map<string, number>();
+  const out: string[] = [];
+  for (const t of traces) {
+    const len = pairPointsLengthM(lib, designs, t.a, t.b, t.points);
+    lengths.set(t.key, len);
+    if (t.unrouted) {
+      const rawA = displayRackLabel(t.a, pruned.rows?.find((r) => r.id === t.a.rowId));
+      const rawB = displayRackLabel(t.b, pruned.rows?.find((r) => r.id === t.b.rowId));
+      const [aLabel, bLabel] = rawA.localeCompare(rawB, undefined, { numeric: true }) <= 0 ? [rawA, rawB] : [rawB, rawA];
+      out.push(`${aLabel} ↔ ${bLabel}: no connected data tray route (${t.cables} cable${t.cables === 1 ? '' : 's'}, ${len} m direct fallback)`);
+    }
+  }
   const byGroup = new Map<string, { aLabel: string; bLabel: string; mediaName: string; len: number; detail: string; count: number }>();
   const addWarn = (gk: string, aLabel: string, bLabel: string, mediaName: string, len: number, detail: string) => {
     const existing = byGroup.get(gk);
@@ -727,7 +802,6 @@ export function crossCableWarnings(lib: Library, designs: DesignLookup, layout: 
       }
     }
   }
-  const out: string[] = [];
   for (const g of byGroup.values()) {
     const prefix = g.count > 1 ? `${g.count}× ${g.mediaName}` : g.mediaName;
     out.push(`${g.aLabel} ↔ ${g.bLabel}: ${prefix} length ${g.len} m ${g.detail}`);
