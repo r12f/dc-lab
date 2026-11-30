@@ -34,6 +34,8 @@ export interface VGroup {
    * lane b of its breakout).
    */
   deviceType?: string;
+  /** Optional Rack Designer template binding (`RackDesign.id`); multiple groups may share one multi-tier rack design. */
+  rackDesign?: string;
   /** Pool name -> optic type in its ports' cages (Optics module id), when set. */
   poolOptics: Record<string, string>;
   /** Pool name -> number of ports. */
@@ -68,10 +70,17 @@ export interface VLink {
   fromPorts?: number;
   toPorts?: number;
 }
+export interface DcSpec {
+  id?: string;
+  rowBlocks?: number;
+  rowsPerBlock?: number;
+  tilesPerRow?: number;
+  rowPowerKw?: number;
+}
 export interface Problem { line?: number; message: string }
 export interface VirtualTopo {
   name: string;
-  dc?: { id?: string };
+  dc?: DcSpec;
   groups: VGroup[];
   links: VLink[];
   problems: Problem[];
@@ -81,6 +90,22 @@ type Obj = { [k: string]: YamlValue };
 const isObj = (v: YamlValue | undefined): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = (v: YamlValue | undefined) => (v === undefined || v === null ? undefined : String(v));
 const num = (v: YamlValue | undefined) => (typeof v === 'number' ? v : typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : undefined);
+const posInt = (v: YamlValue | undefined): number | undefined => {
+  if (typeof v === 'number') return Number.isSafeInteger(v) && v >= 1 ? v : undefined;
+  if (typeof v === 'string' && /^\d+$/.test(v.trim())) {
+    const n = Number(v.trim());
+    return Number.isSafeInteger(n) && n >= 1 ? n : undefined;
+  }
+  return undefined;
+};
+const posNum = (v: YamlValue | undefined): number | undefined => {
+  if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? v : undefined;
+  if (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim())) {
+    const n = Number(v.trim());
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  }
+  return undefined;
+};
 
 /** Expands one pool entry: `etp{1-2}{a-c}`, `x{1,7}`, zero-padded ranges keep their width. */
 export function expandPorts(pat: string): string[] {
@@ -100,9 +125,9 @@ export function expandPorts(pat: string): string[] {
 }
 
 /** Keys of the optional top-level `dc` map. */
-export const DC_KEYS = ['id'];
+export const DC_KEYS = ['id', 'row_blocks', 'rows_per_block', 'tiles_per_row', 'row_power_kw'];
 /** Keys of a device set group, in the order the file writes them. */
-export const GROUP_KEYS = ['role', 'count', 'id_format', 'partitions', 'device_type', 'ports'];
+export const GROUP_KEYS = ['role', 'count', 'id_format', 'partitions', 'device_type', 'rack_design', 'ports'];
 /** Keys of a partition: equal sets (`count`, a set's size derived) or uneven `sizes`. */
 export const PARTITION_KEYS = ['key', 'count', 'sizes', 'per'];
 /** Keys of a pool written as a map. */
@@ -156,13 +181,38 @@ export function parseVirtual(source: string): VirtualTopo {
     return { name: '', groups: [], links: [], problems: [{ line: e instanceof YamlError ? e.line : undefined, message: (e as Error).message }] };
   }
   if (!isObj(doc)) return { name: '', groups: [], links: [], problems: [{ message: 'The file must be a map (topology, device_set_groups, topo, ...).' }] };
-  let dc: { id?: string } | undefined;
+  let dc: DcSpec | undefined;
   if (doc.dc !== undefined) {
     if (!isObj(doc.dc)) problems.push({ message: 'dc: must be a map' });
     else {
       problems.push(...extraKeys('dc', doc.dc, DC_KEYS));
       const dcId = str(doc.dc.id);
-      dc = dcId !== undefined ? { id: dcId } : {};
+      const readPosInt = (key: 'row_blocks' | 'rows_per_block' | 'tiles_per_row'): number | undefined => {
+        const raw = doc.dc && isObj(doc.dc) ? doc.dc[key] : undefined;
+        if (raw === undefined) return undefined;
+        const parsed = posInt(raw);
+        if (parsed === undefined) {
+          problems.push({ message: `dc.${key}: must be a positive integer (>= 1)` });
+        }
+        return parsed;
+      };
+      const rowBlocks = readPosInt('row_blocks');
+      const rowsPerBlock = readPosInt('rows_per_block');
+      const tilesPerRow = readPosInt('tiles_per_row');
+      let rowPowerKw: number | undefined;
+      if (doc.dc.row_power_kw !== undefined) {
+        rowPowerKw = posNum(doc.dc.row_power_kw);
+        if (rowPowerKw === undefined) {
+          problems.push({ message: 'dc.row_power_kw: must be a positive number (> 0)' });
+        }
+      }
+      dc = {
+        ...(dcId !== undefined ? { id: dcId } : {}),
+        ...(rowBlocks !== undefined ? { rowBlocks } : {}),
+        ...(rowsPerBlock !== undefined ? { rowsPerBlock } : {}),
+        ...(tilesPerRow !== undefined ? { tilesPerRow } : {}),
+        ...(rowPowerKw !== undefined ? { rowPowerKw } : {}),
+      };
     }
   }
   const groups: VGroup[] = [];
@@ -220,9 +270,24 @@ export function parseVirtual(source: string): VirtualTopo {
     }
     const deviceType = str(g.device_type);
     const idFormat = str(g.id_format);
+    let rackDesign: string | undefined;
+    if (g.rack_design !== undefined) {
+      if (g.rack_design === null) {
+        problems.push({ message: `group ${name}: rack_design must not be empty` });
+      } else if (typeof g.rack_design === 'object') {
+        problems.push({ message: `group ${name}: rack_design must be a string` });
+      } else {
+        const trimmedRackDesign = String(g.rack_design).trim();
+        if (!trimmedRackDesign) {
+          problems.push({ message: `group ${name}: rack_design must not be empty` });
+        } else {
+          rackDesign = trimmedRackDesign;
+        }
+      }
+    }
     groups.push({
       name, role: str(g.role) ?? '', count: count ?? 0, ...(idFormat ? { idFormat } : {}), partitions,
-      ...(deviceType ? { deviceType } : {}), poolOptics, pools, poolSlots, poolNames,
+      ...(deviceType ? { deviceType } : {}), ...(rackDesign ? { rackDesign } : {}), poolOptics, pools, poolSlots, poolNames,
     });
   }
   const byName = new Map(groups.map((g) => [g.name, g]));

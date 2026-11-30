@@ -8,6 +8,8 @@ import { compatibleLinkCables, poolCageGroups, type GroupHardware } from '../../
 import { isEnginePort, opticFitsCage } from '../../domain/ports/optic-match';
 import { categoryPickerLabel, DEVICE_CATEGORIES } from '../../domain/device/categories';
 import type { DeviceCategory } from '../../domain/device/types';
+import { repeatCount } from '../../domain/design/sizing';
+import type { RackDesign } from '../../domain/design/types';
 import type { VirtualTopo } from '../../domain/topo/virtual';
 import { Button } from '../../ui/button';
 import { Field, Section } from '../../ui/fields';
@@ -85,8 +87,32 @@ export function Draft({ value, label, onCommit, accept, placeholder, title, styl
   );
 }
 
+/** Compatible `RackDesign` options for a topology group, with rack-mounted placement count (or total rack-mounted count when `deviceType` is unset). */
+export function compatibleGroupRackDesigns(
+  lib: Library,
+  rackDesigns: readonly RackDesign[],
+  deviceType: string | undefined,
+): { design: RackDesign; count: number }[] {
+  const out: { design: RackDesign; count: number }[] = [];
+  for (const design of rackDesigns) {
+    let count = 0;
+    for (const p of design.placements) {
+      if (p.mount.kind !== 'rack') continue;
+      if (deviceType && p.deviceId !== deviceType) continue;
+      const dev = lib.devices.get(p.deviceId);
+      count += dev ? repeatCount(dev, p.repeat) : 1;
+    }
+    if (!deviceType || count > 0) {
+      out.push({ design, count });
+    }
+  }
+  return out.sort((a, b) => a.design.name.localeCompare(b.design.name));
+}
+
 interface Props {
   lib: Library;
+  /** Optional Rack Designer designs for per-group `rack_design` selection. */
+  rackDesigns?: readonly RackDesign[];
   /** The file as it is now (edits apply to it). */
   source: string;
   virtual: VirtualTopo;
@@ -137,15 +163,40 @@ function RemoveButton({ label, onClick }: { label: string; onClick(): void }) {
   return <Button className="btn-icon" variant="danger" aria-label={label} title={label} onClick={onClick}>✕</Button>;
 }
 
-function GroupPanel({ lib, source, virtual, hardware, onSource, onPartitionRename, onSelect, doc, name, g }: Props & { doc: Obj; name: string; g: Obj }) {
+const EMPTY_RACK_DESIGNS: readonly RackDesign[] = [];
+
+function GroupPanel({
+  lib,
+  rackDesigns = EMPTY_RACK_DESIGNS,
+  source,
+  virtual,
+  hardware,
+  onSource,
+  onPartitionRename,
+  onSelect,
+  doc,
+  name,
+  g,
+}: Props & { doc: Obj; name: string; g: Obj }) {
   const set = (path: YamlPath, v: YamlValue | undefined, opts?: EditOptions) => onSource(setGroupField(source, name, path, v, opts));
   const groups = Object.keys(isObj(doc.device_set_groups) ? doc.device_set_groups : {});
   const free = (n: string) => NAME.test(n) && !groups.includes(n);
   const partitions = Array.isArray(g.partitions) ? g.partitions : [];
   const pools = isObj(g.ports) ? g.ports : {};
   const deviceType = typeof g.device_type === 'string' ? g.device_type : '';
+  const rackDesignId = typeof g.rack_design === 'string' ? g.rack_design.trim() : text(g.rack_design).trim();
   const device = lib.devices.get(deviceType || undefined);
   const vg = virtual.groups.find((x) => x.name === name);
+  const compatibleRackDesigns = useMemo(
+    () => compatibleGroupRackDesigns(lib, rackDesigns, deviceType || undefined),
+    [lib, rackDesigns, deviceType],
+  );
+  const invalidRackDesignLabel = useMemo(() => {
+    if (!rackDesignId) return undefined;
+    if (compatibleRackDesigns.some((x) => x.design.id === rackDesignId)) return undefined;
+    const existing = rackDesigns.find((d) => d.id === rackDesignId);
+    return existing ? `${existing.name} (incompatible)` : `${rackDesignId} (not in Rack Designer)`;
+  }, [rackDesignId, compatibleRackDesigns, rackDesigns]);
   // The device type is picked within a category (the current type's, else every device until one is chosen),
   // among devices with a port a link can use: not power (no fillers, power shelves, outlet-only PDUs...).
   const all = useMemo(
@@ -307,6 +358,21 @@ function GroupPanel({ lib, source, virtual, hardware, onSource, onPartitionRenam
           {`Breakout profile: ${hardware.get(name)?.profile?.name ?? 'none fits the ports'} (matched to the port pools)`}
         </p>
       )}
+      <Field label="Rack design">
+        <select
+          aria-label="Rack design"
+          value={rackDesignId}
+          onChange={(e) => set(['rack_design'], e.target.value || undefined)}
+        >
+          <option value="">Auto (match from Rack Designer)</option>
+          {invalidRackDesignLabel && <option value={rackDesignId}>{invalidRackDesignLabel}</option>}
+          {compatibleRackDesigns.map(({ design, count }) => (
+            <option key={design.id} value={design.id}>
+              {`${design.name} (${count} ${count === 1 ? 'placement' : 'placements'})`}
+            </option>
+          ))}
+        </select>
+      </Field>
 
       <Section title="Partitions" actions={
         <Button className="btn-icon" aria-label="Add partition" title="Add partition"
