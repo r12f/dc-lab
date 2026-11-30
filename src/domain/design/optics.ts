@@ -1,5 +1,7 @@
 import { cablePowerWPerEnd } from '../items/variants';
+import { traitsOf } from '../device/categories';
 import { bomItem } from './bom-items';
+import { memoByDesign } from './memo';
 import type { DeviceDefinition } from '../device/types';
 import type { Library } from '../library/library';
 import { allPortRefs, findGroup, parsePortRef } from '../device/ports';
@@ -9,7 +11,8 @@ import type { Placement, RackDesign } from './types';
 import { basePlacementId, findPlacementInstance, isUnmountedPlacement, isUnmountedPlacementInstance } from './placement';
 import { placedDevice, repeatCount } from './sizing';
 import { isDirectAttach } from '../optics/cable-types';
-import { cableConnector, cablesPerPort, directAttachEndCount, isEnginePort, portCableFits } from '../ports/optic-match';
+import type { CableMedia } from '../optics/types';
+import { cableConnector, cablesPerPort, directAttachEndCount, directAttachMatchedSide, isEnginePort, portCableFits } from '../ports/optic-match';
 
 /** Effective setting of one port of a placed device (instance > profile). */
 export function resolvePlacedPort(lib: Library, device: DeviceDefinition, placement: Placement, portRef: string): ResolvedPort | undefined {
@@ -20,12 +23,86 @@ export function resolvePlacedPort(lib: Library, device: DeviceDefinition, placem
   });
 }
 
+export type PortCableEndKind = 'a' | 'b' | 'sym' | 'passive';
+
+export interface PortCableSidePlugs {
+  /** Unwired plugs on Side A of an asymmetric direct-attach cable. */
+  aPlugs: number;
+  /** Unwired plugs on Side B of an asymmetric direct-attach cable. */
+  bPlugs: number;
+  /** Unwired plugs on a symmetric direct-attach cable (`1 <-> 1`). */
+  symPlugs: number;
+  /** Unwired passive optical patch/trunk cables (`!isDirectAttach`, `0 W`). */
+  passiveCables: number;
+}
+
+export function emptyPortCableSidePlugs(): PortCableSidePlugs {
+  return { aPlugs: 0, bPlugs: 0, symPlugs: 0, passiveCables: 0 };
+}
+
+export function addPortCableSideEnd(target: PortCableSidePlugs, endKind: PortCableEndKind, count: number): void {
+  if (count <= 0) return;
+  if (endKind === 'a') target.aPlugs += count;
+  else if (endKind === 'b') target.bPlugs += count;
+  else if (endKind === 'sym') target.symPlugs += count;
+  else target.passiveCables += count;
+}
+
+export function mergePortCableSidePlugs(target: PortCableSidePlugs, add: PortCableSidePlugs, scale = 1): void {
+  target.aPlugs += add.aPlugs * scale;
+  target.bPlugs += add.bPlugs * scale;
+  target.symPlugs += add.symPlugs * scale;
+  target.passiveCables += add.passiveCables * scale;
+}
+
+export function subtractPortCableSidePlugs(base: PortCableSidePlugs, sub: PortCableSidePlugs | undefined): PortCableSidePlugs {
+  if (!sub) return { ...base };
+  return {
+    aPlugs: Math.max(0, base.aPlugs - sub.aPlugs),
+    bPlugs: Math.max(0, base.bPlugs - sub.bPlugs),
+    symPlugs: Math.max(0, base.symPlugs - sub.symPlugs),
+    passiveCables: Math.max(0, base.passiveCables - sub.passiveCables),
+  };
+}
+
+/**
+ * Resolves total purchasable cable count (`qty`) and active plug wattage (`unitW`, `totalW`) from raw unwired
+ * port-attached usage, pairing Side-A trunk plugs with Side-B breakout plugs (`max(aPlugs / aCount, bPlugs / bCount)`)
+ * so asymmetric breakout cables selected on both sides are not double-billed.
+ */
+export function portCableQuantityAndPower(
+  media: CableMedia | undefined,
+  usage: PortCableSidePlugs,
+  perEndW: number,
+): { qty: number; plugs: number; unitW: number; totalW?: number } {
+  const aPlugs = Math.max(0, usage.aPlugs);
+  const bPlugs = Math.max(0, usage.bPlugs);
+  const symPlugs = Math.max(0, usage.symPlugs);
+  const passiveCables = Math.max(0, usage.passiveCables);
+  const aCount = Math.max(1, media?.ends.a.count ?? 1);
+  const bCount = Math.max(1, media?.ends.b.count ?? 1);
+  const symCount = Math.max(1, Math.min(aCount, bCount));
+  const rawCables = Math.max(aPlugs / aCount, bPlugs / bCount) + symPlugs / symCount + passiveCables;
+  const qty = rawCables > 1e-9 ? Math.ceil(rawCables - 1e-9) : 0;
+  const plugs = aPlugs + bPlugs + symPlugs;
+  const exactTotalW = plugs * perEndW;
+  if (qty <= 0 || exactTotalW === 0) {
+    return { qty, plugs, unitW: 0 };
+  }
+  const roundedUnitW = Math.round((exactTotalW / qty) * 100) / 100;
+  return Math.abs(roundedUnitW * qty - exactTotalW) < 1e-9
+    ? { qty, plugs, unitW: roundedUnitW }
+    : { qty, plugs, unitW: roundedUnitW, totalW: exactTotalW };
+}
+
 export interface PortItemCounts {
   optics: Map<string, number>;
   /** Unwired cable count per cableId (may be fractional per port for breakout DACs, e.g. 0.5 per 200G leg of a 2x200G DAC). */
   cables: Map<string, number>;
   /** Unwired physical plug count per cableId (for per-plug active cable power). */
   cablePlugs: Map<string, number>;
+  /** Per-side unwired usage per cableId (separating asymmetric breakout ends from symmetric and passive cables). */
+  cableUsage: Map<string, PortCableSidePlugs>;
 }
 
 function unwiredPortCableShare(
@@ -33,15 +110,16 @@ function unwiredPortCableShare(
   r: ResolvedPort,
   copies: number,
   wiredLegs: number,
-): { unwiredPlugs: number; cablesPerPlug: number } {
+): { unwiredPlugs: number; cablesPerPlug: number; endKind: PortCableEndKind } {
   const media = r.cableId ? lib.cableMedia.get(r.cableId) : undefined;
   if (!r.optic && media && isDirectAttach(media.type)) {
     const unwiredPlugs = Math.max(0, copies - wiredLegs);
+    const endKind = directAttachMatchedSide(media, r.group, r.mode);
     const cablesPerPlug = 1 / directAttachEndCount(media, r.group, r.mode);
-    return { unwiredPlugs, cablesPerPlug };
+    return { unwiredPlugs, cablesPerPlug, endKind };
   }
   const unwiredPlugs = Math.max(0, copies * cablesPerPort(r.group, r.optic) - wiredLegs);
-  return { unwiredPlugs, cablesPerPlug: 1 };
+  return { unwiredPlugs, cablesPerPlug: 1, endKind: 'passive' };
 }
 
 function wiredLegsByPort(lib: Library, design: RackDesign | undefined, placementId: string): Map<string, number> {
@@ -85,21 +163,47 @@ export function portItemCounts(
   const optics = new Map<string, number>();
   const cables = new Map<string, number>();
   const cablePlugs = new Map<string, number>();
+  const cableUsage = new Map<string, PortCableSidePlugs>();
   const copies = repeatCount(device, placement.repeat);
   const wired = wiredLegsByPort(lib, design, placement.id);
   for (const ref of allPortRefs(device)) {
     const r = resolvePlacedPort(lib, device, placement, ref);
     if (r?.optic) optics.set(r.optic.id, (optics.get(r.optic.id) ?? 0) + copies);
     if (r?.cableId) {
-      const { unwiredPlugs, cablesPerPlug } = unwiredPortCableShare(lib, r, copies, wired.get(ref) ?? 0);
+      const { unwiredPlugs, cablesPerPlug, endKind } = unwiredPortCableShare(lib, r, copies, wired.get(ref) ?? 0);
       if (unwiredPlugs > 0) {
         cables.set(r.cableId, (cables.get(r.cableId) ?? 0) + unwiredPlugs * cablesPerPlug);
         cablePlugs.set(r.cableId, (cablePlugs.get(r.cableId) ?? 0) + unwiredPlugs);
+        let u = cableUsage.get(r.cableId);
+        if (!u) {
+          u = emptyPortCableSidePlugs();
+          cableUsage.set(r.cableId, u);
+        }
+        addPortCableSideEnd(u, endKind, unwiredPlugs);
       }
     }
   }
-  return { optics, cables, cablePlugs };
+  return { optics, cables, cablePlugs, cableUsage };
 }
+
+/** Raw unrounded port-attached cable usage across all mounted non-reserved placements of `design`. */
+export const designPortCableUsage = memoByDesign((lib: Library, design: RackDesign): Map<string, PortCableSidePlugs> => {
+  const out = new Map<string, PortCableSidePlugs>();
+  for (const p of design.placements) {
+    if (isUnmountedPlacement(lib, design, p)) continue;
+    const d = placedDevice(lib, design, p);
+    if (!d || traitsOf(d.category).filler === 'reserved') continue;
+    for (const [cableId, u] of portItemCounts(lib, d, p, design).cableUsage) {
+      let cur = out.get(cableId);
+      if (!cur) {
+        cur = emptyPortCableSidePlugs();
+        out.set(cableId, cur);
+      }
+      mergePortCableSidePlugs(cur, u);
+    }
+  }
+  return out;
+});
 
 /** Power drawn by active direct-attach cable ends (AEC retimers, AOC optics) plugged into the placement's ports. */
 export function activeCableW(lib: Library, design: RackDesign, device: DeviceDefinition, placement: Placement): number {
@@ -121,7 +225,7 @@ export function unwiredPortCableLegs(
   design: RackDesign,
   placementId: string,
   portRef: string,
-): { cableId: string; unwired: number; unwiredPlugs: number; cablesPerPlug: number } | undefined {
+): { cableId: string; unwired: number; unwiredPlugs: number; cablesPerPlug: number; endKind: PortCableEndKind } | undefined {
   const p = design.placements.find((x) => x.id === placementId);
   const dev = p && placedDevice(lib, design, p);
   if (!p || !dev) return undefined;
@@ -129,9 +233,9 @@ export function unwiredPortCableLegs(
   if (!resolved?.cableId) return undefined;
   const copies = repeatCount(dev, p.repeat);
   const wired = wiredLegsByPort(lib, design, p.id).get(portRef) ?? 0;
-  const { unwiredPlugs, cablesPerPlug } = unwiredPortCableShare(lib, resolved, copies, wired);
+  const { unwiredPlugs, cablesPerPlug, endKind } = unwiredPortCableShare(lib, resolved, copies, wired);
   return unwiredPlugs > 0
-    ? { cableId: resolved.cableId, unwired: unwiredPlugs * cablesPerPlug, unwiredPlugs, cablesPerPlug }
+    ? { cableId: resolved.cableId, unwired: unwiredPlugs * cablesPerPlug, unwiredPlugs, cablesPerPlug, endKind }
     : undefined;
 }
 

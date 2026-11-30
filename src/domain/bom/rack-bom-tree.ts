@@ -1,7 +1,7 @@
 import { traitsOf } from '../device/categories';
 import type { Library } from '../library/library';
 import type { Placement, RackDesign } from '../design/types';
-import { portItemCounts } from '../design/optics';
+import { emptyPortCableSidePlugs, mergePortCableSidePlugs, portCableQuantityAndPower, portItemCounts, type PortCableSidePlugs } from '../design/optics';
 import { RACK_KINDS } from '../rack/types';
 import { effectiveLengthM } from '../design/cabling';
 import { cableAssemblyPowerW, cablePowerWPerEnd, opticPowerW, variantLabel } from '../items/variants';
@@ -43,7 +43,7 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
     ({ itemTypeId, pickKey, itemId: v?.id, siKey, siAdjustable: !!design.bomSiAdjustable?.[siKey] });
 
   const devicesIn = (placements: Placement[], scope: string): BomNode[] => {
-    const groups = new Map<string, { line: BomLine; parts: BomBuilder; partPlugs: Map<string, number> }>();
+    const groups = new Map<string, { line: BomLine; parts: BomBuilder; partUsage: Map<string, PortCableSidePlugs> }>();
     for (const p of placements) {
       const d = placedDevice(lib, design, p);
       if (!d || traitsOf(d.category).filler === 'reserved') continue;
@@ -56,7 +56,7 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
           line: { key, kind: 'device', item: d.name, category: traitsOf(d.category).label, ...pick(d.id, v), vendorModel: variantLabel(v),
             qty: 0, unitW: d.power.typicalW / n, notes: [], properties: v?.properties },
           parts: new BomBuilder(),
-          partPlugs: new Map(),
+          partUsage: new Map(),
         };
         groups.set(key, g);
       }
@@ -70,26 +70,33 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
         g.parts.add({ key: `${key}:optic:${o.id}`, kind: 'optic', item: o.name, category: 'Optic', ...pick(o.id, ov), vendorModel: variantLabel(ov),
           qty: n, unitW: opticPowerW(ov, o), notes: [], properties: ov?.properties });
       }
-      for (const [cableId, n] of counts.cables) {
-        const media = lib.cableMedia.get(cableId);
-        const cv = item(cableId);
-        g.partPlugs.set(cableId, (g.partPlugs.get(cableId) ?? 0) + (counts.cablePlugs.get(cableId) ?? n));
-        g.parts.add({ key: `${key}:cable:${cableId}`, kind: 'cable', item: media?.name ?? cableId, category: 'Cable', ...pick(cableId, cv),
-          vendorModel: variantLabel(cv), qty: n, unitW: cablePowerWPerEnd(cv, media), notes: ['port-attached'], properties: cv?.properties });
+      for (const [cableId, u] of counts.cableUsage) {
+        let cur = g.partUsage.get(cableId);
+        if (!cur) {
+          cur = emptyPortCableSidePlugs();
+          g.partUsage.set(cableId, cur);
+        }
+        mergePortCableSidePlugs(cur, u);
       }
     }
     return [...groups.values()]
       .sort((a, b) => a.line.item.localeCompare(b.line.item))
-      .map(({ line, parts, partPlugs }) => ({
-        key: line.key, label: line.item, line,
-        children: parts.build().map((l) => {
-          if (!l.notes.includes('port-attached')) return { key: l.key, label: l.item, line: l, children: [] };
-          const qty = Math.ceil(l.qty - 1e-9);
-          const plugs = l.itemTypeId ? (partPlugs.get(l.itemTypeId) ?? qty) : qty;
-          const unitW = l.unitW && qty > 0 ? (plugs * l.unitW) / qty : l.unitW;
-          return { key: l.key, label: l.item, line: { ...l, qty, unitW }, children: [] };
-        }),
-      }));
+      .map(({ line, parts, partUsage }) => {
+        for (const [cableId, usage] of partUsage) {
+          const media = lib.cableMedia.get(cableId);
+          const cv = item(cableId);
+          const { qty, unitW, totalW } = portCableQuantityAndPower(media, usage, cablePowerWPerEnd(cv, media));
+          if (qty <= 0) continue;
+          parts.add({ key: `${line.key}:cable:${cableId}`, kind: 'cable', item: media?.name ?? cableId, category: 'Cable', ...pick(cableId, cv),
+            vendorModel: variantLabel(cv), qty, unitW, ...(totalW !== undefined ? { totalW } : {}), notes: ['port-attached'], properties: cv?.properties });
+        }
+        return {
+          key: line.key,
+          label: line.item,
+          line,
+          children: parts.build().map((l) => ({ key: l.key, label: l.item, line: l, children: [] })),
+        };
+      });
   };
 
   const mounted = design.placements.filter((p) => !isUnmountedPlacement(lib, design, p));

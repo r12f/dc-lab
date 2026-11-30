@@ -59,14 +59,37 @@ export function directAttachEndFits(
   return !plugGbps || !portGbps || plugGbps === portGbps;
 }
 
+/**
+ * Which end of a direct-attach cable plugs into `group` at `mode`: `'a'` or `'b'` when the cable's two ends are
+ * asymmetric (different per-plug speeds, connectors, or plug counts), or `'sym'` when both ends are interchangeable.
+ */
+export function directAttachMatchedSide(media: CableMedia, group: PortGroup, mode: string): 'a' | 'b' | 'sym' {
+  const portGbps = modeTotalGbps(mode);
+  const aFits = directAttachEndFits(media, 'a', group.formFactor, portGbps);
+  const bFits = directAttachEndFits(media, 'b', group.formFactor, portGbps);
+  if (aFits && !bFits) return 'a';
+  if (bFits && !aFits) return 'b';
+  if (aFits && bFits) {
+    if (media.ends.a.connector !== media.ends.b.connector) {
+      if (media.ends.a.connector === group.formFactor) return 'a';
+      if (media.ends.b.connector === group.formFactor) return 'b';
+    }
+    if (media.ends.a.count !== media.ends.b.count) {
+      return media.ends.a.count <= media.ends.b.count ? 'a' : 'b';
+    }
+  }
+  return 'sym';
+}
+
 /** Number of plugs on the end of `media` that plugs into `group` at `mode` (e.g. `2` on the `2x 200G` breakout side). */
 export function directAttachEndCount(media: CableMedia, group: PortGroup, mode: string): number {
+  const side = directAttachMatchedSide(media, group, mode);
+  if (side === 'a') return Math.max(1, media.ends.a.count);
+  if (side === 'b') return Math.max(1, media.ends.b.count);
   const portGbps = modeTotalGbps(mode);
   const aFits = directAttachEndFits(media, 'a', group.formFactor, portGbps);
   const bFits = directAttachEndFits(media, 'b', group.formFactor, portGbps);
   if (aFits && bFits) return Math.max(1, Math.min(media.ends.a.count, media.ends.b.count));
-  if (aFits) return Math.max(1, media.ends.a.count);
-  if (bFits) return Math.max(1, media.ends.b.count);
   return 1;
 }
 

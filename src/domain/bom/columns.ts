@@ -35,7 +35,7 @@ export function bomColumns(defs: readonly PropertyDef[], withPowerDetail = false
     { header: 'Qty', numeric: true, cell: (l) => l.qty },
     { header: SI_HEADER, cell: (l) => (l.siAdjustable ? 'Yes' : '') },
     ...(withPowerDetail ? [{ header: 'Unit W', numeric: true, power: true, cell: (l: BomLine) => l.unitW }] : []),
-    { header: 'Total W', numeric: true, power: true, cell: (l) => (withPowerDetail ? lineTotalW(l) : l.unitW ? lineTotalW(l) : '') },
+    { header: 'Total W', numeric: true, power: true, cell: (l) => { const w = lineTotalW(l); return withPowerDetail ? w : w || ''; } },
     ...(withPowerDetail ? [{ header: 'Notes', cell: (l: BomLine) => l.notes.join(' ') }] : []),
   ];
 }

@@ -3,9 +3,18 @@ import { assignmentDesignWarnings, rackDesignCableWarnings } from '../design/iss
 import { computeRackMetrics, type RackMetrics } from '../design/metrics';
 import { buildRackBom } from '../bom/rack-bom';
 import { BomBuilder } from '../bom/bom-builder';
+import { bomItem } from '../design/bom-items';
+import {
+  designPortCableUsage,
+  emptyPortCableSidePlugs,
+  mergePortCableSidePlugs,
+  portCableQuantityAndPower,
+  subtractPortCableSidePlugs,
+  type PortCableSidePlugs,
+} from '../design/optics';
 import { categoryPickerLabel } from '../device/categories';
-import { crossCableItem, crossCablePowerByAssignment, crossCableWarnings, crossPairKey, crossPairLengths, crossWiredPortCablesByAssignment, pruneCrossCables } from './cross-cables';
-import { cableAssemblyPowerW, deviceTypicalW, variantLabel, withItemSpecs } from '../items/variants';
+import { crossCableItem, crossCablePowerByAssignment, crossCableWarnings, crossPairKey, crossPairLengths, crossWiredPortSideUsageByAssignment, pruneCrossCables } from './cross-cables';
+import { cableAssemblyPowerW, cablePowerWPerEnd, deviceTypicalW, variantLabel, withItemSpecs } from '../items/variants';
 import type { BomLine } from '../bom/types';
 import type { DcLayout } from './types';
 import { displayRackLabel, displayRowName, duplicateLayoutNames } from './assign';
@@ -181,37 +190,101 @@ export function buildDcBomGroups(lib: Library, designs: DesignLookup, layout: Dc
 }
 
 export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout): BomLine[] {
+  const pruned = pruneCrossCables(designs, layout, lib);
+  const lengths = (pruned.crossCables?.length ?? 0) > 0 ? crossPairLengths(lib, designs, pruned) : new Map<string, number>();
   const counts = new Map<string, number>();
-  for (const a of layout.assignments) counts.set(a.designId, (counts.get(a.designId) ?? 0) + 1);
-  const replacedByDesign = new Map<string, Map<string, number>>();
-  for (const [assignmentId, byCable] of crossWiredPortCablesByAssignment(lib, designs, layout)) {
-    const a = layout.assignments.find((x) => x.id === assignmentId);
+  const assignmentById = new Map<string, DcLayout['assignments'][number]>();
+  for (const a of pruned.assignments) {
+    counts.set(a.designId, (counts.get(a.designId) ?? 0) + 1);
+    assignmentById.set(a.id, a);
+  }
+  const replacedByDesign = new Map<string, Map<string, PortCableSidePlugs>>();
+  for (const [assignmentId, byCable] of crossWiredPortSideUsageByAssignment(lib, designs, pruned, true, lengths)) {
+    const a = assignmentById.get(assignmentId);
     if (!a) continue;
     let designMap = replacedByDesign.get(a.designId);
     if (!designMap) {
-      designMap = new Map<string, number>();
+      designMap = new Map<string, PortCableSidePlugs>();
       replacedByDesign.set(a.designId, designMap);
     }
-    for (const [cableId, legs] of byCable) {
-      designMap.set(cableId, (designMap.get(cableId) ?? 0) + legs);
+    for (const [cableId, u] of byCable) {
+      let cur = designMap.get(cableId);
+      if (!cur) {
+        cur = emptyPortCableSidePlugs();
+        designMap.set(cableId, cur);
+      }
+      mergePortCableSidePlugs(cur, u);
     }
   }
   const inRackRaw = new BomBuilder();
   const baseKeyOf = new Map<string, string>();
+  const portCableBuckets = new Map<
+    string,
+    {
+      baseKey: string;
+      cableId: string;
+      cv: ReturnType<typeof bomItem>;
+      siAdjustable: boolean;
+      usage: PortCableSidePlugs;
+    }
+  >();
   for (const [id, n] of [...counts.entries()].sort(([a], [b]) => a.localeCompare(b))) {
     const d = designs(id);
     if (!d) continue;
     const deducted = replacedByDesign.get(id);
     for (const l of buildRackBom(lib, d)) {
-      const scaledQty = l.qty * n;
-      const qty = l.key.startsWith('portcable:') && l.itemTypeId
-        ? Math.ceil(scaledQty - (deducted?.get(l.itemTypeId) ?? 0) - 1e-9)
-        : scaledQty;
+      if (l.key.startsWith('portcable:')) continue;
+      const qty = l.qty * n;
       if (qty <= 0) continue;
       const mergeKey = `${l.key}\0${l.itemId ?? ''}\0${l.siAdjustable ? '1' : '0'}`;
       baseKeyOf.set(mergeKey, l.key);
-      inRackRaw.add({ ...l, key: mergeKey, qty, lengthM: l.lengthM === undefined ? undefined : l.lengthM * n });
+      inRackRaw.add({
+        ...l,
+        key: mergeKey,
+        qty,
+        ...(l.totalW !== undefined ? { totalW: l.totalW * n } : {}),
+        lengthM: l.lengthM === undefined ? undefined : l.lengthM * n,
+      });
     }
+    for (const [cableId, perRackUsage] of designPortCableUsage(lib, d)) {
+      const scaled = emptyPortCableSidePlugs();
+      mergePortCableSidePlugs(scaled, perRackUsage, n);
+      const net = subtractPortCableSidePlugs(scaled, deducted?.get(cableId));
+      if (net.aPlugs + net.bPlugs + net.symPlugs + net.passiveCables <= 1e-9) continue;
+      const cv = bomItem(lib, d, cableId);
+      const siAdjustable = !!d.bomSiAdjustable?.[cableId];
+      const baseKey = `portcable:${cableId}`;
+      const mergeKey = `${baseKey}\0${cv?.id ?? ''}\0${siAdjustable ? '1' : '0'}`;
+      baseKeyOf.set(mergeKey, baseKey);
+      let bucket = portCableBuckets.get(mergeKey);
+      if (!bucket) {
+        bucket = { baseKey, cableId, cv, siAdjustable, usage: emptyPortCableSidePlugs() };
+        portCableBuckets.set(mergeKey, bucket);
+      }
+      mergePortCableSidePlugs(bucket.usage, net);
+    }
+  }
+  for (const [mergeKey, b] of portCableBuckets) {
+    const media = lib.cableMedia.get(b.cableId);
+    const { qty, unitW, totalW } = portCableQuantityAndPower(media, b.usage, cablePowerWPerEnd(b.cv, media));
+    if (qty <= 0) continue;
+    inRackRaw.add({
+      key: mergeKey,
+      kind: 'cable',
+      item: media?.name ?? b.cableId,
+      category: 'Cable',
+      itemTypeId: b.cableId,
+      pickKey: b.cableId,
+      itemId: b.cv?.id,
+      siKey: b.cableId,
+      siAdjustable: b.siAdjustable,
+      vendorModel: variantLabel(b.cv),
+      qty,
+      unitW,
+      ...(totalW !== undefined ? { totalW } : {}),
+      notes: ['port-attached'],
+      properties: b.cv?.properties,
+    });
   }
   const mergedInRack = inRackRaw.build().sort(
     (a, b) =>
@@ -244,16 +317,24 @@ export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout
       notes: ['dc-floor', f.name], properties: v?.properties });
   }
   // Cables between racks (cross-rack cabling), one line per cable type and estimated length.
-  const lengths = crossPairLengths(lib, designs, layout);
-  for (const c of pruneCrossCables(designs, layout, lib).crossCables ?? []) {
+  const crossBuckets = new Map<string, { mediaId: string; len: number; qty: number }>();
+  for (const c of pruned.crossCables ?? []) {
     const len = lengths.get(crossPairKey(c));
     if (len === undefined) continue;
-    const media = lib.cableMedia.get(c.mediaId);
     const pickKey = `${c.mediaId}@${len}`;
-    const v = crossCableItem(lib, layout, c.mediaId, pickKey);
-    bom.add({ key: `xcable:${pickKey}`, kind: 'cable', item: `${media?.name ?? c.mediaId} ${len} m`, category: 'Cable',
-      itemTypeId: c.mediaId, pickKey, itemId: v?.id, siKey: pickKey, siAdjustable: !!layout.bomSiAdjustable?.[pickKey],
-      vendorModel: variantLabel(v), qty: 1, unitW: cableAssemblyPowerW(v, media), lengthM: len,
+    const cur = crossBuckets.get(pickKey);
+    if (cur) {
+      cur.qty++;
+    } else {
+      crossBuckets.set(pickKey, { mediaId: c.mediaId, len, qty: 1 });
+    }
+  }
+  for (const [pickKey, b] of crossBuckets) {
+    const media = lib.cableMedia.get(b.mediaId);
+    const v = crossCableItem(lib, layout, b.mediaId, pickKey);
+    bom.add({ key: `xcable:${pickKey}`, kind: 'cable', item: `${media?.name ?? b.mediaId} ${b.len} m`, category: 'Cable',
+      itemTypeId: b.mediaId, pickKey, itemId: v?.id, siKey: pickKey, siAdjustable: !!layout.bomSiAdjustable?.[pickKey],
+      vendorModel: variantLabel(v), qty: b.qty, unitW: cableAssemblyPowerW(v, media), lengthM: b.len * b.qty,
       notes: ['cross-rack'], properties: v?.properties });
   }
   return bom.build();
