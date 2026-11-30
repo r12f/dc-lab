@@ -1,4 +1,5 @@
 import type { DeviceDefinition } from './types';
+import { canHaveZeroHeight, categoryPickerLabel } from './categories';
 import { isModeFeasible } from './breakout';
 import { validateProfile } from './breakout';
 import { isFiberConnector } from '../ports/form-factors';
@@ -7,6 +8,9 @@ export function validateDevice(device: DeviceDefinition): string[] {
   const errors: string[] = [];
   if (!device.id) errors.push('Missing id');
   if (device.height.units < 0) errors.push('Height must be >= 0');
+  else if (device.height.units === 0 && !canHaveZeroHeight(device.category)) {
+    errors.push(`${categoryPickerLabel(device.category)} height must be at least 1 ${device.height.system}`);
+  }
   if (device.power.maxW < device.power.typicalW) errors.push('Max power is below typical power');
   const groupIds = new Set<string>();
   for (const g of device.ports) {

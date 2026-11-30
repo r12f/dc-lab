@@ -9,9 +9,11 @@ import {
   validPortGroupCounts,
   validPortGroups,
 } from '../domain/device/port-settings';
+import { normalizeDeviceForCategory } from '../domain/device/categories';
 import type { DeviceDefinition } from '../domain/device/types';
 import { genericVariantId, type ItemTarget } from '../domain/items/types';
 import { pruneCrossCables } from '../domain/layout/cross-cables';
+import { normalizeFacilityForKind } from '../domain/layout/facility-load';
 import type { DesignLookup } from '../domain/layout/tiles';
 import { Library, type CatalogSet } from '../domain/library/library';
 import { isActiveCable, normalizeCableForType } from '../domain/optics/cable-types';
@@ -70,6 +72,15 @@ function syncLayoutCrossCables(project: Project, deletedCableMediaId?: string, b
   let layoutsChanged = false;
   const layouts = project.layouts.map((l) => {
     let next = pruneCrossCables(designs, l, lib);
+    if (next.facilities.length > 0) {
+      let facChanged = false;
+      const facilities = next.facilities.map((f) => {
+        const nf = normalizeFacilityForKind(lib, f);
+        if (nf !== f) facChanged = true;
+        return nf;
+      });
+      if (facChanged) next = { ...next, facilities };
+    }
     if (deletedCableMediaId && next.crossCables?.some((c) => c.mediaId === deletedCableMediaId)) {
       next = { ...next, crossCables: next.crossCables.filter((c) => c.mediaId !== deletedCableMediaId) };
     }
@@ -377,7 +388,7 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
         key === 'cableMedia'
           ? (normalizeCableForType(item as CableMedia) as ItemOf<typeof key>)
           : key === 'devices'
-            ? (pruneDeviceProfileSettings(item as DeviceDefinition) as ItemOf<typeof key>)
+            ? (pruneDeviceProfileSettings(normalizeDeviceForCategory(item as DeviceDefinition)) as ItemOf<typeof key>)
             : item;
       const list = s.project[key] as { id: string }[];
       const exists = list.some((i) => i.id === normalized.id);
@@ -419,7 +430,7 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
       const nextList = list.map((i) => {
         if (i.id !== id) return i;
         const updated = (fn as (x: unknown) => { id: string })(i);
-        return key === 'devices' ? pruneDeviceProfileSettings(updated as DeviceDefinition) : updated;
+        return key === 'devices' ? pruneDeviceProfileSettings(normalizeDeviceForCategory(updated as DeviceDefinition)) : updated;
       });
       const nextProject = { ...s.project, [key]: nextList };
       return { project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject };

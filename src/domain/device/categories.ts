@@ -1,4 +1,4 @@
-import type { DeviceCategory } from './types';
+import type { DeviceCategory, DeviceDefinition } from './types';
 
 /** Behaviour and presentation traits per device category (registry pattern). */
 export interface CategoryTraits {
@@ -65,3 +65,45 @@ export function categoryFolder(category: DeviceCategory): string {
 /** Repeatable device: its own flag, else its category's default (fillers). */
 export const isRepeatable = (device: { category: DeviceCategory; repeatable?: boolean }): boolean =>
   device.repeatable ?? !!traitsOf(device.category).repeatable;
+
+/** True when `category` carries cooling capacity and pump power (`cdu`, `chiller`). */
+export function isCoolingCategory(category: DeviceCategory): boolean {
+  return category === 'cdu' || category === 'chiller';
+}
+
+/** True when `height.units === 0` is valid (`0U` side-mounted categories and room-level facility equipment). */
+export function canHaveZeroHeight(category: DeviceCategory): boolean {
+  const t = traitsOf(category);
+  return t.allowsZeroU || !!t.facility;
+}
+
+/** Strips category-exclusive fields (`cooling`, `power.capacityW`, `pdu`) and enforces `height.units >= 1` when `0U` is disallowed. */
+export function normalizeDeviceForCategory(d: DeviceDefinition): DeviceDefinition {
+  const traits = traitsOf(d.category);
+  const keepCooling = isCoolingCategory(d.category);
+  const keepCapacityW = traits.suppliesPower;
+  const keepPdu = d.category === 'pdu';
+  const minUnits = canHaveZeroHeight(d.category) ? 0 : 1;
+
+  const nextUnits = Math.max(minUnits, d.height.units);
+  const dropCooling = !keepCooling && 'cooling' in d;
+  const dropPdu = !keepPdu && 'pdu' in d;
+  const dropCapacity = !keepCapacityW && 'capacityW' in d.power;
+  const fixHeight = nextUnits !== d.height.units;
+
+  if (!dropCooling && !dropPdu && !dropCapacity && !fixHeight) return d;
+
+  const { cooling: _cooling, pdu: _pdu, ...rest } = d;
+  void _cooling;
+  void _pdu;
+  const { capacityW: _capacityW, ...restPower } = d.power;
+  void _capacityW;
+
+  return {
+    ...rest,
+    height: fixHeight ? { ...d.height, units: nextUnits } : d.height,
+    power: dropCapacity ? restPower : d.power,
+    ...(keepCooling && d.cooling !== undefined ? { cooling: d.cooling } : {}),
+    ...(keepPdu && d.pdu !== undefined ? { pdu: d.pdu } : {}),
+  };
+}
