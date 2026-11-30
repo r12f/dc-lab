@@ -4,7 +4,7 @@ import type { Library } from '../library/library';
 import { FLOOR_TILE_MM, footprintTiles } from '../rack/side-elements';
 import { rackRole } from '../rack/types';
 import { estimateTopoBom } from '../topo/bom';
-import { topoHardware } from '../topo/hardware';
+import { isItRackDesign, topoHardware } from '../topo/hardware';
 import { isSelfInstanceLink, keyVars, type VEnd, type VGroup, type VirtualTopo, type VLink } from '../topo/virtual';
 import { rackLabel } from './assign';
 import { computeFloorPlan, type FloorPlan } from './floor-plan';
@@ -164,11 +164,6 @@ function rackMountedPlacementsOf(design: RackDesign, deviceType: string): Placem
   return design.placements
     .filter((p) => p.mount.kind === 'rack' && p.deviceId === deviceType)
     .sort((a, b) => (b.mount.kind === 'rack' ? b.mount.position : 0) - (a.mount.kind === 'rack' ? a.mount.position : 0));
-}
-
-function isItRackDesign(lib: Library, design: RackDesign): boolean {
-  const tpl = lib.racks.get(design.templateId);
-  return !tpl || rackRole(tpl.kind) === 'it';
 }
 
 function scoreCandidateDesign(

@@ -4,7 +4,7 @@ import { parseInlineYaml, type YamlValue } from '../../domain/topo/yaml';
 import { flowYaml, type EditOptions, type YamlPath } from '../../domain/topo/yaml-edit';
 import { deleteGroup, deleteLink, linksOfGroup, renameGroup, renamePartition, renamePool, setDcField, setDcId, setGroupField, setLinkField, topoDoc } from '../../domain/topo/edit';
 import { createGroupIdPreviewer, DEFAULT_ID_FORMAT, supportedIdVariables } from '../../domain/topo/devices';
-import { compatibleLinkCables, poolCageGroups, type GroupHardware } from '../../domain/topo/hardware';
+import { compatibleLinkCables, isItRackDesign, isLaserSourceOptic, isTopoGroupDevice, poolCageGroups, type GroupHardware } from '../../domain/topo/hardware';
 import { isEnginePort, opticFitsCage } from '../../domain/ports/optic-match';
 import { categoryPickerLabel, DEVICE_CATEGORIES } from '../../domain/device/categories';
 import type { DeviceCategory } from '../../domain/device/types';
@@ -148,7 +148,7 @@ export function Draft({ value, label, onCommit, accept, placeholder, title, styl
   );
 }
 
-/** Compatible `RackDesign` options for a topology group, with rack-mounted placement count (or total rack-mounted count when `deviceType` is unset). */
+/** Compatible IT `RackDesign` options for a topology group, with rack-mounted placement count (or total rack-mounted IT count when `deviceType` is unset). */
 export function compatibleGroupRackDesigns(
   lib: Library,
   rackDesigns: readonly RackDesign[],
@@ -156,14 +156,16 @@ export function compatibleGroupRackDesigns(
 ): { design: RackDesign; count: number }[] {
   const out: { design: RackDesign; count: number }[] = [];
   for (const design of rackDesigns) {
+    if (!isItRackDesign(lib, design)) continue;
     let count = 0;
     for (const p of design.placements) {
       if (p.mount.kind !== 'rack') continue;
       if (deviceType && p.deviceId !== deviceType) continue;
       const dev = lib.devices.get(p.deviceId);
+      if (!deviceType && dev && !isTopoGroupDevice(dev)) continue;
       count += dev ? repeatCount(dev, p.repeat) : 1;
     }
-    if (!deviceType || count > 0) {
+    if (count > 0) {
       out.push({ design, count });
     }
   }
@@ -377,17 +379,21 @@ function GroupPanel({
     return existing ? `${existing.name} (incompatible)` : `${rackDesignId} (not in Rack Designer)`;
   }, [rackDesignId, compatibleRackDesigns, rackDesigns]);
   // The device type is picked within a category (the current type's, else every device until one is chosen),
-  // among devices with a port a link can use: not power (no fillers, power shelves, outlet-only PDUs...).
+  // among topology-eligible IT/network/patch/console devices (excluding PDUs, power shelves, cooling, facility, and fillers).
   const all = useMemo(
     () =>
       lib.devices
         .items()
-        .filter((d) => d.ports.some((p) => p.role !== 'outlet' && p.role !== 'inlet'))
+        .filter(isTopoGroupDevice)
         .sort((a, b) => a.name.localeCompare(b.name)),
     [lib],
   );
-  const [category, setCategory] = useState<DeviceCategory | ''>(device?.category ?? '');
-  useEffect(() => { if (device) setCategory(device.category); }, [device]);
+  const validDevice = Boolean(device && isTopoGroupDevice(device));
+  const [category, setCategory] = useState<DeviceCategory | ''>(validDevice && device ? device.category : '');
+  useEffect(() => {
+    if (validDevice && device) setCategory(device.category);
+    else if (!deviceType) setCategory('');
+  }, [validDevice, device, deviceType]);
   const categories = useMemo(
     () => DEVICE_CATEGORIES.filter((c) => all.some((d) => d.category === c)),
     [all],
@@ -405,28 +411,50 @@ function GroupPanel({
     if (!isObj(raw)) { if (id) set(['ports', pool], { ports: raw ?? '', optic: id }, { block: true }); return; }
     set(['ports', pool, 'optic'], id);
   };
-  // Optics the pool's cages take (memoized per `[lib, device, vg]` so typing in `Device ID format` skips pool expansion).
+  // Optics the pool's cages take (memoized per `[lib, deviceType, device, vg]` so typing in `Device ID format` skips pool expansion).
   const poolOpticsByPool = useMemo(() => {
-    const sortedOptics = lib.optics.items().slice().sort((a, b) => a.name.localeCompare(b.name));
+    const sortedOptics = lib.optics
+      .items()
+      .filter((o) => !isLaserSourceOptic(o))
+      .sort((a, b) => a.name.localeCompare(b.name));
     const map = new Map<string, typeof sortedOptics>();
     if (!vg) return map;
     for (const pool of Object.keys(vg.pools)) {
-      const cg = device ? poolCageGroups(device, vg, pool) : [];
+      if ((vg.poolNames[pool]?.length ?? 0) === 0) {
+        map.set(pool, []);
+        continue;
+      }
+      if (!deviceType) {
+        map.set(pool, sortedOptics);
+        continue;
+      }
+      if (!device) {
+        map.set(pool, []);
+        continue;
+      }
+      const cg = poolCageGroups(device, vg, pool);
       map.set(
         pool,
-        sortedOptics.filter((o) => cg.every((c) => !isEnginePort(c) && opticFitsCage(c, o) && o.speedGbps <= c.speedGbps)),
+        cg.length === 0
+          ? []
+          : sortedOptics.filter((o) => cg.every((c) => !isEnginePort(c) && c.role !== 'laser' && opticFitsCage(c, o) && o.speedGbps <= c.speedGbps)),
       );
     }
     return map;
-  }, [lib, device, vg]);
+  }, [lib, deviceType, device, vg]);
   const opticsFor = (pool: string) => {
     const cached = poolOpticsByPool.get(pool);
     if (cached) return cached;
-    const cg = device && vg ? poolCageGroups(device, vg, pool) : [];
-    return lib.optics
+    if (!vg || (vg.poolNames[pool]?.length ?? 0) === 0) return [];
+    const sortedOptics = lib.optics
       .items()
-      .filter((o) => cg.every((c) => !isEnginePort(c) && opticFitsCage(c, o) && o.speedGbps <= c.speedGbps))
+      .filter((o) => !isLaserSourceOptic(o))
       .sort((a, b) => a.name.localeCompare(b.name));
+    if (!deviceType) return sortedOptics;
+    if (!device) return [];
+    const cg = poolCageGroups(device, vg, pool);
+    if (cg.length === 0) return [];
+    return sortedOptics.filter((o) => cg.every((c) => !isEnginePort(c) && c.role !== 'laser' && opticFitsCage(c, o) && o.speedGbps <= c.speedGbps));
   };
   const remove = () => {
     const n = linksOfGroup(source, name).length;
@@ -528,7 +556,9 @@ function GroupPanel({
       <Field label="Device type">
         <select aria-label="Device type" value={deviceType} onChange={(e) => set(['device_type'], e.target.value || undefined)}>
           <option value="">none</option>
-          {deviceType && !device && <option value={deviceType}>{`${deviceType} (not in Devices)`}</option>}
+          {deviceType && !validDevice && (
+            <option value={deviceType}>{device ? `${device.name} (incompatible)` : `${deviceType} (not in Devices)`}</option>
+          )}
           {devices.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
         </select>
       </Field>
@@ -615,7 +645,9 @@ function GroupPanel({
                     <select aria-label={`Pool ${pool} optic`} title={lib.optics.get(opticId || undefined)?.name ?? "Optic in the pool's cages"} value={opticId}
                       onChange={(e) => setOptic(pool, e.target.value || undefined)}>
                       <option value="">no optic</option>
-                      {opticId && !optics.some((o) => o.id === opticId) && <option value={opticId}>{lib.optics.get(opticId)?.name ?? `${opticId} (unknown)`}</option>}
+                      {opticId && !optics.some((o) => o.id === opticId) && (
+                        <option value={opticId}>{lib.optics.get(opticId) ? `${lib.optics.get(opticId)!.name} (incompatible)` : `${opticId} (unknown)`}</option>
+                      )}
                       {optics.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
                     </select>
                   </div>

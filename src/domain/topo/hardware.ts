@@ -1,6 +1,9 @@
 import type { Library } from '../library/library';
+import { isCoolingCategory, traitsOf } from '../device/categories';
 import type { BreakoutProfile, DeviceDefinition, PortGroup } from '../device/types';
+import type { RackDesign } from '../design/types';
 import type { CableEnd, CableMedia, OpticDefinition } from '../optics/types';
+import { rackRole } from '../rack/types';
 import { parseMode } from '../device/breakout';
 import { resolvePort, type ResolvedPort } from '../device/port-settings';
 import {
@@ -79,6 +82,19 @@ function getDevicePortsInfo(device: DeviceDefinition): CachedDevicePorts {
     devicePortsCache.set(device, cached);
   }
   return cached;
+}
+
+/** True when `design` uses an IT rack template (`rackRole(tpl.kind) === 'it'`), rather than a CDU, power, or chiller infrastructure template. */
+export function isItRackDesign(lib: Library, design: RackDesign): boolean {
+  const tpl = lib.racks.get(design.templateId);
+  return !tpl || rackRole(tpl.kind) === 'it';
+}
+
+/** True when `d` is IT, network, optical-patch, or console equipment eligible for a topology `device_set_group` (excludes power-distribution, cooling, facility, and filler hardware). */
+export function isTopoGroupDevice(d: DeviceDefinition): boolean {
+  const traits = traitsOf(d.category);
+  if (traits.suppliesPower || traits.filler || traits.facility || isCoolingCategory(d.category)) return false;
+  return d.ports.some((p) => p.count > 0 && p.role !== 'outlet' && p.role !== 'inlet' && p.role !== 'laser');
 }
 
 /** A device type's data ports in front-panel order (its data port groups in order, each port in order). */
@@ -160,6 +176,11 @@ function numberProblems(
   return problems;
 }
 
+/** True when `o` is an external laser source module (`ELSFP` / `ELS`) rather than a data-port transceiver. */
+export function isLaserSourceOptic(o: OpticDefinition): boolean {
+  return o.formFactor === 'ELSFP' || o.reach === 'ELS';
+}
+
 /** Optics set on a group's pools: known, fitting the cages, matching heat sink, and no faster than the cage. */
 function poolOpticProblems(lib: Library, g: VGroup, device: DeviceDefinition | undefined, data: DataPorts): Problem[] {
   const problems: Problem[] = [];
@@ -168,10 +189,19 @@ function poolOpticProblems(lib: Library, g: VGroup, device: DeviceDefinition | u
   for (const [pool, id] of Object.entries(g.poolOptics)) {
     const o = lib.optics.get(id);
     if (!o) { say(`${pool} optic "${id}" is not in Optics & Cables`); continue; }
+    if (isLaserSourceOptic(o)) { say(`${pool}: ${o.name} is a laser source module, not a transceiver`); continue; }
     const fiberErr = pigtailFiberMismatch(o);
     if (fiberErr) say(`${pool}: ${o.name}: ${fiberErr.replace(/\.$/, '')}`);
-    for (const cg of cages(pool)) {
-      if (!moduleFits(cg.formFactor, o.formFactor)) say(`${pool}: ${o.name} does not fit the ${cg.formFactor} cages`);
+    if (!device) continue;
+    const poolCages = cages(pool);
+    if (poolCages.length === 0) {
+      say(`${pool}: ${o.name} cannot be used because pool ${pool} resolves no cages on ${device.name}`);
+      continue;
+    }
+    for (const cg of poolCages) {
+      if (isEnginePort(cg) || formFactorSpec(cg.formFactor).kind !== 'cage' || cg.role === 'laser') {
+        say(`${pool}: ${o.name} does not fit the ${cg.formFactor} ports (not pluggable cages)`);
+      } else if (!moduleFits(cg.formFactor, o.formFactor)) say(`${pool}: ${o.name} does not fit the ${cg.formFactor} cages`);
       else if (!opticFitsCage(cg, o)) say(`${pool}: ${o.name} is ${heatSinkOf(o)}, the ${cg.formFactor} cages ${heatSinkOf(cg)}`);
       else if (o.speedGbps > cg.speedGbps) say(`${pool}: ${o.name} is ${formatGbps(o.speedGbps)}, the ${cg.formFactor} cages ${formatGbps(cg.speedGbps)}`);
     }
@@ -2092,6 +2122,11 @@ export function topoHardware(lib: Library, v: VirtualTopo): Map<string, GroupHar
     const problems: Problem[] = [];
     const device = lib.devices.get(g.deviceType);
     if (g.deviceType && !device) problems.push({ message: `group ${g.name}: device type "${g.deviceType}" is not in the Devices module` });
+    else if (device && !isTopoGroupDevice(device)) {
+      problems.push({
+        message: `group ${g.name}: device type "${device.name}" (${device.id}) is ${traitsOf(device.category).label} hardware, not a topology device`,
+      });
+    }
     const devPorts = device ? getDevicePortsInfo(device) : undefined;
     const data = devPorts ? devPorts.data : [];
     problems.push(...poolOpticProblems(lib, g, device, data));
@@ -2154,7 +2189,7 @@ export function topoHardware(lib: Library, v: VirtualTopo): Map<string, GroupHar
 export function rackDesignProblems(
   lib: Library,
   v: VirtualTopo,
-  projectRackDesigns: readonly import('../design/types').RackDesign[],
+  projectRackDesigns: readonly RackDesign[],
 ): Problem[] {
   const byId = new Map(projectRackDesigns.map((d) => [d.id, d]));
   const problems: Problem[] = [];
@@ -2163,6 +2198,13 @@ export function rackDesignProblems(
     const design = byId.get(g.rackDesign);
     if (!design) {
       problems.push({ message: `group ${g.name}: rack_design "${g.rackDesign}" is not in Rack Designer` });
+      continue;
+    }
+    if (!isItRackDesign(lib, design)) {
+      const tplKind = lib.racks.get(design.templateId)?.kind ?? 'non-IT';
+      problems.push({
+        message: `group ${g.name}: rack_design "${design.name}" (${design.id}) uses an infrastructure (${tplKind}) rack template instead of an IT rack template`,
+      });
       continue;
     }
     if (g.deviceType) {
@@ -2174,6 +2216,17 @@ export function rackDesignProblems(
         const devDesc = dev ? `${dev.name} (${g.deviceType})` : g.deviceType;
         problems.push({
           message: `group ${g.name}: rack_design "${design.name}" (${design.id}) has no rack-mounted placement of ${devDesc}`,
+        });
+      }
+    } else {
+      const hasAnyItPlacement = design.placements.some((p) => {
+        if (p.mount.kind !== 'rack') return false;
+        const dev = lib.devices.get(p.deviceId);
+        return !dev || isTopoGroupDevice(dev);
+      });
+      if (!hasAnyItPlacement) {
+        problems.push({
+          message: `group ${g.name}: rack_design "${design.name}" (${design.id}) has no rack-mounted IT device placements`,
         });
       }
     }
