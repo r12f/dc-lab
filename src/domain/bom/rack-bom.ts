@@ -17,9 +17,16 @@ import { bomItem, cableLengthPickKey, cableRunItem } from '../design/bom-items';
  * type's default item. Vendor / model and custom property values come from the item.
  */
 /** Cached per (library, design) snapshot. */
-export const buildRackBom = memoByDesign(computeBuildRackBom);
+export const buildRackBomWithPortCables = memoByDesign(computeBuildRackBom);
 
-function computeBuildRackBom(lib: Library, design: RackDesign): BomLine[] {
+export function buildRackBom(lib: Library, design: RackDesign): BomLine[] {
+  return buildRackBomWithPortCables(lib, design).lines;
+}
+
+function computeBuildRackBom(
+  lib: Library,
+  design: RackDesign,
+): { lines: BomLine[]; portCableUsage: Map<string, PortCableSidePlugs> } {
   const bom = new BomBuilder();
   const item = (itemTypeId: string, pickKey?: string) => bomItem(lib, design, itemTypeId, pickKey);
   const pick = (itemTypeId: string, v: { id: string } | undefined, pickKey = itemTypeId, siKey = pickKey) =>
@@ -82,5 +89,5 @@ function computeBuildRackBom(lib: Library, design: RackDesign): BomLine[] {
       category: 'Cable', ...pick(c.mediaId, cv, fixed ? undefined : lenKey, lineKey), itemFixed: fixed || undefined, ...(fixed ? { pickKey: undefined } : {}), vendorModel: variantLabel(cv), qty: c.quantity, unitW: cableAssemblyPowerW(cv, media),
       lengthM: len * c.quantity, notes: [], properties: cv?.properties });
   }
-  return bom.build();
+  return { lines: bom.build(), portCableUsage };
 }
