@@ -243,9 +243,9 @@ describe('Devices port/PSU edits and Rack side-element removal consistency', () 
     const metrics = computeRackMetrics(lib, updatedDesign);
     const issues = designIssues(lib, updatedDesign);
 
-    // 1. Placement problem + cable issues are both flagged.
+    // 1. Placement problem + cable issues are both flagged, and the unmounted PDU does not inflate supplyCapacityW.
     expect(metrics.deviceCount).toBe(3);
-    expect(metrics.supplyCapacityW).toBe(9000);
+    expect(metrics.supplyCapacityW).toBe(0);
     expect(issues.placements.get('pdu1')).toEqual(['Unknown side element']);
     expect(issues.cables.get('c-psu1')).toEqual(['B PDU1 bank-a-c13/1: PDU1 is in unknown side element "pdu-bay-l"']);
     expect(issues.cables.get('c-psu2')).toEqual(['B PDU1 bank-a-c13/2: PDU1 is in unknown side element "pdu-bay-l"']);

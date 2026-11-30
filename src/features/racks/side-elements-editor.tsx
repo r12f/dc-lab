@@ -28,10 +28,13 @@ const acceptOptions = [
 const rackCategories = DEVICE_CATEGORIES.filter((c) => !traitsOf(c).facility);
 
 function ElementForm({ el, set }: { el: SideElement; set(patch: Partial<SideElement>): void }) {
-  const mode = !el.accepts ? ANY : el.accepts.length === 0 ? NONE : SOME;
+  const [keepSomeWhenEmpty, setKeepSomeWhenEmpty] = useState(false);
+  const mode = !el.accepts ? ANY : el.accepts.length > 0 ? SOME : keepSomeWhenEmpty ? SOME : NONE;
   const toggle = (c: DeviceCategory) => {
     const cur = el.accepts ?? [];
-    set({ accepts: cur.includes(c) ? cur.filter((x) => x !== c) : [...cur, c] });
+    const next = cur.includes(c) ? cur.filter((x) => x !== c) : [...cur, c];
+    setKeepSomeWhenEmpty(next.length === 0);
+    set({ accepts: next });
   };
   return (
     <>
@@ -44,7 +47,10 @@ function ElementForm({ el, set }: { el: SideElement; set(patch: Partial<SideElem
       <div className="row3">
         <SelectField<SideFaces> label="Faces" value={el.faces} options={faceOptions} onChange={(faces) => set({ faces })} />
         <SelectField label="Accepts" value={mode} options={acceptOptions}
-          onChange={(m) => set({ accepts: m === ANY ? undefined : m === NONE ? [] : (el.accepts?.length ? el.accepts : ['pdu']) })} />
+          onChange={(m) => {
+            setKeepSomeWhenEmpty(false);
+            set({ accepts: m === ANY ? undefined : m === NONE ? [] : (el.accepts?.length ? el.accepts : ['pdu']) });
+          }} />
         <NumberField label="Slots" value={el.slots} min={0} onChange={(slots) => set({ slots })} />
       </div>
       {mode === SOME && (
@@ -71,7 +77,13 @@ export function SideElementsEditor({ rack, onChange, selectedId, onSelect }: Pro
   const list = rack.sideElements;
   const setList = (sideElements: SideElement[]) => onChange({ ...rack, sideElements });
   const add = (side: SideName) => {
-    const el = newSideElement(uniqueId(`${kind}-${side}`, list.map((e) => e.id)), kind, side, rack.depthMm);
+    const el = newSideElement(
+      uniqueId(`${kind}-${side}`, list.map((e) => e.id)),
+      kind,
+      side,
+      rack.depthMm,
+      list.map((e) => e.name),
+    );
     setList([...list, el]);
     onSelect(el.id);
   };
@@ -98,7 +110,13 @@ export function SideElementsEditor({ rack, onChange, selectedId, onSelect }: Pro
       <p className="muted">{`A side space is a box of some width: it accepts some devices (or none), is open to the front, rear or both, and adds its width to the rack unless inside the enclosure. Overall width: ${overallWidthMm(rack.widthMm, list)} mm. Presets only fill in starting values.`}</p>
       {(['left', 'right'] as const).map((side) => elementsOn(list, side).map((el, i, same) => (
         <details key={el.id} className="card" open={el.id === selectedId}
-          onToggle={(e) => (e.currentTarget as HTMLDetailsElement).open && onSelect(el.id)}>
+          onToggle={(e) => {
+            if (e.currentTarget.open) {
+              if (selectedId !== el.id) onSelect(el.id);
+            } else if (selectedId === el.id) {
+              onSelect(undefined);
+            }
+          }}>
           <summary>{`${side === 'left' ? 'L' : 'R'}${i + 1} · ${el.name} · ${el.widthMm} mm${el.inside ? ' (inside)' : ''} · ${FACE_LABELS[el.faces]} · takes ${acceptsLabel(el)}`}</summary>
           <ElementForm el={el} set={(patch) => update(el.id, patch)} />
           <div className="row3">

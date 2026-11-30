@@ -11,3 +11,13 @@ export function uniqueId(base: string, taken: Iterable<string>): string {
   while (set.has(`${base}-${i}`)) i++;
   return `${base}-${i}`;
 }
+
+/** `base`, or `base 2`, `base 3`... — the first human-readable name not in `taken`. */
+export function uniqueName(base: string, taken: Iterable<string>): string {
+  const set = new Set(Array.from(taken, (s) => s.trim()));
+  const clean = base.trim();
+  if (!set.has(clean)) return clean;
+  let i = 2;
+  while (set.has(`${clean} ${i}`)) i++;
+  return `${clean} ${i}`;
+}

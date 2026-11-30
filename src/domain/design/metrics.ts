@@ -63,14 +63,17 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
       m.warnings.push(`${p.label}: unknown device "${p.deviceId}"`);
       continue;
     }
+    const problem = placementProblem(lib, design, device, p.mount, p.id);
     if (rack && p.mount.kind === 'rack') m.usedUnits += Math.max(1, unitsIn(device.height, rack.unitSystem));
     const cooling = isCoolingCategory(device.category) ? device.cooling : undefined;
     const pumpW = cooling?.pumpW ?? 0;
     m.typicalW += device.power.typicalW + pumpW;
     m.maxW += device.power.maxW + pumpW;
-    m.coolingCapacityKw += cooling?.capacityKw ?? 0;
+    if (!problem) {
+      m.coolingCapacityKw += cooling?.capacityKw ?? 0;
+      if (traitsOf(device.category).suppliesPower) m.supplyCapacityW += device.power.capacityW ?? 0;
+    }
     m.deviceWeightKg += device.weightKg;
-    if (traitsOf(device.category).suppliesPower) m.supplyCapacityW += device.power.capacityW ?? 0;
     for (const [opticId, n] of opticCounts(lib, device, p)) {
       const optic = lib.optics.get(opticId);
       if (!optic) continue;
@@ -82,7 +85,6 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
     const cableW = activeCableW(lib, design, device, p);
     m.typicalW += cableW;
     m.maxW += cableW;
-    const problem = placementProblem(lib, design, device, p.mount, p.id);
     if (problem) m.warnings.push(`${p.label}: ${problem}`);
   }
   for (const c of design.cables) {
