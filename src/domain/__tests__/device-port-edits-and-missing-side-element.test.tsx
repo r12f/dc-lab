@@ -182,7 +182,7 @@ describe('Devices port/PSU edits and Rack side-element removal consistency', () 
     expect(buildDcBom(lib, designs, useAppStore.getState().project.layouts[0]).filter((l) => l.kind === 'cable')).toEqual([]);
   });
 
-  it('keeps unmounted side-element PDUs in Rack BOM tree, flags cords to missing side elements, and never bills 0 m cords', () => {
+  it('excludes unmounted side-element PDUs from Rack/DC BOM and metrics while surfacing warnings and never billing 0 m cords', () => {
     const store = useAppStore.getState();
     const swTpl = DEVICE_TEMPLATES.find((t) => t.id === 'switch')!;
     const customSw = swTpl.build('new-switch');
@@ -243,14 +243,14 @@ describe('Devices port/PSU edits and Rack side-element removal consistency', () 
     const metrics = computeRackMetrics(lib, updatedDesign);
     const issues = designIssues(lib, updatedDesign);
 
-    // 1. Placement problem + cable issues are both flagged, and the unmounted PDU does not inflate supplyCapacityW.
-    expect(metrics.deviceCount).toBe(3);
+    // 1. Placement problem + cable issues are both flagged, and the unmounted PDU is excluded from mounted deviceCount and supplyCapacityW.
+    expect(metrics.deviceCount).toBe(2);
     expect(metrics.supplyCapacityW).toBe(0);
     expect(issues.placements.get('pdu1')).toEqual(['Unknown side element']);
     expect(issues.cables.get('c-psu1')).toEqual(['B PDU1 bank-a-c13/1: PDU1 is in unknown side element "pdu-bay-l"']);
     expect(issues.cables.get('c-psu2')).toEqual(['B PDU1 bank-a-c13/2: PDU1 is in unknown side element "pdu-bay-l"']);
 
-    // 2. Rack BOM tree & Export CSV retain `0U Single-Phase PDU 9kW 240V` (matching flat BOM) and omit `0 m` power cords.
+    // 2. Rack BOM tree & Export CSV stay 1:1 with flat BOM and DC BOM, excluding unmounted `PDU1` and `0 m` power cords.
     const flatBom = buildRackBom(lib, updatedDesign);
     const treeBom = buildRackBomTree(lib, updatedDesign)!;
     const sumByKind = (ls: { kind: string; qty: number }[], k: string) =>
@@ -260,13 +260,13 @@ describe('Devices port/PSU edits and Rack side-element removal consistency', () 
     }
 
     const csv = bomTreeToCsv(treeBom);
-    expect(csv).toContain('1,pdu-bay-l (missing side element),,,,,,,');
-    expect(csv).toContain('2,0U Single-Phase PDU 9kW 240V,PDU,Generic 0U Single-Phase PDU 9kW 240V,1,,0,0,PDU1');
+    expect(csv).not.toContain('missing side element');
+    expect(csv).not.toContain('0U Single-Phase PDU 9kW 240V');
     expect(csv).not.toContain('0 m');
 
     const designs = (id: string): RackDesign | undefined => (id === updatedDesign.id ? updatedDesign : undefined);
     const dcCsv = bomToCsv(buildDcBom(lib, designs, useAppStore.getState().project.layouts[0]), []);
-    expect(dcCsv).toContain('0U Single-Phase PDU 9kW 240V');
+    expect(dcCsv).not.toContain('0U Single-Phase PDU 9kW 240V');
     expect(dcCsv).not.toContain('0 m');
 
     // 3. RackSummaryPanel (`BOM & metrics`) surfaces both placement and cable warnings, and DesignInspector lets the user select `PDU1`.

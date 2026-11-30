@@ -2,6 +2,7 @@ import type { Library } from '../../domain/library/library';
 import type { CableRun, RackDesign } from '../../domain/design/types';
 import { endpointLabel } from '../../domain/design/connectors';
 import { designIssues } from '../../domain/design/issues';
+import { isUnmountedPlacement } from '../../domain/design/placement';
 import { Button } from '../../ui/button';
 import { Section } from '../../ui/fields';
 import type { DesignEditor } from './use-design-editor';
@@ -24,12 +25,15 @@ function runTitle(design: RackDesign, c: CableRun): string {
 
 /** In-rack cable runs, connector to connector; breakout cables have several B ends. */
 export function CablesPanel({ lib, design, editor, selectedId, onSelect, startPlacementId }: Props) {
-  const placements = design.placements;
+  const hasRack = Boolean(lib.racks.get(design.templateId));
+  const mountedPlacements = hasRack
+    ? design.placements.filter((p) => !isUnmountedPlacement(lib, design, p))
+    : design.placements;
   const issues = designIssues(lib, design).cables;
   const media = lib.cableMedia.items();
   const add = () => {
-    const from = placements.find((p) => p.id === startPlacementId) ?? placements[0];
-    const to = placements.find((p) => p.id !== from?.id) ?? from;
+    const from = mountedPlacements.find((p) => p.id === startPlacementId) ?? mountedPlacements[0];
+    const to = mountedPlacements.find((p) => p.id !== from?.id) ?? from;
     if (!from || !to) return;
     const id = editor.addCable({
       from: [{ placementId: from.id, portRef: '' }], to: [{ placementId: to.id, portRef: '' }],
@@ -38,7 +42,7 @@ export function CablesPanel({ lib, design, editor, selectedId, onSelect, startPl
     onSelect(id);
   };
   return (
-    <Section title="In-rack cables" actions={<Button onClick={add} disabled={placements.length === 0}>+ Cable</Button>}>
+    <Section title="In-rack cables" actions={<Button onClick={add} disabled={mountedPlacements.length === 0}>+ Cable</Button>}>
       {design.cables.length === 0 && <p className="muted">No cables yet. Add a run, then pick its A and B connectors and side.</p>}
       {design.cables.map((c) => (
         <details key={c.id} className="card" open={c.id === selectedId}

@@ -100,7 +100,7 @@ export function placementProblem(
   if (!span) return undefined;
   if (span.bottom < 1 || span.top > rack.units) return `Does not fit (units ${span.bottom}-${span.top} of ${rack.units})`;
   for (const other of design.placements) {
-    if (other.id === ignoreId) continue;
+    if (other.id === ignoreId || isUnmountedPlacement(lib, design, other)) continue;
     const od = lib.devices.get(other.deviceId);
     const os = od && spanOf(sizedDevice(od, rack, other.repeat), rack, other.mount);
     if (os && spansOverlap(span, os)) return `Overlaps ${other.label}`;

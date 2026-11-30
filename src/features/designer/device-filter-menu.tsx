@@ -5,6 +5,7 @@ import { traitsOf } from '../../domain/device/categories';
 import { CABLE_TYPES } from '../../domain/optics/cable-types';
 import { cableTreePlacement } from '../../domain/optics/grouping';
 import { runShown, type ViewFilter } from '../../domain/design/device-filter';
+import { isUnmountedPlacement } from '../../domain/design/placement';
 import { CheckMenu } from '../../ui/check-menu';
 
 interface FilterProps {
@@ -16,7 +17,9 @@ interface FilterProps {
 
 /** "Devices n/m": which placed devices are shown (fillers left out); links of hidden devices are not drawn. */
 export function DeviceFilterMenu({ lib, design, filter, onChange }: FilterProps) {
+  const hasRack = Boolean(lib.racks.get(design.templateId));
   const devices = design.placements.filter((p) => {
+    if (hasRack && isUnmountedPlacement(lib, design, p)) return false;
     const d = lib.devices.get(p.deviceId);
     return d && !traitsOf(d.category).filler;
   });

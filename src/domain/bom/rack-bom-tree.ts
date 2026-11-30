@@ -8,6 +8,7 @@ import { cableAssemblyPowerW, cablePowerWPerEnd, opticPowerW, variantLabel } fro
 import { BomBuilder } from './bom-builder';
 import type { BomLine } from './types';
 import { memoByDesign } from '../design/memo';
+import { isUnmountedPlacement } from '../design/placement';
 import { placedDevice, repeatCount } from '../design/sizing';
 import { bomItem, cableLengthPickKey, cableRunItem } from '../design/bom-items';
 
@@ -91,13 +92,8 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
       }));
   };
 
-  const inRack = design.placements.filter((p) => p.mount.kind === 'rack');
-  const knownSideIds = new Set(rack.sideElements.map((e) => e.id));
-  const missingSideElementIds = [
-    ...new Set(
-      design.placements.flatMap((p) => (p.mount.kind === 'side' && !knownSideIds.has(p.mount.elementId) ? [p.mount.elementId] : [])),
-    ),
-  ];
+  const mounted = design.placements.filter((p) => !isUnmountedPlacement(lib, design, p));
+  const inRack = mounted.filter((p) => p.mount.kind === 'rack');
   // The rack frame as bought: the item picked in the BOM (else Generic) (vendor / PN, its own property values).
   const rackItem = item(rack.id);
   const children: BomNode[] = [
@@ -110,15 +106,7 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
     ...rack.sideElements.map((e) => ({
       key: `side:${e.id}`,
       label: e.name,
-      children: devicesIn(design.placements.filter((p) => p.mount.kind === 'side' && p.mount.elementId === e.id), `side:${e.id}`),
-    })),
-    ...missingSideElementIds.map((elementId) => ({
-      key: `side:${elementId}`,
-      label: `${elementId} (missing side element)`,
-      children: devicesIn(
-        design.placements.filter((p) => p.mount.kind === 'side' && p.mount.elementId === elementId),
-        `side:${elementId}`,
-      ),
+      children: devicesIn(mounted.filter((p) => p.mount.kind === 'side' && p.mount.elementId === e.id), `side:${e.id}`),
     })),
   ];
 
