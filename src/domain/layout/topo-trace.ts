@@ -271,10 +271,12 @@ export function traceGraph(
       const d = lib.devices.get(p.deviceId);
       for (const g of d?.ports ?? []) {
         if (!g.passThrough) continue;
+        const twin = d!.ports.find((x) => x.passThroughOf === g.id);
+        const rearGroupId = twin?.id ?? (g.passThrough.rearId.trim() || `${g.id}-r`);
         // Connector c of port i continues as connector c of port i (multi-connector slots / optics per connector).
         for (let i = 1; i <= g.count; i++) {
           const frontRef = formatPortRef({ groupId: g.id, index: i });
-          const rearRef = formatPortRef({ groupId: g.passThrough.rearId, index: i });
+          const rearRef = formatPortRef({ groupId: rearGroupId, index: i });
           const n = Math.max(portLegsCount(a.id, p.id, frontRef), portLegsCount(a.id, p.id, rearRef));
           const cs = n > 1 ? Array.from({ length: n }, (_, k) => k + 1) : [undefined];
           for (const c of cs) {

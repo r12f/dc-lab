@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { passThroughPeer, withPassThrough, withoutPassThroughTwins } from '../device/ports';
+import { normalizePortGroup, passThroughPeer, supportsBreakoutModes, withPassThrough, withoutPassThroughTwins } from '../device/ports';
+import { validateDevice } from '../device/validate';
 import { migrateDevice } from '../project/migrate';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
@@ -34,5 +35,88 @@ describe('pass-through port groups', () => {
     // Panels whose faces differ are left as they are.
     const odd = { ...old, ports: [grp('f1', 'front', 'female'), { ...grp('r1', 'rear', 'male'), count: 4 }] };
     expect((migrateDevice(odd) as unknown as DeviceDefinition).ports.some((g) => g.passThrough)).toBe(false);
+  });
+
+  it('disambiguates colliding or blank pass-through rearIds in withPassThrough and flags collisions in validateDevice', () => {
+    const dev: DeviceDefinition = {
+      id: 'pp-clash',
+      name: 'Patch Panel Clash',
+      category: 'patch-panel',
+      height: { system: 'RU', units: 1 },
+      depthMm: 300,
+      weightKg: 3,
+      power: { typicalW: 0, maxW: 0 },
+      ports: [
+        {
+          id: 'ports',
+          label: 'PORTS',
+          role: 'data',
+          formFactor: 'LC',
+          count: 8,
+          speedGbps: 0,
+          lanes: 1,
+          face: 'front',
+          rows: 1,
+          breakoutModes: [],
+          cableGender: 'female',
+          passThrough: { rearId: 'rear' },
+        },
+        {
+          id: 'ports-2',
+          label: 'PORTS-2',
+          role: 'data',
+          formFactor: 'LC',
+          count: 8,
+          speedGbps: 0,
+          lanes: 1,
+          face: 'front',
+          rows: 1,
+          breakoutModes: [],
+          cableGender: 'female',
+          passThrough: { rearId: 'rear' },
+        },
+      ],
+      breakoutProfiles: [],
+    };
+
+    expect(validateDevice(dev)).toContain('PORTS-2: other-face id "rear" is already used');
+    const expanded = withPassThrough(dev);
+    const ids = expanded.ports.map((g) => g.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual(['ports', 'ports-2', 'rear', 'rear-2']);
+    expect(passThroughPeer(dev, 'ports/3')).toBe('rear/3');
+    expect(passThroughPeer(dev, 'ports-2/3')).toBe('rear-2/3');
+    expect(passThroughPeer(expanded, 'rear-2/3')).toBe('ports-2/3');
+
+    const blankRear: DeviceDefinition = {
+      ...dev,
+      ports: [{ ...dev.ports[0], passThrough: { rearId: '' } }],
+    };
+    expect(validateDevice(blankRear)).toContain('PORTS: other-face group id is required');
+    expect(withPassThrough(blankRear).ports.map((g) => g.id)).toEqual(['ports', 'ports-r']);
+  });
+
+  it('supportsBreakoutModes and normalizePortGroup strip hidden breakout modes and passive engine fields', () => {
+    expect(supportsBreakoutModes({ role: 'data', formFactor: 'QSFP28' })).toBe(true);
+    expect(supportsBreakoutModes({ role: 'data', formFactor: 'MMC-16', opticalEngine: 'cpo' })).toBe(true);
+    expect(supportsBreakoutModes({ role: 'data', formFactor: 'LC', opticalEngine: undefined })).toBe(false);
+    expect(supportsBreakoutModes({ role: 'mgmt', formFactor: 'RJ45' })).toBe(false);
+    expect(supportsBreakoutModes({ role: 'outlet', formFactor: 'C13' })).toBe(false);
+
+    const mgmtFromCage = normalizePortGroup({
+      id: 'ports',
+      label: 'PORTS',
+      role: 'mgmt',
+      formFactor: 'RJ45',
+      count: 1,
+      speedGbps: 1,
+      lanes: 1,
+      face: 'front',
+      rows: 1,
+      breakoutModes: ['4x25G'],
+      heatSink: 'RHS',
+    });
+    expect(mgmtFromCage.breakoutModes).toEqual([]);
+    expect(mgmtFromCage.heatSink).toBeUndefined();
   });
 });
