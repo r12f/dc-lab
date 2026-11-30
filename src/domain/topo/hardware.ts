@@ -1,6 +1,7 @@
 import type { Library } from '../library/library';
 import { isCoolingCategory, traitsOf } from '../device/categories';
 import type { BreakoutProfile, DeviceDefinition, PortGroup } from '../device/types';
+import { isUnmountedPlacement } from '../design/placement';
 import type { RackDesign } from '../design/types';
 import type { CableEnd, CableMedia, OpticDefinition } from '../optics/types';
 import { rackRole } from '../rack/types';
@@ -2207,9 +2208,10 @@ export function rackDesignProblems(
       });
       continue;
     }
+    const hasRack = Boolean(lib.racks.get(design.templateId));
     if (g.deviceType) {
       const hasRackMounted = design.placements.some(
-        (p) => p.mount.kind === 'rack' && p.deviceId === g.deviceType,
+        (p) => p.mount.kind === 'rack' && (!hasRack || !isUnmountedPlacement(lib, design, p)) && p.deviceId === g.deviceType,
       );
       if (!hasRackMounted) {
         const dev = lib.devices.get(g.deviceType);
@@ -2220,7 +2222,7 @@ export function rackDesignProblems(
       }
     } else {
       const hasAnyItPlacement = design.placements.some((p) => {
-        if (p.mount.kind !== 'rack') return false;
+        if (p.mount.kind !== 'rack' || (hasRack && isUnmountedPlacement(lib, design, p))) return false;
         const dev = lib.devices.get(p.deviceId);
         return !dev || isTopoGroupDevice(dev);
       });

@@ -8,6 +8,7 @@ import { cableAssemblyPowerW, cablePowerWPerEnd, opticPowerW, variantLabel } fro
 import { BomBuilder } from './bom-builder';
 import type { BomLine } from './types';
 import { memoByDesign } from '../design/memo';
+import { isUnmountedPlacement } from '../design/placement';
 import { placedDevice, repeatCount } from '../design/sizing';
 import { bomItem, cableLengthPickKey, cableRunItem } from '../design/bom-items';
 
@@ -32,6 +33,7 @@ function computeBuildRackBom(lib: Library, design: RackDesign): BomLine[] {
   }
   const portCablePlugs = new Map<string, number>();
   for (const p of design.placements) {
+    if (rack && isUnmountedPlacement(lib, design, p)) continue;
     const d = placedDevice(lib, design, p);
     if (!d) continue;
     // Reserved space holds units but is not hardware: nothing to buy.

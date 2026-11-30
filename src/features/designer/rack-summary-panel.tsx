@@ -26,7 +26,7 @@ export function RackSummaryPanel({ lib, design, onPick, onSiAdjustable }: {
   return (
     <>
       <StatGrid stats={[
-        { label: 'Units', value: `${m.usedUnits} / ${m.totalUnits}` },
+        { label: 'Units', value: `${m.usedUnits} / ${m.totalUnits}`, warn: m.totalUnits > 0 && m.usedUnits > m.totalUnits },
         { label: 'Devices', value: String(m.deviceCount) },
         { label: 'Typical power', value: formatPower(m.typicalW) },
         { label: 'Max power', value: formatPower(m.maxW), warn: m.rackMaxPowerW > 0 && m.maxW > m.rackMaxPowerW },
