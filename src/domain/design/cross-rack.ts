@@ -5,6 +5,7 @@ import { portLegs, type PortLeg } from '../ports/legs';
 import { trimEndpointsForEndCount } from './connectors';
 import type { CableEndpoint, CableRun, Placement, RackDesign } from './types';
 import { resolvePlacedPort } from './optics';
+import { isUnmountedPlacement } from './placement';
 import { placedDevice } from './sizing';
 
 /** Stable key of a connector endpoint ("p1|osfp/3|2"). */
@@ -237,6 +238,17 @@ export function toggleCrossRack(design: RackDesign, selection: CableEndpoint[], 
   const marked = new Set(current.map(endpointKey));
   const keys = normSel.map(endpointKey);
   if (keys.every((k) => marked.has(k))) return { crossRack: current.filter((e) => !keys.includes(endpointKey(e))) };
+  if (lib && lib.racks.get(design.templateId)) {
+    const placementById = new Map(design.placements.map((p) => [p.id, p]));
+    const unmountedEnd = normSel.find((e) => {
+      const p = placementById.get(e.placementId);
+      return !p || isUnmountedPlacement(lib, design, p);
+    });
+    if (unmountedEnd) {
+      const p = placementById.get(unmountedEnd.placementId);
+      return { crossRack: current, error: `${p?.label ?? unmountedEnd.placementId} is unmounted` };
+    }
+  }
   const used = inRackConnectorKeys(lib, design);
   const cabled = normSel.find((e) => used.has(endpointKey(e)));
   if (cabled) return { crossRack: current, error: `${cabled.portRef}${cabled.connector ? `.${cabled.connector}` : ''} has an in-rack cable` };

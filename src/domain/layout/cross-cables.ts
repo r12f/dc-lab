@@ -8,6 +8,7 @@ import { bomItem } from '../design/bom-items';
 import { unwiredPortCableLegs } from '../design/optics';
 import { endFits, endpointKey, endpointLeg, usedConnectors } from '../design/cable-assign';
 import { canonicalEndpoint, crossRackKeys, reconcileCrossRack } from '../design/cross-rack';
+import { isUnmountedPlacement } from '../design/placement';
 import { placedDevice } from '../design/sizing';
 import { unitsIn } from '../units';
 import { cableGroupsOnFace, drawOrder, parsePortRef } from '../device/ports';
@@ -61,6 +62,7 @@ export function crossRackLayout(lib: Library, design: RackDesign): CrossDevice[]
   };
   const out: CrossDevice[] = [];
   for (const p of [...design.placements].sort((a, b) => top(b) - top(a))) {
+    if (rack && isUnmountedPlacement(lib, design, p)) continue;
     const mine = marks.filter((m) => m.placementId === p.id);
     const device = mine.length ? placedDevice(lib, design, p) : undefined;
     if (!device) continue;
@@ -140,7 +142,9 @@ export function planCrossCables(
 function endFitsCross(lib: Library, designs: DesignLookup, layout: DcLayout, media: CableMedia, side: 'a' | 'b', e: CrossRackEnd) {
   const a = layout.assignments.find((x) => x.id === e.assignmentId);
   const design = a && designs(a.designId);
-  return !!design && endFits(media, side, endpointLeg(lib, design, toEndpoint(e)));
+  const p = design?.placements.find((x) => x.id === e.placementId);
+  if (!design || !p || (lib.racks.get(design.templateId) && isUnmountedPlacement(lib, design, p))) return false;
+  return endFits(media, side, endpointLeg(lib, design, toEndpoint(e)));
 }
 
 /** Cables that fit the selection; with one side selected, cables with an end that fits it. */
@@ -433,7 +437,7 @@ export function pruneCrossCables(designs: DesignLookup, layout: DcLayout, lib?: 
     const a = layout.assignments.find((x) => x.id === e.assignmentId);
     const d = a && designs(a.designId);
     const p = d?.placements.find((x) => x.id === e.placementId);
-    if (!d || !p || (lib && !lib.devices.get(p.deviceId))) return undefined;
+    if (!d || !p || (lib && (!lib.devices.get(p.deviceId) || (lib.racks.get(d.templateId) && isUnmountedPlacement(lib, d, p))))) return undefined;
     const canon = lib ? canonicalEndpoint(lib, d, toEndpoint(e)) : toEndpoint(e);
     const key = endpointKey(canon);
     if (!marksOf(d).has(key) || inRackOf(d).has(key)) return undefined;

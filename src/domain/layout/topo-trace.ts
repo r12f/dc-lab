@@ -6,6 +6,7 @@ import type { DeviceDefinition, PortGroup } from '../device/types';
 import type { DcLayout } from './types';
 import type { DesignLookup } from './tiles';
 import type { Placement } from '../design/types';
+import { isUnmountedPlacement } from '../design/placement';
 import { placedDevice } from '../design/sizing';
 import { unitsIn } from '../units';
 import { CATEGORY_TRAITS } from '../device/categories';
@@ -77,7 +78,10 @@ export function normalizeTracePicks(
     seen.add(k);
     out.push(pick);
   };
+  const hasRack = Boolean(lib.racks.get(design.templateId));
   for (const p of ports) {
+    const pl = design.placements.find((x) => x.id === p.placementId);
+    if (!pl || (hasRack && isUnmountedPlacement(lib, design, pl))) continue;
     const n = portConnectorCount(lib, design, p.placementId, p.portRef);
     if (n <= 0) continue;
     if (n === 1) {
@@ -132,7 +136,10 @@ export function sidePorts(lib: Library, designs: DesignLookup, layout: DcLayout,
   if (!a || !design) return [];
   // One key per connector of a multi-connector port (both multi-connector groups and multi-receptacle optics);
   // skip deleted placements, deleted devices, or out-of-range ports/connectors.
+  const hasRack = Boolean(lib.racks.get(design.templateId));
   const keys = (placementId: string, portRef: string, connector?: number): string[] => {
+    const pl = design.placements.find((x) => x.id === placementId);
+    if (!pl || (hasRack && isUnmountedPlacement(lib, design, pl))) return [];
     const n = portConnectorCount(lib, design, placementId, portRef);
     if (n <= 0) return [];
     const base = { assignmentId: a.id, placementId, portRef };
@@ -191,6 +198,7 @@ export function rackPortLayout(lib: Library, design: RackDesign): RackPortDevice
   };
   const out: RackPortDevice[] = [];
   for (const p of [...design.placements].sort((a, b) => top(b) - top(a))) {
+    if (rack && isUnmountedPlacement(lib, design, p)) continue;
     const device = placedDevice(lib, design, p);
     if (!device) continue;
     const faces = (['front', 'rear'] as const).map((face) => ({ face, groups: drawOrder(cableGroupsOnFace(device, face)) }))
@@ -236,6 +244,9 @@ export function traceGraph(
     return n;
   };
   const endpointExists = (aid: string, e: CableEndpoint): boolean => {
+    const d = designFor(aid);
+    const p = d?.placements.find((x) => x.id === e.placementId);
+    if (!d || !p || (lib.racks.get(d.templateId) && isUnmountedPlacement(lib, d, p))) return false;
     const n = portLegsCount(aid, e.placementId, e.portRef);
     if (n <= 0) return false;
     return e.connector === undefined || (e.connector >= 1 && e.connector <= n);
@@ -780,7 +791,8 @@ export function traceDrawing(lib: Library, designs: DesignLookup, layout: DcLayo
     const { assignmentId, placementId, portRef, connector } = parseTracePortKey(portKey);
     const a = layout.assignments.find((x) => x.id === assignmentId);
     const d = a && designs(a.designId);
-    if (!d) return false;
+    const p = d?.placements.find((x) => x.id === placementId);
+    if (!d || !p || (lib.racks.get(d.templateId) && isUnmountedPlacement(lib, d, p))) return false;
     const n = portConnectorCount(lib, d, placementId, portRef);
     return n > 0 && (connector === undefined || (connector >= 1 && connector <= n));
   };

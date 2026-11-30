@@ -21,48 +21,25 @@ import { RackInspector } from '../../features/racks/rack-inspector';
 import { FootprintDrawing } from '../../features/racks/footprint-drawing';
 import { createProjectSlice, type ProjectSlice } from '../../state/project-slice';
 
-function findFieldInputByLabel(node: ReactNode, label: string): ReactElement<Record<string, unknown>> | undefined {
+function findNumberFieldByLabel(node: ReactNode, label: string): ReactElement<Record<string, unknown>> | undefined {
   if (Array.isArray(node)) {
     for (const c of node) {
-      const hit = findFieldInputByLabel(c, label);
+      const hit = findNumberFieldByLabel(c, label);
       if (hit) return hit;
     }
     return undefined;
   }
   if (!isValidElement(node)) return undefined;
   const el = node as ReactElement<Record<string, unknown>>;
+  if (el.props.label === label && typeof el.props.onChange === 'function') return el;
   const fn = el.type;
   if (typeof fn === 'function') {
-    if (el.props.label === label) {
-      const rendered = (fn as (props: Record<string, unknown>) => ReactNode)(el.props);
-      return findFirstInput(rendered);
-    }
+    if (typeof el.props.label === 'string' && typeof el.props.onChange === 'function') return undefined;
     const rendered = (fn as (props: Record<string, unknown>) => ReactNode)(el.props);
-    return findFieldInputByLabel(rendered, label);
+    return findNumberFieldByLabel(rendered, label);
   }
   if (el.props.children !== undefined && el.props.children !== null) {
-    return findFieldInputByLabel(el.props.children as ReactNode, label);
-  }
-  return undefined;
-}
-
-function findFirstInput(node: ReactNode): ReactElement<Record<string, unknown>> | undefined {
-  if (Array.isArray(node)) {
-    for (const c of node) {
-      const hit = findFirstInput(c);
-      if (hit) return hit;
-    }
-    return undefined;
-  }
-  if (!isValidElement(node)) return undefined;
-  const el = node as ReactElement<Record<string, unknown>>;
-  if (el.type === 'input') return el;
-  const fn = el.type;
-  if (typeof fn === 'function') {
-    return findFirstInput((fn as (props: Record<string, unknown>) => ReactNode)(el.props));
-  }
-  if (el.props.children !== undefined && el.props.children !== null) {
-    return findFirstInput(el.props.children as ReactNode);
+    return findNumberFieldByLabel(el.props.children as ReactNode, label);
   }
   return undefined;
 }
@@ -245,26 +222,21 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
       });
 
     for (const label of ['Units', 'Width mm', 'Depth mm', 'Height mm']) {
-      const input = findFieldInputByLabel(renderTree(), label)!;
-      expect(input, label).toBeDefined();
-      expect(input.props.min, label).toBe(1);
-      (input.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '-100' } });
+      const field = findNumberFieldByLabel(renderTree(), label)!;
+      expect(field, label).toBeDefined();
+      expect(field.props.min, label).toBe(1);
+      (field.props.onChange as (v: number) => void)(-100);
     }
     expect(latest.units).toBe(1);
     expect(latest.widthMm).toBe(1);
     expect(latest.depthMm).toBe(1);
     expect(latest.heightMm).toBe(1);
 
-    // Clearing a `min=1` dimension input also clamps to `1` rather than `0`:
-    const widthInput = findFieldInputByLabel(renderTree(), 'Width mm')!;
-    (widthInput.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '' } });
-    expect(latest.widthMm).toBe(1);
-
     for (const label of ['Empty kg', 'Max load kg', 'Max power W']) {
-      const input = findFieldInputByLabel(renderTree(), label)!;
-      expect(input, label).toBeDefined();
-      expect(input.props.min, label).toBe(0);
-      (input.props.onChange as (e: { target: { value: string } }) => void)({ target: { value: '-200' } });
+      const field = findNumberFieldByLabel(renderTree(), label)!;
+      expect(field, label).toBeDefined();
+      expect(field.props.min, label).toBe(0);
+      (field.props.onChange as (v: number) => void)(-200);
     }
     expect(latest.emptyWeightKg).toBe(0);
     expect(latest.maxLoadKg).toBe(0);

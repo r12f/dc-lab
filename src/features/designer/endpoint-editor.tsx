@@ -3,6 +3,7 @@ import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, RackDesign } from '../../domain/design/types';
 import { cablePortRefs } from '../../domain/device/ports';
 import { endpointLegs } from '../../domain/design/connectors';
+import { isUnmountedPlacement } from '../../domain/design/placement';
 import { SelectField } from '../../ui/fields';
 
 interface Props {
@@ -23,10 +24,23 @@ export function EndpointEditor({ lib, design, label, value, onChange }: Props) {
   const legOptions = legs
     ? Array.from({ length: legs.count }, (_, i) => ({ value: String(i + 1), label: `${i + 1} · ${genderedConnector(legs.connector, legs.cableGender)}` }))
     : [];
+  const mountedPlacements = design.placements.filter((p) => !isUnmountedPlacement(lib, design, p));
+  const deviceOptions = mountedPlacements.map((p) => ({
+    value: p.id,
+    label: `${p.label} · ${lib.devices.get(p.deviceId)?.name ?? ''}`,
+  }));
+  if (value.placementId && !mountedPlacements.some((p) => p.id === value.placementId)) {
+    deviceOptions.unshift({
+      value: value.placementId,
+      label: placement
+        ? `${placement.label} · ${lib.devices.get(placement.deviceId)?.name ?? ''} (unmounted)`
+        : `${value.placementId} (missing)`,
+    });
+  }
   return (
     <div className="row3">
       <SelectField label={`${label} device`} value={value.placementId}
-        options={design.placements.map((p) => ({ value: p.id, label: `${p.label} · ${lib.devices.get(p.deviceId)?.name ?? ''}` }))}
+        options={deviceOptions.length ? deviceOptions : [{ value: '', label: 'none' }]}
         onChange={(placementId) => onChange({ placementId, portRef: '' })} />
       <SelectField label="Port" value={value.portRef}
         options={[{ value: '', label: 'any' }, ...portOptions.map((r) => ({ value: r, label: r }))]}
