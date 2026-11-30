@@ -31,6 +31,36 @@ const lineSegment = (p: LinkLine) =>
     ? `M ${p.from[0]} ${p.from[1]} C ${p.from[0]} ${p.arcY} ${p.to[0]} ${p.arcY} ${p.to[0]} ${p.to[1]}`
     : `M ${p.from[0]} ${p.from[1]} L ${p.to[0]} ${p.to[1]}`;
 
+function escapeXml(s: string): string {
+  return s.indexOf('&') === -1 && s.indexOf('<') === -1 && s.indexOf('>') === -1 && s.indexOf('"') === -1
+    ? s
+    : s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function buildGridCellsMarkup(q: PortGrid, left: number, cy: number, cell: number, stroke: string): string {
+  const parts = new Array<string>(q.cells.length);
+  const sz = cell - 1;
+  const escStroke = escapeXml(stroke);
+  for (let i = 0; i < q.cells.length; i++) {
+    const c = q.cells[i];
+    const fill = escapeXml(c.link !== undefined ? linkColor(c.link) : c.otherUsed ? paint.inkMuted : paint.paper);
+    const hasStroke = Boolean(c.pool || c.other);
+    const detail = c.pool
+      ? `${c.pool}${c.link === undefined ? ' · free' : ''}`
+      : c.other
+        ? `${c.other} (other edge${c.otherUsed ? '' : ', free'})`
+        : 'not in a pool';
+    const title = escapeXml(`${c.port} · ${detail}`);
+    parts[i] =
+      `<rect x="${left + c.col * cell}" y="${cy + c.row * cell}" width="${sz}" height="${sz}" fill="${fill}"` +
+      (c.otherUsed ? ' fill-opacity="0.55"' : '') +
+      (hasStroke ? ` stroke="${escStroke}" stroke-width="0.5"` : '') +
+      (c.other && !c.pool ? ' stroke-opacity="0.35"' : '') +
+      `><title>${title}</title></rect>`;
+  }
+  return parts.join('');
+}
+
 /**
  * Virtual topology diagram as a slice: group boxes split by partition with their port grids, device-to-device
  * lines per link spec, and each spec's rule beside its tier gap.
@@ -286,37 +316,37 @@ const Grid = memo(function Grid({ q, stroke, text }: { q: PortGrid; stroke: stri
         <text key={r} x={left - 3} y={cy + i * cell + cell - 1} textAnchor="end" fontSize={7} fill={text} opacity={0.75}>{r}</text>
       ))}
       <rect x={left} y={cy} width={q.cols.length * cell - 1} height={q.rows.length * cell - 1} fill={paint.paper} />
-      {q.cells.map((c) => {
-        const hasStroke = Boolean(c.pool || c.other);
-        return (
-          <rect key={c.port} x={left + c.col * cell} y={cy + c.row * cell} width={cell - 1} height={cell - 1}
-            fill={c.link !== undefined ? linkColor(c.link) : c.otherUsed ? paint.inkMuted : paint.paper}
-            fillOpacity={c.otherUsed ? 0.55 : undefined}
-            stroke={hasStroke ? stroke : undefined}
-            strokeWidth={hasStroke ? 0.5 : undefined}
-            strokeOpacity={c.other && !c.pool ? 0.35 : undefined}>
-            <title>{`${c.port} · ${c.pool ? `${c.pool}${c.link === undefined ? ' · free' : ''}` : c.other ? `${c.other} (other edge${c.otherUsed ? '' : ', free'})` : 'not in a pool'}`}</title>
-          </rect>
-        );
-      })}
+      <g dangerouslySetInnerHTML={{ __html: buildGridCellsMarkup(q, left, cy, cell, stroke) }} />
     </g>
   );
 });
 
+function buildLevelInnerMarkup(s: SetBox, escStroke: string, escText: string, escPaper: string): string {
+  const parts: string[] = [];
+  if (s.label) {
+    parts.push(`<rect width="${s.w}" height="${s.h}" rx="5" fill="${escPaper}" fill-opacity="0.55" stroke="${escStroke}"></rect>`);
+    parts.push(`<text x="6" y="13" font-size="11" font-weight="600" fill="${escText}">${escapeXml(s.label)}</text>`);
+  }
+  for (let k = 0; k < s.sets.length; k++) {
+    const c = s.sets[k];
+    parts.push(`<g transform="translate(${c.x},${c.y})">${buildLevelInnerMarkup(c, escStroke, escText, escPaper)}</g>`);
+  }
+  for (let k = 0; k < s.devices.length; k++) {
+    const d = s.devices[k];
+    parts.push(
+      `<g transform="translate(${d.x},${d.y})"><rect width="${d.w}" height="${d.h}" rx="3" fill="${escPaper}" stroke="${escStroke}"></rect>` +
+        `<text x="${d.w / 2}" y="14" text-anchor="middle" font-size="11" fill="${escText}">${escapeXml(d.label)}</text>` +
+        `<title>${escapeXml(d.title)}</title></g>`,
+    );
+  }
+  for (let k = 0; k < s.ellipses.length; k++) {
+    const e = s.ellipses[k];
+    parts.push(`<text x="${e.x}" y="${e.y}" text-anchor="middle" font-size="14" fill="${escText}">…</text>`);
+  }
+  return parts.join('');
+}
+
 const Level = memo(function Level({ s, stroke, text }: { s: SetBox; stroke: string; text: string }) {
-  return (
-    <g transform={`translate(${s.x},${s.y})`}>
-      {s.label && <rect width={s.w} height={s.h} rx={5} fill={paint.paper} fillOpacity={0.55} stroke={stroke} />}
-      {s.label && <text x={6} y={13} fontSize={11} fontWeight={600} fill={text}>{s.label}</text>}
-      {s.sets.map((c, k) => <Level key={k} s={c} stroke={stroke} text={text} />)}
-      {s.devices.map((d, k) => (
-        <g key={k} transform={`translate(${d.x},${d.y})`}>
-          <rect width={d.w} height={d.h} rx={3} fill={paint.paper} stroke={stroke} />
-          <text x={d.w / 2} y={14} textAnchor="middle" fontSize={11} fill={text}>{d.label}</text>
-          <title>{d.title}</title>
-        </g>
-      ))}
-      {s.ellipses.map((e, k) => <text key={`e${k}`} x={e.x} y={e.y} textAnchor="middle" fontSize={14} fill={text}>…</text>)}
-    </g>
-  );
+  const inner = buildLevelInnerMarkup(s, escapeXml(stroke), escapeXml(text), escapeXml(paint.paper));
+  return <g transform={`translate(${s.x},${s.y})`} dangerouslySetInnerHTML={{ __html: inner }} />;
 });
