@@ -1,4 +1,4 @@
-import { rackLabel } from './assign';
+import { isAutoRackLabelForRow, nextSequentialLabel, rackLabel } from './assign';
 import { addDoor } from './doors';
 import { FACILITY_PREFIX, nextFacilityName } from './factory';
 import { clampFloatingTrayY, clampToRoom } from './geometry';
@@ -9,19 +9,10 @@ export type DuplicableKind = 'row' | 'aisle' | 'tray' | 'facility' | 'door';
 
 /** Next free "Row N" name. */
 function nextRowName(rows: Row[]): string {
-  const used = new Set(rows.map((r) => r.name));
+  const used = new Set(rows.map((r) => r.name.trim()));
   let n = rows.length + 1;
   while (used.has(`Row ${n}`)) n++;
   return `Row ${n}`;
-}
-
-/** Next free sequential name ("Compute-A" -> "Compute-A 2", "UPS 2" -> "UPS 3"). */
-function nextSequentialName(used: ReadonlySet<string>, base: string): string {
-  const numbered = base.match(/^(.*\S)\s+(\d+)$/);
-  const stem = numbered ? numbered[1] : base;
-  let n = numbered ? Number(numbered[2]) + 1 : 2;
-  while (used.has(`${stem} ${n}`)) n++;
-  return `${stem} ${n}`;
 }
 
 /** Next free sequential name when duplicating a facility ("PDU 1" -> "PDU 2", "UPS" -> "UPS 2"). */
@@ -31,7 +22,7 @@ function nextDuplicateFacilityName(facilities: readonly Facility[], src: Facilit
     return nextFacilityName(facilities, src.kind);
   }
   const used = new Set(facilities.map((f) => f.name));
-  return nextSequentialName(used, src.name);
+  return nextSequentialLabel(used, src.name);
 }
 
 /**
@@ -63,7 +54,7 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
       if (!src) continue;
       const copy: Row = { ...structuredClone(src), id: uniqueId('row', takenIds()), name: nextRowName(next.rows) };
       const taken = next.assignments.map((x) => x.id);
-      const usedLabels = new Set(next.assignments.map((x) => x.label));
+      const usedLabels = new Set(next.assignments.map((x) => x.label.trim()).filter(Boolean));
       const racks: RackAssignment[] = next.assignments
         .filter((a) => a.rowId === id)
         .map((a) => {
@@ -71,10 +62,10 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
           taken.push(rid);
           rackIdMap.set(a.id, rid);
           copiedRackIds.add(rid);
-          const candidate = a.label === rackLabel(src.name, a.startTile)
+          const candidate = isAutoRackLabelForRow(src.name, a.startTile, a.label)
             ? rackLabel(copy.name, a.startTile)
-            : a.label;
-          const label = usedLabels.has(candidate) ? nextSequentialName(usedLabels, candidate) : candidate;
+            : a.label.trim() || rackLabel(copy.name, a.startTile);
+          const label = usedLabels.has(candidate) ? nextSequentialLabel(usedLabels, candidate) : candidate;
           usedLabels.add(label);
           return {
             ...a,

@@ -4,11 +4,11 @@ import { addDoor, clampDoor } from '../../domain/layout/doors';
 import { rotateBy } from '../../domain/layout/view-rotation';
 import { addAisleAfter, addFacilityNear, addFloatingTray, addRowAfter, addTrayOver, type InsertAnchor } from '../../domain/layout/insert';
 import { assignmentProblem, type DesignLookup } from '../../domain/layout/tiles';
-import { assignTiles as assignTilesTo, duplicateRacks as duplicateRacksIn, rackLabel, type AssignResult, type TileRef } from '../../domain/layout/assign';
+import { assignTiles as assignTilesTo, duplicateRacks as duplicateRacksIn, uniqueRackLabel, type AssignResult, type TileRef } from '../../domain/layout/assign';
 import { clampFloatingTrayY, clampToRoom, resizeRoom, snap } from '../../domain/layout/geometry';
 import { reorderTo } from '../../domain/layout/floor-plan';
 import { duplicateElements, type DuplicableKind } from '../../domain/layout/duplicate';
-import { changeDesigns, moveAssignments, updateRows } from '../../domain/layout/move';
+import { changeDesigns, moveAssignments, relabelAssignment, updateRows } from '../../domain/layout/move';
 import { normalizeFacilityForKind } from '../../domain/layout/facility-load';
 import { removeAssignments, removeLayoutElements, type LayoutListName } from '../../domain/layout/remove';
 import { uniqueId } from '../../domain/ids';
@@ -109,8 +109,10 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
     if (problem) return problem;
     mutate((l) => {
       const id = uniqueId('r', l.assignments.map((a) => a.id));
-      // Numbered by the tile the rack starts in (a 1.5-tile rack at 1.5 is "-02").
-      const label = rackLabel(row.name, startTile);
+      const liveRow = l.rows.find((r) => r.id === rowId) ?? row;
+      const usedLabels = new Set(l.assignments.map((a) => a.label.trim()).filter(Boolean));
+      // Numbered by the tile the rack starts in (a 1.5-tile rack at 1.5 is "-02"), deduplicated against floor labels.
+      const label = uniqueRackLabel(usedLabels, liveRow.name, startTile);
       return { ...l, assignments: [...l.assignments, { id, rowId, startTile, designId, label }] };
     });
     return undefined;
@@ -150,7 +152,7 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
   const setServes = (id: string, serves: string[] | undefined) =>
     mutate((l) => ({ ...l, assignments: l.assignments.map((a) => (a.id === id ? { ...a, serves } : a)) }));
   const relabel = (id: string, label: string) =>
-    mutate((l) => ({ ...l, assignments: l.assignments.map((a) => (a.id === id ? { ...a, label } : a)) }));
+    mutate((l) => relabelAssignment(l, id, label));
 
   /** DC BOM item pick for cross-rack cables (`<cable id>@<length>`); undefined = Generic. */
   const pickBomItem = (key: string, itemId: string | undefined) => mutate((l) => {

@@ -57,6 +57,11 @@ south (down), units are millimetres.
   starts the new rack where that one ends (two 1.5-tile racks fill 3 tiles exactly). Racks may not overlap.
   "Tiles used" sums the widths (e.g. `4.5/12 tiles`).
 - It must stay inside the row and must not overlap another assignment.
+- Row names and rack labels are non-empty and unique across the layout: automatic rack label generation (`assign`,
+  `assignTiles`, `duplicateRacks`, `moveAssignments`, and row-rename propagation in `updateRows`) avoids colliding with
+  existing floor labels, inspector edits reject blank or duplicate `Row name` / `Rack label` values, and imported
+  layouts with blank or duplicate row names / rack labels surface floorplan and `DC totals` warnings while falling back
+  to non-empty display labels.
 - Row power = sum of assigned designs' typical power; warn when above `powerBudgetKw`.
 - **Power / CDU racks** (designs on a `power` or `cdu` rack template) take tiles like any rack. Each serves IT
   racks: by default the **adjacent IT racks in its row** — walking out both ways over touching racks, past

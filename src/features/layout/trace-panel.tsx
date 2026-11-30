@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { DcLayout } from '../../domain/layout/types';
+import { displayRackLabel } from '../../domain/layout/assign';
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { faceRows, formatPortRef, groupCols, portCell, portName } from '../../domain/device/ports';
 import {
@@ -69,11 +70,11 @@ export function TracePanel({ lib, designs, layout, selectedRackId, sides, onSide
       }>
         <p className="muted">Select a rack on the plan and set it as A or B side. Pick ports below (press and sweep, or click a device name for all its ports); nothing picked = the whole rack. Without B, everything connected to A is traced.</p>
         <div className="row3 cross-set">
-          <Button disabled={!selected} title={selected ? `Set ${selected.label} as A side` : 'Select a rack on the plan'}
-            onClick={() => selected && set('a', { assignmentId: selected.id })}>{`Set A${selected ? ` = ${selected.label}` : ''}`}</Button>
+          <Button disabled={!selected} title={selected ? `Set ${displayRackLabel(selected, layout.rows?.find((r) => r.id === selected.rowId))} as A side` : 'Select a rack on the plan'}
+            onClick={() => selected && set('a', { assignmentId: selected.id })}>{`Set A${selected ? ` = ${displayRackLabel(selected, layout.rows?.find((r) => r.id === selected.rowId))}` : ''}`}</Button>
           <Button disabled={!sideA && !sideB} title="Swap A and B sides (picked ports swap with them)" onClick={() => onSides({ a: sideB, b: sideA })}>⇄</Button>
-          <Button disabled={!selected} title={selected ? `Set ${selected.label} as B side` : 'Select a rack on the plan'}
-            onClick={() => selected && set('b', { assignmentId: selected.id })}>{`Set B${selected ? ` = ${selected.label}` : ''}`}</Button>
+          <Button disabled={!selected} title={selected ? `Set ${displayRackLabel(selected, layout.rows?.find((r) => r.id === selected.rowId))} as B side` : 'Select a rack on the plan'}
+            onClick={() => selected && set('b', { assignmentId: selected.id })}>{`Set B${selected ? ` = ${displayRackLabel(selected, layout.rows?.find((r) => r.id === selected.rowId))}` : ''}`}</Button>
         </div>
         {/* Result line always laid out, so the side columns below never move. */}
         <p className="muted" style={{ visibility: visibleMsg ? 'visible' : 'hidden', margin: 0 }}>{visibleMsg ?? '-'}</p>
@@ -100,6 +101,7 @@ function SideColumn({ lib, designs, layout, name, side, onChange }: {
     return () => { window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); };
   }, []);
   const rack = side && layout.assignments.find((a) => a.id === side.assignmentId);
+  const rackRow = rack ? layout.rows?.find((r) => r.id === rack.rowId) : undefined;
   const design = rack && designs(rack.designId);
   const devices = useMemo(() => (design ? rackPortLayout(lib, design) : []), [lib, design]);
   const picked = useMemo(() => normalizeTracePicks(lib, design, side?.ports), [lib, design, side?.ports]);
@@ -137,7 +139,7 @@ function SideColumn({ lib, designs, layout, name, side, onChange }: {
               title={`Unset the ${name} side`} aria-label={`Unset ${name} side`} onClick={() => onChange(undefined)}>✕</Button>
           </span>
         </div>
-        <span className="muted">{rack ? `${rack.label} · ${design?.name ?? '?'} · ${picked.length ? `${total} picked` : `whole rack (${total})`}` : 'not set'}</span>
+        <span className="muted">{rack ? `${displayRackLabel(rack, rackRow)} · ${design?.name ?? '?'} · ${picked.length ? `${total} picked` : `whole rack (${total})`}` : 'not set'}</span>
       </div>
       {rack && devices.map((d) => {
         const all = d.faces.flatMap((f) =>

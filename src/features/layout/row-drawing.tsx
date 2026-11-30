@@ -10,7 +10,7 @@ import { clickTile, isSelected, isTileSelected, type LayoutSelection } from './s
 import { LAYOUT_PAINT, paint } from '../../theme/paint';
 import { useLabels } from './view-context';
 import { assignmentRole, servedRacks } from '../../domain/layout/infra';
-import type { TileRef } from '../../domain/layout/assign';
+import { displayRackLabel, displayRowName, duplicateLayoutNames, type TileRef } from '../../domain/layout/assign';
 import { RACK_DRAG_TYPE } from './rack-palette';
 
 /** Fill of infrastructure racks: power amber, CDU cyan (as their facility colors); IT racks use the accent. */
@@ -34,6 +34,8 @@ interface Props {
   designMetrics?: ReadonlyMap<string, RackMetrics>;
   /** Pre-computed set of rack IDs served by the currently selected infra rack, plus its role. */
   selectedInfraServed?: { infraId: string; role: 'power' | 'cdu' | 'chiller'; ids: ReadonlySet<string> };
+  /** Pre-computed duplicate trimmed row names and rack labels across `layout`. */
+  duplicateNames?: { duplicateRowNames: ReadonlySet<string>; duplicateRackLabels: ReadonlySet<string> };
   selection?: LayoutSelection;
   onSelect(sel: LayoutSelection | undefined): void;
   onHeaderPointerDown(e: PointerEvent<SVGElement>): void;
@@ -68,6 +70,7 @@ export function RowDrawing({
   crossPowerMap,
   designMetrics,
   selectedInfraServed,
+  duplicateNames,
   selection,
   onSelect,
   onHeaderPointerDown,
@@ -89,11 +92,26 @@ export function RowDrawing({
   const length = row.tileCount * row.tileWidthMm;
   const frontX = row.frontFacing === 'east' ? rect.x + rect.widthMm : rect.x;
   const rowSelected = isSelected(selection, 'row', row.id);
+  const dupNames = duplicateNames ?? duplicateLayoutNames(layout);
+  const rowTrimmed = row.name.trim();
+  const rowHeaderName = displayRowName(row);
+  const rowNameProb = !rowTrimmed
+    ? 'Row name cannot be empty'
+    : dupNames.duplicateRowNames.has(rowTrimmed)
+      ? `Duplicate row name "${rowTrimmed}"`
+      : undefined;
   const used = formatTiles(tilesUsed(lib, designs, assignments));
   const problemsById = new Map<string, string | undefined>();
-  let rowTileProblem = false;
+  let rowTileProblem = Boolean(rowNameProb);
   for (const a of assignments) {
-    const prob = assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id, assignments);
+    const geomProb = assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id, assignments);
+    const labelTrimmed = a.label.trim();
+    const labelProb = !labelTrimmed
+      ? 'Rack label cannot be empty'
+      : dupNames.duplicateRackLabels.has(labelTrimmed)
+        ? `Duplicate rack label "${labelTrimmed}"`
+        : undefined;
+    const prob = geomProb ?? labelProb;
     problemsById.set(a.id, prob);
     if (prob) rowTileProblem = true;
   }
@@ -128,13 +146,13 @@ export function RowDrawing({
   return (
     <g>
       {showHeader && <g style={{ cursor: 'move' }} onPointerDown={onHeaderPointerDown} onClick={(e) => e.stopPropagation()}>
-        <title>{`${row.name} · ${used}/${row.tileCount} rack tiles — drag sideways to reorder, Ctrl-click to multi-select`}</title>
+        <title>{`${rowHeaderName}${rowNameProb ? ` — ⚠ ${rowNameProb}` : ''} · ${used}/${row.tileCount} rack tiles — drag sideways to reorder, Ctrl-click to multi-select`}</title>
         <rect x={rect.x} y={rect.y - HEADER_H} width={row.tileDepthMm} height={HEADER_H - 40} rx={60}
           fill={rowSelected ? paint.selection : paint.frame} fillOpacity={rowSelected ? 0.35 : 1} />
         {/* Header lines stay upright on screen when the view is rotated (box is about square). */}
         <g transform={upright(cx, headCy)}>
-          <text x={cx} y={headCy - 200} fontSize={fit(row.name, 260)} textAnchor="middle" fontWeight={700}
-            fill={rowSelected ? paint.ink : paint.frameText}>{row.name}</text>
+          <text x={cx} y={headCy - 200} fontSize={fit(rowHeaderName, 260)} textAnchor="middle" fontWeight={700}
+            fill={rowNameProb ? paint.danger : rowSelected ? paint.ink : paint.frameText}>{rowHeaderName}</text>
           {/* Power / budget and tiles: one compact line each, sized to fit the header. */}
           <text x={cx} y={headCy + 90} fontSize={fit(powerLine, 210)} textAnchor="middle"
             fill={over ? paint.danger : rowSelected ? paint.ink : paint.frameText}>{powerLine}</text>
@@ -183,13 +201,14 @@ export function RowDrawing({
         const my = r.y + r.depthMm / 2;
         const badgeX = r.x + r.widthMm - 110;
         const badgeY = r.y + 110;
+        const shownLabel = displayRackLabel(a, row);
         return (
           <g key={a.id} data-rack-assignment={a.id} data-rack-problem={problem ? 'true' : undefined} style={{ cursor: 'move' }}
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => onRackPointerDown(a.id, e)}
             onPointerEnter={(e) => onRackHover(a.id, (e.currentTarget as Element).getBoundingClientRect())}
             onPointerLeave={() => onRackHover(undefined)}>
-            {problem && <title>{`${a.label} — ⚠ ${problem}`}</title>}
+            {problem && <title>{`${shownLabel} — ⚠ ${problem}`}</title>}
             <rect x={r.x + 30} y={r.y + 30} width={r.widthMm - 60} height={r.depthMm - 60} rx={40}
               fill={look.fill} stroke={sel ? paint.selection : look.stroke} strokeWidth={sel ? 60 : 24} />
             {servedBySel && selRole !== 'it' && (
@@ -199,7 +218,7 @@ export function RowDrawing({
             <g transform={upright(mx, my)} pointerEvents="none">
               <text x={mx} y={my - font * 0.55} fontSize={Math.min(font * 1.5, (sb.w - 80) / (abbr.length * 0.72))} textAnchor="middle"
                 fill={look.text} fontWeight={800} pointerEvents="none">{abbr}</text>
-              <text x={mx} y={my + font * 0.75} fontSize={font * 0.8} textAnchor="middle" fill={look.text} fontWeight={600} pointerEvents="none">{a.label}</text>
+              <text x={mx} y={my + font * 0.75} fontSize={font * 0.8} textAnchor="middle" fill={look.text} fontWeight={600} pointerEvents="none">{shownLabel}</text>
               <text x={mx} y={my + font * 1.7} fontSize={font * 0.75} textAnchor="middle" fill={look.text} opacity={0.85} pointerEvents="none">{role === 'it' ? formatPower(power) : role === 'power' ? 'POWER' : role === 'cdu' ? 'CDU' : 'CHILLER'}</text>
             </g>
             {problem && (

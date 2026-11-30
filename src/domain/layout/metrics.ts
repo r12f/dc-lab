@@ -7,6 +7,7 @@ import { crossCableItem, crossCablePowerByAssignment, crossCableWarnings, crossP
 import { cableAssemblyPowerW, deviceTypicalW, variantLabel, withItemSpecs } from '../items/variants';
 import type { BomLine } from '../bom/types';
 import type { DcLayout } from './types';
+import { displayRackLabel, displayRowName, duplicateLayoutNames } from './assign';
 import { assignmentProblem, tileWidthOf, type DesignLookup } from './tiles';
 import { computeFacilityLoads, facilityDevice } from './facility-load';
 import { buildAssignmentIndex, infraWarnings, memoizeDesigns } from './infra';
@@ -60,14 +61,41 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
     }
   }
   const EPS = 1e-9;
+  const { duplicateRowNames, duplicateRackLabels } = duplicateLayoutNames(layout);
+  const reportedDupRows = new Set<string>();
+  const reportedDupRacks = new Set<string>();
   const m: DcMetrics = { rackCount: 0, typicalW: 0, maxW: 0, weightKg: 0, rows: [], warnings: [] };
   for (const row of layout.rows) {
     const inRow = index.byRow.get(row.id) ?? [];
     const r: RowMetrics = { rowId: row.id, tilesUsed: 0, typicalW: 0, budgetW: row.powerBudgetKw * 1000,
       demandKw: loads.rowDemandKw.get(row.id) ?? 0, pduCount: pduCountByRow.get(row.id) ?? 0 };
+    const rowTrimmed = row.name.trim();
+    const rowLabel = displayRowName(row);
+    if (!rowTrimmed) {
+      r.hasProblem = true;
+      m.warnings.push('Unnamed row: row name cannot be empty');
+    } else if (duplicateRowNames.has(rowTrimmed)) {
+      r.hasProblem = true;
+      if (!reportedDupRows.has(rowTrimmed)) {
+        reportedDupRows.add(rowTrimmed);
+        m.warnings.push(`Duplicate row name "${rowTrimmed}"`);
+      }
+    }
     let maxPrevEnd = -Infinity;
     for (let i = 0; i < inRow.length; i++) {
       const a = inRow[i];
+      const rackTrimmed = a.label.trim();
+      const shownRackLabel = displayRackLabel(a, row);
+      if (!rackTrimmed) {
+        r.hasProblem = true;
+        m.warnings.push(`${rowLabel} tile ${Math.floor(a.startTile) + 1}: rack label cannot be empty`);
+      } else if (duplicateRackLabels.has(rackTrimmed)) {
+        r.hasProblem = true;
+        if (!reportedDupRacks.has(rackTrimmed)) {
+          reportedDupRacks.add(rackTrimmed);
+          m.warnings.push(`Duplicate rack label "${rackTrimmed}"`);
+        }
+      }
       const info = infoOf(a.designId);
       if (!info) {
         const width = tileWidthOf(lib, undefined);
@@ -76,7 +104,7 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
         r.hasProblem = true;
         m.rackCount++;
         r.tilesUsed += width;
-        m.warnings.push(`${a.label}: unknown rack design`);
+        m.warnings.push(`${shownRackLabel}: unknown rack design`);
         continue;
       }
       const { rm, width } = info;
@@ -91,7 +119,7 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
         const problem = assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id, inRow);
         if (problem) {
           r.hasProblem = true;
-          m.warnings.push(`${a.label}: ${problem}`);
+          m.warnings.push(`${shownRackLabel}: ${problem}`);
         }
       }
       if (end > maxPrevEnd) maxPrevEnd = end;
@@ -103,7 +131,7 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
       m.weightKg += rm.totalWeightKg;
     }
     m.typicalW += r.typicalW;
-    if (r.typicalW > r.budgetW) m.warnings.push(`${row.name}: ${(r.typicalW / 1000).toFixed(1)} kW exceeds ${row.powerBudgetKw} kW budget`);
+    if (r.typicalW > r.budgetW) m.warnings.push(`${rowLabel}: ${(r.typicalW / 1000).toFixed(1)} kW exceeds ${row.powerBudgetKw} kW budget`);
     m.rows.push(r);
   }
   for (const f of layout.facilities) {

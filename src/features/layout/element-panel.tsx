@@ -48,7 +48,7 @@ export function ElementPanel({ lib, designs, layout, editor, selection, onSelect
   return (
     <div className="card">
       <strong>{n === 1 ? `1 ${NAMES[kind][0]}` : `${n} ${NAMES[kind][1]} — changes apply to all`}</strong>
-      {kind === 'row' && <RowForm rows={pick(layout.rows)} editor={editor} />}
+      {kind === 'row' && <RowForm rows={pick(layout.rows)} layout={layout} editor={editor} />}
       {kind === 'aisle' && <AisleForm aisles={pick(layout.aisles)} editor={editor} />}
       {kind === 'tray' && <TrayForm trays={pick(layout.trays)} layout={layout} editor={editor} />}
       {kind === 'facility' && <FacilityForm lib={lib} facilities={pick(layout.facilities)} layout={layout} editor={editor} />}

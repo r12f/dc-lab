@@ -118,3 +118,62 @@ export function BatchText({ label, value, onChange }: { label: string; value: st
     </Field>
   );
 }
+
+/**
+ * Controlled single-entity text field with live uniqueness / non-empty validation:
+ * holds a local raw draft while focused so Backspace-to-empty and trailing spaces while typing never clobber the caret,
+ * commits trimmed valid values immediately, surfaces an inline `.error` message while invalid, and reverts to the last
+ * valid `value` on blur.
+ */
+export function ValidatedTextField({
+  label,
+  value,
+  validate,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  validate(candidate: string): string | undefined;
+  onChange(next: string): void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const [focused, setFocused] = useState(false);
+  const [prevValue, setPrevValue] = useState(value);
+
+  if (value !== prevValue) {
+    setPrevValue(value);
+    if (!focused) {
+      setDraft(value);
+    }
+  }
+
+  const activeText = focused ? draft : value;
+  const problem = validate(activeText);
+
+  return (
+    <div>
+      <Field label={label}>
+        <input
+          value={activeText}
+          aria-invalid={problem ? true : undefined}
+          onFocus={() => {
+            setFocused(true);
+            setDraft(value);
+          }}
+          onChange={(e) => {
+            const raw = e.target.value;
+            setDraft(raw);
+            if (!validate(raw)) {
+              onChange(raw.trim());
+            }
+          }}
+          onBlur={() => {
+            setFocused(false);
+            setDraft(value);
+          }}
+        />
+      </Field>
+      {problem && <p className="error">{problem}</p>}
+    </div>
+  );
+}
