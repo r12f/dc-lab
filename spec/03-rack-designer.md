@@ -66,7 +66,7 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
 
 ## Derived data (recomputed on every change)
 
-- **Metrics**: used/total units, typical/max power (devices + optics + compatible active cables), supply capacity (PDUs/shelves),
+- **Metrics**: used/total units, typical/max power (devices + optics + compatible active cables), supply capacity (PDUs/shelves, checked per power medium: AC cord-fed load vs AC PDUs and DC busbar-fed load vs busbar power shelves),
   total weight (rack + side elements + devices), warnings (over power, over load, supply < max draw, overlaps).
 - **BOM**: shown as a tree — the **rack as a whole** (the design, named after it; a group) → **Rack frame —
   <template>** (the rack template as the rack item line, qty 1, with the devices in rack units below it), and

@@ -6,7 +6,7 @@ import type { Aisle, CableTray, DcLayout, RackAssignment } from '../../domain/la
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { rackDesignCableWarnings } from '../../domain/design/issues';
 import { computeRackMetrics, type RackMetrics } from '../../domain/design/metrics';
-import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
+import { crossCablePowerSplitByAssignment, type CrossCablePowerDelta } from '../../domain/layout/cross-cables';
 import { assignmentRole, buildAssignmentIndex, servedRacks } from '../../domain/layout/infra';
 import { computeFacilityLoads, facilityCapacityKw } from '../../domain/layout/facility-load';
 import { computeFloorPlan, tileRect, trayRect, trayRunsEastWest, type FloorPlan } from '../../domain/layout/floor-plan';
@@ -177,7 +177,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
     rowById,
     aisleById,
     itDesignIndex,
-    crossPowerMap,
+    crossPowerSplitMap,
     designMetrics,
     designCableWarnings,
     designWidths,
@@ -189,8 +189,8 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
     const nextDupNames = duplicateLayoutNames(layout);
     const nextRowById = new Map(layout.rows.map((r) => [r.id, r]));
     const nextAisleById = new Map(layout.aisles.map((a) => [a.id, a]));
-    const nextCrossPower: ReadonlyMap<string, number> = layout.crossCables?.length
-      ? crossCablePowerByAssignment(lib, designs, layout)
+    const nextCrossPowerSplit: ReadonlyMap<string, CrossCablePowerDelta> = layout.crossCables?.length
+      ? crossCablePowerSplitByAssignment(lib, designs, layout)
       : new Map();
     const nextDesignMetrics = new Map<string, RackMetrics>();
     const nextCableWarnings = new Map<string, readonly string[]>();
@@ -213,7 +213,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
       let w = 0;
       for (const a of nextAssignIndex.byRow.get(r.id) ?? EMPTY_ASSIGNMENTS) {
         const rm = nextDesignMetrics.get(a.designId);
-        if (rm) w += rm.typicalW + (nextCrossPower.get(a.id) ?? 0);
+        if (rm) w += rm.typicalW + (nextCrossPowerSplit.get(a.id)?.totalW ?? 0);
       }
       nextRowPower.set(r.id, w);
     }
@@ -225,7 +225,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
       rowById: nextRowById,
       aisleById: nextAisleById,
       itDesignIndex: nextItDesignIndex,
-      crossPowerMap: nextCrossPower,
+      crossPowerSplitMap: nextCrossPowerSplit,
       designMetrics: nextDesignMetrics,
       designCableWarnings: nextCableWarnings,
       designWidths: nextWidths,
@@ -412,7 +412,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
           return (
             <g key={r.id} opacity={ghost(r.id)}>
               <MemoRowDrawing lib={lib} designs={designs} layout={layout} row={r} rect={b.rect} powerW={rowPower.get(r.id) ?? 0} showHeader={!hidden.has('row-labels')}
-                rowAssignments={assignIndex.byRow.get(r.id) ?? EMPTY_ASSIGNMENTS} itDesignIndex={itDesignIndex} crossPowerMap={crossPowerMap}
+                rowAssignments={assignIndex.byRow.get(r.id) ?? EMPTY_ASSIGNMENTS} itDesignIndex={itDesignIndex} crossPowerSplitMap={crossPowerSplitMap}
                 designMetrics={designMetrics} designCableWarnings={designCableWarnings} designWidths={designWidths}
                 selectedInfraServed={rowInfraServed} duplicateNames={duplicateNames}
                 selection={rowSelection} onSelect={handleRowSelect}

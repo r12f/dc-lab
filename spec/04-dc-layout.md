@@ -67,8 +67,8 @@ south (down), units are millimetres.
   racks: by default the **adjacent IT racks in its row** — walking out both ways over touching racks, past
   infrastructure racks of the other kind, stopping at a gap or at another rack of the same kind; or an explicit
   `serves` list picked in the inspector. Power/CDU racks that serve a common IT rack are pooled into one group.
-  **Check per group**: supply (power shelves' capacity) and cooling (CDUs' capacity) must be ≥ the summed
-  **max** power of the IT racks served (heat removed = power drawn). Under-sized groups and sidecars that serve
+  **Check per group**: supply (power shelves' DC busbar capacity vs the unserved max busbar demand of the IT racks served) and cooling (CDUs' capacity vs the summed
+  **max** power of the IT racks served; heat removed = power drawn). Under-sized groups and sidecars that serve
   nothing are warnings.
 - Canvas: power racks amber, CDU racks cyan (labelled POWER / CDU); selecting one marks the IT racks it serves
   with a dashed ring. Inspector: "Serves" checklist (scoped to the sidecar's row + any served cross-row IT racks by default with an `All rows` switch, filter input, and viewport virtualization) + group capacity vs IT max; DC totals list every group in bounded scrollable tables.
