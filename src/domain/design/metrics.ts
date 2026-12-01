@@ -3,7 +3,7 @@ import { isCoolingCategory, traitsOf } from '../device/categories';
 import type { Library } from '../library/library';
 import { formatPower, unitsIn } from '../units';
 import type { RackDesign } from './types';
-import { effectiveLengthM } from './cabling';
+import { effectiveLengthM, isCompatibleCableRun } from './cabling';
 import { activeCableW, opticCounts, placementPortCableProblems } from './optics';
 import { isUnmountedPlacement, placementProblem } from './placement';
 import { placedDevice, repeatCount } from './sizing';
@@ -97,6 +97,7 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
     m.maxW += cableW;
   }
   for (const c of design.cables) {
+    if (!isCompatibleCableRun(lib, design, c)) continue;
     const media = lib.cableMedia.get(c.mediaId);
     if (!media) continue;
     const len = effectiveLengthM(lib, design, c);

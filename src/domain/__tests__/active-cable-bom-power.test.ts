@@ -82,7 +82,7 @@ const aecBreakoutMedia: CableMedia = {
   color: '#38bdf8',
   ends: {
     a: { count: 1, connector: 'OSFP' },
-    b: { count: 2, connector: 'OSFP' },
+    b: { count: 2, connector: 'QSFP-DD' },
   },
   mapping: 'straight',
   speedGbps: 800,
@@ -162,6 +162,7 @@ describe('active cable (AEC / AOC) power in Rack Designer and DC Layout BOMs and
   it('computes Unit W and Total W for in-rack AEC/AOC assemblies (SKU override, cable type default, fixed item, breakout, passive)', () => {
     const lib = makeTestLib();
     const d = makeGpuRackDesign();
+    d.placements.push(newPlacement('sw400', 'switch-32x400g-qsfpdd', 'SW2', { kind: 'rack', position: 12, face: 'front' }));
     d.cables.push(
       {
         id: 'c5',
@@ -178,8 +179,8 @@ describe('active cable (AEC / AOC) power in Rack Designer and DC Layout BOMs and
         mediaId: 'aec-800g-2x400g',
         from: [{ placementId: 'sw', portRef: 'osfp/11' }],
         to: [
-          { placementId: 'sw', portRef: 'osfp/12' },
-          { placementId: 'sw', portRef: 'osfp/13' },
+          { placementId: 'sw400', portRef: 'qsfpdd/1' },
+          { placementId: 'sw400', portRef: 'qsfpdd/2' },
         ],
         route: 'left',
         lengthM: 2,

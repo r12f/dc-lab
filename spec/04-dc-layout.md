@@ -203,7 +203,7 @@ for problems.
 
 ## Topo tracing
 
-- **Tracing** (third segment of the `Layout | Cabling | Tracing` view switch) traces what is connected over in-rack
+- **Tracing** (third segment of the `Layout | Cabling | Tracing` view switch) traces what is connected over compatible in-rack
   cables, cross-rack cables, pass-through port groups (from the device model: port i continues as port i on the other face only) and
   THROUGH devices on their DATA ports: a switch or server reached on a data port continues on all its other data
   ports. Mgmt, console and power ports are endpoints (a switch's mgmt port does not forward to its data ports, so the
