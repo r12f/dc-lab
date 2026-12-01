@@ -1,5 +1,5 @@
 import { analyzeGroupPartitions, type GroupPartitionModel } from './partitions';
-import { isSelfInstanceLink, keyVars, type VGroup, type VirtualTopo, type VLink } from './virtual';
+import { hasMappedEndKeys, isSelfInstanceLink, keyVars, type VGroup, type VirtualTopo, type VLink } from './virtual';
 import {
   drawnValues,
   matchKeyTemplate,
@@ -168,7 +168,7 @@ export function shownNesting(g: VGroup, o: DiagramOptions, v: VirtualTopo): stri
     }
   };
   const links = v.links.filter((l) => l.from.group !== l.to.group);
-  for (const l of links) if (l.map.length) { if (l.from.group === g.name) add(l.from.key); if (l.to.group === g.name) add(l.to.key); }
+  for (const l of links) if (l.map.length && hasMappedEndKeys(l)) { if (l.from.group === g.name) add(l.from.key); if (l.to.group === g.name) add(l.to.key); }
   for (const l of links) if (l.to.group === g.name) add(l.to.key);
   for (const l of links) if (l.from.group === g.name) add(l.from.key);
   for (const l of v.links) if (l.from.group === g.name && l.to.group === g.name) { add(l.from.key); add(l.to.key); }
@@ -623,6 +623,7 @@ function devicePairs(
   const rrAt = new Map<string, number>();
 
   if (l.map.length > 0) {
+    if (!fromTpl || !toTpl) return out;
     interface TargetEntry {
       readonly targetKey: string;
       readonly toBinding: Record<string, string>;
@@ -631,21 +632,21 @@ function devicePairs(
     }
     const targetByKey = new Map<string, TargetEntry>();
     for (const m of l.map) {
-      const targetKey = toTpl ? m.to : '';
+      const targetKey = m.to;
       let te = targetByKey.get(targetKey);
       if (!te) {
-        const toBinding = toTpl ? matchKeyTemplate(toTpl, m.to, bCtx.group, bCtx.model) : {};
+        const toBinding = matchKeyTemplate(toTpl, m.to, bCtx.group, bCtx.model);
         if (!toBinding) continue;
         const ys = toEntries
           .filter((ye) =>
-            ye.allKnown && toTpl ? ye.rendered === m.to : matchesTemplateBinding(toTpl, ye.tokens, ye.hasAny, toBinding),
+            ye.allKnown ? ye.rendered === m.to : matchesTemplateBinding(toTpl, ye.tokens, ye.hasAny, toBinding),
           )
           .map((ye) => ye.dev);
         te = { targetKey, toBinding, fromBindings: [], ys };
         targetByKey.set(targetKey, te);
       }
       for (const fk of m.from) {
-        const fb = fromTpl ? matchKeyTemplate(fromTpl, fk, aCtx.group, aCtx.model) : {};
+        const fb = matchKeyTemplate(fromTpl, fk, aCtx.group, aCtx.model);
         if (fb) te.fromBindings.push(fb);
       }
     }
@@ -654,7 +655,7 @@ function devicePairs(
 
     for (const xe of fromEntries) {
       const matched =
-        !fromTpl || !xe.hasAny
+        !xe.hasAny
           ? targetEntries
           : targetEntries.filter((te) =>
               te.fromBindings.some((fb) => matchesTemplateBinding(fromTpl, xe.tokens, true, fb)),

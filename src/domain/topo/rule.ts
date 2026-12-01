@@ -1,4 +1,4 @@
-import { isSelfInstanceLink, keyVars, type VEnd, type VLink } from './virtual';
+import { isSelfInstanceLink, keyVars, mapDisplayFanIn, type VEnd, type VLink } from './virtual';
 
 const fmt = (n?: number) => (n === undefined ? '?' : Number.isInteger(n) ? n.toLocaleString('en-US') : n.toFixed(1));
 const keyName = (e: VEnd) => keyVars(e.key ?? '').join('.');
@@ -10,8 +10,13 @@ const filters = (e: VEnd) => Object.entries(e.filters).map(([k, v]) => ` ${k} ${
  */
 export function ruleText(l: VLink): [string, string] {
   const fk = keyName(l.from); const tk = keyName(l.to);
+  const fanIn = l.fanIn ?? (l.map.length ? mapDisplayFanIn(l) : 1);
   const pairing = l.map.length
-    ? `${l.fanIn} ${l.from.group} ${fk}s → 1 ${l.to.group} ${tk} (map)`
+    ? fk && tk
+      ? `${fanIn} ${l.from.group} ${fk}${fanIn === 1 ? '' : 's'} → 1 ${l.to.group} ${tk} (map)`
+      : `${l.from.group}${fk ? ` ${fk}` : ''} → ${l.to.group}${tk ? ` ${tk}` : ''} (map needs ${
+          !fk && !tk ? 'from.key, to.key' : !fk ? 'from.key' : 'to.key'
+        })`
     : fk && tk ? `${l.from.group} ${fk} k → ${l.to.group} ${tk} k`
       : fk ? `each ${l.from.group} ${fk} → all ${l.to.group}${filters(l.to)}`
         : tk ? `all ${l.from.group}${filters(l.from)} → each ${l.to.group} ${tk}`

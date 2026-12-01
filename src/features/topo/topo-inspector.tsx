@@ -1136,7 +1136,12 @@ function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, in
           </Field>
         </div>
       </Section>
-      <LinkMapEditor map={t.map} onSetField={set} />
+      <LinkMapEditor
+        map={t.map}
+        fromKey={text(isObj(t.from) ? t.from.key : undefined)}
+        toKey={text(isObj(t.to) ? t.to.key : undefined)}
+        onSetField={set}
+      />
       <Section title="Cable">
         <Field label="Cable">
           <select
