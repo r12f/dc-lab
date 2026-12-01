@@ -3,7 +3,7 @@ import type { RackDesign } from './types';
 import { isUnmountedPlacement, placementProblem } from './placement';
 import { placementPortCableProblems } from './optics';
 import { cableIssues, endpointLabel } from './connectors';
-import { computeRackMetrics, rackPowerWarnings, type RackMetrics } from './metrics';
+import { computeRackMetrics, isRackPowerWarning, rackPowerWarnings, type RackMetrics } from './metrics';
 import { memoByDesign } from './memo';
 
 const EMPTY_WARNINGS: readonly string[] = [];
@@ -36,22 +36,49 @@ export const rackDesignCableWarnings = memoByDesign((lib: Library, design: RackD
   return out.length > 0 ? out : EMPTY_WARNINGS;
 });
 
+export type CrossPowerInput =
+  | number
+  | {
+      readonly totalW: number;
+      readonly busbarW: number;
+      readonly cordW: number;
+    };
+
 /**
  * Active rack-design warnings for a placed rack assignment (placement errors, missing template, rack power/supply/load
- * overloads including optional cross-rack active plug power `crossW`, and in-rack cable issues).
+ * overloads including optional cross-rack active plug power `cross`, and in-rack cable issues).
  */
 export function assignmentDesignWarnings(
   rm: RackMetrics,
   cableWarnings: readonly string[],
-  crossW = 0,
+  cross: CrossPowerInput = 0,
 ): readonly string[] {
-  if (crossW === 0) {
+  const isZero =
+    typeof cross === 'number'
+      ? cross === 0
+      : cross.totalW === 0 && cross.busbarW === 0 && cross.cordW === 0;
+  if (isZero) {
     if (rm.warnings.length === 0 && cableWarnings.length === 0) return EMPTY_WARNINGS;
     if (cableWarnings.length === 0) return rm.warnings;
     if (rm.warnings.length === 0) return cableWarnings;
     return [...rm.warnings, ...cableWarnings];
   }
-  const powerWarns = rackPowerWarnings(rm.maxW + crossW, rm.rackMaxPowerW, rm.supplyCapacityW);
+  const totalCrossW = typeof cross === 'number' ? cross : cross.totalW;
+  const busbarCrossW =
+    typeof cross === 'number'
+      ? rm.cordMaxW === 0 && rm.busbarMaxW > 0
+        ? cross
+        : rm.busbarMaxW === 0
+          ? 0
+          : (cross * rm.busbarMaxW) / (rm.busbarMaxW + rm.cordMaxW)
+      : cross.busbarW;
+  const cordCrossW = typeof cross === 'number' ? totalCrossW - busbarCrossW : cross.cordW;
+  const powerWarns = rackPowerWarnings(rm.maxW + totalCrossW, rm.rackMaxPowerW, rm.supplyCapacityW, {
+    busbarMaxW: rm.busbarMaxW + busbarCrossW,
+    cordMaxW: rm.cordMaxW + cordCrossW,
+    busbarSupplyCapacityW: rm.busbarSupplyCapacityW,
+    cordSupplyCapacityW: rm.cordSupplyCapacityW,
+  });
   if (rm.warnings.length === 0) {
     if (powerWarns.length === 0 && cableWarnings.length === 0) return EMPTY_WARNINGS;
     if (cableWarnings.length === 0) return powerWarns;
@@ -59,7 +86,7 @@ export function assignmentDesignWarnings(
     return [...powerWarns, ...cableWarnings];
   }
   return [
-    ...rm.warnings.filter((w) => !w.startsWith('Max power ') && !w.startsWith('Payload ')),
+    ...rm.warnings.filter((w) => !isRackPowerWarning(w) && !w.startsWith('Payload ')),
     ...powerWarns,
     ...rm.warnings.filter((w) => w.startsWith('Payload ')),
     ...cableWarnings,

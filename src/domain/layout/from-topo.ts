@@ -1,22 +1,19 @@
-import { bomItem, cableRunItem } from '../design/bom-items';
-import { effectiveLengthM, isCompatibleCableRun } from '../design/cabling';
-import { computeRackMetrics, type RackMetrics } from '../design/metrics';
-import { activeCableW, opticCounts } from '../design/optics';
 import {
-  basePlacementId,
+  computeRackMetrics,
+  isBusbarFedDevice,
+  suppliesBusbarPower,
+  type RackMetrics,
+} from '../design/metrics';
+import {
   expandPlacements,
   isUnmountedPlacement,
   isUnmountedPlacementInstance,
-  placementProblem,
   unitSystemProblem,
 } from '../design/placement';
-import { placedDevice } from '../design/sizing';
 import type { Placement, RackDesign } from '../design/types';
-import { isCoolingCategory, traitsOf } from '../device/categories';
-import { powerInletGroup } from '../device/ports';
-import type { DeviceDefinition } from '../device/types';
-import { cableAssemblyPowerW, opticPowerW } from '../items/variants';
 import type { Library } from '../library/library';
+
+export { isBusbarFedDevice, suppliesBusbarPower };
 import { FLOOR_TILE_MM as IMPORTED_FLOOR_TILE_MM, footprintTiles } from '../rack/side-elements';
 const FLOOR_TILE_MM = +IMPORTED_FLOOR_TILE_MM;
 import { rackRole } from '../rack/types';
@@ -251,6 +248,7 @@ interface DesignBundle {
   heightMm: number;
   needsCdu: boolean;
   needsPower: boolean;
+  powerMaxW: number;
   rackCount: number;
   groups: ResolvedGroupSlotSlice[];
 }
@@ -272,28 +270,8 @@ function designNeedsLiquidCdu(lib: Library, design: RackDesign, metrics: RackMet
   return false;
 }
 
-/**
- * True when `device` is an active IT consumer powered from a rack busbar rather than cordable AC PSU inlets:
- * excludes power suppliers (`pdu`, `power-shelf`, `dc-pdu`), cooling units (`cdu`, `chiller`), passive fillers,
- * and passive patch panels / fiber housings, and requires `powerInletGroup(device) === undefined` (`psus` omitted,
- * `psus.count === 0`, or `psus.inlet` naming a busbar).
- */
-export function isBusbarFedDevice(device: DeviceDefinition): boolean {
-  const traits = traitsOf(device.category);
-  if (
-    traits.suppliesPower ||
-    traits.filler ||
-    isCoolingCategory(device.category) ||
-    device.category === 'patch-panel'
-  ) {
-    return false;
-  }
-  return !powerInletGroup(device);
-}
-
-function suppliesBusbarPower(device: DeviceDefinition): boolean {
-  if (!traitsOf(device.category).suppliesPower) return false;
-  return device.category === 'power-shelf' || Boolean(device.psus && /busbar/i.test(device.psus.inlet));
+export function externalBusbarDemandW(metrics: RackMetrics): number {
+  return Math.max(0, metrics.busbarMaxW - metrics.busbarSupplyCapacityW);
 }
 
 export function designNeedsPowerSidecar(
@@ -301,53 +279,7 @@ export function designNeedsPowerSidecar(
   design: RackDesign,
   metrics: RackMetrics = computeRackMetrics(lib, design),
 ): boolean {
-  if (metrics.maxW <= 0) return false;
-  const rack = lib.racks.get(design.templateId);
-  let busbarMaxW = 0;
-  let busbarSupplyW = 0;
-  const busbarPlacementIds = new Set<string>();
-
-  for (const p of design.placements) {
-    if (rack && isUnmountedPlacement(lib, design, p)) continue;
-    const dev = placedDevice(lib, design, p);
-    if (!dev) continue;
-    if (suppliesBusbarPower(dev)) {
-      if (!rack || !placementProblem(lib, design, dev, p.mount, p.id)) {
-        busbarSupplyW += dev.power.capacityW ?? 0;
-      }
-      continue;
-    }
-    if (!isBusbarFedDevice(dev)) continue;
-    busbarPlacementIds.add(p.id);
-    let devMaxW = Math.max(dev.power.typicalW, dev.power.maxW);
-    for (const [opticId, n] of opticCounts(lib, dev, p)) {
-      const optic = lib.optics.get(opticId);
-      if (optic) devMaxW += opticPowerW(bomItem(lib, design, optic.id), optic) * n;
-    }
-    devMaxW += activeCableW(lib, design, dev, p);
-    busbarMaxW += devMaxW;
-  }
-
-  if (busbarPlacementIds.size === 0) return false;
-
-  if (design.cables.length > 0) {
-    for (const c of design.cables) {
-      if (!isCompatibleCableRun(lib, design, c)) continue;
-      const media = lib.cableMedia.get(c.mediaId);
-      if (!media) continue;
-      const len = effectiveLengthM(lib, design, c);
-      if (len <= 0) continue;
-      const { item: cv } = cableRunItem(lib, design, c, len);
-      const runW = cableAssemblyPowerW(cv, media) * c.quantity;
-      if (runW <= 0) continue;
-      const fromBusbar = c.from.some((e) => busbarPlacementIds.has(basePlacementId(e.placementId)));
-      const toBusbar = c.to.some((e) => busbarPlacementIds.has(basePlacementId(e.placementId)));
-      if (fromBusbar && toBusbar) busbarMaxW += runW;
-      else if (fromBusbar || toBusbar) busbarMaxW += runW * 0.5;
-    }
-  }
-
-  return busbarMaxW > EPS && busbarSupplyW < busbarMaxW - EPS;
+  return externalBusbarDemandW(metrics) > EPS;
 }
 
 /**
@@ -400,6 +332,7 @@ interface LogicalRack {
   heightMm: number;
   typicalW: number;
   maxW: number;
+  powerMaxW: number;
   needsCdu: boolean;
   needsPower: boolean;
   maxTier: number;
@@ -1496,9 +1429,9 @@ function resolveInfraSidecars(lib: Library, rackDesigns: readonly RackDesign[]):
       cduCapW = m.coolingCapacityKw * 1000;
       cduTiles = tileWidthOf(lib, d);
       cduTypicalW = m.typicalW;
-    } else if (role === 'power' && m.supplyCapacityW > powerCapW) {
+    } else if (role === 'power' && m.busbarSupplyCapacityW > powerCapW) {
       powerDesign = d;
-      powerCapW = m.supplyCapacityW;
+      powerCapW = m.busbarSupplyCapacityW;
       powerTiles = tileWidthOf(lib, d);
       powerTypicalW = m.typicalW;
     }
@@ -1685,7 +1618,7 @@ function computeStampLoadMetrics(blocks: readonly StampGroupBlock[]): StampLoadM
       itTiles += r.tileWidth;
       itTypicalW += r.typicalW;
       if (r.needsCdu) liquidMaxW += r.maxW;
-      if (r.needsPower) powerMaxW += r.maxW;
+      if (r.needsPower) powerMaxW += r.powerMaxW;
     }
   }
   return { itTiles, itTypicalW, liquidMaxW, powerMaxW };
@@ -1807,7 +1740,7 @@ function buildRowTemplateFromStamps(
     const r = itRacks[i];
     itTypicalW += r.typicalW;
     if (r.needsCdu) liquidMaxW += r.maxW;
-    if (r.needsPower) powerMaxW += r.maxW;
+    if (r.needsPower) powerMaxW += r.powerMaxW;
   }
 
   const northNeeds = countNeeds(northEndRacks);
@@ -2135,7 +2068,7 @@ function packGroupBlockIntoRows(
     const nextItTiles = itTiles + r.tileWidth;
     const nextTypW = itTypW + r.typicalW;
     const nextLiqMaxW = liqMaxW + (r.needsCdu ? r.maxW : 0);
-    const nextPwrMaxW = pwrMaxW + (r.needsPower ? r.maxW : 0);
+    const nextPwrMaxW = pwrMaxW + (r.needsPower ? r.powerMaxW : 0);
     const { neededTiles, totalTypicalW: neededW } = rowFootprintForMetrics(
       nextItTiles,
       nextTypW,
@@ -2150,7 +2083,7 @@ function packGroupBlockIntoRows(
       itTiles = r.tileWidth;
       itTypW = r.typicalW;
       liqMaxW = r.needsCdu ? r.maxW : 0;
-      pwrMaxW = r.needsPower ? r.maxW : 0;
+      pwrMaxW = r.needsPower ? r.powerMaxW : 0;
     } else {
       cur.push(r);
       itTiles = nextItTiles;
@@ -2270,7 +2203,7 @@ function deriveTilesAndPowerSpec(
       ? (r.maxW / sidecars.cduCapW) * sidecars.cduTiles
       : 0;
     const pwrFrac = r.needsPower && sidecars.powerDesign && sidecars.powerCapW > 0
-      ? (r.maxW / sidecars.powerCapW) * sidecars.powerTiles
+      ? (r.powerMaxW / sidecars.powerCapW) * sidecars.powerTiles
       : 0;
     const effTiles = r.tileWidth + cduFrac + pwrFrac;
     estTotalTiles += effTiles;
@@ -2279,7 +2212,7 @@ function deriveTilesAndPowerSpec(
       ? Math.ceil((r.maxW - EPS) / sidecars.cduCapW)
       : 0;
     const singlePwrCount = r.needsPower && sidecars.powerDesign && sidecars.powerCapW > 0
-      ? Math.ceil((r.maxW - EPS) / sidecars.powerCapW)
+      ? Math.ceil((r.powerMaxW - EPS) / sidecars.powerCapW)
       : 0;
     const singleCdu = singleCduCount * sidecars.cduTiles;
     const singlePwr = singlePwrCount * sidecars.powerTiles;
@@ -3922,7 +3855,8 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
     }
 
     const needsCdu = designNeedsLiquidCdu(lib, design, metrics);
-    const needsPower = designNeedsPowerSidecar(lib, design, metrics);
+    const powerMaxW = externalBusbarDemandW(metrics);
+    const needsPower = powerMaxW > EPS;
     const bundle: DesignBundle = {
       design,
       metrics,
@@ -3930,6 +3864,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
       heightMm,
       needsCdu,
       needsPower,
+      powerMaxW,
       rackCount: 0,
       groups: slices,
     };
@@ -3953,6 +3888,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
         heightMm,
         needsCdu,
         needsPower,
+        powerMaxW,
         rackCount: 0,
         groups: [ovSlice],
       };
@@ -4014,6 +3950,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
     }));
     const typicalW = bundle.metrics.typicalW;
     const maxW = bundle.metrics.maxW;
+    const powerMaxW = bundle.powerMaxW;
     const bundleGroups = bundle.groups.map((sl) => sl.group);
 
     const allSlicesPodded =
@@ -4074,6 +4011,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
             heightMm: bundle.heightMm,
             typicalW,
             maxW,
+            powerMaxW,
             needsCdu: bundle.needsCdu,
             needsPower: bundle.needsPower,
             maxTier,
@@ -4120,6 +4058,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
           heightMm: bundle.heightMm,
           typicalW,
           maxW,
+          powerMaxW,
           needsCdu: bundle.needsCdu,
           needsPower: bundle.needsPower,
           maxTier,

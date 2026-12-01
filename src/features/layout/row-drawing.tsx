@@ -5,7 +5,7 @@ import { assignmentProblem, formatTiles, tilesUsed, tileWidthOf, type DesignLook
 import { tileRect } from '../../domain/layout/floor-plan';
 import { assignmentDesignWarnings, rackDesignCableWarnings } from '../../domain/design/issues';
 import { computeRackMetrics, type RackMetrics } from '../../domain/design/metrics';
-import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
+import { crossCablePowerSplitByAssignment, type CrossCablePowerDelta } from '../../domain/layout/cross-cables';
 import { formatPower } from '../../domain/units';
 import { clickTile, isSelected, isTileSelected, type LayoutSelection } from './selection';
 import { LAYOUT_PAINT, paint } from '../../theme/paint';
@@ -31,6 +31,8 @@ interface Props {
   itDesignIndex?: ReadonlyMap<string, number>;
   /** Pre-computed cross-cable power map (assignmentId -> W). */
   crossPowerMap?: ReadonlyMap<string, number>;
+  /** Pre-computed busbar/cord cross-cable power split map (assignmentId -> delta). */
+  crossPowerSplitMap?: ReadonlyMap<string, CrossCablePowerDelta>;
   /** Pre-computed rack metrics cache by designId. */
   designMetrics?: ReadonlyMap<string, RackMetrics>;
   /** Pre-computed set of rack IDs served by the currently selected infra rack, plus its role. */
@@ -69,6 +71,7 @@ export function RowDrawing({
   rowAssignments,
   itDesignIndex,
   crossPowerMap,
+  crossPowerSplitMap,
   designMetrics,
   selectedInfraServed,
   duplicateNames,
@@ -89,7 +92,9 @@ export function RowDrawing({
         .map((id, idx) => [id, idx]),
     );
   const assignments = rowAssignments ?? layout.assignments.filter((a) => a.rowId === row.id);
-  const crossPower = crossPowerMap ?? (assignments.length ? crossCablePowerByAssignment(lib, designs, layout) : undefined);
+  const crossPowerSplit =
+    crossPowerSplitMap ??
+    (!crossPowerMap && assignments.length ? crossCablePowerSplitByAssignment(lib, designs, layout) : undefined);
   const length = row.tileCount * row.tileWidthMm;
   const frontX = row.frontFacing === 'east' ? rect.x + rect.widthMm : rect.x;
   const rowSelected = isSelected(selection, 'row', row.id);
@@ -115,7 +120,7 @@ export function RowDrawing({
     const d = designs(a.designId);
     const rackM = d ? (designMetrics?.get(a.designId) ?? computeRackMetrics(lib, d)) : undefined;
     const designWarns = d && rackM
-      ? assignmentDesignWarnings(rackM, rackDesignCableWarnings(lib, d), crossPower?.get(a.id) ?? 0)
+      ? assignmentDesignWarnings(rackM, rackDesignCableWarnings(lib, d), crossPowerSplit?.get(a.id) ?? (crossPowerMap?.get(a.id) ?? 0))
       : [];
     if (geomProb || labelProb || designWarns.length > 0) {
       const probs = !geomProb && !labelProb
@@ -200,7 +205,7 @@ export function RowDrawing({
         const hasProblem = Boolean(problems && problems.length > 0);
         const r = tileRect(rect, row, a.startTile, tileWidthOf(lib, design));
         const rackM = design ? (designMetrics?.get(a.designId) ?? computeRackMetrics(lib, design)) : undefined;
-        const power = rackM ? rackM.typicalW + (crossPower?.get(a.id) ?? 0) : 0;
+        const power = rackM ? rackM.typicalW + (crossPowerSplit?.get(a.id)?.totalW ?? crossPowerMap?.get(a.id) ?? 0) : 0;
         const sel = isSelected(selection, 'assignment', a.id);
         const role = assignmentRole(lib, designs, a);
         // IT racks: one colour per rack design (by the design's order among the layout's IT designs).

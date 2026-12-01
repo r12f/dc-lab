@@ -4,7 +4,7 @@ import { rackRole, type RackRole } from '../rack/types';
 import { formatPower } from '../units';
 import type { DcLayout, RackAssignment } from './types';
 import { displayRackLabel } from './assign';
-import { crossCablePowerByAssignment } from './cross-cables';
+import { crossCablePowerSplitByAssignment } from './cross-cables';
 import { spanOf, type DesignLookup } from './tiles';
 
 const EPS = 1e-9;
@@ -188,7 +188,7 @@ export function infraGroups(
     const { group: g, itSet } = entry;
     g.infraIds.push(a.id);
     const rm = m(a);
-    entry.capacityW += role === 'power' ? (rm?.supplyCapacityW ?? 0) : (rm?.coolingCapacityKw ?? 0) * 1000;
+    entry.capacityW += role === 'power' ? (rm?.busbarSupplyCapacityW ?? 0) : (rm?.coolingCapacityKw ?? 0) * 1000;
     for (const it of served.get(a.id)!) {
       if (!itSet.has(it.id)) {
         itSet.add(it.id);
@@ -196,13 +196,21 @@ export function infraGroups(
       }
     }
   }
-  const crossPower = crossCablePowerByAssignment(lib, designs, layout);
+  const crossPower = crossCablePowerSplitByAssignment(lib, designs, layout);
   const out: InfraGroup[] = [];
   for (const { group: g, capacityW } of groups.values()) {
     g.capacityKw = capacityW / 1000;
     const loadW = g.itIds.reduce((n, id) => {
       const a = index.byId.get(id);
-      return n + (a ? (m(a)?.maxW ?? 0) + (crossPower.get(a.id) ?? 0) : 0);
+      if (!a) return n;
+      const rm = m(a);
+      const cross = crossPower.get(a.id);
+      if (role === 'power') {
+        const busbarDemandW = (rm?.busbarMaxW ?? 0) + (cross?.busbarW ?? 0);
+        const inRackBusbarSupplyW = rm?.busbarSupplyCapacityW ?? 0;
+        return n + Math.max(0, busbarDemandW - inRackBusbarSupplyW);
+      }
+      return n + (rm?.maxW ?? 0) + (cross?.totalW ?? 0);
     }, 0);
     g.loadKw = loadW / 1000;
     g.ok = g.capacityKw + EPS >= g.loadKw;
