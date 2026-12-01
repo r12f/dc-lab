@@ -27,6 +27,7 @@ import type { DeviceCategory } from '../../domain/device/types';
 import { isUnmountedPlacement, unitSystemProblem } from '../../domain/design/placement';
 import { repeatCount } from '../../domain/design/sizing';
 import type { RackDesign } from '../../domain/design/types';
+import type { TopoLinkEditHint } from '../../domain/topo/bom';
 import type { VirtualTopo } from '../../domain/topo/virtual';
 import { Button } from '../../ui/button';
 import { Field, Section } from '../../ui/fields';
@@ -501,8 +502,8 @@ interface Props {
   hardware: Map<string, GroupHardware>;
   selection?: TopoSelection;
   onSelect(sel: TopoSelection | undefined): void;
-  /** The edited file; `renamed` when a group got a new name (the view and selection follow it); `renamedLink` when a link got a new name. */
-  onSource(source: string, renamed?: { from: string; to: string }, renamedLink?: { from: string; to: string; index?: number }): void;
+  /** The edited file; `renamed` when a group got a new name (the view and selection follow it); `linkEdit` when links were renamed, deleted, or inserted. */
+  onSource(source: string, renamed?: { from: string; to: string }, linkEdit?: TopoLinkEditHint): void;
   /** Optional notification when one of `group`'s partition keys is renamed (`from` -> `to`). */
   onPartitionRename?(group: string, from: string, to: string): void;
 }
@@ -750,9 +751,10 @@ function GroupPanel({
     return compatiblePoolOptics(lib, vg, pool, device, ghw);
   };
   const remove = () => {
-    const n = linksOfGroup(source, name).length;
+    const indices = linksOfGroup(source, name);
+    const n = indices.length;
     if (!confirm(`Delete group ${name}${n ? ` and the ${n} link${n > 1 ? 's' : ''} using it` : ''}?`)) return;
-    onSource(deleteGroup(source, name));
+    onSource(deleteGroup(source, name), undefined, n ? { kind: 'delete', indices } : undefined);
     onSelect(undefined);
   };
   const newKey = (base: string, taken: string[]) => { let i = 1; while (taken.includes(`${base}${i}`)) i++; return `${base}${i}`; };
@@ -1058,7 +1060,7 @@ function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, in
   const name = text(t.name).trim() || `link ${index + 1}`;
   const remove = () => {
     if (!confirm(`Delete link ${name}?`)) return;
-    onSource(deleteLink(source, index));
+    onSource(deleteLink(source, index), undefined, { kind: 'delete', indices: [index] });
     onSelect(undefined);
   };
   const end = (side: 'from' | 'to') => {

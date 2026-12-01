@@ -59,19 +59,6 @@ export function topoLinkPickKeys(names: readonly string[]): string[] {
   });
 }
 
-function sameNameMultiset(a: readonly string[], b: readonly string[]): boolean {
-  if (a.length !== b.length) return false;
-  const counts = new Map<string, number>();
-  for (const x of a) counts.set(x, (counts.get(x) ?? 0) + 1);
-  for (const y of b) {
-    const n = counts.get(y);
-    if (!n) return false;
-    if (n === 1) counts.delete(y);
-    else counts.set(y, n - 1);
-  }
-  return counts.size === 0;
-}
-
 /**
  * Updates one pick in `TopoBomSettings.items`, migrating any legacy shared `items[cableId]` pick onto sibling links
  * when a per-link `link:<name>` cable pick is edited (returning `undefined` when all picks are Generic).
@@ -104,11 +91,47 @@ function isYamlMap(v: YamlValue | undefined): v is { [k: string]: YamlValue } {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 }
 
-/**
- * Link names of `doc.topo` in YAML order (matching `parseVirtual`'s `link <n>` fallback), or `undefined` when `src`
- * does not parse cleanly with complete `from`/`to` link objects (so mid-typing edits never discard `link:<name>` picks).
- */
-export function parseTopoLinkNames(src: string): string[] | undefined {
+export type TopoLinkEditHint =
+  | { readonly kind?: 'rename'; readonly from: string; readonly to: string; readonly index?: number }
+  | { readonly kind: 'delete'; readonly indices: readonly number[] }
+  | { readonly kind: 'insert'; readonly indices: readonly number[] };
+
+interface ParsedTopoLink {
+  readonly index: number;
+  readonly explicitName?: string;
+  readonly effectiveName: string;
+  readonly pickKey: string;
+  readonly fromGroup: string;
+  readonly fromPorts: string;
+  readonly fromKey: string;
+  readonly toGroup: string;
+  readonly toPorts: string;
+  readonly toKey: string;
+  readonly patternKey: string;
+  readonly mapKey: string;
+  readonly cableKey: string;
+  readonly bodyKey: string;
+  readonly fullKey: string;
+}
+
+function canonicalYaml(v: YamlValue | undefined): string {
+  if (v === undefined || v === null) return '';
+  if (Array.isArray(v)) return `[${v.map((item) => canonicalYaml(item)).join(',')}]`;
+  if (typeof v === 'object') {
+    const keys = Object.keys(v).sort();
+    return `{${keys
+      .filter((k) => v[k] !== undefined && v[k] !== null)
+      .map((k) => `${JSON.stringify(k)}:${canonicalYaml(v[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(String(v).trim());
+}
+
+function scalarField(v: YamlValue | undefined): string {
+  return v === undefined || v === null || typeof v === 'object' ? '' : String(v).trim();
+}
+
+function parseTopoLinks(src: string): ParsedTopoLink[] | undefined {
   let doc: YamlValue;
   try {
     doc = parseYaml(src);
@@ -120,21 +143,339 @@ export function parseTopoLinkNames(src: string): string[] | undefined {
   const rawTopo = doc.topo;
   if (rawTopo === undefined || rawTopo === null) return [];
   if (!Array.isArray(rawTopo)) return undefined;
-  const names: string[] = [];
+
+  const rawEntries: Omit<ParsedTopoLink, 'pickKey'>[] = [];
   for (let i = 0; i < rawTopo.length; i += 1) {
     const entry = rawTopo[i];
     if (!isYamlMap(entry) || !isYamlMap(entry.from) || !isYamlMap(entry.to)) {
       return undefined;
     }
-    const rawName = entry.name === undefined || entry.name === null ? undefined : String(entry.name).trim();
-    names.push(rawName ? rawName : `link ${i + 1}`);
+    const explicitName = scalarField(entry.name) || undefined;
+    const effectiveName = explicitName ?? `link ${i + 1}`;
+    const fromGroup = scalarField(entry.from.group);
+    const fromPorts = scalarField(entry.from.ports);
+    const fromKey = canonicalYaml(entry.from);
+    const toGroup = scalarField(entry.to.group);
+    const toPorts = scalarField(entry.to.ports);
+    const toKey = canonicalYaml(entry.to);
+    const patternKey = canonicalYaml(entry.pattern);
+    const mapKey = canonicalYaml(entry.map);
+    const cableKey = scalarField(entry.cable);
+    const bodyKey = `${fromKey}\u0000${toKey}\u0000${patternKey}\u0000${mapKey}\u0000${cableKey}`;
+    const fullKey = `${explicitName ?? ''}\u0000${bodyKey}`;
+    rawEntries.push({
+      index: i,
+      ...(explicitName !== undefined ? { explicitName } : {}),
+      effectiveName,
+      fromGroup,
+      fromPorts,
+      fromKey,
+      toGroup,
+      toPorts,
+      toKey,
+      patternKey,
+      mapKey,
+      cableKey,
+      bodyKey,
+      fullKey,
+    });
   }
-  return names;
+
+  const pickKeys = topoLinkPickKeys(rawEntries.map((e) => e.effectiveName));
+  return rawEntries.map((e, idx) => ({ ...e, pickKey: pickKeys[idx]! }));
+}
+
+/**
+ * Link names of `doc.topo` in YAML order (matching `parseVirtual`'s `link <n>` fallback), or `undefined` when `src`
+ * does not parse cleanly with complete `from`/`to` link objects (so mid-typing edits never discard `link:<name>` picks).
+ */
+export function parseTopoLinkNames(src: string): string[] | undefined {
+  return parseTopoLinks(src)?.map((l) => l.effectiveName);
+}
+
+function partialBodyScore(p: ParsedTopoLink, n: ParsedTopoLink): number {
+  let s = 0;
+  if (p.fromKey === n.fromKey) s += 800;
+  else if (p.fromGroup && p.fromGroup === n.fromGroup) s += 250;
+  else if (p.fromPorts && p.fromPorts === n.fromPorts) s += 100;
+
+  if (p.toKey === n.toKey) s += 800;
+  else if (p.toGroup && p.toGroup === n.toGroup) s += 250;
+  else if (p.toPorts && p.toPorts === n.toPorts) s += 100;
+
+  if (p.patternKey === n.patternKey) s += 200;
+  if (p.mapKey && p.mapKey === n.mapKey) s += 150;
+  if (p.cableKey && p.cableKey === n.cableKey) s += 300;
+  return s;
+}
+
+function linkSimilarity(
+  p: ParsedTopoLink,
+  n: ParsedTopoLink,
+  sameLength: boolean,
+  renameHint?: { from: string; to: string },
+): number {
+  if (p.fullKey === n.fullKey) return 10_000;
+  if (
+    renameHint &&
+    renameHint.from !== renameHint.to &&
+    p.effectiveName === renameHint.from &&
+    n.effectiveName === renameHint.to
+  ) {
+    return 9_500;
+  }
+  if (p.bodyKey === n.bodyKey) return 8_000;
+  if (p.explicitName !== undefined && p.explicitName === n.explicitName) {
+    return 5_000 + partialBodyScore(p, n);
+  }
+  if (p.fromKey === n.fromKey && p.toKey === n.toKey) {
+    const base = p.explicitName === n.explicitName ? 3_500 : 2_500;
+    return (
+      base +
+      (p.patternKey === n.patternKey ? 200 : 0) +
+      (p.mapKey && p.mapKey === n.mapKey ? 150 : 0) +
+      (p.cableKey && p.cableKey === n.cableKey ? 300 : 0)
+    );
+  }
+  if (sameLength && p.explicitName === undefined && n.explicitName === undefined) {
+    const oneEndMatches = p.fromKey === n.fromKey || p.toKey === n.toKey;
+    const portsMatch = Boolean(p.fromPorts && p.fromPorts === n.fromPorts && p.toPorts && p.toPorts === n.toPorts);
+    const groupsMatch = Boolean(p.fromGroup && p.fromGroup === n.fromGroup && p.toGroup && p.toGroup === n.toGroup);
+    const sameIdxRelated =
+      p.index === n.index &&
+      Boolean(
+        (p.fromGroup && p.fromGroup === n.fromGroup) ||
+          (p.toGroup && p.toGroup === n.toGroup) ||
+          (p.fromPorts && p.fromPorts === n.fromPorts) ||
+          (p.toPorts && p.toPorts === n.toPorts) ||
+          (p.cableKey && p.cableKey === n.cableKey),
+      );
+    if (oneEndMatches || portsMatch || groupsMatch || sameIdxRelated) {
+      return 1_000 + partialBodyScore(p, n) + (p.index === n.index ? 100 : 0);
+    }
+  }
+  return 0;
+}
+
+function maxWeightMatching(weights: readonly (readonly number[])[]): [number, number][] {
+  const m = weights.length;
+  const n = m > 0 ? weights[0]!.length : 0;
+  if (m === 0 || n === 0) return [];
+
+  const transposed = m > n;
+  const rows = transposed ? n : m;
+  const cols = transposed ? m : n;
+
+  const u = new Float64Array(rows + 1);
+  const v = new Float64Array(cols + 1);
+  const p = new Int32Array(cols + 1);
+  const way = new Int32Array(cols + 1);
+  const minv = new Float64Array(cols + 1);
+  const used = new Uint8Array(cols + 1);
+
+  for (let i = 1; i <= rows; i += 1) {
+    p[0] = i;
+    let j0 = 0;
+    minv.fill(Infinity);
+    used.fill(0);
+    do {
+      used[j0] = 1;
+      const i0 = p[j0]!;
+      let delta = Infinity;
+      let j1 = 0;
+      for (let j = 1; j <= cols; j += 1) {
+        if (used[j]) continue;
+        const w = transposed ? weights[j - 1]![i0 - 1]! : weights[i0 - 1]![j - 1]!;
+        const cur = -w - u[i0]! - v[j]!;
+        if (cur < minv[j]!) {
+          minv[j] = cur;
+          way[j] = j0;
+        }
+        if (minv[j]! < delta) {
+          delta = minv[j]!;
+          j1 = j;
+        }
+      }
+      for (let j = 0; j <= cols; j += 1) {
+        if (used[j]) {
+          u[p[j]!] += delta;
+          v[j] -= delta;
+        } else {
+          minv[j] -= delta;
+        }
+      }
+      j0 = j1;
+    } while (p[j0] !== 0);
+
+    do {
+      const j1 = way[j0]!;
+      p[j0] = p[j1]!;
+      j0 = j1;
+    } while (j0 !== 0);
+  }
+
+  const pairs: [number, number][] = [];
+  for (let j = 1; j <= cols; j += 1) {
+    const i = p[j]!;
+    if (i === 0) continue;
+    const prevIdx = transposed ? j - 1 : i - 1;
+    const nextIdx = transposed ? i - 1 : j - 1;
+    if (weights[prevIdx]![nextIdx]! > 0) {
+      pairs.push([prevIdx, nextIdx]);
+    }
+  }
+  pairs.sort((a, b) => a[0] - b[0]);
+  return pairs;
+}
+
+function matchWindow(
+  prev: readonly ParsedTopoLink[],
+  next: readonly ParsedTopoLink[],
+  sameLength: boolean,
+  renameHint?: { from: string; to: string },
+): [number, number][] {
+  const m = prev.length;
+  const n = next.length;
+  if (m === 0 || n === 0) return [];
+
+  const maxDim = Math.max(m, n) + 1;
+  const simScale = 4 * maxDim * maxDim * maxDim;
+  const sims: number[][] = [];
+  const weights: number[][] = [];
+
+  for (let i = 0; i < m; i += 1) {
+    const p = prev[i]!;
+    const simRow: number[] = [];
+    const wRow: number[] = [];
+    for (let j = 0; j < n; j += 1) {
+      const sim = linkSimilarity(p, next[j]!, sameLength, renameHint);
+      simRow.push(sim);
+      if (sim <= 0) {
+        wRow.push(0);
+      } else {
+        const alignDist = Math.min(Math.abs(i - j), Math.abs(m - i - (n - j)));
+        const posBonus = ((maxDim - alignDist) * 2 + (i === j ? 1 : 0)) * maxDim + (maxDim - 1 - j);
+        wRow.push(sim * simScale + posBonus);
+      }
+    }
+    sims.push(simRow);
+    weights.push(wRow);
+  }
+
+  const pairs = maxWeightMatching(weights);
+
+  // Eliminate equal-similarity crossings so identical or tied links keep their relative YAML order.
+  let swapped = true;
+  while (swapped) {
+    swapped = false;
+    for (let a = 0; a < pairs.length; a += 1) {
+      for (let b = a + 1; b < pairs.length; b += 1) {
+        const [i1, j1] = pairs[a]!;
+        const [i2, j2] = pairs[b]!;
+        if (j1 > j2) {
+          const curSim = sims[i1]![j1]! + sims[i2]![j2]!;
+          const uncrossedSim = sims[i1]![j2]! + sims[i2]![j1]!;
+          if (uncrossedSim >= curSim && sims[i1]![j2]! > 0 && sims[i2]![j1]! > 0) {
+            pairs[a] = [i1, j2];
+            pairs[b] = [i2, j1];
+            swapped = true;
+          }
+        }
+      }
+    }
+  }
+
+  return pairs;
+}
+
+function matchTopoLinks(
+  prev: readonly ParsedTopoLink[],
+  next: readonly ParsedTopoLink[],
+  hint?: TopoLinkEditHint,
+): [number, number][] {
+  if (prev.length === 0 || next.length === 0) return [];
+
+  if (!hint && prev.length === next.length && prev.every((p, i) => p.fullKey === next[i]!.fullKey)) {
+    return prev.map((_, i): [number, number] => [i, i]);
+  }
+
+  if (hint?.kind === 'delete') {
+    const deleted = new Set(hint.indices.filter((idx) => idx >= 0 && idx < prev.length));
+    if (deleted.size > 0 && prev.length - deleted.size === next.length) {
+      const pairs: [number, number][] = [];
+      let nextIdx = 0;
+      for (let i = 0; i < prev.length; i += 1) {
+        if (deleted.has(i)) continue;
+        pairs.push([i, nextIdx]);
+        nextIdx += 1;
+      }
+      return pairs;
+    }
+  }
+
+  if (hint?.kind === 'insert') {
+    const inserted = new Set(hint.indices.filter((idx) => idx >= 0 && idx < next.length));
+    if (inserted.size > 0 && prev.length + inserted.size === next.length) {
+      const pairs: [number, number][] = [];
+      let prevIdx = 0;
+      for (let j = 0; j < next.length; j += 1) {
+        if (inserted.has(j)) continue;
+        pairs.push([prevIdx, j]);
+        prevIdx += 1;
+      }
+      return pairs;
+    }
+  }
+
+  const renameHint =
+    hint && (!hint.kind || hint.kind === 'rename') ? { from: hint.from, to: hint.to, index: hint.index } : undefined;
+  if (
+    renameHint &&
+    renameHint.index !== undefined &&
+    prev.length === next.length &&
+    renameHint.index >= 0 &&
+    renameHint.index < prev.length
+  ) {
+    return prev.map((_, i): [number, number] => [i, i]);
+  }
+
+  const sameLength = prev.length === next.length;
+  if (Math.max(prev.length, next.length) > 128) {
+    let prefix = 0;
+    while (prefix < prev.length && prefix < next.length && prev[prefix]!.fullKey === next[prefix]!.fullKey) {
+      prefix += 1;
+    }
+    let suffix = 0;
+    while (
+      suffix < prev.length - prefix &&
+      suffix < next.length - prefix &&
+      prev[prev.length - 1 - suffix]!.fullKey === next[next.length - 1 - suffix]!.fullKey
+    ) {
+      suffix += 1;
+    }
+    const prefixPairs: [number, number][] = Array.from({ length: prefix }, (_, i) => [i, i]);
+    const suffixPairs: [number, number][] = Array.from({ length: suffix }, (_, k) => [
+      prev.length - suffix + k,
+      next.length - suffix + k,
+    ]);
+    const midPrev = prev.slice(prefix, prev.length - suffix);
+    const midNext = next.slice(prefix, next.length - suffix);
+    const midPairs =
+      Math.max(midPrev.length, midNext.length) <= 128
+        ? matchWindow(midPrev, midNext, sameLength, renameHint).map(
+            ([pi, nj]): [number, number] => [prefix + pi, prefix + nj],
+          )
+        : [];
+    return [...prefixPairs, ...midPairs, ...suffixPairs];
+  }
+
+  return matchWindow(prev, next, sameLength, renameHint);
 }
 
 /**
  * Reconciles `TopoBomSettings.items` across topology source edits:
- * - Carries per-link picks across Link inspector renames or in-place YAML `name:` edits (including disambiguated duplicate names);
+ * - Carries per-link picks across Link inspector edits, renames, reorderings, insertions, and deletions
+ *   (including unnamed `link <n>` links and disambiguated duplicate link names);
  * - Preserves picks untouched when `nextSource` is temporarily unparseable or incomplete while typing;
  * - Prunes orphaned `link:*` keys when links (or groups owning them) are deleted so newly added links start at `Generic`.
  */
@@ -142,23 +483,23 @@ export function reconcileTopoBomItems(
   prevSource: string,
   nextSource: string,
   items: Record<string, string> | undefined,
-  explicitRename?: { from: string; to: string; index?: number },
+  linkEdit?: TopoLinkEditHint,
 ): Record<string, string> | undefined {
   if (!items || Object.keys(items).length === 0) return undefined;
 
   const next: Record<string, string> = { ...items };
-  const prevNames = parseTopoLinkNames(prevSource);
-  const nextNames = parseTopoLinkNames(nextSource);
-  const prevKeys = prevNames ? topoLinkPickKeys(prevNames) : undefined;
-  const nextKeys = nextNames ? topoLinkPickKeys(nextNames) : undefined;
+  const prevLinks = parseTopoLinks(prevSource);
+  const nextLinks = parseTopoLinks(nextSource);
+  const renameHint =
+    linkEdit && (!linkEdit.kind || linkEdit.kind === 'rename') ? linkEdit : undefined;
 
-  if (!nextNames || !nextKeys) {
-    if (explicitRename && explicitRename.from !== explicitRename.to) {
+  if (!nextLinks) {
+    if (renameHint && renameHint.from !== renameHint.to) {
       const oldKey =
-        prevKeys && explicitRename.index !== undefined && prevKeys[explicitRename.index]
-          ? prevKeys[explicitRename.index]!
-          : linkPickKey(explicitRename.from);
-      const newKey = linkPickKey(explicitRename.to);
+        prevLinks && renameHint.index !== undefined && prevLinks[renameHint.index]
+          ? prevLinks[renameHint.index]!.pickKey
+          : linkPickKey(renameHint.from);
+      const newKey = linkPickKey(renameHint.to);
       if (Object.hasOwn(next, oldKey)) {
         next[newKey] = next[oldKey];
         delete next[oldKey];
@@ -167,32 +508,34 @@ export function reconcileTopoBomItems(
     return Object.keys(next).length ? next : undefined;
   }
 
-  if (prevNames && prevKeys && prevKeys.length === nextKeys.length) {
-    if (!sameNameMultiset(prevNames, nextNames)) {
-      const snapshot: Record<string, string> = { ...next };
-      for (const pk of prevKeys) {
-        delete next[pk];
-      }
-      for (let i = 0; i < prevKeys.length; i += 1) {
-        const pk = prevKeys[i]!;
-        const nk = nextKeys[i]!;
-        if (Object.hasOwn(snapshot, pk)) {
-          next[nk] = snapshot[pk];
-        }
+  if (prevLinks) {
+    const prevLinkPicks = prevLinks.map((l) => (Object.hasOwn(next, l.pickKey) ? next[l.pickKey] : undefined));
+    for (const k of Object.keys(next)) {
+      if (k.startsWith('link:')) {
+        delete next[k];
       }
     }
-  } else if (explicitRename && explicitRename.from !== explicitRename.to) {
-    const oldKey = linkPickKey(explicitRename.from);
-    const newKey = linkPickKey(explicitRename.to);
+    for (const [prevIdx, nextIdx] of matchTopoLinks(prevLinks, nextLinks, linkEdit)) {
+      const picked = prevLinkPicks[prevIdx];
+      if (picked !== undefined) {
+        next[nextLinks[nextIdx]!.pickKey] = picked;
+      }
+    }
+    return Object.keys(next).length ? next : undefined;
+  }
+
+  if (renameHint && renameHint.from !== renameHint.to) {
+    const oldKey = linkPickKey(renameHint.from);
+    const newKey = linkPickKey(renameHint.to);
     if (Object.hasOwn(next, oldKey)) {
       next[newKey] = next[oldKey];
-      if (!nextNames.includes(explicitRename.from)) {
+      if (!nextLinks.some((l) => l.effectiveName === renameHint.from)) {
         delete next[oldKey];
       }
     }
   }
 
-  const activeLinkKeys = new Set(nextKeys);
+  const activeLinkKeys = new Set(nextLinks.map((l) => l.pickKey));
   for (const k of Object.keys(next)) {
     if (k.startsWith('link:') && !activeLinkKeys.has(k)) {
       delete next[k];

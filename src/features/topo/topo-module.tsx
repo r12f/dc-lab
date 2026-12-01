@@ -25,7 +25,12 @@ import {
   type DiagramOptions,
   type DiagramView,
 } from '../../domain/topo/diagram';
-import { parseTopoLinkNames, reconcileTopoBomItems, type TopoBomSettings } from '../../domain/topo/bom';
+import {
+  parseTopoLinkNames,
+  reconcileTopoBomItems,
+  type TopoBomSettings,
+  type TopoLinkEditHint,
+} from '../../domain/topo/bom';
 import { hardwareProblems, topoHardware } from '../../domain/topo/hardware';
 import { deviceIdProblems } from '../../domain/topo/devices';
 import { addGroup, addLink, newGroupName, newLinkName, setLinkField } from '../../domain/topo/edit';
@@ -303,17 +308,27 @@ export function TopoModule() {
   const [options, setOptions] = useState<DiagramOptions>(DEFAULT_OPTIONS);
   const [selection, setSelection] = useState<TopoSelection>();
   const [generateOpen, setGenerateOpen] = useState(false);
-  const lastValidSourceByTopoRef = useRef<Map<string, string>>(new Map());
+  const lastValidSourceByTopoRef = useRef<Map<string, { lastValid?: string; lastSeen: string }>>(new Map());
   useEffect(() => {
     setSelection(undefined);
     setGenerateOpen(false);
   }, [selectedId]);
   const topo = topologies.find((t) => t.id === selectedId);
-  useMemo(() => {
-    if (topo && parseTopoLinkNames(topo.source) !== undefined) {
-      lastValidSourceByTopoRef.current.set(topo.id, topo.source);
+  useEffect(() => {
+    const liveIds = new Set(topologies.map((t) => t.id));
+    for (const k of lastValidSourceByTopoRef.current.keys()) {
+      if (!liveIds.has(k)) lastValidSourceByTopoRef.current.delete(k);
     }
-  }, [topo]);
+    if (topo) {
+      const prev = lastValidSourceByTopoRef.current.get(topo.id);
+      if (!prev || prev.lastSeen !== topo.source) {
+        lastValidSourceByTopoRef.current.set(topo.id, {
+          lastValid: parseTopoLinkNames(topo.source) !== undefined ? topo.source : undefined,
+          lastSeen: topo.source,
+        });
+      }
+    }
+  }, [topologies, topo]);
   // Parse off the typing path: the diagram follows the source a frame later on big files.
   const source = useDeferredValue(topo?.source ?? '');
   const virtual = useMemo(() => parseVirtual(source), [source]);
@@ -354,18 +369,21 @@ export function TopoModule() {
 
   /** A new file text; a renamed group carries its moved / collapsed state, split choice and selection along. */
   const setSource = useCallback(
-    (next: string, renamed?: { from: string; to: string }, renamedLink?: { from: string; to: string; index?: number }) => {
+    (next: string, renamed?: { from: string; to: string }, linkEdit?: TopoLinkEditHint) => {
       const curTopo = topoRef.current;
       if (!curTopo) return;
       update('topologies', curTopo.id, (t) => {
+        const tracked = lastValidSourceByTopoRef.current.get(t.id);
         const baselineSource =
           parseTopoLinkNames(t.source) !== undefined
             ? t.source
-            : (lastValidSourceByTopoRef.current.get(t.id) ?? t.source);
-        const nextItems = reconcileTopoBomItems(baselineSource, next, t.bom?.items, renamedLink);
-        if (parseTopoLinkNames(next) !== undefined) {
-          lastValidSourceByTopoRef.current.set(t.id, next);
-        }
+            : (tracked && tracked.lastSeen === t.source && tracked.lastValid !== undefined ? tracked.lastValid : t.source);
+        const nextItems = reconcileTopoBomItems(baselineSource, next, t.bom?.items, linkEdit);
+        const nextValid = parseTopoLinkNames(next) !== undefined;
+        lastValidSourceByTopoRef.current.set(t.id, {
+          lastValid: nextValid ? next : (parseTopoLinkNames(baselineSource) !== undefined ? baselineSource : undefined),
+          lastSeen: next,
+        });
         const nextBom: TopoBomSettings | undefined = nextItems ? { ...t.bom, items: nextItems } : undefined;
         const { bom: _prevBom, ...rest } = t;
         return {
@@ -418,7 +436,7 @@ export function TopoModule() {
         to: { group: to, ports: pool(to) },
         pattern: { type: 'mesh', per_pair: 1 },
       });
-      setSource(next);
+      setSource(next, undefined, { kind: 'insert', indices: [index] });
       setSelection({ kind: 'link', index });
     },
     [setSource],
@@ -497,7 +515,7 @@ export function TopoModule() {
   const duplicate = (id: string) => {
     const src = topologies.find((t) => t.id === id);
     if (!src) return;
-    const copy = { ...src, id: uniqueId(`${src.id}-copy`, topologies.map((x) => x.id)), name: `${src.name} (copy)` };
+    const copy = { ...structuredClone(src), id: uniqueId(`${src.id}-copy`, topologies.map((x) => x.id)), name: `${src.name} (copy)` };
     upsert('topologies', copy);
     select('topo', copy.id);
   };
