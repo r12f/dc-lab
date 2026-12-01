@@ -5,7 +5,7 @@ import { displayRackLabel } from '../../domain/layout/assign';
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { applicableCrossCables, crossCableWarnings, crossEndKey, crossEndsReachLimit, crossRackLayout, estimateRackPairLengthM, hasRackPairTrayRoute, planCrossCables, pruneCrossCables, usedCrossEnds } from '../../domain/layout/cross-cables';
 import { isDirectAttach } from '../../domain/optics/cable-types';
-import { endpointKey } from '../../domain/design/cable-assign';
+import { endpointKey, pickDefaultCable } from '../../domain/design/cable-assign';
 import { canonicalEndpoint, crossRackKeys } from '../../domain/design/cross-rack';
 import { expandPlacements, isUnmountedPlacementInstance } from '../../domain/design/placement';
 import { faceRows, groupCols, portCell, portName } from '../../domain/device/ports';
@@ -78,8 +78,10 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
   );
   const layoutWarnings = useMemo(() => crossCableWarnings(lib, designs, prunedLayout), [lib, designs, prunedLayout]);
   const cables = sameRack ? [] : applicableCrossCables(lib, designs, prunedLayout, selA, selB);
-  const media = cables.some((m) => m.id === mediaId) ? mediaId : cables[0]?.id ?? '';
-  const selectedMedia = media ? lib.cableMedia.get(media) : undefined;
+  const selectedMedia = pickDefaultCable(cables, mediaId, selA.length > 0 && selB.length > 0, (m) =>
+    planCrossCables(lib, designs, prunedLayout, selA, selB, m.id),
+  );
+  const media = selectedMedia?.id ?? '';
   const selReachLimit = useMemo(
     () => crossEndsReachLimit(lib, designs, prunedLayout, [...selA, ...selB]),
     [lib, designs, prunedLayout, selA, selB],
@@ -170,6 +172,7 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
                     : m.name,
               }))
             : [{ value: '', label: 'No cable fits' }]}
+          disabled={!cables.length}
           onChange={setMediaId} />
         {plan?.error && <p className="warn">{plan.error}</p>}
         {!plan?.error && !pairHasTrayRoute && pairLengthM !== undefined && (
@@ -202,7 +205,9 @@ function SideColumn({ lib, designs, layout, side, rackId, selected, used, peers,
   selected: CrossRackEnd[]; used: Map<string, string>; peers: Set<string>; onMark(e: CrossRackEnd, on: boolean): void; onClear(): void;
 }) {
   // Press on a connector and sweep over others: they all take the pressed connector's new state (select / deselect).
-  const sweep = useRef<boolean | undefined>(undefined);
+  // Ignore pointerenter at the initial press coordinates so vertical layout shifts (e.g. a warning banner appearing
+  // above the columns on pointerdown) cannot sweep a neighbouring row under a stationary click.
+  const sweep = useRef<{ on: boolean; x: number; y: number } | undefined>(undefined);
   useEffect(() => {
     const up = () => { sweep.current = undefined; };
     window.addEventListener('pointerup', up);
@@ -269,10 +274,15 @@ function SideColumn({ lib, designs, layout, side, rackId, selected, used, peers,
                                 ev.preventDefault();
                                 // Release implicit (touch / pen) capture so pointerenter fires on the connectors swept over.
                                 (ev.currentTarget as Element).releasePointerCapture?.(ev.pointerId);
-                                sweep.current = !sel.has(k);
-                                onMark(e, sweep.current);
+                                const on = !sel.has(k);
+                                sweep.current = { on, x: ev.clientX, y: ev.clientY };
+                                onMark(e, on);
                               }}
-                              onPointerEnter={() => { if (sweep.current !== undefined) onMark(e, sweep.current); }}>{label}</button>
+                              onPointerEnter={(ev) => {
+                                if (!sweep.current) return;
+                                if (ev.clientX === sweep.current.x && ev.clientY === sweep.current.y) return;
+                                onMark(e, sweep.current.on);
+                              }}>{label}</button>
                           );
                         })}
                       </div>

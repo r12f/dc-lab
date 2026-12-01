@@ -114,9 +114,11 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
   - **Selecting**: press on a connector and drag across others to select them; starting on a selected one
     drags to deselect. Cabled connectors select the same way (selecting one also opens its run); Assign
     is rejected while the selection holds a cabled connector.
-  - **Cable list** shows only cables that fit the selection: each end's connector mates, the fiber type
+  - **Cable list** shows only cables whose physical ends fit the selection: each end's connector mates, the fiber type
     matches the leg's reach (SMF/MMF), direct-attach speed matches the port; a cable that fits only the other
-    way round (e.g. an MPO→4xLC breakout selected LC side first) is offered and laid reversed.
+    way round (e.g. an MPO→4xLC breakout selected LC side first) is offered and laid reversed. Compatible cables
+    remain selectable when `Assign` is blocked by an unequal `A`/`B` count, non-multiple breakout connector count,
+    an already-connected port, or a cross-rack port so the toolbar surfaces the specific `.warn` message; `No cable fits the selection` is shown only when no cable physically matches the selected endpoints.
   - A end = connectors on the first device selected, B end = connectors on the other devices; a selection on
     one device only is split in halves. Each end is ordered by faceplate position.
   - **Assign** repeats the chosen cable over the selection: A taken `ends.a.count` at a time, B

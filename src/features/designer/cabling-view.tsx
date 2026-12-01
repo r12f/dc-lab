@@ -3,7 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState, type PointerEvent, type Ref
 import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, CableRoute, Placement, RackDesign } from '../../domain/design/types';
 import type { DeviceDefinition, PortFace, PortGroup } from '../../domain/device/types';
-import { applicableCables, deviceFaceSeenFrom, endpointKey, endpointLeg, planCable, splitSelection, usedConnectors } from '../../domain/design/cable-assign';
+import { applicableCables, deviceFaceSeenFrom, endpointKey, endpointLeg, pickDefaultCable, planCable, splitSelection, usedConnectors } from '../../domain/design/cable-assign';
 import { estimateLengthM } from '../../domain/design/cabling';
 import { endpointLabel } from '../../domain/design/connectors';
 import { designIssues } from '../../domain/design/issues';
@@ -422,7 +422,9 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
   const a = byFaceplate(split.a);
   const b = byFaceplate(split.b);
   const cables = applicableCables(lib, design, a, b);
-  const media = cables.find((c) => c.id === mediaId) ?? cables[0];
+  const media = pickDefaultCable(cables, mediaId, a.length > 0 && b.length > 0, (m) =>
+    planCable(lib, design, a, b, m.id, route),
+  );
   const plan = activeSelection.length && media ? planCable(lib, design, a, b, media.id, route) : undefined;
   const plannedMaxLen = plan && !plan.error && media
     ? Math.max(0, ...plan.runs.map((r) => estimateLengthM(lib, design, r) ?? 0))
