@@ -2,7 +2,7 @@ import type { Library } from '../library/library';
 import { findGroup, parsePortRef } from '../device/ports';
 import { pruneGroupSettingsMap, prunePortSettingsMap, validPortGroupCounts, validPortGroups } from '../device/port-settings';
 import { portLegs, type PortLeg } from '../ports/legs';
-import { trimEndpointsForEndCount } from './connectors';
+import { trimCableRunForMedia } from './connectors';
 import type { CableEndpoint, CableRun, Placement, RackDesign } from './types';
 import { resolvePlacedPort } from './optics';
 import { findPlacementInstance, isUnmountedPlacementInstance, placementInstanceLabel } from './placement';
@@ -198,11 +198,11 @@ export function reconcileDesignPorts(lib: Library, design: RackDesign): RackDesi
   };
   const nextCables: CableRun[] = [];
   for (const run of base.cables) {
-    const media = lib.cableMedia.get(run.mediaId);
     const mappedFrom = mapEnds(run.from);
     const mappedTo = mapEnds(run.to);
-    const from = media ? trimEndpointsForEndCount(mappedFrom, media.ends.a.count) : mappedFrom;
-    const to = media ? trimEndpointsForEndCount(mappedTo, media.ends.b.count) : mappedTo;
+    const mappedRun =
+      mappedFrom === run.from && mappedTo === run.to ? run : { ...run, from: mappedFrom, to: mappedTo };
+    const { from, to } = trimCableRunForMedia(lib, base, mappedRun);
     if (from !== mappedFrom || to !== mappedTo) cablesChanged = true;
     if ((run.from.length > 0 && from.length === 0) || (run.to.length > 0 && to.length === 0)) {
       cablesChanged = true;
