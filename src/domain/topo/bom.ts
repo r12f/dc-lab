@@ -15,6 +15,7 @@ import {
   isTopoGroupDevice,
   planLinkCables,
   poolSpeeds,
+  resolveEffectivePoolOptic,
   resolveValidPoolOptic,
   topoHardware,
   type GroupHardware,
@@ -503,8 +504,12 @@ function buildCableBom(
   return v.links.map((l, rowIdx): CableBomRow => {
     const ga = byName.get(l.from.group);
     const gb = byName.get(l.to.group);
-    const fromOpticId = ga?.poolOptics[l.from.ports];
-    const toOpticId = gb?.poolOptics[l.to.ports];
+    const fromOpticId =
+      ga?.poolOptics[l.from.ports] ??
+      (ga ? resolveEffectivePoolOptic(lib, ga, l.from.ports, hw.get(l.from.group))?.id : undefined);
+    const toOpticId =
+      gb?.poolOptics[l.to.ports] ??
+      (gb ? resolveEffectivePoolOptic(lib, gb, l.to.ports, hw.get(l.to.group))?.id : undefined);
     const est = estByLinkIdx.get(l.index);
     const media = l.cable ? lib.cableMedia.get(l.cable) : undefined;
     const pickKey = pickKeys[rowIdx]!;

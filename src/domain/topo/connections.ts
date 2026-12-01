@@ -15,8 +15,8 @@ import {
   buildStreamingPoolTables,
   orientStreamingLinkCable,
   packIndexedComponentsIntoAssemblies,
+  resolveEffectivePoolOptic,
   resolveLinkCablePrefixes,
-  resolveValidPoolOptic,
   topoHardware,
   type DevicePort,
   type GroupHardware,
@@ -493,9 +493,9 @@ export function* streamTopoConnectionsCsv(
 
     const fromHw = hardware.get(fromGroup.name);
     const toHw = hardware.get(toGroup.name);
-    const validFromOptic = resolveValidPoolOptic(lib, fromGroup, link.from.ports, fromHw);
+    const validFromOptic = resolveEffectivePoolOptic(lib, fromGroup, link.from.ports, fromHw);
     const fromOpticName = validFromOptic ? validFromOptic.name : '';
-    const validToOptic = resolveValidPoolOptic(lib, toGroup, link.to.ports, toHw);
+    const validToOptic = resolveEffectivePoolOptic(lib, toGroup, link.to.ports, toHw);
     const toOpticName = validToOptic ? validToOptic.name : '';
 
     const sideA = buildPreencodedSlotSide(fromGroup, link.from.ports, fromOpticName, fromHw);
@@ -1136,8 +1136,8 @@ export function expandTopoConnections(
 
     const fromHw = hardware.get(fromGroup.name);
     const toHw = hardware.get(toGroup.name);
-    const validFromOptic = resolveValidPoolOptic(lib, fromGroup, link.from.ports, fromHw);
-    const validToOptic = resolveValidPoolOptic(lib, toGroup, link.to.ports, toHw);
+    const validFromOptic = resolveEffectivePoolOptic(lib, fromGroup, link.from.ports, fromHw);
+    const validToOptic = resolveEffectivePoolOptic(lib, toGroup, link.to.ports, toHw);
 
     const rawCableId = link.cable ?? '';
     const media = rawCableId ? lib.cableMedia.get(rawCableId) : undefined;

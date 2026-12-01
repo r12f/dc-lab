@@ -6,7 +6,7 @@ import type { CableMedia } from '../../domain/optics/types';
 import { formatValue, valueOf } from '../../domain/properties/properties';
 import type { PropertyDef } from '../../domain/properties/types';
 import { cableBomPropertyDefs, type CableBomRow } from '../../domain/topo/bom';
-import { compatibleLinkCables, isPoolOpticValid, topoHardware, type GroupHardware } from '../../domain/topo/hardware';
+import { compatibleLinkCables, resolveEffectivePoolOptic, topoHardware, type GroupHardware } from '../../domain/topo/hardware';
 import type { VirtualTopo } from '../../domain/topo/virtual';
 import { formatPower } from '../../domain/units';
 import { Section } from '../../ui/fields';
@@ -77,7 +77,9 @@ function renderTopoConnections(
     const o = lib.optics.get(id);
     if (!o) return `${id} (unknown)`;
     const g = groupByName.get(groupName);
-    return !g || isPoolOpticValid(lib, g, pool, resolvedHw.get(groupName)) ? o.name : `${o.name} (incompatible)`;
+    return !g || resolveEffectivePoolOptic(lib, g, pool, resolvedHw.get(groupName))?.id === id
+      ? o.name
+      : `${o.name} (incompatible)`;
   };
 
   return (

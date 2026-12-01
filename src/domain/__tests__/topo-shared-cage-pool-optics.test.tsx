@@ -6,12 +6,14 @@ import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { estimateTopoBom, unifiedTopoBomToCsv } from '../topo/bom';
 import { connectionsToCsv, expandTopoConnections, streamTopoConnectionsCsv } from '../topo/connections';
-import { setGroupField } from '../topo/edit';
+import { setGroupField, setLinkField } from '../topo/edit';
 import {
   compatibleLinkCables,
   compatiblePoolOptics,
   hardwareProblems,
   isPoolOpticValid,
+  resolveEffectivePoolOptic,
+  resolveValidPoolOptic,
   topoHardware,
 } from '../topo/hardware';
 import { parseVirtual } from '../topo/virtual';
@@ -501,5 +503,278 @@ topo:
     ]);
     expect(compatibleLinkCables(lib, vDac, vDac.links[0])).toEqual([]);
     expect(estimateTopoBom(lib, vDac, {}).cableBom[0].qty).toBe(0);
+  });
+
+  it('inherits valid shared-cage transceivers on optic-less sibling breakout pools for links, Link BOM, and CSV exports, and filters Pool optic choices by breakout mode and any sibling cage owner', () => {
+    const stripedPodYaml = `topology: acme-striped-pod
+version: 1
+
+device_set_groups:
+  server:
+    role: server
+    count: 8
+    device_type: switch-32x400g-qsfpdd
+    ports:
+      nic:
+        ports: p1
+        optic: qsfpdd-400g-dr4
+
+  t0:
+    role: tor
+    count: 2
+    device_type: switch-64x800g-osfp
+    ports:
+      down: etp{1-4}a
+      up:
+        ports: etp{1-4}b
+        optic: osfp-800g-2xdr4-ihs
+
+  spine:
+    role: spine
+    count: 1
+    device_type: switch-32x400g-qsfpdd
+    ports:
+      down:
+        ports: p{1-8}
+        optic: qsfpdd-400g-dr4
+
+topo:
+  - name: server-t0
+    from: { group: server, ports: nic }
+    to:   { group: t0,     ports: down }
+    pattern: { type: round-robin, per_pair: 1 }
+
+  - name: t0-spine
+    from: { group: t0,    ports: up }
+    to:   { group: spine, ports: down }
+    pattern: { type: mesh, per_pair: 4 }
+    cable: mpo12-smf
+`;
+    const v = parseVirtual(stripedPodYaml);
+    const hw = topoHardware(lib, v);
+    expect(v.problems).toEqual([]);
+    expect(hardwareProblems(lib, v, hw)).toEqual([]);
+
+    const t0Group = v.groups.find((g) => g.name === 't0')!;
+    expect(resolveValidPoolOptic(lib, t0Group, 'down', hw.get('t0'))).toBeUndefined();
+    expect(resolveEffectivePoolOptic(lib, t0Group, 'down', hw.get('t0'))?.id).toBe('osfp-800g-2xdr4-ihs');
+
+    // `Pool down optic` filters against both `2x400G` breakout mode and later sibling owner `up` (`osfp-800g-2xdr4-ihs`),
+    // while `Pool up optic` (sole explicit owner) offers the 6 `2x400G`-capable IHS transceivers and excludes 1x800G optics:
+    const t0InspHtml = renderToStaticMarkup(
+      <TopoInspector
+        lib={lib}
+        source={stripedPodYaml}
+        virtual={v}
+        hardware={hw}
+        selection={{ kind: 'group', name: 't0' }}
+        onSelect={() => {}}
+        onSource={() => {}}
+      />,
+    );
+    expect(selectOptionsOf(t0InspHtml, 'Pool down optic')).toEqual([
+      'no optic',
+      '800G OSFP 2xDR4+ IHS',
+    ]);
+    expect(selectOptionsOf(t0InspHtml, 'Pool up optic')).toEqual([
+      'no optic',
+      '800G OSFP 2xDR4 LPO IHS',
+      '800G OSFP 2xDR4+ IHS',
+      '800G OSFP 2xFR4 IHS',
+      '800G OSFP 2xLR4 IHS',
+      '800G OSFP 2xLR4-6 IHS',
+      '800G OSFP 2xSR4 IHS',
+    ]);
+
+    // Reversed pool declaration order (`up` before `down`) yields identical `Pool down optic` and `Pool up optic` choices:
+    const reversedPoolsYaml = stripedPodYaml.replace(
+      '      down: etp{1-4}a\n      up:\n        ports: etp{1-4}b\n        optic: osfp-800g-2xdr4-ihs',
+      '      up:\n        ports: etp{1-4}b\n        optic: osfp-800g-2xdr4-ihs\n      down: etp{1-4}a',
+    );
+    const vRev = parseVirtual(reversedPoolsYaml);
+    const hwRev = topoHardware(lib, vRev);
+    const t0RevInspHtml = renderToStaticMarkup(
+      <TopoInspector
+        lib={lib}
+        source={reversedPoolsYaml}
+        virtual={vRev}
+        hardware={hwRev}
+        selection={{ kind: 'group', name: 't0' }}
+        onSelect={() => {}}
+        onSource={() => {}}
+      />,
+    );
+    expect(selectOptionsOf(t0RevInspHtml, 'Pool down optic')).toEqual(selectOptionsOf(t0InspHtml, 'Pool down optic'));
+    expect(selectOptionsOf(t0RevInspHtml, 'Pool up optic')).toEqual(selectOptionsOf(t0InspHtml, 'Pool up optic'));
+    expect(resolveEffectivePoolOptic(lib, vRev.groups[1], 'down', hwRev.get('t0'))?.id).toBe('osfp-800g-2xdr4-ihs');
+
+    // `server-t0` offers the exact same compatible MPO patch & shuffle cables in `topo.left-bottom.link-editor` and `topo.bottom.link-bom`
+    // as when `down` explicitly duplicates `optic: osfp-800g-2xdr4-ihs`:
+    const expectedServerT0CableOptions = [
+      'no cable',
+      '2x MPO-8F to 2x MPO-8F SMF shuffle (16F, Type B)',
+      '4x MPO-8F to 2x MPO-8F SMF shuffle (16F, Type B)',
+      '4x MPO-8F to 4x MPO-8F SMF shuffle (32F, Type B)',
+      'MPO-12F to MPO-12F SMF patch (12F, Type B)',
+      'MPO-8F to MPO-8F SMF patch (8F, Type B)',
+    ];
+    const link0InspHtml = renderToStaticMarkup(
+      <TopoInspector
+        lib={lib}
+        source={stripedPodYaml}
+        virtual={v}
+        hardware={hw}
+        selection={{ kind: 'link', index: 0 }}
+        onSelect={() => {}}
+        onSource={() => {}}
+      />,
+    );
+    expect(selectOptionsOf(link0InspHtml, 'Link cable')).toEqual(expectedServerT0CableOptions);
+
+    const bom0 = estimateTopoBom(lib, v, {}, hw);
+    expect(bom0.cableBom[0]).toMatchObject({
+      link: 'server-t0',
+      fromOpticId: 'qsfpdd-400g-dr4',
+      toMode: '2x400G',
+      toOpticId: 'osfp-800g-2xdr4-ihs',
+      links: 8,
+      qty: 0,
+    });
+    const bomPane0Html = renderToStaticMarkup(
+      <TopoBomPane
+        lib={lib}
+        topo={v}
+        hardware={hw}
+        source={stripedPodYaml}
+        settings={{}}
+        filename="acme-striped-pod"
+        onChange={() => {}}
+      />,
+    );
+    expect(selectOptionsOf(bomPane0Html, 'Cable for server-t0')).toEqual(expectedServerT0CableOptions);
+    expect(bomPane0Html).not.toContain('800G OSFP 2xDR4+ IHS (incompatible)');
+
+    // Selecting `cable: mpo12-smf` on `server-t0` validates with 0 problems, keeps OPTICS = 24, and brings CABLES to 16:
+    const cabledYaml = setLinkField(stripedPodYaml, 0, ['cable'], 'mpo12-smf');
+    const vCabled = parseVirtual(cabledYaml);
+    const hwCabled = topoHardware(lib, vCabled);
+    expect(hardwareProblems(lib, vCabled, hwCabled)).toEqual([]);
+
+    const bomCabled = estimateTopoBom(lib, vCabled, {}, hwCabled);
+    expect(bomCabled.lines.map((l) => [l.key, l.qty, l.notes[0]])).toEqual([
+      ['device:switch-32x400g-qsfpdd', 9, 'server 8 + spine 1'],
+      ['device:switch-64x800g-osfp', 2, 't0 2'],
+      ['optic:qsfpdd-400g-dr4', 16, 'server nic 8 × 1 + spine down 1 × 8'],
+      ['optic:osfp-800g-2xdr4-ihs', 8, 't0 up 2 × 4'],
+    ]);
+    expect(bomCabled.cableBom.map((r) => [r.link, r.toOpticId, r.cableId, r.perCable, r.qty])).toEqual([
+      ['server-t0', 'osfp-800g-2xdr4-ihs', 'mpo12-smf', 1, 8],
+      ['t0-spine', 'qsfpdd-400g-dr4', 'mpo12-smf', 1, 8],
+    ]);
+
+    const cabledBomPaneHtml = renderToStaticMarkup(
+      <TopoBomPane
+        lib={lib}
+        topo={vCabled}
+        hardware={hwCabled}
+        source={cabledYaml}
+        settings={{}}
+        filename="acme-striped-pod"
+        onChange={() => {}}
+      />,
+    );
+    expect(cabledBomPaneHtml).toContain('<div class="stat-label">Optics</div><div class="stat-value">24</div>');
+    expect(cabledBomPaneHtml).toContain('<div class="stat-label">Cables</div><div class="stat-value">16</div>');
+
+    expect(unifiedTopoBomToCsv(lib, bomCabled).split('\n')).toEqual([
+      'Item,Category,Vendor / Model (PN),Qty,Derivation,Power/pcs,Total W',
+      '32x400G QSFP-DD Switch,Switch,Generic 32x400G QSFP-DD Switch,9,server 8 + spine 1,0,0',
+      '64x800G OSFP Switch (2PSU),Switch,Generic 64x800G OSFP Switch (2PSU),2,t0 2,1600,3200',
+      '400G QSFP-DD DR4,Optic,Generic 400G QSFP-DD DR4,16,server nic 8 × 1 + spine down 1 × 8,0,0',
+      '800G OSFP 2xDR4+ IHS,Optic,Generic 800G OSFP 2xDR4+ IHS,8,t0 up 2 × 4,0,0',
+      '"MPO-12F to MPO-12F SMF patch (12F, Type B)",Cable,"Generic MPO-12F to MPO-12F SMF patch (12F, Type B)",16,server-t0 8 + t0-spine 8,0,0',
+    ]);
+
+    const cablePnByLink = new Map(
+      bomCabled.cableBom.map((row) => [row.linkIndex, row.perCable !== undefined ? row.vendorModel : '']),
+    );
+    const conns = expandTopoConnections(lib, vCabled, hwCabled);
+    expect(conns).toHaveLength(16);
+    expect(
+      conns.slice(0, 8).every(
+        (c) =>
+          c.toOpticId === 'osfp-800g-2xdr4-ihs' &&
+          c.toOpticName === '800G OSFP 2xDR4+ IHS' &&
+          c.cableId === 'mpo12-smf' &&
+          c.cableInstanceId.startsWith('server-t0-'),
+      ),
+    ).toBe(true);
+    expect(
+      decodeStream(streamTopoConnectionsCsv(lib, vCabled, { hardware: hwCabled, cablePnByLink, targetChunkBytes: 256 })),
+    ).toBe(connectionsToCsv(conns, cablePnByLink));
+
+    // Partial cage overlap (`down: etp{1-8}a` unset while `up` only populates `etp{1-4}b`) does NOT inherit across empty cages `osfp/5..8`,
+    // while `Pool down optic` still restricts choices to `up`'s `800G OSFP 2xDR4+ IHS`:
+    const partialOverlapYaml = `device_set_groups:
+  server:
+    role: server
+    count: 16
+    device_type: switch-32x400g-qsfpdd
+    ports:
+      nic: { ports: p1, optic: qsfpdd-400g-dr4 }
+  t0:
+    role: tor
+    count: 2
+    device_type: switch-64x800g-osfp
+    ports:
+      down: etp{1-8}a
+      up: { ports: "etp{1-4}b", optic: osfp-800g-2xdr4-ihs }
+topo:
+  - { name: server-t0, from: { group: server, ports: nic }, to: { group: t0, ports: down }, pattern: { type: round-robin, per_pair: 1 }, cable: mpo12-smf }
+`;
+    const vPartial = parseVirtual(partialOverlapYaml);
+    const hwPartial = topoHardware(lib, vPartial);
+    expect(resolveEffectivePoolOptic(lib, vPartial.groups[1], 'down', hwPartial.get('t0'))).toBeUndefined();
+    expect(
+      compatiblePoolOptics(lib, vPartial.groups[1], 'down', hwPartial.get('t0')?.device, hwPartial.get('t0')).map(
+        (o) => o.id,
+      ),
+    ).toEqual(['osfp-800g-2xdr4-ihs']);
+    expect(hardwareProblems(lib, vPartial, hwPartial).map((p) => p.message)).toEqual([
+      'server-t0: MPO-12F to MPO-12F SMF patch (12F, Type B) needs an optic in t0 down',
+    ]);
+
+    // 4x200G breakout excludes both 1x800G single-port optics and 2x LC WDM optics (`2xFR4` / `2xLR4`),
+    // and authoring a 1x800G optic (`osfp-800g-dr8-ihs`) on a 2x400G pool flags the breakout mismatch while preserving sibling pools:
+    const v4x200 = parseVirtual(`device_set_groups:
+  t0:
+    role: tor
+    count: 1
+    device_type: switch-64x800g-osfp
+    ports:
+      down: etp{1-4}{a-d}
+`);
+    const hw4x200 = topoHardware(lib, v4x200);
+    expect(
+      compatiblePoolOptics(lib, v4x200.groups[0], 'down', hw4x200.get('t0')?.device, hw4x200.get('t0')).map(
+        (o) => o.id,
+      ),
+    ).toEqual(['osfp-800g-2xdr4-lpo-ihs', 'osfp-800g-2xdr4-ihs', 'osfp-800g-2xsr4-ihs']);
+
+    const badSingleLaneOnBreakout = setGroupField(
+      stripedPodYaml,
+      't0',
+      ['ports', 'down'],
+      { ports: 'etp{1-4}a', optic: 'osfp-800g-dr8-ihs' },
+      { block: true },
+    );
+    const vBadMode = parseVirtual(badSingleLaneOnBreakout);
+    const hwBadMode = topoHardware(lib, vBadMode);
+    expect(hardwareProblems(lib, vBadMode, hwBadMode).map((p) => p.message)).toEqual([
+      'group t0: pool down: 800G OSFP DR8 IHS does not support 2x400G breakout',
+    ]);
+    const bomBadMode = estimateTopoBom(lib, vBadMode, {}, hwBadMode);
+    expect(bomBadMode.lines.find((l) => l.key === 'optic:osfp-800g-2xdr4-ihs')?.qty).toBe(8);
+    expect(bomBadMode.cableBom[1].qty).toBe(8);
   });
 });
