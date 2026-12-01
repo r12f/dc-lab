@@ -6,7 +6,7 @@ import type { DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { computeDcMetrics } from '../../domain/layout/metrics';
 import { computeRackMetrics, type RackMetrics } from '../../domain/design/metrics';
-import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
+import { crossCablePowerSplitByAssignment } from '../../domain/layout/cross-cables';
 import { assignmentRole, buildAssignmentIndex, servedRacks } from '../../domain/layout/infra';
 import { computeFacilityLoads, facilityCapacityKw } from '../../domain/layout/facility-load';
 import { computeFloorPlan, tileRect, trayRect, trayRunsEastWest } from '../../domain/layout/floor-plan';
@@ -79,7 +79,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
       .sort()
       .map((id, idx) => [id, idx]),
   );
-  const crossPowerMap = crossCablePowerByAssignment(lib, designs, layout);
+  const crossPowerSplitMap = crossCablePowerSplitByAssignment(lib, designs, layout);
   const designMetrics = new Map<string, RackMetrics>();
   for (const a of layout.assignments) {
     if (!designMetrics.has(a.designId)) {
@@ -199,7 +199,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
           return (
             <g key={r.id} opacity={ghost(r.id)}>
               <RowDrawing lib={lib} designs={designs} layout={layout} row={r} rect={b.rect} powerW={rowPower.get(r.id) ?? 0} showHeader={!hidden.has('row-labels')}
-                rowAssignments={assignIndex.byRow.get(r.id) ?? []} itDesignIndex={itDesignIndex} crossPowerMap={crossPowerMap}
+                rowAssignments={assignIndex.byRow.get(r.id) ?? []} itDesignIndex={itDesignIndex} crossPowerSplitMap={crossPowerSplitMap}
                 designMetrics={designMetrics} selectedInfraServed={selectedInfraServed} duplicateNames={duplicateNames}
                 selection={selection} onSelect={onSelect} onHeaderPointerDown={startDrag('row', r.id)} onRackPointerDown={rackDown} onDropRack={onDropRack}
                 onRackHover={(id, box) => setHover(id && box ? { id, box } : undefined)} />

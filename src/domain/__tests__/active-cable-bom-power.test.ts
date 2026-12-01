@@ -243,29 +243,29 @@ describe('active cable (AEC / AOC) power in Rack Designer and DC Layout BOMs and
     expect(m.typicalW).toBe(srv.power.typicalW + sw.power.typicalW + 72);
     expect(m.maxW).toBe(srv.power.maxW + sw.power.maxW + 72);
 
-    // Active cable power triggers supply capacity warning when shelf capacity sits between device maxW and device+cable maxW
-    const baseShelf = lib.devices.get('power-shelf-mgx-33kw')!;
-    const tightShelfLib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
+    // Active cable power triggers supply capacity warning when in-rack AC PDU capacity sits between device maxW and device+cable maxW
+    const basePdu = lib.devices.get('pdu-horizontal-2ru-3ph')!;
+    const tightPduLib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       cableMedia: [aecCopyMedia],
       variants: [aecSku],
       devices: [
         {
-          ...baseShelf,
-          id: 'tight-shelf',
-          name: 'Tight Power Shelf',
+          ...basePdu,
+          id: 'tight-pdu',
+          name: 'Tight Rack PDU',
           power: { typicalW: 0, maxW: 0, capacityW: srv.power.maxW + sw.power.maxW + 20 },
         },
       ],
     });
-    const withShelf: RackDesign = {
+    const withPdu: RackDesign = {
       ...d,
       placements: [
         ...d.placements,
-        newPlacement('ps', 'tight-shelf', 'PS1', { kind: 'rack', position: 20, face: 'front' }),
+        newPlacement('pdu', 'tight-pdu', 'PDU1', { kind: 'rack', position: 20, face: 'front' }),
       ],
     };
-    expect(computeRackMetrics(tightShelfLib, withShelf).warnings.some((w) => w.includes('exceeds supply capacity'))).toBe(true);
+    expect(computeRackMetrics(tightPduLib, withPdu).warnings.some((w) => w.includes('exceeds supply capacity'))).toBe(true);
 
     // Setting Reach = AEC on SW1's port group while osfp/1..4 are wired in design.cables does NOT double-count those 4 ends
     const withGroupAec: RackDesign = {
@@ -395,19 +395,57 @@ describe('active cable (AEC / AOC) power in Rack Designer and DC Layout BOMs and
       `Power ${formatPower(baseRackM.typicalW + 48)} typ / ${formatPower(baseRackM.maxW + 48)} max`,
     );
 
-    // 4. Sidecar power / CDU infraGroups include cross-rack active plug power on served IT racks
+    // 4. Sidecar CDU / Power infraGroups include cross-rack active plug power on served IT racks
+    const cduSidecarDesign = newDesign('cdu', 'CDU Sidecar', 'cdu-rack-sidecar');
     const powerSidecarDesign = newDesign('pwr', 'Power Sidecar', 'power-rack-48ru');
-    const designsWithPwr = (id: string) => (id === d.id ? d : id === 'pwr' ? powerSidecarDesign : undefined);
+    const busbarRackDesign: RackDesign = {
+      ...newDesign('d-busbar', 'Busbar GPU Rack', 'mgx-48ru'),
+      placements: [
+        newPlacement('tray', 'gpu-tray-1ru-lc-4x800g', 'GPU1', { kind: 'rack', position: 1, face: 'front' }),
+      ],
+      crossRack: [1, 2, 3, 4].map((idx) => ({ placementId: 'tray', portRef: `be/${idx}` })),
+    };
+    const busbarRackM = computeRackMetrics(lib, busbarRackDesign);
+    const designsWithSidecars = (id: string) =>
+      id === d.id
+        ? d
+        : id === busbarRackDesign.id
+          ? busbarRackDesign
+          : id === 'cdu'
+            ? cduSidecarDesign
+            : id === 'pwr'
+              ? powerSidecarDesign
+              : undefined;
     const layoutWithSidecar: DcLayout = {
       ...layout,
       assignments: [
         ...layout.assignments,
-        { id: 'p1', designId: 'pwr', rowId: 'r1', startTile: 2, label: 'PWR1', serves: ['a1'] },
+        { id: 'c1', designId: 'cdu', rowId: 'r1', startTile: 2, label: 'CDU1', serves: ['a1'] },
+        { id: 'b1', designId: busbarRackDesign.id, rowId: 'r1', startTile: 3, label: 'BB1' },
+        { id: 'b2', designId: busbarRackDesign.id, rowId: 'r2', startTile: 3, label: 'BB2' },
+        { id: 'p1', designId: 'pwr', rowId: 'r1', startTile: 4, label: 'PWR1', serves: ['b1'] },
+      ],
+      crossCables: [
+        ...(layout.crossCables ?? []),
+        ...[1, 2, 3, 4].map((idx, i) => ({
+          id: `xcb${i + 1}`,
+          mediaId: 'aoc-800g',
+          from: [{ assignmentId: 'b1', placementId: 'tray', portRef: `be/${idx}` }],
+          to: [{ assignmentId: 'b2', placementId: 'tray', portRef: `be/${idx}` }],
+        })),
       ],
     };
-    const pwrGroups = infraGroups(lib, designsWithPwr, layoutWithSidecar, 'power');
+    const bLen = crossPairLengths(lib, designsWithSidecars, layoutWithSidecar).get('b1|b2')!;
+    const layoutWithSidecarSku: DcLayout = {
+      ...layoutWithSidecar,
+      bomItems: { ...layoutWithSidecar.bomItems, [`aoc-800g@${bLen}`]: aocSku.id },
+    };
+    const cduGroups = infraGroups(lib, designsWithSidecars, layoutWithSidecarSku, 'cdu');
+    expect(cduGroups).toHaveLength(1);
+    expect(cduGroups[0].loadKw).toBeCloseTo((baseRackM.maxW + 48) / 1000, 6);
+    const pwrGroups = infraGroups(lib, designsWithSidecars, layoutWithSidecarSku, 'power');
     expect(pwrGroups).toHaveLength(1);
-    expect(pwrGroups[0].loadKw).toBeCloseTo((baseRackM.maxW + 48) / 1000, 6);
+    expect(pwrGroups[0].loadKw).toBeCloseTo((busbarRackM.busbarMaxW + 48) / 1000, 6);
   });
 
   it('replaces port-attached cable power when cross-rack ports use 0 W or lower-wattage cables', () => {
@@ -566,23 +604,23 @@ describe('active cable (AEC / AOC) power in Rack Designer and DC Layout BOMs and
     const baseDesign = makeGpuRackDesign();
     const baseRackM = computeRackMetrics(baseLib, baseDesign);
     const baseRackTemplate = baseLib.racks.get('server-48ru-800')!;
-    const baseShelf = baseLib.devices.get('power-shelf-mgx-33kw')!;
+    const basePdu = baseLib.devices.get('pdu-horizontal-2ru-3ph')!;
 
-    // Set both rackMaxPowerW and shelf supplyCapacityW to baseRackM.maxW + 20 (safe alone, exceeded with +48 W cross-rack AOC)
+    // Set both rackMaxPowerW and AC PDU supplyCapacityW to baseRackM.maxW + 20 (safe alone, exceeded with +48 W cross-rack AOC)
     const capW = baseRackM.maxW + 20;
     const customLib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       cableMedia: [aecCopyMedia],
       variants: [aecSku, aocSku],
       racks: [{ ...baseRackTemplate, id: 'tight-rack', maxPowerW: capW }],
-      devices: [{ ...baseShelf, id: 'tight-shelf', name: 'Tight Shelf', power: { typicalW: 0, maxW: 0, capacityW: capW } }],
+      devices: [{ ...basePdu, id: 'tight-pdu', name: 'Tight PDU', power: { typicalW: 0, maxW: 0, capacityW: capW } }],
     });
     const d: RackDesign = {
       ...baseDesign,
       templateId: 'tight-rack',
       placements: [
         ...baseDesign.placements,
-        newPlacement('ps', 'tight-shelf', 'PS1', { kind: 'rack', position: 20, face: 'front' }),
+        newPlacement('pdu', 'tight-pdu', 'PDU1', { kind: 'rack', position: 20, face: 'front' }),
       ],
     };
     const designs = (id: string) => (id === d.id ? d : undefined);

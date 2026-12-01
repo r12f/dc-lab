@@ -12,7 +12,7 @@ import {
   type PortCableSidePlugs,
 } from '../design/optics';
 import { categoryPickerLabel } from '../device/categories';
-import { crossCableItem, crossCablePowerByAssignment, crossCableWarnings, crossPairKey, crossPairLengths, crossWiredPortSideUsageByAssignment, pruneCrossCables } from './cross-cables';
+import { crossCableItem, crossCablePowerSplitByAssignment, crossCableWarnings, crossPairKey, crossPairLengths, crossWiredPortSideUsageByAssignment, pruneCrossCables } from './cross-cables';
 import { cableAssemblyPowerW, cablePowerWPerEnd, deviceTypicalW, variantLabel, withItemSpecs } from '../items/variants';
 import type { BomLine } from '../bom/types';
 import type { DcLayout } from './types';
@@ -65,7 +65,7 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
   };
   const index = buildAssignmentIndex(layout);
   const loads = computeFacilityLoads(lib, designs, layout);
-  const crossPower = crossCablePowerByAssignment(lib, designs, layout);
+  const crossPower = crossCablePowerSplitByAssignment(lib, designs, layout);
   const pduCountByRow = new Map<string, number>();
   for (const f of layout.facilities) {
     if (f.kind !== 'pdu') continue;
@@ -136,8 +136,9 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
         }
       }
       if (end > maxPrevEnd) maxPrevEnd = end;
-      const crossW = crossPower.get(a.id) ?? 0;
-      const designWarnings = assignmentDesignWarnings(rm, info.cableWarnings, crossW);
+      const crossDelta = crossPower.get(a.id);
+      const crossW = crossDelta?.totalW ?? 0;
+      const designWarnings = assignmentDesignWarnings(rm, info.cableWarnings, crossDelta ?? 0);
       if (designWarnings.length > 0) {
         r.hasProblem = true;
         for (const w of designWarnings) {

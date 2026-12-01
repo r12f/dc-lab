@@ -1,7 +1,7 @@
 import type { Library } from '../../domain/library/library';
 import type { DcLayout, RackAssignment } from '../../domain/layout/types';
 import { displayRackLabel, rackLabelProblem } from '../../domain/layout/assign';
-import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
+import { crossCablePowerSplitByAssignment } from '../../domain/layout/cross-cables';
 import { assignmentProblem, formatTiles, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
 import { assignmentDesignWarnings, rackDesignCableWarnings } from '../../domain/design/issues';
 import { computeRackMetrics } from '../../domain/design/metrics';
@@ -18,9 +18,10 @@ export function rackSummary(lib: Library, designs: DesignLookup, a: RackAssignme
   if (!design) return [shownLabel, `Unknown design ${a.designId}`];
   const rack = lib.racks.get(design.templateId);
   const m = computeRackMetrics(lib, design);
-  const crossW = layout ? (crossCablePowerByAssignment(lib, designs, layout).get(a.id) ?? 0) : 0;
+  const crossDelta = layout ? crossCablePowerSplitByAssignment(lib, designs, layout).get(a.id) : undefined;
+  const crossW = crossDelta?.totalW ?? 0;
   const totalMaxW = m.maxW + crossW;
-  const baseWarnings = assignmentDesignWarnings(m, rackDesignCableWarnings(lib, design), crossW);
+  const baseWarnings = assignmentDesignWarnings(m, rackDesignCableWarnings(lib, design), crossDelta ?? 0);
   const locProblem = layout && row ? assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id) : undefined;
   const nameProblem = layout ? rackLabelProblem(layout, a.id, a.label) : (!a.label.trim() ? 'Rack label cannot be empty' : undefined);
   const warnings = [

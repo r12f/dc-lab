@@ -1,7 +1,7 @@
 import type { Library } from '../../domain/library/library';
 import type { RackDesign } from '../../domain/design/types';
 import { rackDesignCableWarnings } from '../../domain/design/issues';
-import { computeRackMetrics } from '../../domain/design/metrics';
+import { computeRackMetrics, hasSupplyCapacityOverload } from '../../domain/design/metrics';
 import { buildRackBom } from '../../domain/bom/rack-bom';
 import { formatPower, formatWeight } from '../../domain/units';
 import { StatGrid, WarningList } from '../../ui/stat-grid';
@@ -23,8 +23,8 @@ export function RackSummaryPanel({ lib, design, onPick, onSiAdjustable }: {
         { label: 'Units', value: `${m.usedUnits} / ${m.totalUnits}`, warn: m.totalUnits > 0 && m.usedUnits > m.totalUnits },
         { label: 'Devices', value: String(m.deviceCount) },
         { label: 'Typical power', value: formatPower(m.typicalW) },
-        { label: 'Max power', value: formatPower(m.maxW), warn: m.rackMaxPowerW > 0 && m.maxW > m.rackMaxPowerW },
-        { label: 'Supply capacity', value: formatPower(m.supplyCapacityW), warn: m.supplyCapacityW > 0 && m.maxW > m.supplyCapacityW },
+        { label: 'Max power', value: formatPower(m.maxW), warn: m.rackMaxPowerW > 0 && m.maxW > m.rackMaxPowerW + 1e-9 },
+        { label: 'Supply capacity', value: formatPower(m.supplyCapacityW), warn: hasSupplyCapacityOverload(m) },
         ...(m.coolingCapacityKw ? [{ label: 'Cooling capacity', value: `${m.coolingCapacityKw} kW` }] : []),
         { label: 'Rack rating', value: formatPower(m.rackMaxPowerW) },
         { label: 'Total weight', value: formatWeight(m.totalWeightKg) },
