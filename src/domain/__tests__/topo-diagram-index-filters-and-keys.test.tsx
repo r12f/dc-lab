@@ -158,6 +158,11 @@ topo:
       'c2->r3:d4(su.idx=4)',
     ]);
     expectMeshDiagramMatchesExpandedSubgraph(vLow);
+    const srvGroup = vHigh.groups.find((g) => g.name === 'server')!;
+    for (const split of ['', ...nestingChoices(srvGroup)]) {
+      expectMeshDiagramMatchesExpandedSubgraph(vHigh, { partition: { server: split }, ports: true });
+      expectMeshDiagramMatchesExpandedSubgraph(vLow, { partition: { server: split }, ports: true });
+    }
   });
 
   it('filters 1-device-per-set groups accurately on <key>.index across all partition splits in topo.canvas.slice-bar', () => {
@@ -311,6 +316,30 @@ topo:
     expect(widerT1Box.body.ellipses).toHaveLength(2);
     expect(widerDiag.lines).toHaveLength(6);
     expectMeshDiagramMatchesExpandedSubgraph(widerPeer);
+
+    // Conversely, when `t0`'s `su.index` max (`8`) exceeds `t1`'s `plane` count (`4`), `t1` keeps its full `1, 2, 4` slice.
+    const narrowerPeer = parseVirtual(`device_set_groups:
+  t0:
+    role: tor
+    count: 16
+    partitions: [ { key: su, count: 2 } ]
+    ports: { up: p1 }
+  t1:
+    role: spine
+    count: 4
+    partitions: [ { key: plane, count: 4 } ]
+    ports: { down: p{1-2} }
+topo:
+  - name: t0-t1
+    from: { group: t0, key: "\${su.index}", filters: { su.index: 1-4 }, ports: up }
+    to:   { group: t1, key: "\${plane}", ports: down }
+    pattern: { type: mesh, per_pair: 1 }
+`);
+    expect(narrowerPeer.problems).toEqual([]);
+    const narrowerDiag = layoutDiagram(narrowerPeer);
+    const narrowerT1Box = narrowerDiag.boxes.find((b) => b.group.name === 't1')!;
+    expect(groupDevices(narrowerT1Box).map((x) => x.label)).toEqual(['1', '2', '4']);
+    expectMeshDiagramMatchesExpandedSubgraph(narrowerPeer);
   });
 
   it('matches expandVirtualLinks across composite keys, literal-prefixed keys, mapped ${<key>.index}, fan-out maps, uneven sizes, and intra-group links', () => {

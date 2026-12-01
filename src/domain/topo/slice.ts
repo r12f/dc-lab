@@ -1,5 +1,5 @@
-import { analyzeGroupPartitions } from './partitions';
-import { keyVars, type VGroup, type VirtualTopo } from './virtual';
+import { analyzeGroupPartitions, type GroupPartitionModel } from './partitions';
+import type { VGroup, VirtualTopo } from './virtual';
 
 /**
  * Which values of each partition key the diagram draws. A diagram is a slice of the topology: every level shows
@@ -9,17 +9,187 @@ import { keyVars, type VGroup, type VirtualTopo } from './virtual';
 /** Most values drawn per level (sets or devices): the first two, an ellipsis, the last. */
 export const MAX_SHOWN = 3;
 
-/** One key's drawn values, and the full order they come from (the ellipses mark the gaps in it). */
-export interface KeySlice {
+/** Conditional inner slice for a single outer partition value on multi-variable mapped links. */
+export interface KeySubSlice {
   values: string[];
   order: string[];
-  /** Optional `1..N` numeric domain length so `drawnValues` computes gaps in `O(1)` without materializing `1..N`. */
+  /** Optional `1..N` numeric domain length so gap markers compute in `O(1)` without materializing `1..N`. */
   rangeCount?: number;
+}
+
+/** One key's drawn values, and the full order they come from (the ellipses mark the gaps in it). */
+export interface KeySlice extends KeySubSlice {
   /** True when `values` was selected by an explicit `topo[].map`. */
   fromMap?: boolean;
+  /** Outer partition key when `byOuter` holds conditional inner slices per outer value. */
+  outerKey?: string;
+  /** Conditional inner slices keyed by `outerKey`'s value. */
+  byOuter?: ReadonlyMap<string, KeySubSlice>;
 }
+
 /** Group name -> key -> slice. Keys without an entry are drawn as first, second, ..., last of all values. */
 export type Slice = Map<string, Map<string, KeySlice>>;
+
+/** One `${...}` variable token inside a link end `key` template. */
+export interface KeyVarRef {
+  /** Raw token name inside `${...}` (e.g. `'su'` or `'plane.index'`). */
+  readonly raw: string;
+  /** Underlying partition key name (e.g. `'su'` or `'plane'`). */
+  readonly partKey: string;
+  /** True when `raw` ends with `'.index'`. */
+  readonly isIndex: boolean;
+}
+
+/** Parsed structure of a link end `key` template (`literals[0] + vars[0] + literals[1] + ... + literals[m]`). */
+export interface ParsedKeyTemplate {
+  readonly raw: string;
+  readonly literals: readonly string[];
+  readonly vars: readonly KeyVarRef[];
+  /** Distinct non-`.index` partition keys in template appearance order. */
+  readonly partKeys: readonly string[];
+  /** Minimum character count required after `literals[i + 1]` before `literals[m]` (`length === vars.length`). */
+  readonly minRemAfterSep: readonly number[];
+}
+
+/** Parse a link end `key` template into its literal segments and `${...}` variable references. */
+export function parseKeyTemplate(keyTemplate: string | undefined): ParsedKeyTemplate | undefined {
+  if (!keyTemplate) return undefined;
+  const vars: KeyVarRef[] = [];
+  const literals: string[] = [];
+  const partKeys: string[] = [];
+  let lastIdx = 0;
+  for (const m of keyTemplate.matchAll(/\$\{([\w.-]+)\}/g)) {
+    const idx = m.index ?? 0;
+    literals.push(keyTemplate.slice(lastIdx, idx));
+    const raw = m[1];
+    const isIndex = raw.endsWith('.index');
+    const partKey = isIndex ? raw.slice(0, -6) : raw;
+    vars.push({ raw, partKey, isIndex });
+    if (!isIndex && !partKeys.includes(partKey)) {
+      partKeys.push(partKey);
+    }
+    lastIdx = idx + m[0].length;
+  }
+  if (vars.length === 0) return undefined;
+  literals.push(keyTemplate.slice(lastIdx));
+
+  const mLen = vars.length;
+  const minRemAfterSep = new Array<number>(mLen).fill(0);
+  if (mLen >= 2) {
+    minRemAfterSep[mLen - 2] = 1;
+    for (let i = mLen - 3; i >= 0; i--) {
+      minRemAfterSep[i] = 1 + literals[i + 2].length + minRemAfterSep[i + 1];
+    }
+  }
+  return { raw: keyTemplate, literals, vars, partKeys, minRemAfterSep };
+}
+
+/** True iff `a` and `b` have the same variable arity and identical surrounding/inter-token literal segments. */
+export function templatesShareSkeleton(a: ParsedKeyTemplate, b: ParsedKeyTemplate): boolean {
+  if (a.vars.length !== b.vars.length) return false;
+  for (let i = 0; i < a.literals.length; i++) {
+    if (a.literals[i] !== b.literals[i]) return false;
+  }
+  return true;
+}
+
+/** Render a `ParsedKeyTemplate` when every variable token has a known string value. */
+export function renderKeyTemplate(tpl: ParsedKeyTemplate, valuesByRaw: readonly string[]): string {
+  let out = tpl.literals[0];
+  for (let i = 0; i < tpl.vars.length; i++) {
+    out += valuesByRaw[i] + tpl.literals[i + 1];
+  }
+  return out;
+}
+
+function isValidVarToken(
+  g: VGroup | undefined,
+  model: GroupPartitionModel | undefined,
+  v: KeyVarRef,
+  tok: string,
+): boolean {
+  if (!tok.length) return false;
+  if (!g) return true;
+  const p = g.partitions.find((x) => x.key === v.partKey);
+  if (!p || p.invalid) return true;
+  if (v.isIndex) {
+    if (!/^\d+$/.test(tok)) return false;
+    const n = Number(tok);
+    if (!Number.isSafeInteger(n) || n < 1 || String(n) !== tok) return false;
+    const ap = model?.byKey.get(p.key);
+    const maxIdx = ap
+      ? ap.bucketMax
+      : p.sizes
+        ? Math.max(1, ...Object.values(p.sizes))
+        : Math.max(1, Math.round(p.size || g.count));
+    return n <= maxIdx;
+  }
+  if (p.sizes) return Object.hasOwn(p.sizes, tok);
+  if (!/^\d+$/.test(tok)) return false;
+  const n = Number(tok);
+  return Number.isSafeInteger(n) && n >= 1 && n <= p.count && String(n) === tok;
+}
+
+/**
+ * Match a concrete rendered instance key (e.g. `"1.4"` in `topo[].map`) against `tpl`, validating each variable
+ * capture against `g`'s partition domain when available. Returns `rawVar -> capturedValue`, or `undefined` on mismatch.
+ */
+export function matchKeyTemplate(
+  tpl: ParsedKeyTemplate,
+  value: string,
+  g?: VGroup,
+  model?: GroupPartitionModel,
+): Record<string, string> | undefined {
+  const mLen = tpl.vars.length;
+  const prefix = tpl.literals[0];
+  const suffix = tpl.literals[mLen];
+  if (value.length < prefix.length + suffix.length + mLen) return undefined;
+  if (!value.startsWith(prefix) || !value.endsWith(suffix)) return undefined;
+
+  const endLimit = value.length - suffix.length;
+  const out: Record<string, string> = {};
+
+  const step = (varIdx: number, pos: number): boolean => {
+    const v = tpl.vars[varIdx];
+    if (varIdx === mLen - 1) {
+      const tok = value.slice(pos, endLimit);
+      if (!isValidVarToken(g, model, v, tok)) return false;
+      if (Object.hasOwn(out, v.raw) && out[v.raw] !== tok) return false;
+      out[v.raw] = tok;
+      return true;
+    }
+
+    const sep = tpl.literals[varIdx + 1];
+    const minRem = tpl.minRemAfterSep[varIdx];
+    if (sep.length > 0) {
+      let idx = value.indexOf(sep, pos + 1);
+      while (idx >= 0 && idx + sep.length + minRem <= endLimit) {
+        const tok = value.slice(pos, idx);
+        if (isValidVarToken(g, model, v, tok) && (!Object.hasOwn(out, v.raw) || out[v.raw] === tok)) {
+          const had = Object.hasOwn(out, v.raw);
+          out[v.raw] = tok;
+          if (step(varIdx + 1, idx + sep.length)) return true;
+          if (!had) delete out[v.raw];
+        }
+        idx = value.indexOf(sep, idx + 1);
+      }
+      return false;
+    }
+
+    for (let split = pos + 1; split + minRem <= endLimit; split++) {
+      const tok = value.slice(pos, split);
+      if (isValidVarToken(g, model, v, tok) && (!Object.hasOwn(out, v.raw) || out[v.raw] === tok)) {
+        const had = Object.hasOwn(out, v.raw);
+        out[v.raw] = tok;
+        if (step(varIdx + 1, split)) return true;
+        if (!had) delete out[v.raw];
+      }
+    }
+    return false;
+  };
+
+  return step(0, prefix.length) ? out : undefined;
+}
 
 /** First two and last. */
 export function pick(xs: readonly string[]): string[] {
@@ -155,6 +325,119 @@ export function drawnValues(slice: Slice, g: VGroup, key: string): (string | nul
   return withGaps(pick(all), all);
 }
 
+function uniqueStrings(xs: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const x of xs) {
+    if (x !== undefined && !seen.has(x)) {
+      seen.add(x);
+      out.push(x);
+    }
+  }
+  return out;
+}
+
+function buildMapSubSlice(
+  g: VGroup,
+  partKey: string,
+  rawValues: readonly string[],
+  rawCandidates: readonly string[],
+): KeySubSlice {
+  const values = uniqueStrings(rawValues);
+  const mappedOrder = uniqueStrings(rawCandidates);
+  const p = g.partitions.find((x) => x.key === partKey);
+  if (!p) {
+    return { values, order: mappedOrder };
+  }
+
+  if (!p.sizes) {
+    const len = Math.max(0, Math.trunc(p.count));
+    let strictlyIncreasing = true;
+    let prev = 0;
+    for (const tok of mappedOrder) {
+      if (!/^\d+$/.test(tok)) {
+        strictlyIncreasing = false;
+        break;
+      }
+      const n = Number(tok);
+      if (!Number.isSafeInteger(n) || n <= prev || n > len || String(n) !== tok) {
+        strictlyIncreasing = false;
+        break;
+      }
+      prev = n;
+    }
+    if (strictlyIncreasing) {
+      let cachedOrder: string[] | undefined;
+      return {
+        values,
+        rangeCount: len,
+        get order(): string[] {
+          cachedOrder ??= Array.from({ length: len }, (_, i) => String(i + 1));
+          return cachedOrder;
+        },
+      };
+    }
+    if (mappedOrder.length >= len) {
+      return { values, order: mappedOrder };
+    }
+    const seen = new Set(mappedOrder);
+    const order = [...mappedOrder];
+    if (len <= 1024) {
+      for (let i = 1; i <= len; i++) {
+        const s = String(i);
+        if (!seen.has(s)) order.push(s);
+      }
+    } else {
+      for (let i = 1; i <= len; i++) {
+        const s = String(i);
+        if (!seen.has(s)) {
+          order.push(s);
+          break;
+        }
+      }
+    }
+    return { values, order };
+  }
+
+  const domain = Object.keys(p.sizes);
+  const posByKey = new Map(domain.map((k, idx) => [k, idx]));
+  let strictlyIncreasing = true;
+  let prevIdx = -1;
+  for (const tok of mappedOrder) {
+    const idx = posByKey.get(tok);
+    if (idx === undefined || idx <= prevIdx) {
+      strictlyIncreasing = false;
+      break;
+    }
+    prevIdx = idx;
+  }
+  if (strictlyIncreasing) {
+    return { values, order: domain };
+  }
+  const seen = new Set(mappedOrder);
+  return { values, order: [...mappedOrder, ...domain.filter((k) => !seen.has(k))] };
+}
+
+function buildMapKeySlice(
+  g: VGroup,
+  partKey: string,
+  rawValues: readonly string[],
+  rawCandidates: readonly string[],
+  fromMap = true,
+): KeySlice {
+  const base = buildMapSubSlice(g, partKey, rawValues, rawCandidates);
+  let cachedOrder: string[] | undefined;
+  return {
+    values: base.values,
+    ...(base.rangeCount !== undefined ? { rangeCount: base.rangeCount } : {}),
+    ...(fromMap ? { fromMap: true } : {}),
+    get order(): string[] {
+      cachedOrder ??= base.order;
+      return cachedOrder;
+    },
+  };
+}
+
 function flatOuterKeyForInner(g: VGroup, keys: readonly string[] | undefined, innerKey: string): string | undefined {
   if (!keys || keys.length < 2 || keys[1] !== innerKey) return undefined;
   const outerKey = keys[0];
@@ -189,6 +472,7 @@ function slicePeerFromCandidates(peerGroup: VGroup, peerKey: string, candidates:
       return Number.isSafeInteger(n) && n >= 1 && n <= len && String(n) === v;
     });
     const values = pick(valid);
+    if (!values.length) return undefined;
     let cachedOrder: string[] | undefined;
     return {
       values,
@@ -202,28 +486,227 @@ function slicePeerFromCandidates(peerGroup: VGroup, peerKey: string, candidates:
   const order = Object.keys(pb.sizes);
   const inPeer = new Set(order);
   const valid = candidates.filter((v) => inPeer.has(v));
-  return { values: pick(valid), order };
+  const values = pick(valid);
+  if (!values.length) return undefined;
+  return { values, order };
 }
 
-function pairedKeyVars(keyA?: string, keyB?: string): [string, string][] {
-  if (!keyA || !keyB) return [];
-  const varsA = keyVars(keyA);
-  const varsB = keyVars(keyB);
-  if (!varsA.length || varsA.length !== varsB.length) return [];
-  const litsA = keyA.split(/\$\{[\w.-]+\}/);
-  const litsB = keyB.split(/\$\{[\w.-]+\}/);
-  if (litsA.length !== litsB.length || !litsA.every((lit, i) => lit === litsB[i])) return [];
-  return varsA.map((va, i) => [va, varsB[i]]);
+function canShareKeySliceDirectly(src: KeySlice, dstGroup: VGroup, dstKey: string): boolean {
+  if (src.byOuter) return false;
+  const p = dstGroup.partitions.find((x) => x.key === dstKey);
+  if (!p) return false;
+  if (!p.sizes) {
+    const len = Math.max(0, Math.trunc(p.count));
+    if (src.rangeCount !== undefined) return src.rangeCount === len;
+    return src.values.every((v) => {
+      if (!/^\d+$/.test(v)) return false;
+      const n = Number(v);
+      return Number.isSafeInteger(n) && n >= 1 && n <= len && String(n) === v;
+    });
+  }
+  const sizes = p.sizes;
+  return src.values.every((v) => Object.hasOwn(sizes, v));
+}
+
+function propagateSliceToPeer(src: KeySlice, dstMap: Map<string, KeySlice>, dstGroup: VGroup, dstKey: string): boolean {
+  if (canShareKeySliceDirectly(src, dstGroup, dstKey)) {
+    dstMap.set(dstKey, src);
+    return true;
+  }
+  const adapted = slicePeerFromCandidates(dstGroup, dstKey, src.values);
+  if (!adapted) return false;
+  dstMap.set(dstKey, adapted);
+  return true;
+}
+
+interface TargetMapBucket {
+  readonly toRaw: string;
+  readonly toVars: Record<string, string>;
+  readonly fromMatches: Record<string, string>[];
+}
+
+function applyPairMapSlice(
+  slice: Slice,
+  nesting: Map<string, string[]>,
+  ga: VGroup,
+  gb: VGroup,
+  fromTpl: ParsedKeyTemplate | undefined,
+  toTpl: ParsedKeyTemplate | undefined,
+  targetGroups: readonly TargetMapBucket[],
+  allFromMatchesInOrder: readonly Record<string, string>[],
+  fromMap: boolean,
+): boolean {
+  if (!targetGroups.length) return false;
+  const drawnToKeys = (nesting.get(gb.name) ?? []).filter((k) => toTpl?.partKeys.includes(k) ?? false);
+  if (toTpl && drawnToKeys.length === 0) return false;
+
+  let changed = false;
+  const toSlice = slice.get(gb.name)!;
+  let activeTargets: readonly TargetMapBucket[] = targetGroups;
+
+  if (drawnToKeys.length === 1) {
+    const [kb0] = drawnToKeys;
+    if (!toSlice.has(kb0)) {
+      const cand0 = targetGroups.map((tg) => tg.toVars[kb0]);
+      const picked0 = pick(uniqueStrings(cand0));
+      if (picked0.length > 0) {
+        toSlice.set(kb0, buildMapKeySlice(gb, kb0, picked0, cand0, fromMap));
+        changed = true;
+      }
+    }
+    const vals0 = toSlice.get(kb0)?.values ?? [];
+    if (toTpl && toTpl.partKeys.length > 1) {
+      activeTargets = vals0.flatMap((v0) => pickTargets(targetGroups.filter((tg) => tg.toVars[kb0] === v0)));
+    } else {
+      const set0 = new Set(vals0);
+      activeTargets = targetGroups.filter((tg) => set0.has(tg.toVars[kb0]));
+    }
+  } else if (drawnToKeys.length >= 2) {
+    const [kb0, kb1] = drawnToKeys;
+    if (!toSlice.has(kb0)) {
+      const cand0 = targetGroups.map((tg) => tg.toVars[kb0]);
+      const picked0 = pick(uniqueStrings(cand0));
+      if (picked0.length > 0) {
+        toSlice.set(kb0, buildMapKeySlice(gb, kb0, picked0, cand0, fromMap));
+        changed = true;
+      }
+    }
+    const vals0 = toSlice.get(kb0)?.values ?? [];
+    if (!toSlice.has(kb1)) {
+      const byOuter = new Map<string, KeySubSlice>();
+      for (const v0 of vals0) {
+        const cand1 = targetGroups.filter((tg) => tg.toVars[kb0] === v0).map((tg) => tg.toVars[kb1]);
+        const picked1 = pick(uniqueStrings(cand1));
+        if (picked1.length > 0) {
+          byOuter.set(v0, buildMapSubSlice(gb, kb1, picked1, cand1));
+        }
+      }
+      const allPicked1 = uniqueStrings(vals0.flatMap((v0) => byOuter.get(v0)?.values ?? []));
+      const allCand1 = targetGroups.map((tg) => tg.toVars[kb1]);
+      if (allPicked1.length > 0) {
+        const base = buildMapKeySlice(gb, kb1, allPicked1, allCand1, fromMap);
+        toSlice.set(kb1, {
+          values: base.values,
+          ...(base.rangeCount !== undefined ? { rangeCount: base.rangeCount } : {}),
+          ...(fromMap ? { fromMap: true } : {}),
+          outerKey: kb0,
+          byOuter,
+          get order(): string[] {
+            return base.order;
+          },
+        });
+        changed = true;
+      }
+    }
+    const vals0Set = new Set(vals0);
+    const kb1Slice = toSlice.get(kb1);
+    activeTargets = targetGroups.filter((tg) => {
+      const v0 = tg.toVars[kb0];
+      if (!vals0Set.has(v0)) return false;
+      const innerVals = (kb1Slice?.outerKey === kb0 ? kb1Slice.byOuter?.get(v0)?.values : undefined) ?? kb1Slice?.values ?? [];
+      return innerVals.includes(tg.toVars[kb1]);
+    });
+  }
+
+  const drawnFromKeys = (nesting.get(ga.name) ?? []).filter((k) => fromTpl?.partKeys.includes(k) ?? false);
+  const fromSlice = slice.get(ga.name)!;
+  if (drawnFromKeys.length >= 1) {
+    const ka0 = drawnFromKeys[0];
+    if (!fromSlice.has(ka0)) {
+      const picked0 = uniqueStrings(
+        activeTargets.flatMap((tg) => pick(uniqueStrings(tg.fromMatches.map((fm) => fm[ka0])))),
+      );
+      const allCand0 = allFromMatchesInOrder.map((fm) => fm[ka0]);
+      if (picked0.length > 0) {
+        fromSlice.set(ka0, buildMapKeySlice(ga, ka0, picked0, allCand0, fromMap));
+        changed = true;
+      }
+    }
+  }
+  if (drawnFromKeys.length >= 2) {
+    const [ka0, ka1] = drawnFromKeys;
+    if (!fromSlice.has(ka1)) {
+      const vals0 = fromSlice.get(ka0)?.values ?? [];
+      const byOuter = new Map<string, KeySubSlice>();
+      for (const v0 of vals0) {
+        const picked1 = uniqueStrings(
+          activeTargets.flatMap((tg) =>
+            pick(uniqueStrings(tg.fromMatches.filter((fm) => fm[ka0] === v0).map((fm) => fm[ka1]))),
+          ),
+        );
+        const allCand1ForV0 = allFromMatchesInOrder.filter((fm) => fm[ka0] === v0).map((fm) => fm[ka1]);
+        if (picked1.length > 0) {
+          byOuter.set(v0, buildMapSubSlice(ga, ka1, picked1, allCand1ForV0));
+        }
+      }
+      const allPicked1 = uniqueStrings(vals0.flatMap((v0) => byOuter.get(v0)?.values ?? []));
+      const allCand1 = allFromMatchesInOrder.map((fm) => fm[ka1]);
+      if (allPicked1.length > 0) {
+        const base = buildMapKeySlice(ga, ka1, allPicked1, allCand1, fromMap);
+        fromSlice.set(ka1, {
+          values: base.values,
+          ...(base.rangeCount !== undefined ? { rangeCount: base.rangeCount } : {}),
+          ...(fromMap ? { fromMap: true } : {}),
+          outerKey: ka0,
+          byOuter,
+          get order(): string[] {
+            return base.order;
+          },
+        });
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+function pickTargets<T>(xs: readonly T[]): T[] {
+  return xs.length > MAX_SHOWN ? [...xs.slice(0, MAX_SHOWN - 1), xs[xs.length - 1]] : [...xs];
+}
+
+function enumerateTemplateStringsBounded(
+  g: VGroup,
+  model: GroupPartitionModel | undefined,
+  tpl: ParsedKeyTemplate,
+  maxItems = 4096,
+): string[] | undefined {
+  if (tpl.vars.some((v) => v.isIndex)) return undefined;
+  const domains: string[][] = [];
+  let prod = 1;
+  for (const pk of tpl.partKeys) {
+    const p = g.partitions.find((x) => x.key === pk);
+    if (!p || p.invalid) return undefined;
+    const cnt = p.sizes ? Object.keys(p.sizes).length : p.count;
+    if (cnt <= 0 || prod * cnt > maxItems) return undefined;
+    prod *= cnt;
+    domains.push(allValues(g, pk));
+  }
+  const out: string[] = [];
+  const chosen: Record<string, string> = {};
+  const walk = (idx: number): void => {
+    if (idx === tpl.partKeys.length) {
+      if (!model || model.countMatchingSubset(chosen) > 0) {
+        out.push(renderKeyTemplate(tpl, tpl.vars.map((v) => chosen[v.partKey])));
+      }
+      return;
+    }
+    const pk = tpl.partKeys[idx];
+    for (const val of domains[idx]) {
+      chosen[pk] = val;
+      walk(idx + 1);
+    }
+  };
+  walk(0);
+  return out;
 }
 
 function slicePartitionAgainstIndex(
   peerGroup: VGroup,
   peerKey: string,
-  indexGroup: VGroup,
-  indexVar: string,
+  indexModel: GroupPartitionModel | undefined,
+  indexPartKey: string,
 ): KeySlice | undefined {
-  const baseKey = indexVar.slice(0, -6);
-  const ap = analyzeGroupPartitions(indexGroup)?.byKey.get(baseKey);
+  const ap = indexModel?.byKey.get(indexPartKey);
   if (!ap || ap.bucketMax <= 0) return undefined;
   const maxIdx = ap.bucketMax;
   const pb = peerGroup.partitions.find((x) => x.key === peerKey);
@@ -238,7 +721,7 @@ function slicePartitionAgainstIndex(
     const n = Number(v);
     return Number.isSafeInteger(n) && n >= 1 && n <= maxIdx && String(n) === v;
   });
-  if (valid.length === order.length) return undefined;
+  if (!valid.length || valid.length === order.length) return undefined;
   return { values: pick(valid), order };
 }
 
@@ -252,25 +735,57 @@ function slicePartitionAgainstIndex(
 export function sliceTopo(v: VirtualTopo, nesting: Map<string, string[]>): Slice {
   const slice: Slice = new Map(v.groups.map((g) => [g.name, new Map()]));
   const group = new Map(v.groups.map((g) => [g.name, g]));
-  const drawn = (g: string, k: string) => !!nesting.get(g)?.includes(k);
-  const singleKeyVar = (tmpl?: string): string | undefined => {
-    const m = /^\$\{([\w.-]+)\}$/.exec(tmpl?.trim() ?? '');
-    return m ? m[1] : undefined;
+  const models = new Map<string, GroupPartitionModel | undefined>();
+  const getModel = (g: VGroup): GroupPartitionModel | undefined => {
+    if (!models.has(g.name)) models.set(g.name, analyzeGroupPartitions(g));
+    return models.get(g.name);
   };
+  const drawn = (g: string, k: string) => !!nesting.get(g)?.includes(k);
+
   for (const l of v.links) {
     if (!l.map.length || l.from.group === l.to.group) continue;
-    if (!l.from.key || !keyVars(l.from.key).length) continue;
-    const kb = singleKeyVar(l.to.key);
-    if (!kb || !drawn(l.to.group, kb)) continue;
-    const to = slice.get(l.to.group)!; const from = slice.get(l.from.group)!;
-    const targets = [...new Set(l.map.map((m) => m.to))];
-    if (!to.has(kb)) to.set(kb, { values: pick(targets), order: targets, fromMap: true });
-    const ka = singleKeyVar(l.from.key);
-    if (ka && !from.has(ka) && drawn(l.from.group, ka)) {
-      const tv = to.get(kb)!.values;
-      from.set(ka, { values: tv.flatMap((t) => pick(l.map.filter((m) => m.to === t).flatMap((m) => m.from))), order: l.map.flatMap((m) => m.from), fromMap: true });
+    const ga = group.get(l.from.group);
+    const gb = group.get(l.to.group);
+    if (!ga || !gb) continue;
+    const fromTpl = parseKeyTemplate(l.from.key);
+    const toTpl = parseKeyTemplate(l.to.key);
+    if (!fromTpl && !toTpl) continue;
+
+    const modelA = getModel(ga);
+    const modelB = getModel(gb);
+    const targetByRaw = new Map<string, TargetMapBucket>();
+    const allFromMatchesInOrder: Record<string, string>[] = [];
+
+    for (const m of l.map) {
+      const toRaw = toTpl ? m.to : '';
+      const toVars = toTpl ? matchKeyTemplate(toTpl, m.to, gb, modelB) : {};
+      if (!toVars) continue;
+      let bucket = targetByRaw.get(toRaw);
+      if (!bucket) {
+        bucket = { toRaw, toVars, fromMatches: [] };
+        targetByRaw.set(toRaw, bucket);
+      }
+      for (const fk of m.from) {
+        const fv = fromTpl ? matchKeyTemplate(fromTpl, fk, ga, modelA) : {};
+        if (!fv) continue;
+        bucket.fromMatches.push(fv);
+        allFromMatchesInOrder.push(fv);
+      }
     }
+
+    applyPairMapSlice(
+      slice,
+      nesting,
+      ga,
+      gb,
+      fromTpl,
+      toTpl,
+      [...targetByRaw.values()],
+      allFromMatchesInOrder,
+      true,
+    );
   }
+
   // Same values on both ends of keyed links; repeat until nothing changes (chains of links).
   for (let changed = true; changed;) {
     changed = false;
@@ -279,48 +794,94 @@ export function sliceTopo(v: VirtualTopo, nesting: Map<string, string[]>): Slice
       const ga = group.get(l.from.group);
       const gb = group.get(l.to.group);
       if (!ga || !gb) continue;
-      const a = slice.get(l.from.group)!; const b = slice.get(l.to.group)!;
-      for (const [ka, kb] of pairedKeyVars(l.from.key, l.to.key)) {
-        if (ka.endsWith('.index') && !kb.endsWith('.index')) {
-          if (!b.has(kb) && drawn(gb.name, kb) && !flatOuterKeyForInner(gb, nesting.get(gb.name), kb)) {
-            const s = slicePartitionAgainstIndex(gb, kb, ga, ka);
-            if (s) { b.set(kb, s); changed = true; }
-          }
-          continue;
-        }
-        if (kb.endsWith('.index') && !ka.endsWith('.index')) {
-          if (!a.has(ka) && drawn(ga.name, ka) && !flatOuterKeyForInner(ga, nesting.get(ga.name), ka)) {
-            const s = slicePartitionAgainstIndex(ga, ka, gb, kb);
-            if (s) { a.set(ka, s); changed = true; }
-          }
-          continue;
-        }
-        if (ka.endsWith('.index') || kb.endsWith('.index')) continue;
-        if (!drawn(ga.name, ka) || !drawn(gb.name, kb)) continue;
-        const flatOuterA = flatOuterKeyForInner(ga, nesting.get(ga.name), ka);
-        const flatOuterB = flatOuterKeyForInner(gb, nesting.get(gb.name), kb);
-        if (flatOuterA || flatOuterB) continue;
+      const fromTpl = parseKeyTemplate(l.from.key);
+      const toTpl = parseKeyTemplate(l.to.key);
+      if (!fromTpl || !toTpl) continue;
 
-        if (a.has(ka) && b.has(kb)) continue;
-        if (a.has(ka)) b.set(kb, a.get(ka)!);
-        else if (b.has(kb)) a.set(ka, b.get(kb)!);
-        else {
-          const pa = ga.partitions.find((x) => x.key === ka);
-          const pb = gb.partitions.find((x) => x.key === kb);
-          if (pa && !pa.sizes && pb && !pb.sizes) {
-            const shared = makeNumericKeySlice(Math.min(pa.count, pb.count));
-            a.set(ka, shared);
-            b.set(kb, shared);
+      if (templatesShareSkeleton(fromTpl, toTpl)) {
+        const a = slice.get(ga.name)!;
+        const b = slice.get(gb.name)!;
+        for (let slot = 0; slot < fromTpl.vars.length; slot++) {
+          const va = fromTpl.vars[slot];
+          const vb = toTpl.vars[slot];
+          if (va.isIndex && vb.isIndex) continue;
+          if (va.isIndex && !vb.isIndex) {
+            const kb = vb.partKey;
+            if (!b.has(kb) && drawn(gb.name, kb) && !flatOuterKeyForInner(gb, nesting.get(gb.name), kb)) {
+              const s = slicePartitionAgainstIndex(gb, kb, getModel(ga), va.partKey);
+              if (s) {
+                b.set(kb, s);
+                changed = true;
+              }
+            }
+            continue;
+          }
+          if (!va.isIndex && vb.isIndex) {
+            const ka = va.partKey;
+            if (!a.has(ka) && drawn(ga.name, ka) && !flatOuterKeyForInner(ga, nesting.get(ga.name), ka)) {
+              const s = slicePartitionAgainstIndex(ga, ka, getModel(gb), vb.partKey);
+              if (s) {
+                a.set(ka, s);
+                changed = true;
+              }
+            }
+            continue;
+          }
+          const ka = va.partKey;
+          const kb = vb.partKey;
+          if (!drawn(ga.name, ka) || !drawn(gb.name, kb)) continue;
+          const flatOuterA = flatOuterKeyForInner(ga, nesting.get(ga.name), ka);
+          const flatOuterB = flatOuterKeyForInner(gb, nesting.get(gb.name), kb);
+          if (flatOuterA || flatOuterB) continue;
+
+          if (a.has(ka) && b.has(kb)) continue;
+          if (a.has(ka)) {
+            if (propagateSliceToPeer(a.get(ka)!, b, gb, kb)) changed = true;
+          } else if (b.has(kb)) {
+            if (propagateSliceToPeer(b.get(kb)!, a, ga, ka)) changed = true;
           } else {
-            const inB = new Set(allValues(gb, kb));
-            const common = allValues(ga, ka).filter((x) => inB.has(x));
-            a.set(ka, { values: pick(common), order: common });
-            b.set(kb, a.get(ka)!);
+            const pa = ga.partitions.find((x) => x.key === ka);
+            const pb = gb.partitions.find((x) => x.key === kb);
+            if (pa && !pa.sizes && pb && !pb.sizes) {
+              const shared = makeNumericKeySlice(Math.min(pa.count, pb.count));
+              a.set(ka, shared);
+              b.set(kb, shared);
+              changed = true;
+            } else {
+              const inB = new Set(allValues(gb, kb));
+              const common = allValues(ga, ka).filter((x) => inB.has(x));
+              if (common.length > 0) {
+                const shared: KeySlice = { values: pick(common), order: common };
+                a.set(ka, shared);
+                b.set(kb, shared);
+                changed = true;
+              }
+            }
           }
         }
-        changed = true;
+      } else {
+        const modelA = getModel(ga);
+        const modelB = getModel(gb);
+        const cands =
+          enumerateTemplateStringsBounded(gb, modelB, toTpl) ??
+          enumerateTemplateStringsBounded(ga, modelA, fromTpl);
+        if (cands) {
+          const targetBuckets: TargetMapBucket[] = [];
+          const fromMatches: Record<string, string>[] = [];
+          for (const raw of cands) {
+            const fv = matchKeyTemplate(fromTpl, raw, ga, modelA);
+            const tv = matchKeyTemplate(toTpl, raw, gb, modelB);
+            if (!fv || !tv) continue;
+            targetBuckets.push({ toRaw: raw, toVars: tv, fromMatches: [fv] });
+            fromMatches.push(fv);
+          }
+          if (applyPairMapSlice(slice, nesting, ga, gb, fromTpl, toTpl, targetBuckets, fromMatches, false)) {
+            changed = true;
+          }
+        }
       }
     }
+
     if (!changed) {
       // Align peer groups against flat-nested inner partitions (e.g. `server` `su > rack` linked to `tor` `rack`).
       for (const l of v.links) {
@@ -328,18 +889,33 @@ export function sliceTopo(v: VirtualTopo, nesting: Map<string, string[]>): Slice
         const ga = group.get(l.from.group);
         const gb = group.get(l.to.group);
         if (!ga || !gb) continue;
-        const a = slice.get(l.from.group)!; const b = slice.get(l.to.group)!;
-        for (const [ka, kb] of pairedKeyVars(l.from.key, l.to.key)) {
-          if (ka.endsWith('.index') || kb.endsWith('.index')) continue;
+        const fromTpl = parseKeyTemplate(l.from.key);
+        const toTpl = parseKeyTemplate(l.to.key);
+        if (!fromTpl || !toTpl || !templatesShareSkeleton(fromTpl, toTpl)) continue;
+
+        const a = slice.get(ga.name)!;
+        const b = slice.get(gb.name)!;
+        for (let slot = 0; slot < fromTpl.vars.length; slot++) {
+          const va = fromTpl.vars[slot];
+          const vb = toTpl.vars[slot];
+          if (va.isIndex || vb.isIndex) continue;
+          const ka = va.partKey;
+          const kb = vb.partKey;
           if (!drawn(ga.name, ka) || !drawn(gb.name, kb)) continue;
           const flatOuterA = flatOuterKeyForInner(ga, nesting.get(ga.name), ka);
           const flatOuterB = flatOuterKeyForInner(gb, nesting.get(gb.name), kb);
           if (flatOuterA && !flatOuterB && !b.has(kb)) {
             const s = slicePeerFromCandidates(gb, kb, collectFlatInnerDrawnValues(slice, ga, flatOuterA, ka));
-            if (s) { b.set(kb, s); changed = true; }
+            if (s) {
+              b.set(kb, s);
+              changed = true;
+            }
           } else if (flatOuterB && !flatOuterA && !a.has(ka)) {
             const s = slicePeerFromCandidates(ga, ka, collectFlatInnerDrawnValues(slice, gb, flatOuterB, kb));
-            if (s) { a.set(ka, s); changed = true; }
+            if (s) {
+              a.set(ka, s);
+              changed = true;
+            }
           }
         }
       }
