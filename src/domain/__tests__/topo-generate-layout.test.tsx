@@ -454,8 +454,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     let warmCommit!: ReturnType<typeof buildGeneratedLayoutCommit>;
     for (let i = 0; i < 3; i++) {
       const spec = i % 2 === 0
-        ? { id: 'dc1', rowBlocks: 8, rowsPerBlock: 64, tilesPerRow: 48, rowPowerKw: 2750 }
-        : { id: 'dc1', rowBlocks: 7, rowsPerBlock: 72, tilesPerRow: 48, rowPowerKw: 2750 };
+        ? { id: 'dc1', rowBlocks: 9, rowsPerBlock: 64, tilesPerRow: 48, rowPowerKw: 2750 }
+        : { id: 'dc1', rowBlocks: 8, rowsPerBlock: 72, tilesPerRow: 48, rowPowerKw: 2750 };
       const rb = measureRefCpuMs();
       const timed = cpuNowMs(() => {
         warmCommit = buildGeneratedLayoutCommit({
@@ -464,7 +464,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
           lib,
           rackDesigns: project.rackDesigns,
           existingLayouts: project.layouts,
-          layoutName: `${topo.name} 8x64`,
+          layoutName: `${topo.name} 9x64`,
           dcSpec: spec,
           writeBackDeviceLabels: false,
         });
@@ -478,7 +478,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     const sortedWarmRaw = [...warmRawSamplesMs].sort((a, b) => a - b);
     expect(sortedWarmNorm[Math.floor(sortedWarmNorm.length / 2)]).toBeLessThan(150);
     expect(sortedWarmRaw[Math.floor(sortedWarmRaw.length / 2)]).toBeLessThan(750);
-    expect(warmCommit.layout.rows).toHaveLength(512);
+    expect(warmCommit.layout.rows).toHaveLength(576);
   }, 15_000);
 
   it('auto-sizes cleared DC floorplan fields in GenerateLayoutDialog when YAML dc: exists and writes back expanded dimensions on hall overflow', async () => {
@@ -987,5 +987,117 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       tilesPerRow: 2,
       rowPowerKw: 200,
     });
+  });
+
+  it('honors group row_position (center vs ends) in GenerateLayoutDialog and buildGeneratedLayoutCommit', () => {
+    const srvRack = {
+      ...newDesign('srv-600', 'Server Rack', 'network-48ru-600', 'SRV'),
+      placements: Array.from({ length: 16 }, (_, i) =>
+        newPlacement(`s${i + 1}`, 'server-2u-2s', `SRV${i + 1}`, { kind: 'rack', position: 1 + i * 2, face: 'front' }),
+      ),
+    };
+    const torRack = {
+      ...newDesign('tor-600', 'ToR Rack', 'network-48ru-600', 'TOR'),
+      placements: Array.from({ length: 4 }, (_, i) =>
+        newPlacement(`t${i + 1}`, 'switch-64x800g-osfp', `TOR${i + 1}`, { kind: 'rack', position: 1 + i * 3, face: 'front' }),
+      ),
+    };
+    const rackDesigns = [srvRack, torRack];
+    const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
+    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+
+    const makeSource = (rowPosLine: string) =>
+      [
+        'topology: stamp-row-pos',
+        'version: 1',
+        'dc:',
+        '  id: hall-rp',
+        '  row_blocks: 2',
+        '  rows_per_block: 2',
+        '  tiles_per_row: 6',
+        '  row_power_kw: 400',
+        'device_set_groups:',
+        '  server:',
+        '    role: server',
+        '    count: 256',
+        '    device_type: server-2u-2s',
+        '    rack_design: srv-600',
+        '    partitions:',
+        '      - { key: su, count: 4 }',
+        '    ports:',
+        '      nic: p{1-8}',
+        '  t0:',
+        '    role: tor',
+        '    count: 32',
+        '    device_type: switch-64x800g-osfp',
+        '    rack_design: tor-600',
+        ...(rowPosLine ? [`    ${rowPosLine}`] : []),
+        '    partitions:',
+        '      - { key: su, count: 4 }',
+        '    ports:',
+        '      down: osfp{1-64}',
+        'topo:',
+        '  - name: srv-t0',
+        '    from: { group: server, key: "${su}", ports: nic }',
+        '    to:   { group: t0,     key: "${su}", ports: down }',
+        '    pattern: { type: mesh, per_pair: 1 }',
+      ].join('\n');
+
+    // 1. Default (`center`): each 6-tile SU row places 2 × TOR contiguously at middle tiles `[2, 3]` (1-based `[3, 4]`).
+    const srcCenter = makeSource('');
+    const virtCenter = parseVirtual(srcCenter);
+    const commitCenter = buildGeneratedLayoutCommit({
+      topo: { name: 'Stamp Center', source: srcCenter },
+      virtual: virtCenter,
+      lib,
+      rackDesigns,
+      existingLayouts: [],
+      layoutName: 'Stamp Center',
+    });
+    expect(parseVirtual(commitCenter.nextSource).problems).toEqual([]);
+    expect(computeDcMetrics(lib, designs, commitCenter.layout).warnings).toEqual([]);
+    for (const row of commitCenter.layout.rows) {
+      const seq = commitCenter.layout.assignments
+        .filter((a) => a.rowId === row.id)
+        .sort((a, b) => a.startTile - b.startTile)
+        .map((a) => a.designId);
+      expect(seq).toEqual(['srv-600', 'srv-600', 'tor-600', 'tor-600', 'srv-600', 'srv-600']);
+    }
+
+    // 2. `row_position: ends`: each 6-tile SU row splits 2 × TOR symmetrically to `[0]` and `[5]` (1-based `[1]` and `[6]`).
+    const srcEnds = makeSource('row_position: ends');
+    const virtEnds = parseVirtual(srcEnds);
+    const dialogEndsHtml = renderToStaticMarkup(
+      <GenerateLayoutDialog
+        topo={{ id: 't-ends', name: 'Stamp Ends', source: srcEnds }}
+        virtual={virtEnds}
+        lib={lib}
+        rackDesigns={rackDesigns}
+        existingLayouts={[]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    );
+    expect(dialogEndsHtml).toContain('<div class="stat-label">Total racks</div><div class="stat-value">24</div>');
+
+    const commitEnds = buildGeneratedLayoutCommit({
+      topo: { name: 'Stamp Ends', source: srcEnds },
+      virtual: virtEnds,
+      lib,
+      rackDesigns,
+      existingLayouts: [],
+      layoutName: 'Stamp Ends',
+    });
+    expect(commitEnds.nextSource).toContain('row_position: ends');
+    expect(parseVirtual(commitEnds.nextSource).problems).toEqual([]);
+    expect(computeDcMetrics(lib, designs, commitEnds.layout).warnings).toEqual([]);
+    for (const row of commitEnds.layout.rows) {
+      const seq = commitEnds.layout.assignments
+        .filter((a) => a.rowId === row.id)
+        .sort((a, b) => a.startTile - b.startTile)
+        .map((a) => a.designId);
+      expect(seq).toEqual(['tor-600', 'srv-600', 'srv-600', 'srv-600', 'srv-600', 'tor-600']);
+    }
+    expect(commitEnds.synthesis.averageCableLengthM).toBeGreaterThan(commitCenter.synthesis.averageCableLengthM);
   });
 });
