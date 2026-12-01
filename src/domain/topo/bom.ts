@@ -209,7 +209,7 @@ export interface PoolEstimate {
   ports: number;
   /** Speed of the pool's ports on the device type (one speed). */
   speedGbps?: number;
-  /** Device ports (cages) those ports sit in (`etp3a`, `etp3b`: one); a cage shared with an earlier pool counts there. */
+  /** Device ports (cages) those ports sit in (`etp3a`, `etp3b`: one); shared cages belong to the first pool with a valid optic (or first using pool when none has one). */
   cages: number;
   /** Every device of the group uses exactly `ports`; false = an upper bound (uneven sets, filtered ends). */
   exact: boolean;
@@ -374,23 +374,44 @@ function cageKey(
 /** Pools of a group in pool order: the ports one device uses, the cages they sit in, the optic in them. */
 function estimateGroup(lib: Library, v: VirtualTopo, g: VGroup, hw: GroupHardware): GroupEstimate {
   const use = portUse(g, v);
-  const counted = new Set<string>();
   const validDevice = hw.device && isTopoGroupDevice(hw.device) ? hw.device : undefined;
   const data = validDevice ? dataPorts(validDevice) : undefined;
-  const pools = Object.entries(g.poolNames).map(([pool, names]): PoolEstimate => {
+  const poolInputs = Object.entries(g.poolNames).map(([pool, names]) => {
     const used = names.filter((p) => use.owner.has(p));
     const portsResolve = canResolvePoolPorts(lib, g, pool, hw);
-    let cages = 0;
+    const validOptic = portsResolve ? resolveValidPoolOptic(lib, g, pool, hw) : undefined;
+    const usedCages: string[] = [];
     if (portsResolve) {
+      const seenInPool = new Set<string>();
       for (const p of used) {
         const c = cageKey(g, hw, data, p);
-        if (c === undefined || counted.has(c)) continue;
-        counted.add(c);
-        cages++;
+        if (c === undefined || seenInPool.has(c)) continue;
+        seenInPool.add(c);
+        usedCages.push(c);
       }
     }
+    return { pool, used, usedCages, validOptic };
+  });
+
+  // Shared cages belong to the first pool with a valid transceiver so an earlier pool with no valid optic
+  // (`not set` or incompatible) never drops a shared cage's transceiver; when no sharing pool has a valid optic,
+  // the cage still counts once on the first pool using it.
+  const cagesWithValidOptic = new Set<string>();
+  for (const { usedCages, validOptic } of poolInputs) {
+    if (!validOptic) continue;
+    for (const c of usedCages) cagesWithValidOptic.add(c);
+  }
+
+  const counted = new Set<string>();
+  const pools = poolInputs.map(({ pool, used, usedCages, validOptic }): PoolEstimate => {
+    let cages = 0;
+    for (const c of usedCages) {
+      if (counted.has(c)) continue;
+      if (!validOptic && cagesWithValidOptic.has(c)) continue;
+      counted.add(c);
+      cages++;
+    }
     const speeds = poolSpeeds(g, hw, pool);
-    const validOptic = portsResolve ? resolveValidPoolOptic(lib, g, pool, hw) : undefined;
     return {
       pool,
       ports: used.length,
