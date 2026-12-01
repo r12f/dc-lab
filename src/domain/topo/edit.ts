@@ -1,5 +1,5 @@
 import { uniqueId } from '../ids';
-import { parseYaml, type YamlValue } from './yaml';
+import { mappingColon, parseInlineYaml, parseYaml, withoutComment, type YamlValue } from './yaml';
 import { flowYaml, renameYamlKey, setYamlIn, type EditOptions, type YamlPath } from './yaml-edit';
 import { DC_KEYS, GROUP_KEYS, LINK_KEYS, PARTITION_KEYS, POOL_KEYS } from './virtual';
 
@@ -99,6 +99,249 @@ export function setDcId(src: string, id: string | undefined): string {
   return setDcField(src, 'id', id);
 }
 
+export type PartitionSizesEntries = readonly (readonly [string, number])[];
+
+export type PartitionSplitEdit =
+  | { readonly kind: 'count'; readonly count: number }
+  | { readonly kind: 'sizes'; readonly entries: PartitionSizesEntries };
+
+const PLAIN_MAP_KEY_RE = /^[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)*$/;
+const LOOKS_TYPED_SCALAR_RE = /^(true|false|null|~|[-+]?\d+(\.\d+)?)$/;
+
+function formatMapKey(k: string): string {
+  return PLAIN_MAP_KEY_RE.test(k) && !LOOKS_TYPED_SCALAR_RE.test(k)
+    ? k
+    : `"${k.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+function formatSizesFlowMap(entries: PartitionSizesEntries): string {
+  return entries.length
+    ? `{ ${entries.map(([k, v]) => `${formatMapKey(k)}: ${flowYaml(v, true)}`).join(', ')} }`
+    : '{}';
+}
+
+function uniqueSentinel(src: string, base = '__DCLAB_SIZES_PLACEHOLDER__'): string {
+  let s = base;
+  while (src.includes(s)) s += '_';
+  return s;
+}
+
+function replaceTokenLiteral(src: string, token: string, replacement: string): string {
+  const quoted = `"${token}"`;
+  const quotedIdx = src.indexOf(quoted);
+  if (quotedIdx >= 0) {
+    return src.slice(0, quotedIdx) + replacement + src.slice(quotedIdx + quoted.length);
+  }
+  const plainIdx = src.indexOf(token);
+  if (plainIdx >= 0) {
+    return src.slice(0, plainIdx) + replacement + src.slice(plainIdx + token.length);
+  }
+  return src;
+}
+
+function parseFlowMapEntries(rawSpan: string): [string, YamlValue][] | undefined {
+  const joined = rawSpan
+    .split(/\r?\n/)
+    .map((ln) => withoutComment(ln).trim())
+    .filter(Boolean)
+    .join(' ');
+  if (!joined.startsWith('{') || !joined.endsWith('}')) return undefined;
+  const inner = joined.slice(1, -1).trim();
+  if (!inner) return [];
+  const parts: string[] = [];
+  let start = 0;
+  let q: string | undefined;
+  let d = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i];
+    if (q) {
+      if (c === q && inner[i - 1] !== '\\') q = undefined;
+      continue;
+    }
+    if (c === '"' || c === "'") q = c;
+    else if (c === '{' || c === '[') d++;
+    else if (c === '}' || c === ']') d--;
+    else if (c === ',' && d === 0) {
+      parts.push(inner.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(inner.slice(start));
+  const out: [string, YamlValue][] = [];
+  for (const part of parts) {
+    const t = part.trim();
+    if (!t) continue;
+    const col = mappingColon(t);
+    if (col < 0) return undefined;
+    const k = parseInlineYaml(t.slice(0, col));
+    if (k === null || typeof k === 'object') return undefined;
+    const v = parseInlineYaml(t.slice(col + 1));
+    out.push([String(k), v]);
+  }
+  return out;
+}
+
+function parseBlockMapEntries(rawSpan: string): [string, YamlValue][] | undefined {
+  const out: [string, YamlValue][] = [];
+  let baseIndent: number | undefined;
+  for (const rawLine of rawSpan.split(/\r?\n/)) {
+    const stripped = withoutComment(rawLine).replace(/\s+$/, '');
+    const t = stripped.trim();
+    if (!t) continue;
+    const indent = stripped.length - stripped.trimStart().length;
+    if (baseIndent === undefined) baseIndent = indent;
+    if (indent !== baseIndent) return undefined;
+    const col = mappingColon(t);
+    if (col < 0) return undefined;
+    const k = parseInlineYaml(t.slice(0, col));
+    if (k === null || typeof k === 'object') return undefined;
+    const after = t.slice(col + 1).trim();
+    const v = after ? parseInlineYaml(after) : null;
+    out.push([String(k), v]);
+  }
+  return out;
+}
+
+/**
+ * Reads `device_set_groups[group].partitions[index].sizes` entries in exact source-written order
+ * (avoiding JavaScript `Object.entries` reordering of numeric `"512"` vs range `"1-511"` keys).
+ */
+export function readPartitionSizesEntries(src: string, group: string, index: number): [string, YamlValue][] | undefined {
+  let d: Obj;
+  try {
+    d = topoDoc(src);
+  } catch {
+    return undefined;
+  }
+  const g = groupsOf(d)[group];
+  const parts = isObj(g) && Array.isArray(g.partitions) ? g.partitions : [];
+  const target = parts[index];
+  if (!isObj(target) || !isObj(target.sizes)) return undefined;
+  const expectedCount = Object.keys(target.sizes).length;
+  if (expectedCount === 0) return [];
+  try {
+    const sentinel = uniqueSentinel(src);
+    const probe = setYamlIn(src, ['device_set_groups', group, 'partitions', index, 'sizes'], sentinel);
+    const srcLines = src.split(/\r?\n/);
+    const probeLines = probe.split(/\r?\n/);
+    const lineIdx = probeLines.findIndex((l) => l.includes(sentinel));
+    if (lineIdx >= 0) {
+      if (probeLines.length === srcLines.length) {
+        const pLine = probeLines[lineIdx];
+        const sLine = srcLines[lineIdx];
+        const col = pLine.indexOf(sentinel);
+        const suffixLen = pLine.length - (col + sentinel.length);
+        const rawSpan = sLine.slice(col, sLine.length - suffixLen);
+        const parsed = parseFlowMapEntries(rawSpan);
+        if (parsed && parsed.length === expectedCount) return parsed;
+      } else if (probeLines.length < srcLines.length) {
+        const spanLines = srcLines.slice(lineIdx, lineIdx + (srcLines.length - probeLines.length) + 1);
+        const firstStripped = withoutComment(spanLines[0]).trim();
+        let parsed: [string, YamlValue][] | undefined;
+        if (firstStripped.endsWith(':')) {
+          parsed = parseBlockMapEntries(spanLines.slice(1).join('\n'));
+        } else {
+          const openBrace = spanLines[0].indexOf('{');
+          const lastLine = spanLines[spanLines.length - 1];
+          const closeBrace = withoutComment(lastLine).lastIndexOf('}');
+          if (openBrace >= 0 && closeBrace >= 0) {
+            const flowSlice = [
+              spanLines[0].slice(openBrace),
+              ...spanLines.slice(1, -1),
+              lastLine.slice(0, closeBrace + 1),
+            ].join('\n');
+            parsed = parseFlowMapEntries(flowSlice);
+          }
+        }
+        if (parsed && parsed.length === expectedCount) return parsed;
+      }
+    }
+  } catch {
+    // Fall back to `Object.entries` if probing fails.
+  }
+  return Object.entries(target.sizes);
+}
+
+/** Writes `sizes` on `device_set_groups[group].partitions[index]` as a flow map in exact `entries` order. */
+export function setPartitionSizes(src: string, group: string, index: number, entries: PartitionSizesEntries): string {
+  const sentinel = uniqueSentinel(src);
+  const out = setGroupField(src, group, ['partitions', index, 'sizes'], sentinel);
+  return replaceTokenLiteral(out, sentinel, formatSizesFlowMap(entries));
+}
+
+function normalizePartitionPerForWrite(per: YamlValue | undefined): YamlValue | undefined {
+  if (per === undefined || per === null) return undefined;
+  if (Array.isArray(per)) {
+    if (per.length === 0) return undefined;
+    if (per.length === 1) return scalarStr(per[0]).trim() || undefined;
+    return per;
+  }
+  if (typeof per === 'string') return per.trim() || undefined;
+  return per;
+}
+
+/**
+ * Switches `device_set_groups[group].partitions[index]` between equal (`count`) and uneven (`sizes`) splits,
+ * removing the opposite key while keeping `PARTITION_KEYS` order (`key`, `count` | `sizes`, `per`), comments,
+ * and exact `entries` order on `sizes`.
+ */
+export function setPartitionSplit(src: string, group: string, index: number, split: PartitionSplitEdit): string {
+  const d = topoDoc(src);
+  const g = groupsOf(d)[group];
+  const parts = isObj(g) && Array.isArray(g.partitions) ? g.partitions : [];
+  const target = parts[index];
+  if (!isObj(target)) return src;
+
+  const editOrder = [...GROUP_KEYS, ...PARTITION_KEYS];
+  const probeKey = uniqueSentinel(src, '__dclab_part_kind__');
+  const probed = setYamlIn(
+    src,
+    ['device_set_groups', group, 'partitions', index, probeKey],
+    1,
+    { order: [...editOrder, probeKey] },
+  );
+  const isBlockItem = probed.split(/\r?\n/).length === src.split(/\r?\n/).length + 1;
+  const normPer = normalizePartitionPerForWrite(target.per);
+
+  if (isBlockItem) {
+    let out = src;
+    if (Array.isArray(target.per) && typeof normPer === 'string') {
+      out = setGroupField(out, group, ['partitions', index, 'per'], normPer);
+    }
+    if (split.kind === 'count') {
+      if (Object.hasOwn(target, 'sizes')) {
+        out = setGroupField(out, group, ['partitions', index, 'sizes'], undefined);
+      }
+      return setGroupField(out, group, ['partitions', index, 'count'], split.count);
+    }
+    if (Object.hasOwn(target, 'count')) {
+      out = setGroupField(out, group, ['partitions', index, 'count'], undefined);
+    }
+    if (Object.hasOwn(target, 'sizes')) {
+      out = setGroupField(out, group, ['partitions', index, 'sizes'], undefined);
+    }
+    return setPartitionSizes(out, group, index, split.entries);
+  }
+
+  const sentinel = uniqueSentinel(src);
+  const nextItem: Obj = {};
+  if (Object.hasOwn(target, 'key')) nextItem.key = target.key;
+  if (split.kind === 'count') {
+    nextItem.count = split.count;
+  } else {
+    nextItem.sizes = sentinel;
+  }
+  if (normPer !== undefined) {
+    nextItem.per = normPer;
+  }
+  for (const [k, v] of Object.entries(target)) {
+    if (k === 'key' || k === 'count' || k === 'sizes' || k === 'per') continue;
+    nextItem[k] = v;
+  }
+  const out = setYamlIn(src, ['device_set_groups', group, 'partitions', index], nextItem, { order: editOrder });
+  return split.kind === 'sizes' ? replaceTokenLiteral(out, sentinel, formatSizesFlowMap(split.entries)) : out;
+}
+
 /** Sets (undefined: removes) a field of a device set group. */
 export function setGroupField(src: string, group: string, path: YamlPath, value: YamlValue | undefined, opts: EditOptions = {}): string {
   let nextVal = value;
@@ -113,6 +356,13 @@ export function setGroupField(src: string, group: string, path: YamlPath, value:
   }
   const editOrder =
     path[0] === 'partitions' ? [...GROUP_KEYS, ...PARTITION_KEYS] : [...GROUP_KEYS, ...POOL_KEYS];
+  if (path.length === 2 && path[0] === 'partitions' && path[1] === 0 && nextVal !== undefined) {
+    const g = groupsOf(topoDoc(src))[group];
+    const curParts = isObj(g) && Array.isArray(g.partitions) ? g.partitions : undefined;
+    if (!curParts || curParts.length === 0) {
+      return setYamlIn(src, ['device_set_groups', group, 'partitions'], [nextVal], { order: editOrder, ...opts });
+    }
+  }
   // Clearing the last extra key of a pool map collapses `{ ports: X }` back to `X`.
   if (path.length === 3 && path[0] === 'ports' && typeof path[1] === 'string' && nextVal === undefined) {
     const g = groupsOf(topoDoc(src))[group];
@@ -413,9 +663,9 @@ export function renamePartition(src: string, group: string, index: number, to: s
   const parts0 = isObj(g0) && Array.isArray(g0.partitions) ? g0.partitions : [];
   const target = parts0[index];
   if (!isObj(target)) return src;
-  const from = scalarStr(target.key);
+  const from = scalarStr(target.key).trim();
   if (from === to) return src;
-  if (parts0.some((p, j) => j !== index && isObj(p) && scalarStr(p.key) === to)) return src;
+  if (parts0.some((p, j) => j !== index && isObj(p) && scalarStr(p.key).trim() === to)) return src;
 
   let out = setYamlIn(src, ['device_set_groups', group, 'partitions', index, 'key'], to, { order: PARTITION_KEYS });
   if (Array.isArray(target.per) && target.per.length === 1) {
@@ -434,17 +684,17 @@ export function renamePartition(src: string, group: string, index: number, to: s
         if (j === index || !isObj(p)) return;
         if (Array.isArray(p.per)) {
           if (p.per.length === 1) {
-            if (scalarStr(p.per[0]) === from) {
+            if (scalarStr(p.per[0]).trim() === from) {
               out = setYamlIn(out, ['device_set_groups', group, 'partitions', j, 'per'], to, { order: PARTITION_KEYS });
             }
           } else {
             p.per.forEach((dep, m) => {
-              if (scalarStr(dep) === from) {
+              if (scalarStr(dep).trim() === from) {
                 out = setYamlIn(out, ['device_set_groups', group, 'partitions', j, 'per', m], to);
               }
             });
           }
-        } else if (scalarStr(p.per) === from) {
+        } else if (scalarStr(p.per).trim() === from) {
           out = setYamlIn(out, ['device_set_groups', group, 'partitions', j, 'per'], to, { order: PARTITION_KEYS });
         }
       });

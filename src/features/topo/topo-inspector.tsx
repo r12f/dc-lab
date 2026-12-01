@@ -2,7 +2,24 @@ import { Fragment, memo, useEffect, useMemo, useRef, useState, type CSSPropertie
 import type { Library } from '../../domain/library/library';
 import { parseInlineYaml, type YamlValue } from '../../domain/topo/yaml';
 import { flowYaml, type EditOptions, type YamlPath } from '../../domain/topo/yaml-edit';
-import { deleteGroup, deleteLink, linksOfGroup, renameGroup, renamePartition, renamePool, setDcField, setDcId, setGroupField, setLinkField, topoDoc } from '../../domain/topo/edit';
+import {
+  deleteGroup,
+  deleteLink,
+  linksOfGroup,
+  readPartitionSizesEntries,
+  renameGroup,
+  renamePartition,
+  renamePool,
+  setDcField,
+  setDcId,
+  setGroupField,
+  setLinkField,
+  setPartitionSizes,
+  setPartitionSplit,
+  topoDoc,
+  type PartitionSizesEntries,
+} from '../../domain/topo/edit';
+import { expandSizesMap } from '../../domain/topo/partitions';
 import { createGroupIdPreviewer, DEFAULT_ID_FORMAT, supportedIdVariables } from '../../domain/topo/devices';
 import { compatibleLinkCables, compatiblePoolOptics, isItRackDesign, isTopoGroupDevice, type GroupHardware } from '../../domain/topo/hardware';
 import { categoryPickerLabel, DEVICE_CATEGORIES } from '../../domain/device/categories';
@@ -31,19 +48,294 @@ const poolValue = (s: string): YamlValue | undefined => {
   if (!t.startsWith('[')) return t;
   try { const v = parseInlineYaml(t); return Array.isArray(v) ? v : undefined; } catch { return undefined; }
 };
-/** `1: 54, 2: 18` <-> { "1": 54, "2": 18 }. */
-const sizesText = (o: Obj) => Object.entries(o).map(([k, v]) => `${k}: ${text(v)}`).join(', ');
 /** A derived set size; an uneven split (a problem) shows its fraction. */
 const sizeText = (n: number | undefined) => (!n ? '' : Number.isInteger(n) ? String(n) : n.toFixed(2));
-const parseSizes = (s: string): Obj | undefined => {
-  const out: Obj = {};
-  for (const part of s.split(',').map((x) => x.trim()).filter(Boolean)) {
-    const m = /^([^:]+):\s*(\d+)$/.exec(part);
-    if (!m) return undefined;
-    out[m[1].trim()] = Number(m[2]);
+
+const INVALID_EMPTY_PER = '\u0000empty-per';
+
+const scalarKeyText = (v: YamlValue | undefined): string =>
+  v === undefined || v === null || typeof v === 'object' ? '' : String(v).trim();
+
+function formatSizesEntryKey(k: string): string {
+  return k === '' || k.trim() !== k || /[:#"'{}\[\]]/.test(k)
+    ? `"${k.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+    : k;
+}
+
+/** Formats ordered `[key, value]` entries of a partition `sizes` map (`1-511: 252, 512: 126`). */
+export function formatPartitionSizes(entries: readonly (readonly [string, YamlValue])[]): string {
+  return entries.map(([k, v]) => `${formatSizesEntryKey(k)}: ${text(v)}`).join(', ');
+}
+
+/**
+ * Parses a partition `sizes` input (`1-511: 252, 512: 126`, `1-3,7: 54, east: 54`, or quoted keys)
+ * into ordered `[key, count]` tuples, rejecting malformed tokens, reversed/overlapping ranges, and non-positive counts.
+ */
+export function parsePartitionSizes(raw: string): [string, number][] | undefined {
+  const s = raw.trim();
+  if (!s || s.startsWith('{') || s.startsWith('[')) return undefined;
+  const entries: [string, number][] = [];
+  const seenKeys = new Set<string>();
+  const rawMap: Record<string, number> = Object.create(null) as Record<string, number>;
+  let pos = 0;
+  while (pos < s.length) {
+    while (pos < s.length && /\s/.test(s[pos])) pos++;
+    if (pos >= s.length) return undefined;
+    let colon = -1;
+    let q: string | undefined;
+    for (let i = pos; i < s.length; i++) {
+      const ch = s[i];
+      if (q) {
+        if (ch === q && s[i - 1] !== '\\') q = undefined;
+        continue;
+      }
+      if (ch === '"' || ch === "'") q = ch;
+      else if (ch === '{' || ch === '}' || ch === '[' || ch === ']') return undefined;
+      else if (ch === ':') {
+        colon = i;
+        break;
+      }
+    }
+    if (q || colon < 0) return undefined;
+    const rawKeyToken = s.slice(pos, colon).trim();
+    if (!rawKeyToken) return undefined;
+    let key: string;
+    if (rawKeyToken.startsWith('"') || rawKeyToken.startsWith("'")) {
+      try {
+        const parsed = parseInlineYaml(rawKeyToken);
+        if (parsed === null || typeof parsed === 'object') return undefined;
+        key = String(parsed).trim();
+      } catch {
+        return undefined;
+      }
+    } else {
+      if (/["']/.test(rawKeyToken)) return undefined;
+      key = rawKeyToken;
+    }
+    if (!key || seenKeys.has(key)) return undefined;
+
+    const afterColon = s.slice(colon + 1);
+    const valMatch = /^\s*(\d+)\s*(?:(,)|$)/.exec(afterColon);
+    if (!valMatch) return undefined;
+    const count = Number(valMatch[1]);
+    if (!Number.isSafeInteger(count) || count < 1) return undefined;
+
+    seenKeys.add(key);
+    rawMap[key] = count;
+    entries.push([key, count]);
+    pos = colon + 1 + valMatch[0].length;
+    if (valMatch[2] === ',' && pos >= s.length) return undefined;
   }
-  return Object.keys(out).length ? out : undefined;
-};
+  if (entries.length === 0) return undefined;
+  const expanded = expandSizesMap('_', '_', rawMap);
+  if (!expanded.sizes || expanded.problems.length > 0) return undefined;
+  return entries;
+}
+
+export interface PartitionParentSelectState {
+  readonly value: string;
+  readonly keysAbove: readonly string[];
+  readonly invalidOption?: { readonly value: string; readonly label: string };
+}
+
+/** Resolves selectable parent keys written above `index` and any `(invalid — …)` fallback option for `partitions[index].per`. */
+export function resolvePartitionParentSelect(
+  partitions: readonly YamlValue[],
+  index: number,
+): PartitionParentSelectState {
+  const row = partitions[index];
+  const curKey = isObj(row) ? scalarKeyText(row.key) : '';
+  const allKeys = new Set<string>();
+  const keysAbove: string[] = [];
+  const seenAbove = new Set<string>();
+  partitions.forEach((entry, j) => {
+    if (!isObj(entry)) return;
+    const k = scalarKeyText(entry.key);
+    if (!k) return;
+    allKeys.add(k);
+    if (j < index && k !== curKey && !seenAbove.has(k)) {
+      seenAbove.add(k);
+      keysAbove.push(k);
+    }
+  });
+
+  if (!isObj(row) || row.per === undefined || row.per === null) {
+    return { value: '', keysAbove };
+  }
+
+  const invalidReason = (candidate: string): string => {
+    if (candidate === curKey) return 'forms a cycle';
+    if (allKeys.has(candidate)) return 'must be written above';
+    return 'not a partition key';
+  };
+
+  if (Array.isArray(row.per)) {
+    if (row.per.length === 1) {
+      const single = scalarKeyText(row.per[0]);
+      if (single) {
+        if (keysAbove.includes(single)) return { value: single, keysAbove };
+        return {
+          value: single,
+          keysAbove,
+          invalidOption: { value: single, label: `${single} (invalid — ${invalidReason(single)})` },
+        };
+      }
+      const raw = flowYaml(row.per);
+      return {
+        value: raw,
+        keysAbove,
+        invalidOption: { value: raw, label: `${raw} (invalid — must name a parent key)` },
+      };
+    }
+    const raw = flowYaml(row.per);
+    const detail = row.per.length === 0 ? 'must name a parent key' : 'takes one parent key';
+    return {
+      value: raw,
+      keysAbove,
+      invalidOption: { value: raw, label: `${raw} (invalid — ${detail})` },
+    };
+  }
+
+  if (typeof row.per === 'object') {
+    const raw = flowYaml(row.per);
+    return {
+      value: raw,
+      keysAbove,
+      invalidOption: { value: raw, label: `${raw} (invalid — must name a parent key)` },
+    };
+  }
+
+  const trimmed = String(row.per).trim();
+  if (!trimmed) {
+    return {
+      value: INVALID_EMPTY_PER,
+      keysAbove,
+      invalidOption: { value: INVALID_EMPTY_PER, label: '"" (invalid — empty parent)' },
+    };
+  }
+  if (keysAbove.includes(trimmed)) {
+    return { value: trimmed, keysAbove };
+  }
+  return {
+    value: trimmed,
+    keysAbove,
+    invalidOption: { value: trimmed, label: `${trimmed} (invalid — ${invalidReason(trimmed)})` },
+  };
+}
+
+interface PartitionRowDerived {
+  readonly isSizes: boolean;
+  readonly parentSelect: PartitionParentSelectState;
+  readonly sizeLabel: string;
+  readonly sizesDisplay: string;
+  readonly prefillSizesEntries: PartitionSizesEntries;
+  readonly equalCountFromSizes: number;
+}
+
+function deriveGroupPartitionRows(source: string, groupName: string, g: Obj): PartitionRowDerived[] {
+  const rawPartitions = Array.isArray(g.partitions) ? g.partitions : [];
+  const groupCount = parseOptionalPositiveInt(text(g.count));
+  const seenKeys = new Set<string>();
+  const distinctSizesByKey = new Map<string, readonly number[]>();
+  const totalSetsByKey = new Map<string, number>();
+
+  return rawPartitions.map((p, i) => {
+    const parentSelect = resolvePartitionParentSelect(rawPartitions, i);
+    if (!isObj(p)) {
+      return {
+        isSizes: false,
+        parentSelect,
+        sizeLabel: '',
+        sizesDisplay: '',
+        prefillSizesEntries: [['1', 1]],
+        equalCountFromSizes: 1,
+      };
+    }
+
+    const curKey = scalarKeyText(p.key);
+    const keyUnique = Boolean(curKey && !seenKeys.has(curKey));
+    if (keyUnique) seenKeys.add(curKey);
+
+    const hasPer = p.per !== undefined && p.per !== null;
+    const validParent = hasPer && !parentSelect.invalidOption && parentSelect.value ? parentSelect.value : undefined;
+    const parentSizes = !hasPer
+      ? (groupCount !== undefined ? [groupCount] : undefined)
+      : (validParent ? distinctSizesByKey.get(validParent) : undefined);
+    const parentTotalSets = !hasPer ? 1 : (validParent ? totalSetsByKey.get(validParent) : undefined);
+
+    const isSizes = p.sizes !== undefined && p.sizes !== null;
+    if (isSizes) {
+      let sizesDisplay = text(p.sizes);
+      let equalCountFromSizes = 1;
+      if (isObj(p.sizes)) {
+        const ordered = readPartitionSizesEntries(source, groupName, i) ?? Object.entries(p.sizes);
+        sizesDisplay = formatPartitionSizes(ordered);
+        const expanded = expandSizesMap(groupName, curKey || '_', p.sizes);
+        if (expanded.sizes) {
+          const vals = Object.values(expanded.sizes);
+          equalCountFromSizes = Math.max(1, vals.length);
+          if (keyUnique && (!hasPer || validParent) && parentSizes && parentTotalSets !== undefined && groupCount !== undefined) {
+            const sum = vals.reduce((a, b) => a + b, 0);
+            const sumValid = !hasPer ? sum === groupCount : parentSizes.every((sz) => sz === sum);
+            if (sumValid) {
+              distinctSizesByKey.set(curKey, [...new Set(vals.filter((v) => v > 0))]);
+              totalSetsByKey.set(curKey, parentTotalSets * vals.length);
+            }
+          }
+        } else {
+          equalCountFromSizes = Math.max(1, Object.keys(p.sizes).length);
+        }
+      } else if (Array.isArray(p.sizes)) {
+        equalCountFromSizes = Math.max(1, p.sizes.length);
+      }
+      return {
+        isSizes: true,
+        parentSelect,
+        sizeLabel: '—',
+        sizesDisplay,
+        prefillSizesEntries: [['1', 1]],
+        equalCountFromSizes,
+      };
+    }
+
+    const c = parseOptionalPositiveInt(text(p.count));
+    let sizeLabel = '';
+    let prefillPerSet = 1;
+    if (c !== undefined && (!hasPer || validParent) && parentSizes && parentSizes.length > 0 && parentTotalSets !== undefined && groupCount !== undefined) {
+      if (parentSizes.length === 1) {
+        const perSet = parentSizes[0] / c;
+        sizeLabel = sizeText(perSet);
+        prefillPerSet = Math.max(1, Math.round(perSet));
+      } else {
+        const bad = parentSizes.find((sz) => !Number.isInteger(sz / c) || sz / c < 1);
+        if (bad !== undefined) {
+          sizeLabel = sizeText(bad / c);
+          prefillPerSet = Math.max(1, Math.round(groupCount / (parentTotalSets * c)));
+        } else {
+          sizeLabel = '—';
+          prefillPerSet = Math.max(1, Math.round(parentSizes[0] / c));
+        }
+      }
+      if (keyUnique && parentSizes.every((sz) => Number.isInteger(sz / c) && sz / c >= 1)) {
+        distinctSizesByKey.set(curKey, [...new Set(parentSizes.map((sz) => sz / c))]);
+        totalSetsByKey.set(curKey, parentTotalSets * c);
+      }
+    } else if (!hasPer && groupCount !== undefined && c !== undefined) {
+      prefillPerSet = Math.max(1, Math.round(groupCount / c));
+    }
+
+    const safeCount = c ?? 1;
+    const rangeKey = safeCount > 1 ? `1-${safeCount}` : '1';
+    return {
+      isSizes: false,
+      parentSelect,
+      sizeLabel,
+      sizesDisplay: '',
+      prefillSizesEntries: [[rangeKey, prefillPerSet]],
+      equalCountFromSizes: safeCount,
+    };
+  });
+}
 
 function parseOptionalPositiveInt(raw: string): number | undefined {
   const t = raw.trim();
@@ -112,6 +404,7 @@ interface DraftProps {
   /** Called with the text when it changed and `accept` takes it; otherwise the field shows the value again. */
   onCommit(v: string): void;
   accept?(v: string): boolean;
+  normalize?(v: string): string;
   placeholder?: string;
   title?: string;
   style?: CSSProperties;
@@ -135,7 +428,7 @@ function effectiveLinkName(entry: YamlValue, index: number): string {
 /** Whether `candidate` is a valid, non-duplicate partition key for `partitions[index]` on a group. */
 export function canAcceptPartitionKey(partitions: readonly YamlValue[], index: number, candidate: string): boolean {
   if (!NAME.test(candidate)) return false;
-  return !partitions.some((q, j) => j !== index && isObj(q) && text(q.key) === candidate);
+  return !partitions.some((q, j) => j !== index && isObj(q) && scalarKeyText(q.key) === candidate);
 }
 
 /** Whether `candidate` is a non-empty, non-duplicate link name for `topo[index]`. */
@@ -146,12 +439,17 @@ export function canAcceptLinkName(topo: readonly YamlValue[], index: number, can
 }
 
 /** A text input that commits on Enter or leaving the field (Esc puts the value back), so typing is not an edit. */
-export function Draft({ value, label, onCommit, accept, placeholder, title, style, disabled }: DraftProps) {
+export function Draft({ value, label, onCommit, accept, normalize, placeholder, title, style, disabled }: DraftProps) {
   const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
+  const [prevValue, setPrevValue] = useState(value);
+  if (value !== prevValue) {
+    setPrevValue(value);
+    setDraft(value);
+  }
   const commit = () => {
     if (draft === value) return;
     if (accept && !accept(draft)) { setDraft(value); return; }
+    if (normalize) setDraft(normalize(draft));
     onCommit(draft);
   };
   return (
@@ -594,43 +892,115 @@ function GroupPanel({
 
       <Section title="Partitions" actions={
         <Button className="btn-icon" aria-label="Add partition" title="Add partition"
-          onClick={() => set(['partitions', partitions.length], { key: newKey('part', partitions.map((p) => (isObj(p) ? text(p.key) : ''))), count: 1 })}>+</Button>}>
-        {partitions.length > 0 && (
-          <div className="topo-insp-grid part">
-            <span className="head">Key</span><span className="head">Count</span><span className="head num" title="Devices per set: the group's count ÷ count">Size</span><span />
-            {partitions.map((p, i) => {
-              if (!isObj(p)) return null;
-              const curKey = text(p.key);
-              return (
-                <Fragment key={i}>
-                  <Draft
-                    value={curKey}
-                    label={`Partition ${i + 1} key`}
-                    accept={(v) => canAcceptPartitionKey(partitions, i, v)}
-                    onCommit={(v) => {
-                      const next = renamePartition(source, name, i, v);
-                      if (next === source) return;
-                      onSource(next);
-                      if (curKey && curKey !== v) onPartitionRename?.(name, curKey, v);
-                    }}
-                  />
-                  {isObj(p.sizes) ? (
-                    <Draft value={sizesText(p.sizes)} label={`Partition ${i + 1} sizes`} title="Devices per set: 1: 54, 2: 18" style={{ gridColumn: 'span 2' }}
-                      accept={(v) => !!parseSizes(v)} onCommit={(v) => set(['partitions', i, 'sizes'], parseSizes(v)!)} />
-                  ) : (
-                    <>
-                      <Draft value={text(p.count)} label={`Partition ${i + 1} count`} accept={(v) => parseOptionalPositiveInt(v) !== undefined} onCommit={(v) => set(['partitions', i, 'count'], parseOptionalPositiveInt(v)!)} />
-                      <span className="num muted" aria-label={`Partition ${i + 1} size`} title="Devices per set: the group's count ÷ count">
-                        {sizeText(vg?.partitions.find((x) => x.key === curKey)?.size)}
-                      </span>
-                    </>
-                  )}
-                  <RemoveButton label={`Remove partition ${curKey}`} onClick={() => set(['partitions', i], undefined)} />
-                </Fragment>
-              );
-            })}
-          </div>
-        )}
+          onClick={() => set(['partitions', partitions.length], { key: newKey('part', partitions.map((p) => (isObj(p) ? scalarKeyText(p.key) : ''))), count: 1 })}>+</Button>}>
+        {partitions.length > 0 && (() => {
+          const derivedRows = deriveGroupPartitionRows(source, name, g);
+          return (
+            <div className="topo-insp-grid part">
+              <span className="head">Key</span>
+              <span className="head">Count / sizes</span>
+              <span className="head num" title="Devices per set (per parent set when parent is set; — when uneven)">Size</span>
+              <span />
+              {partitions.map((p, i) => {
+                if (!isObj(p)) return null;
+                const curKey = scalarKeyText(p.key);
+                const rowDerived = derivedRows[i];
+                const { parentSelect, isSizes, sizeLabel, sizesDisplay, prefillSizesEntries, equalCountFromSizes } = rowDerived;
+                return (
+                  <Fragment key={i}>
+                    <Draft
+                      value={curKey}
+                      label={`Partition ${i + 1} key`}
+                      accept={(v) => canAcceptPartitionKey(partitions, i, v)}
+                      onCommit={(v) => {
+                        const next = renamePartition(source, name, i, v);
+                        if (next === source) return;
+                        onSource(next);
+                        if (curKey && curKey !== v) onPartitionRename?.(name, curKey, v);
+                      }}
+                    />
+                    {isSizes ? (
+                      <Draft
+                        key="sizes"
+                        value={sizesDisplay}
+                        label={`Partition ${i + 1} sizes`}
+                        placeholder="e.g. 1-511: 252, 512: 126"
+                        title="Devices per set (value or range: count, e.g. 1-511: 252, 512: 126)"
+                        accept={(v) => parsePartitionSizes(v) !== undefined}
+                        normalize={(v) => {
+                          const parsed = parsePartitionSizes(v);
+                          return parsed ? formatPartitionSizes(parsed) : v;
+                        }}
+                        onCommit={(v) => {
+                          const parsed = parsePartitionSizes(v);
+                          if (parsed) onSource(setPartitionSizes(source, name, i, parsed));
+                        }}
+                      />
+                    ) : (
+                      <Draft
+                        key="count"
+                        value={text(p.count)}
+                        label={`Partition ${i + 1} count`}
+                        accept={(v) => parseOptionalPositiveInt(v) !== undefined}
+                        normalize={(v) => String(parseOptionalPositiveInt(v) ?? v)}
+                        onCommit={(v) => set(['partitions', i, 'count'], parseOptionalPositiveInt(v)!)}
+                      />
+                    )}
+                    <span
+                      className="num muted"
+                      aria-label={`Partition ${i + 1} size`}
+                      title={isSizes ? 'Uneven split (configured via sizes)' : 'Devices per set'}
+                    >
+                      {sizeLabel}
+                    </span>
+                    <RemoveButton
+                      label={curKey ? `Remove partition ${curKey}` : `Remove partition ${i + 1}`}
+                      onClick={() => set(['partitions', i], undefined)}
+                    />
+                    <div className="topo-insp-part-meta">
+                      <select
+                        aria-label={`Partition ${i + 1} parent`}
+                        title="Parent partition whose sets this partition splits (per in YAML)"
+                        value={parentSelect.value}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          if (next === INVALID_EMPTY_PER) return;
+                          set(['partitions', i, 'per'], next || undefined);
+                        }}
+                      >
+                        <option value="">— (whole group)</option>
+                        {parentSelect.invalidOption && (
+                          <option value={parentSelect.invalidOption.value}>{parentSelect.invalidOption.label}</option>
+                        )}
+                        {parentSelect.keysAbove.map((k) => (
+                          <option key={k} value={k}>
+                            {k}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label={`Partition ${i + 1} split`}
+                        title="Split mode: equal sets (count) or uneven sets (sizes)"
+                        value={isSizes ? 'sizes' : 'count'}
+                        onChange={(e) => {
+                          const mode = e.target.value;
+                          if (mode === 'sizes' && !isSizes) {
+                            onSource(setPartitionSplit(source, name, i, { kind: 'sizes', entries: prefillSizesEntries }));
+                          } else if (mode === 'count' && isSizes) {
+                            onSource(setPartitionSplit(source, name, i, { kind: 'count', count: equalCountFromSizes }));
+                          }
+                        }}
+                      >
+                        <option value="count">Equal (count)</option>
+                        <option value="sizes">Uneven (sizes)</option>
+                      </select>
+                    </div>
+                  </Fragment>
+                );
+              })}
+            </div>
+          );
+        })()}
       </Section>
 
       <Section title="Port pools" actions={
