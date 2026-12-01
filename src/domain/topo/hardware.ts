@@ -182,6 +182,24 @@ export function isLaserSourceOptic(o: OpticDefinition): boolean {
   return o.formFactor === 'ELSFP' || o.reach === 'ELS';
 }
 
+/** True when `o` is a pluggable transceiver that physically fits every cage group in `poolCages`. */
+function opticPhysicallyFitsPoolCages(o: OpticDefinition, poolCages: readonly PortGroup[]): boolean {
+  if (isLaserSourceOptic(o) || pigtailFiberMismatch(o) || poolCages.length === 0) return false;
+  for (const cg of poolCages) {
+    if (
+      isEnginePort(cg) ||
+      formFactorSpec(cg.formFactor).kind !== 'cage' ||
+      cg.role === 'laser' ||
+      !moduleFits(cg.formFactor, o.formFactor) ||
+      !opticFitsCage(cg, o) ||
+      o.speedGbps > cg.speedGbps
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Optics set on a group's pools: known, fitting the cages, matching heat sink, and no faster than the cage. */
 function poolOpticProblems(lib: Library, g: VGroup, device: DeviceDefinition | undefined, data: DataPorts): Problem[] {
   const problems: Problem[] = [];
@@ -220,6 +238,7 @@ interface LinkSideInfo {
   readonly optic?: OpticDefinition;
   readonly poolOpticInvalid: boolean;
   readonly portsUnresolved: boolean;
+  readonly sharedCageOpticConflict?: { readonly pool: string; readonly cages: readonly string[] };
 }
 
 interface CachedGroupPoolInfo {
@@ -260,7 +279,24 @@ function buildLinkSide(lib: Library, end: VEnd, group: VGroup, ghw: GroupHardwar
   }
   const opticId = group.poolOptics[end.ports];
   const optic = opticId ? lib.optics.get(opticId) : undefined;
-  const poolOpticInvalid = Boolean(opticId && (!optic || !isPoolOpticValid(lib, group, end.ports, ghw)));
+  const cageState = resolveGroupPoolCageState(lib, group, ghw);
+  const poolOpticInvalid = Boolean(opticId && (!optic || !cageState.validOpticPools.has(end.ports)));
+  let sharedCageOpticConflict: { readonly pool: string; readonly cages: readonly string[] } | undefined;
+  if (!opticId && cageState.anyConfiguredOpticByCage.size > 0) {
+    const device = group.deviceType ? (ghw?.device ?? lib.devices.get(group.deviceType)) : undefined;
+    const refs = resolvePoolHardwareInfo(lib, group, end.ports, device).cageRefs;
+    let conflictPool: string | undefined;
+    const sharedCages: string[] = [];
+    for (let i = 0; i < refs.length; i++) {
+      const owner = cageState.anyConfiguredOpticByCage.get(refs[i]);
+      if (!owner || owner.pool === end.ports) continue;
+      if (!conflictPool) conflictPool = owner.pool;
+      if (owner.pool === conflictPool) sharedCages.push(refs[i]);
+    }
+    if (conflictPool && sharedCages.length > 0) {
+      sharedCageOpticConflict = { pool: conflictPool, cages: sharedCages };
+    }
+  }
   return {
     end,
     group,
@@ -271,6 +307,7 @@ function buildLinkSide(lib: Library, end: VEnd, group: VGroup, ghw: GroupHardwar
     optic,
     poolOpticInvalid,
     portsUnresolved: info.portsUnresolved,
+    ...(sharedCageOpticConflict ? { sharedCageOpticConflict } : {}),
   };
 }
 
@@ -324,6 +361,10 @@ function getCompatibleCableIdSet(lib: Library, cg: PortGroup, optic?: OpticDefin
 function dacEndProblem(linkName: string, c: CableMedia, cableEnd: CableEnd, side: LinkSideInfo): string | undefined {
   if (side.opticId) {
     return `${linkName}: ${c.name} plugs into the cage itself, so ${side.group.name} ${side.end.ports} takes no optic`;
+  }
+  if (side.sharedCageOpticConflict) {
+    const { pool: otherPool, cages: sharedCages } = side.sharedCageOpticConflict;
+    return `${linkName}: ${c.name} plugs into the cage itself, so ${side.group.name} ${otherPool} takes no optic on cage ${firstOf([...sharedCages])}`;
   }
   if (!side.device || !side.cages.length) return undefined;
   for (const cg of side.cages) {
@@ -2057,13 +2098,19 @@ function resolveGroup(
 interface Fit { profile: BreakoutProfile; ports: Map<string, DevicePort>; unset: number; spare: number }
 
 /** What the group's ports need that a profile does not give (undefined: it gives them all). */
-function misfit(lib: Library, g: VGroup, ports: Map<string, DevicePort>): string | undefined {
+function misfit(
+  lib: Library,
+  g: VGroup,
+  ports: Map<string, DevicePort>,
+  cageFittingPools: ReadonlySet<string>,
+): string | undefined {
   for (const names of Object.values(g.poolNames)) {
     const p = names.find((n) => !ports.has(n));
     if (p !== undefined) return `no port ${p}`;
   }
   // A pool's optic carries its cages' mode: an 800G module runs 2x400G or 8x100G, a 400G module 1x400G or 1x200G.
   for (const [pool, id] of Object.entries(g.poolOptics)) {
+    if (!cageFittingPools.has(pool)) continue;
     const o = lib.optics.get(id);
     const off = o && (g.poolNames[pool] ?? []).map((n) => ports.get(n)!).find((p) => modeTotalGbps(p.mode) > o.speedGbps);
     if (o && off) return `${pool} has ${formatGbps(o.speedGbps)} optics, ${off.cage} runs ${off.mode}`;
@@ -2143,10 +2190,12 @@ const DEFAULT_FALLBACK_PROFILES: readonly BreakoutProfile[] = [
 
 interface CachedPoolResolution {
   readonly portsResolveOnDevice: boolean;
+  readonly cageRefs: readonly string[];
   readonly compatibleOptics: readonly OpticDefinition[];
   readonly compatibleOpticIds: ReadonlySet<string>;
 }
 
+const EMPTY_CAGE_REFS: readonly string[] = [];
 const EMPTY_OPTICS: readonly OpticDefinition[] = [];
 const EMPTY_OPTIC_ID_SET: ReadonlySet<string> = new Set<string>();
 const validTransceiversCache = new WeakMap<Library, readonly OpticDefinition[]>();
@@ -2197,25 +2246,53 @@ function resolvePoolHardwareInfo(
   const names = g.poolNames[pool] ?? [];
   let res: CachedPoolResolution;
   if (names.length === 0) {
-    res = { portsResolveOnDevice: false, compatibleOptics: EMPTY_OPTICS, compatibleOpticIds: EMPTY_OPTIC_ID_SET };
+    res = {
+      portsResolveOnDevice: false,
+      cageRefs: EMPTY_CAGE_REFS,
+      compatibleOptics: EMPTY_OPTICS,
+      compatibleOpticIds: EMPTY_OPTIC_ID_SET,
+    };
   } else if (!g.deviceType) {
+    const cageRefs: string[] = [];
+    const seenCages = new Set<string>();
+    for (const name of names) {
+      const num = portNumber(name);
+      if (!num) continue;
+      const ref = `${num.prefix}${num.n}`;
+      if (!seenCages.has(ref)) {
+        seenCages.add(ref);
+        cageRefs.push(ref);
+      }
+    }
     res = {
       portsResolveOnDevice: true,
+      cageRefs,
       compatibleOptics: getValidTransceivers(lib),
       compatibleOpticIds: getValidTransceiverIdSet(lib),
     };
   } else if (!device || !isTopoGroupDevice(device)) {
-    res = { portsResolveOnDevice: false, compatibleOptics: EMPTY_OPTICS, compatibleOpticIds: EMPTY_OPTIC_ID_SET };
+    res = {
+      portsResolveOnDevice: false,
+      cageRefs: EMPTY_CAGE_REFS,
+      compatibleOptics: EMPTY_OPTICS,
+      compatibleOpticIds: EMPTY_OPTIC_ID_SET,
+    };
   } else {
     const devPorts = getDevicePortsInfo(device);
     const inRangeParsed: ParsedPoolPort[] = [];
     const seenNames = new Set<string>();
     const seenGroups = new Set<PortGroup>();
     const cages: PortGroup[] = [];
+    const cageRefs: string[] = [];
+    const seenCages = new Set<string>();
     for (const name of names) {
       const num = portNumber(name);
       const cage = cageFromParsed(devPorts.byGroupId, devPorts.data, num);
       if (!num || !cage) continue;
+      if (!seenCages.has(cage.ref)) {
+        seenCages.add(cage.ref);
+        cageRefs.push(cage.ref);
+      }
       if (!seenGroups.has(cage.group)) {
         seenGroups.add(cage.group);
         cages.push(cage.group);
@@ -2227,7 +2304,12 @@ function resolvePoolHardwareInfo(
     }
 
     if (inRangeParsed.length === 0 || cages.length === 0) {
-      res = { portsResolveOnDevice: false, compatibleOptics: EMPTY_OPTICS, compatibleOpticIds: EMPTY_OPTIC_ID_SET };
+      res = {
+        portsResolveOnDevice: false,
+        cageRefs: EMPTY_CAGE_REFS,
+        compatibleOptics: EMPTY_OPTICS,
+        compatibleOpticIds: EMPTY_OPTIC_ID_SET,
+      };
     } else {
       const profiles = device.breakoutProfiles.length ? device.breakoutProfiles : DEFAULT_FALLBACK_PROFILES;
       let minModeGbps = Infinity;
@@ -2244,17 +2326,28 @@ function resolvePoolHardwareInfo(
       }
 
       if (!Number.isFinite(minModeGbps)) {
-        res = { portsResolveOnDevice: false, compatibleOptics: EMPTY_OPTICS, compatibleOpticIds: EMPTY_OPTIC_ID_SET };
+        res = {
+          portsResolveOnDevice: false,
+          cageRefs,
+          compatibleOptics: EMPTY_OPTICS,
+          compatibleOpticIds: EMPTY_OPTIC_ID_SET,
+        };
       } else if (
         cages.some((cg) => isEnginePort(cg) || formFactorSpec(cg.formFactor).kind !== 'cage' || cg.role === 'laser')
       ) {
-        res = { portsResolveOnDevice: true, compatibleOptics: EMPTY_OPTICS, compatibleOpticIds: EMPTY_OPTIC_ID_SET };
+        res = {
+          portsResolveOnDevice: true,
+          cageRefs,
+          compatibleOptics: EMPTY_OPTICS,
+          compatibleOpticIds: EMPTY_OPTIC_ID_SET,
+        };
       } else {
         const compatibleOptics = getValidTransceivers(lib).filter(
           (o) => o.speedGbps >= minModeGbps && cages.every((cg) => opticFitsCage(cg, o) && o.speedGbps <= cg.speedGbps),
         );
         res = {
           portsResolveOnDevice: true,
+          cageRefs,
           compatibleOptics,
           compatibleOpticIds: new Set(compatibleOptics.map((o) => o.id)),
         };
@@ -2266,29 +2359,43 @@ function resolvePoolHardwareInfo(
   return res;
 }
 
-/** Transceivers in `lib.optics` compatible with `g`'s `pool` cages and breakout modes, sorted alphabetically by name. */
-export function compatiblePoolOptics(
+interface CageOpticOwner {
+  readonly pool: string;
+  readonly opticId: string;
+}
+
+interface PoolOpticConflict {
+  readonly pool: string;
+  readonly opticId: string;
+  readonly earlierPool: string;
+  readonly earlierOpticId: string;
+  readonly cages: readonly string[];
+}
+
+interface GroupPoolCageState {
+  readonly validOpticPools: ReadonlySet<string>;
+  readonly priorCageOwnersByPool: ReadonlyMap<string, ReadonlyMap<string, CageOpticOwner>>;
+  readonly cageOpticOwners: ReadonlyMap<string, CageOpticOwner>;
+  readonly anyConfiguredOpticByCage: ReadonlyMap<string, CageOpticOwner>;
+  readonly conflicts: readonly PoolOpticConflict[];
+}
+
+const groupCageStateCache = new WeakMap<
+  Library,
+  WeakMap<VGroup, WeakMap<object, Map<string, GroupPoolCageState>>>
+>();
+
+function isPoolOpticSelfValid(
   lib: Library,
   g: VGroup,
   pool: string,
-  device = g.deviceType ? lib.devices.get(g.deviceType) : undefined,
-): OpticDefinition[] {
-  return [...resolvePoolHardwareInfo(lib, g, pool, device).compatibleOptics];
-}
-
-/** True when `pool` is non-empty and (when `g.deviceType` is set) all its ports resolve on `g.deviceType`. */
-export function canResolvePoolPorts(lib: Library, g: VGroup, pool: string, hw?: GroupHardware): boolean {
-  const device = g.deviceType ? (hw?.device ?? lib.devices.get(g.deviceType)) : undefined;
-  return resolvePoolHardwareInfo(lib, g, pool, device).portsResolveOnDevice;
-}
-
-/** True when `g.poolOptics[pool]` exists and is compatible with `g`'s `device_type`, cages, and resolved port modes. */
-export function isPoolOpticValid(lib: Library, g: VGroup, pool: string, hw?: GroupHardware): boolean {
+  device: DeviceDefinition | undefined,
+  hw?: Pick<GroupHardware, 'ports'>,
+): boolean {
   const opticId = g.poolOptics[pool];
   if (!opticId) return false;
   const o = lib.optics.get(opticId);
   if (!o) return false;
-  const device = g.deviceType ? (hw?.device ?? lib.devices.get(g.deviceType)) : undefined;
   const info = resolvePoolHardwareInfo(lib, g, pool, device);
   if (!info.compatibleOpticIds.has(opticId)) return false;
   if (g.deviceType && hw && hw.ports.size > 0) {
@@ -2299,6 +2406,135 @@ export function isPoolOpticValid(lib: Library, g: VGroup, pool: string, hw?: Gro
     }
   }
   return true;
+}
+
+function resolveGroupPoolCageState(
+  lib: Library,
+  g: VGroup,
+  hw?: GroupHardware,
+  explicitDevice?: DeviceDefinition,
+): GroupPoolCageState {
+  const device = explicitDevice ?? (g.deviceType ? (hw?.device ?? lib.devices.get(g.deviceType)) : undefined);
+  const ghwKey: object = hw ?? NO_GHW_SENTINEL;
+  const devKey = device?.id ?? '';
+
+  let byGroup = groupCageStateCache.get(lib);
+  if (!byGroup) {
+    byGroup = new WeakMap();
+    groupCageStateCache.set(lib, byGroup);
+  }
+  let byGhw = byGroup.get(g);
+  if (!byGhw) {
+    byGhw = new WeakMap();
+    byGroup.set(g, byGhw);
+  }
+  let byDev = byGhw.get(ghwKey);
+  if (!byDev) {
+    byDev = new Map();
+    byGhw.set(ghwKey, byDev);
+  }
+  const hit = byDev.get(devKey);
+  if (hit) return hit;
+
+  const validOpticPools = new Set<string>();
+  const priorCageOwnersByPool = new Map<string, ReadonlyMap<string, CageOpticOwner>>();
+  const cageOpticOwners = new Map<string, CageOpticOwner>();
+  const anyConfiguredOpticByCage = new Map<string, CageOpticOwner>();
+  const conflicts: PoolOpticConflict[] = [];
+
+  for (const pool of Object.keys(g.poolNames)) {
+    const info = resolvePoolHardwareInfo(lib, g, pool, device);
+    const priorForPool = new Map<string, CageOpticOwner>();
+    for (let i = 0; i < info.cageRefs.length; i++) {
+      const c = info.cageRefs[i];
+      const owner = cageOpticOwners.get(c);
+      if (owner) priorForPool.set(c, owner);
+    }
+    priorCageOwnersByPool.set(pool, priorForPool);
+
+    const rawOpticId = g.poolOptics[pool];
+    if (rawOpticId) {
+      for (let i = 0; i < info.cageRefs.length; i++) {
+        const c = info.cageRefs[i];
+        if (!anyConfiguredOpticByCage.has(c)) {
+          anyConfiguredOpticByCage.set(c, { pool, opticId: rawOpticId });
+        }
+      }
+    }
+
+    if (!rawOpticId || !isPoolOpticSelfValid(lib, g, pool, device, hw)) continue;
+
+    let mismatchesByEarlierPool: Map<string, { earlierOpticId: string; cages: string[] }> | undefined;
+    for (const [c, owner] of priorForPool) {
+      if (owner.opticId === rawOpticId) continue;
+      mismatchesByEarlierPool ??= new Map();
+      let bucket = mismatchesByEarlierPool.get(owner.pool);
+      if (!bucket) {
+        bucket = { earlierOpticId: owner.opticId, cages: [] };
+        mismatchesByEarlierPool.set(owner.pool, bucket);
+      }
+      bucket.cages.push(c);
+    }
+
+    if (mismatchesByEarlierPool) {
+      for (const [earlierPool, { earlierOpticId, cages }] of mismatchesByEarlierPool) {
+        conflicts.push({ pool, opticId: rawOpticId, earlierPool, earlierOpticId, cages });
+      }
+      continue;
+    }
+
+    validOpticPools.add(pool);
+    for (let i = 0; i < info.cageRefs.length; i++) {
+      const c = info.cageRefs[i];
+      if (!cageOpticOwners.has(c)) {
+        cageOpticOwners.set(c, { pool, opticId: rawOpticId });
+      }
+    }
+  }
+
+  const state: GroupPoolCageState = {
+    validOpticPools,
+    priorCageOwnersByPool,
+    cageOpticOwners,
+    anyConfiguredOpticByCage,
+    conflicts,
+  };
+  byDev.set(devKey, state);
+  return state;
+}
+
+/** Transceivers in `lib.optics` compatible with `g`'s `pool` cages, breakout modes, and earlier shared-cage pool optics, sorted alphabetically by name. */
+export function compatiblePoolOptics(
+  lib: Library,
+  g: VGroup,
+  pool: string,
+  device = g.deviceType ? lib.devices.get(g.deviceType) : undefined,
+  hw?: GroupHardware,
+): OpticDefinition[] {
+  const base = resolvePoolHardwareInfo(lib, g, pool, device).compatibleOptics;
+  if (base.length === 0) return [];
+  const prior = resolveGroupPoolCageState(lib, g, hw, device).priorCageOwnersByPool.get(pool);
+  if (!prior || prior.size === 0) return [...base];
+  let requiredOpticId: string | undefined;
+  for (const owner of prior.values()) {
+    if (requiredOpticId === undefined) {
+      requiredOpticId = owner.opticId;
+    } else if (requiredOpticId !== owner.opticId) {
+      return [];
+    }
+  }
+  return requiredOpticId ? base.filter((o) => o.id === requiredOpticId) : [...base];
+}
+
+/** True when `pool` is non-empty and (when `g.deviceType` is set) all its ports resolve on `g.deviceType`. */
+export function canResolvePoolPorts(lib: Library, g: VGroup, pool: string, hw?: GroupHardware): boolean {
+  const device = g.deviceType ? (hw?.device ?? lib.devices.get(g.deviceType)) : undefined;
+  return resolvePoolHardwareInfo(lib, g, pool, device).portsResolveOnDevice;
+}
+
+/** True when `g.poolOptics[pool]` exists, is compatible with `g`'s `device_type`, cages, and resolved port modes, and does not conflict with an earlier pool's optic on shared cages. */
+export function isPoolOpticValid(lib: Library, g: VGroup, pool: string, hw?: GroupHardware): boolean {
+  return resolveGroupPoolCageState(lib, g, hw).validOpticPools.has(pool);
 }
 
 /** Returns the `OpticDefinition` of `g.poolOptics[pool]` when set and compatible with `(g, pool, hw)`, else `undefined`. */
@@ -2365,13 +2601,20 @@ export function topoHardware(lib: Library, v: VirtualTopo): Map<string, GroupHar
 
     const numbers = numberProblems(device, g, data, parsedByPool);
     if (numbers.length) { problems.push(...numbers); continue; }
+    const cageFittingPools = new Set<string>();
+    for (const [pool, id] of Object.entries(g.poolOptics)) {
+      const o = lib.optics.get(id);
+      if (o && opticPhysicallyFitsPoolCages(o, poolCageGroups(device, g, pool, data))) {
+        cageFittingPools.add(pool);
+      }
+    }
     const ok: Fit[] = [];
     const missed = new Map<string, string[]>();
     const profiles = device.breakoutProfiles.length ? device.breakoutProfiles : DEFAULT_FALLBACK_PROFILES;
     for (const profile of profiles) {
       const cageMap = getProfileCageMap(lib, device, profile, data);
       const ports = resolveGroup(uniquePoolPorts, cageMap);
-      const why = misfit(lib, g, ports);
+      const why = misfit(lib, g, ports, cageFittingPools);
       if (why === undefined) ok.push({ profile, ports, ...closeness(profile, data, ports, cageMap) });
       else missed.set(why, [...(missed.get(why) ?? []), `"${profile.name}"`]);
     }
@@ -2382,6 +2625,16 @@ export function topoHardware(lib: Library, v: VirtualTopo): Map<string, GroupHar
     }
   }
   for (const [name, f] of chooseFits(v, fits)) out.set(name, { ...out.get(name)!, profile: f.profile, ports: f.ports });
+  for (const g of v.groups) {
+    const ghw = out.get(g.name)!;
+    for (const c of resolveGroupPoolCageState(lib, g, ghw).conflicts) {
+      const opticName = lib.optics.get(c.opticId)?.name ?? c.opticId;
+      const earlierName = lib.optics.get(c.earlierOpticId)?.name ?? c.earlierOpticId;
+      ghw.problems.push({
+        message: `group ${g.name}: pool ${c.pool}: ${opticName} conflicts with ${earlierName} in pool ${c.earlierPool} on cage ${firstOf([...c.cages])}`,
+      });
+    }
+  }
 
   let byLib = topoHardwareCache.get(v);
   if (!byLib) {

@@ -429,20 +429,21 @@ function GroupPanel({
     if (!isObj(raw)) { if (id) set(['ports', pool], { ports: raw ?? '', optic: id }, { block: true }); return; }
     set(['ports', pool, 'optic'], id);
   };
-  // Optics the pool's cages take (memoized per `[lib, device, vg]` so typing in `Device ID format` skips pool expansion).
+  const ghw = hardware.get(name);
+  // Optics the pool's cages take (memoized per `[lib, device, vg, ghw]` so typing in `Device ID format` skips pool expansion).
   const poolOpticsByPool = useMemo(() => {
     const map = new Map<string, ReturnType<typeof compatiblePoolOptics>>();
     if (!vg) return map;
     for (const pool of Object.keys(vg.pools)) {
-      map.set(pool, compatiblePoolOptics(lib, vg, pool, device));
+      map.set(pool, compatiblePoolOptics(lib, vg, pool, device, ghw));
     }
     return map;
-  }, [lib, device, vg]);
+  }, [lib, device, vg, ghw]);
   const opticsFor = (pool: string) => {
     const cached = poolOpticsByPool.get(pool);
     if (cached) return cached;
     if (!vg) return [];
-    return compatiblePoolOptics(lib, vg, pool, device);
+    return compatiblePoolOptics(lib, vg, pool, device, ghw);
   };
   const remove = () => {
     const n = linksOfGroup(source, name).length;
