@@ -557,6 +557,12 @@ describe('Port: any (`portRef = ""`) in-rack cable runs deduct wired endpoints f
       route: 'left',
       quantity: 64,
     });
-    expect(buildRackBom(lib, dr8Mismatch).find((l) => l.key === 'portcable:mpo16-smf')?.qty).toBe(128);
+    const dr8Bom = buildRackBom(lib, dr8Mismatch);
+    expect(dr8Bom.find((l) => l.key === 'portcable:mpo16-smf')?.qty).toBe(128);
+    expect(dr8Bom.some((l) => l.itemTypeId === 'aec-800g')).toBe(false);
+    expect(designIssues(lib, dr8Mismatch).cables.get('aec-on-dr8')).toEqual([
+      'A SW1 has no compatible ports for 800G OSFP AEC (800G OSFP)',
+      'B SW2 has no compatible ports for 800G OSFP AEC (800G OSFP)',
+    ]);
   });
 });
