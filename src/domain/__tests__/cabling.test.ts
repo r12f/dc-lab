@@ -13,8 +13,14 @@ import type { CableRun } from '../design/types';
 const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 const d = newDesign('d', 'D', 'network-42ru-600-sidepods');
 d.placements.push(
-  newPlacement('a', 'switch-32x400g-qsfpdd', 'A', { kind: 'rack', position: 1, face: 'front' }),
-  newPlacement('b', 'switch-32x400g-qsfpdd', 'B', { kind: 'rack', position: 21, face: 'front' }),
+  {
+    ...newPlacement('a', 'switch-32x400g-qsfpdd', 'A', { kind: 'rack', position: 1, face: 'front' }),
+    groupSettings: { qsfpdd: { reach: 'FR4' } },
+  },
+  {
+    ...newPlacement('b', 'switch-32x400g-qsfpdd', 'B', { kind: 'rack', position: 21, face: 'front' }),
+    groupSettings: { qsfpdd: { reach: 'FR4' } },
+  },
   newPlacement('s', 'switch-48x1g-mgmt', 'S', { kind: 'side', elementId: 'sidepod-l', slot: 1 }),
 );
 const run = (from: string, to: string, route: 'left' | 'right'): CableRun =>

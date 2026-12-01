@@ -5,7 +5,7 @@ import { formFactorSpec, moduleFits } from '../ports/form-factors';
 import { isDirectAttach } from '../optics/cable-types';
 import { connectorsMate, genderFits } from '../optics/connectors';
 import { formatGbps, unitsIn } from '../units';
-import { effectiveLengthM, estimateLengthM } from './cabling';
+import { cableRunEndOrientation, effectiveLengthM, estimateLengthM, unboundCableRunDiagnostics } from './cabling';
 import { resolvePlacedPort } from './optics';
 import { canonicalEndpoint, crossRackKeys, endpointKey, resolvedPortLegs } from './cross-rack';
 import { findPlacementInstance, isUnmountedPlacement, placementInstanceLabel, placementProblem, resolveBasePlacement } from './placement';
@@ -90,6 +90,10 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
   if (!media) return [`Unknown cable ${run.mediaId}`];
   const rack = lib.racks.get(design.templateId);
   const issues: string[] = [];
+  if (run.quantity <= 0) {
+    issues.push(`${media.name}: cable quantity must be at least 1`);
+  }
+  const orient = cableRunEndOrientation(lib, design, run);
   const attachedLegs: PortLeg[] = [];
   let hasUnmountedEndpoint = false;
   const check = (ep: CableEndpoint, side: 'A' | 'B') => {
@@ -134,8 +138,8 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
       hasUnmountedEndpoint = true;
     }
     if (!ep.portRef) return;
-    const end = side === 'A' ? media.ends.a : media.ends.b;
-    const sideKey = side === 'A' ? 'a' : 'b';
+    const sideKey = side === 'A' ? orient.fromSide : orient.toSide;
+    const end = media.ends[sideKey];
     const legs = resolvedPortLegs(lib, design, ep.placementId, ep.portRef);
     if (!legs || !legs.length) {
       issues.push(`${label}: port does not exist on ${d.name}`);
@@ -176,8 +180,17 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
   };
   run.from.forEach((ep) => check(ep, 'A'));
   run.to.forEach((ep) => check(ep, 'B'));
-  if (run.from.length > media.ends.a.count) issues.push(`${run.from.length} A ends but cable has ${media.ends.a.count} A connector(s)`);
-  if (run.to.length > media.ends.b.count) issues.push(`${run.to.length} B ends but cable has ${media.ends.b.count} B connector(s)`);
+  const unboundDiag = unboundCableRunDiagnostics(lib, design, run);
+  if (unboundDiag.issues.length > 0) issues.push(...unboundDiag.issues);
+  if (unboundDiag.attachedLegs.length > 0) attachedLegs.push(...unboundDiag.attachedLegs);
+  const maxFrom = media.ends[orient.fromSide].count;
+  const maxTo = media.ends[orient.toSide].count;
+  if (run.from.length > maxFrom) {
+    issues.push(`${run.from.length} A ends but cable has ${maxFrom} ${orient.fromSide.toUpperCase()} connector(s)`);
+  }
+  if (run.to.length > maxTo) {
+    issues.push(`${run.to.length} B ends but cable has ${maxTo} ${orient.toSide.toUpperCase()} connector(s)`);
+  }
   const estLen = run.lengthM === undefined ? estimateLengthM(lib, design, run) : undefined;
   if (run.lengthM !== undefined && run.lengthM <= 0) {
     issues.push(`${media.name}: cable length must be greater than 0 m`);

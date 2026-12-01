@@ -60,7 +60,7 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
 - Endpoints are drawn at the device's vertical centre; port-level position is not drawn. Multi-connector
   runs are drawn as one stub per endpoint joined by a spine in the run's lane.
 - **Checks** (shown on the run): every A endpoint must mate with the cable's A connector and every B
-  endpoint with the B connector (MPO-8 ≡ MPO-12 ferrule); no more endpoints than the end has connectors;
+  endpoint with the B connector (MPO-8 ≡ MPO-12 ferrule), including `Port: any` (`portRef === ""`) endpoints, which require compatible non-cross-rack ports on the target device sufficient for the run's quantity (flipping orientation automatically when an asymmetric cable fits in reverse); no more endpoints than the end has connectors;
   a male (pinned) cable end on a transceiver port is pinned-to-pinned; a port leg may not be used by two
   runs; a cable's effective length may not exceed the cable media's `maxLengthM` or an attached transceiver / pigtail / CPO / NPO engine's `reachM`. The editor shows the cable's used/unused fibers.
 
@@ -71,7 +71,7 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
 - **BOM**: shown as a tree — the **rack as a whole** (the design, named after it; a group) → **Rack frame —
   <template>** (the rack template as the rack item line, qty 1, with the devices in rack units below it), and
   at the same level one node per side element (Sidepod L, PDU bay R… with the devices mounted in it) → each device line with its optics and
-  unwired unshared port-attached cables as children (deducting endpoints already wired by compatible port-bound or `Port: any` in-rack cable runs); **Port-attached cables** (unwired asymmetric or multi-plug breakout port-attached cables shared across multiple device lines in the rack, pairing trunk and breakout ends and summing fractional plugs before `Math.ceil` rounding so single-rack BOM quantities and active wattage match `buildRackBom` and `DC BOM`); **In-rack cables** (compatible runs by media and length; incompatible or unmounted runs remain flagged in warnings and are excluded from BOM and power metrics) last. Same items in the
+  unwired unshared port-attached cables as children (deducting endpoints already wired by compatible port-bound or `Port: any` in-rack cable runs); **Port-attached cables** (unwired asymmetric or multi-plug breakout port-attached cables shared across multiple device lines in the rack, pairing trunk and breakout ends and summing fractional plugs before `Math.ceil` rounding so single-rack BOM quantities and active wattage match `buildRackBom` and `DC BOM`); **In-rack cables** (compatible runs by media and length; incompatible, over-capacity, or unmounted runs remain flagged in warnings and are excluded from BOM and power metrics) last. Same items in the
   same container merge (qty, labels in notes). Empty (Reserved) space is left out. CSV export follows the tree:
   rows in tree order with a leading **Level** column (rack as a whole = 0, rack frame / side elements / port-attached cables / in-rack
   cables = 1, devices and shared/in-rack cables = 2, device optics and unshared port-attached cables = 3); group rows carry only Level and Item.
