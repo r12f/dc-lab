@@ -16,6 +16,8 @@ export interface Topology {
   bom?: TopoBomSettings;
 }
 
+export type GroupRowPosition = 'center' | 'ends';
+
 /**
  * A partition key: `count` sets of `size` devices, size derived (the group's count ÷ count; inside each set of the
  * `per` keys ÷ their counts too), or uneven `sizes` per value (size 0).
@@ -36,6 +38,8 @@ export interface VGroup {
   deviceType?: string;
   /** Optional Rack Designer template binding (`RackDesign.id`); multiple groups may share one multi-tier rack design. */
   rackDesign?: string;
+  /** Optional intra-row placement preference: middle-of-row (`'center'`, default when omitted) or symmetric row ends (`'ends'`). */
+  rowPosition?: GroupRowPosition;
   /** Pool name -> optic type in its ports' cages (Optics module id), when set. */
   poolOptics: Record<string, string>;
   /** Pool name -> number of ports. */
@@ -127,7 +131,7 @@ export function expandPorts(pat: string): string[] {
 /** Keys of the optional top-level `dc` map. */
 export const DC_KEYS = ['id', 'row_blocks', 'rows_per_block', 'tiles_per_row', 'row_power_kw'];
 /** Keys of a device set group, in the order the file writes them. */
-export const GROUP_KEYS = ['role', 'count', 'id_format', 'partitions', 'device_type', 'rack_design', 'ports'];
+export const GROUP_KEYS = ['role', 'count', 'id_format', 'partitions', 'device_type', 'rack_design', 'row_position', 'ports'];
 /** Keys of a partition: equal sets (`count`, a set's size derived) or uneven `sizes`. */
 export const PARTITION_KEYS = ['key', 'count', 'sizes', 'per'];
 /** Keys of a pool written as a map. */
@@ -297,9 +301,19 @@ export function parseVirtual(source: string): VirtualTopo {
         }
       }
     }
+    let rowPosition: GroupRowPosition | undefined;
+    if (g.row_position !== undefined) {
+      const trimmedRowPosition = typeof g.row_position === 'string' ? g.row_position.trim() : '';
+      if (trimmedRowPosition === 'center' || trimmedRowPosition === 'ends') {
+        rowPosition = trimmedRowPosition;
+      } else {
+        problems.push({ message: `group ${name}: row_position must be "center" or "ends"` });
+      }
+    }
     groups.push({
       name, role: str(g.role) ?? '', count: count ?? 0, ...(idFormat ? { idFormat } : {}), partitions,
-      ...(deviceType ? { deviceType } : {}), ...(rackDesign ? { rackDesign } : {}), poolOptics, pools, poolSlots, poolNames,
+      ...(deviceType ? { deviceType } : {}), ...(rackDesign ? { rackDesign } : {}), ...(rowPosition ? { rowPosition } : {}),
+      poolOptics, pools, poolSlots, poolNames,
     });
   }
   const byName = new Map(groups.map((g) => [g.name, g]));
