@@ -384,6 +384,11 @@ function GroupPanel({
   const pools = isObj(g.ports) ? g.ports : {};
   const deviceType = typeof g.device_type === 'string' ? g.device_type : '';
   const rackDesignId = typeof g.rack_design === 'string' ? g.rack_design.trim() : text(g.rack_design).trim();
+  const rowPositionValue = typeof g.row_position === 'string' ? g.row_position.trim() : text(g.row_position).trim();
+  const invalidRowPositionLabel =
+    rowPositionValue && rowPositionValue !== 'center' && rowPositionValue !== 'ends'
+      ? `${rowPositionValue} (invalid — must be center or ends)`
+      : undefined;
   const device = lib.devices.get(deviceType || undefined);
   const vg = virtual.groups.find((x) => x.name === name);
   const compatibleRackDesigns = useMemo(
@@ -569,6 +574,20 @@ function GroupPanel({
               {`${design.name} (${count} ${count === 1 ? 'placement' : 'placements'})`}
             </option>
           ))}
+        </select>
+      </Field>
+      <Field label="Row position">
+        <select
+          aria-label="Row position"
+          value={rowPositionValue}
+          onChange={(e) => set(['row_position'], e.target.value || undefined)}
+        >
+          <option value="">Middle of row — downlink shortest (default)</option>
+          {rowPositionValue === 'center' && (
+            <option value="center">Middle of row — downlink shortest (center)</option>
+          )}
+          {invalidRowPositionLabel && <option value={rowPositionValue}>{invalidRowPositionLabel}</option>}
+          <option value="ends">Row ends — uplink / aisle shortest</option>
         </select>
       </Field>
 

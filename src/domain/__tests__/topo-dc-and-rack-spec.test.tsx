@@ -138,7 +138,16 @@ device_set_groups:
   });
 
   it('parses group.rack_design and validates rack-mounted device placements (allowing shared multi-tier racks)', () => {
-    expect(GROUP_KEYS).toEqual(['role', 'count', 'id_format', 'partitions', 'device_type', 'rack_design', 'ports']);
+    expect(GROUP_KEYS).toEqual([
+      'role',
+      'count',
+      'id_format',
+      'partitions',
+      'device_type',
+      'rack_design',
+      'row_position',
+      'ports',
+    ]);
 
     const sharedRack = makeDesign({
       id: 'colocated-su-rack',
@@ -255,6 +264,97 @@ device_set_groups:
     ]);
   });
 
+  it('parses and validates group.row_position (omitted, center, ends, invalid strings, and non-string types)', () => {
+    // Omitted `row_position` leaves `rowPosition` undefined (not present on VGroup) and reports 0 problems:
+    const omitted = parseVirtual(COMMENTED_TOPO);
+    expect(omitted.problems).toEqual([]);
+    for (const g of omitted.groups) {
+      expect(g.rowPosition).toBeUndefined();
+      expect(Object.hasOwn(g, 'rowPosition')).toBe(false);
+    }
+
+    // Valid `'center'` and `'ends'` (including whitespace-padded quoted strings) parse cleanly:
+    const validRowPos = parseVirtual(`device_set_groups:
+  g_default:
+    role: server
+    count: 4
+    ports: { p: e1 }
+  g_center:
+    role: tor
+    count: 2
+    row_position: center
+    ports: { p: e1 }
+  g_ends:
+    role: leaf
+    count: 2
+    row_position: ends
+    ports: { p: e1 }
+  g_padded:
+    role: spine
+    count: 2
+    row_position: " ends "
+    ports: { p: e1 }
+`);
+    expect(validRowPos.problems).toEqual([]);
+    expect(validRowPos.groups.map((g) => [g.name, g.rowPosition])).toEqual([
+      ['g_default', undefined],
+      ['g_center', 'center'],
+      ['g_ends', 'ends'],
+      ['g_padded', 'ends'],
+    ]);
+
+    // Invalid string values and non-string types report clear validation problems and leave `rowPosition` undefined:
+    const invalidRowPos = parseVirtual(`device_set_groups:
+  g_middle:
+    role: tor
+    count: 1
+    row_position: middle
+    ports: { p: e1 }
+  g_empty:
+    role: tor
+    count: 1
+    row_position: ""
+    ports: { p: e1 }
+  g_null:
+    role: tor
+    count: 1
+    row_position:
+    ports: { p: e1 }
+  g_num:
+    role: tor
+    count: 1
+    row_position: 1
+    ports: { p: e1 }
+  g_bool:
+    role: tor
+    count: 1
+    row_position: true
+    ports: { p: e1 }
+  g_list:
+    role: tor
+    count: 1
+    row_position: [center]
+    ports: { p: e1 }
+  g_map:
+    role: tor
+    count: 1
+    row_position: { side: ends }
+    ports: { p: e1 }
+`);
+    expect(invalidRowPos.problems.map((p) => p.message)).toEqual([
+      'group g_middle: row_position must be "center" or "ends"',
+      'group g_empty: row_position must be "center" or "ends"',
+      'group g_null: row_position must be "center" or "ends"',
+      'group g_num: row_position must be "center" or "ends"',
+      'group g_bool: row_position must be "center" or "ends"',
+      'group g_list: row_position must be "center" or "ends"',
+      'group g_map: row_position must be "center" or "ends"',
+    ]);
+    for (const g of invalidRowPos.groups) {
+      expect(g.rowPosition).toBeUndefined();
+    }
+  });
+
   it('round-trips setDcField, setGroupField(["rack_design"]), and setPhysicalTopoSections without disturbing comments or formatting', () => {
     // 1. `setDcField` inserts in `DC_KEYS` order, updates in place, and removes `dc:` when all keys become empty:
     let s = setDcField(COMMENTED_TOPO, 'tiles_per_row', 16);
@@ -286,10 +386,23 @@ device_set_groups:
     s = setDcField(s, 'row_power_kw', undefined);
     expect(s).toBe(COMMENTED_TOPO);
 
-    // 2. `setGroupField` inserts `rack_design` right between `device_type` and `ports`, and restores verbatim when cleared:
+    // 2. `setGroupField` inserts `rack_design` and `row_position` in `GROUP_KEYS` order (`device_type` -> `rack_design` -> `row_position` -> `ports`), trims strings, and restores verbatim when cleared:
     const withRack = setGroupField(COMMENTED_TOPO, 'server', ['rack_design'], 'gpu-rack-16');
     expect(withRack).toContain('    device_type: gpu-tray-1ru-lc-4x800g\n    rack_design: gpu-rack-16\n    ports:\n');
+    const withRackAndRowPos = setGroupField(withRack, 'server', ['row_position'], '  ends  ');
+    expect(withRackAndRowPos).toContain(
+      '    device_type: gpu-tray-1ru-lc-4x800g\n    rack_design: gpu-rack-16\n    row_position: ends\n    ports:\n',
+    );
+    expect(parseVirtual(withRackAndRowPos).groups.find((g) => g.name === 'server')?.rowPosition).toBe('ends');
+    expect(setGroupField(withRackAndRowPos, 'server', ['row_position'], '   ')).toBe(withRack);
+    expect(setGroupField(withRackAndRowPos, 'server', ['row_position'], undefined)).toBe(withRack);
     expect(setGroupField(withRack, 'server', ['rack_design'], '')).toBe(COMMENTED_TOPO);
+
+    const rowPosWithoutRack = setGroupField(COMMENTED_TOPO, 't0', ['row_position'], 'ends');
+    expect(rowPosWithoutRack).toContain(
+      '    device_type: switch-64x800g-osfp\n    row_position: ends\n    ports:\n',
+    );
+    expect(setGroupField(rowPosWithoutRack, 't0', ['row_position'], '')).toBe(COMMENTED_TOPO);
 
     // 3. `setPhysicalTopoSections` writes idiomatic `device_labels:` & `mapping:` at the end while preserving every line above:
     const deviceLabels: GeneratedDeviceLabel[] = [
@@ -489,6 +602,82 @@ device_set_groups:
       expect(groupHtml).toContain('>Co-located SU Rack (1 placement)</option>');
       expect(groupHtml).toContain('>Dedicated T0 Rack (2 placements)</option>');
 
+      // `Row position` `<select>` sits directly below `Rack design` and above `Partitions`:
+      const rackFieldIdx = groupHtml.indexOf('aria-label="Rack design"');
+      const rowPosFieldIdx = groupHtml.indexOf('aria-label="Row position"');
+      const partIdx = groupHtml.indexOf('<h3>Partitions</h3>');
+      expect(rackFieldIdx).toBeGreaterThan(-1);
+      expect(rowPosFieldIdx).toBeGreaterThan(rackFieldIdx);
+      expect(partIdx).toBeGreaterThan(rowPosFieldIdx);
+      expect(groupHtml).toMatch(
+        /<option value="" selected="">Middle of row — downlink shortest \(default\)<\/option>/,
+      );
+      expect(groupHtml).toContain('<option value="ends">Row ends — uplink / aisle shortest</option>');
+      expect(groupHtml).not.toContain('invalid —');
+
+      // Explicit `row_position: center` in YAML renders cleanly with `<option value="center">` selected and zero warnings:
+      const centerSrc = setGroupField(topoSrc, 't0', ['row_position'], 'center');
+      const centerV = parseVirtual(centerSrc);
+      expect(centerV.problems).toEqual([]);
+      const centerHtml = renderToStaticMarkup(
+        <TopoInspector
+          lib={lib}
+          rackDesigns={allDesigns}
+          source={centerSrc}
+          virtual={centerV}
+          hardware={topoHardware(lib, centerV)}
+          selection={{ kind: 'group', name: 't0' }}
+          onSelect={() => {}}
+          onSource={() => {}}
+        />,
+      );
+      expect(centerHtml).toMatch(
+        /<option value="center" selected="">Middle of row — downlink shortest \(center\)<\/option>/,
+      );
+      expect(centerHtml).not.toContain('invalid —');
+
+      // Explicit `row_position: ends` selects `Row ends — uplink / aisle shortest`:
+      const endsSrc = setGroupField(topoSrc, 't0', ['row_position'], 'ends');
+      const endsV = parseVirtual(endsSrc);
+      expect(endsV.problems).toEqual([]);
+      const endsHtml = renderToStaticMarkup(
+        <TopoInspector
+          lib={lib}
+          rackDesigns={allDesigns}
+          source={endsSrc}
+          virtual={endsV}
+          hardware={topoHardware(lib, endsV)}
+          selection={{ kind: 'group', name: 't0' }}
+          onSelect={() => {}}
+          onSource={() => {}}
+        />,
+      );
+      expect(endsHtml).toMatch(
+        /<option value="ends" selected="">Row ends — uplink \/ aisle shortest<\/option>/,
+      );
+
+      // Invalid non-empty `row_position` in raw YAML surfaces an `(invalid — ...)` fallback option in the dropdown:
+      const invalidRowSrc = topoSrc.replace('    role: tor\n', '    role: tor\n    row_position: middle\n');
+      const invalidRowV = parseVirtual(invalidRowSrc);
+      expect(invalidRowV.problems.map((p) => p.message)).toEqual([
+        'group t0: row_position must be "center" or "ends"',
+      ]);
+      const invalidRowHtml = renderToStaticMarkup(
+        <TopoInspector
+          lib={lib}
+          rackDesigns={allDesigns}
+          source={invalidRowSrc}
+          virtual={invalidRowV}
+          hardware={topoHardware(lib, invalidRowV)}
+          selection={{ kind: 'group', name: 't0' }}
+          onSelect={() => {}}
+          onSource={() => {}}
+        />,
+      );
+      expect(invalidRowHtml).toMatch(
+        /<option value="middle" selected="">middle \(invalid — must be center or ends\)<\/option>/,
+      );
+
       // Stale/incompatible `rack_design` on `server` renders explicit fallback `<option>` so the user can see & reset it:
       const incompatibleSrc = setGroupField(topoSrc, 'server', ['rack_design'], 'tor-2x-rack');
       const incompatibleV = parseVirtual(incompatibleSrc);
@@ -634,7 +823,7 @@ device_set_groups:
       oninput: unknown = null;
       onchange: unknown = null;
       disabled = false;
-      selected = false;
+      private _selected = false;
       private _value = '';
       readonly style: Record<string, unknown> = { setProperty: () => {}, removeProperty: () => '' };
       private attrs = new Map<string, string>();
@@ -644,11 +833,33 @@ device_set_groups:
         this.tagName = norm;
         this.type = norm === 'INPUT' ? 'text' : '';
       }
+      get selected(): boolean {
+        return this._selected;
+      }
+      set selected(v: boolean) {
+        const next = Boolean(v);
+        this._selected = next;
+        if (next && this.tagName === 'OPTION' && this.parentNode instanceof FakeElement && this.parentNode.tagName === 'SELECT') {
+          for (const sib of this.parentNode.options) {
+            if (sib !== this) sib._selected = false;
+          }
+        }
+      }
       get value(): string {
+        if (this.tagName === 'SELECT') {
+          const sel = this.options.find((o) => o.selected);
+          return sel ? sel._value : (this.options[0]?._value ?? this._value);
+        }
         return this._value;
       }
       set value(v: string) {
-        this._value = String(v);
+        const s = String(v);
+        this._value = s;
+        if (this.tagName === 'SELECT') {
+          for (const opt of this.options) {
+            opt.selected = opt._value === s;
+          }
+        }
       }
       get options(): FakeElement[] {
         return this.childNodes.filter((c): c is FakeElement => c instanceof FakeElement && c.tagName === 'OPTION');
@@ -796,11 +1007,45 @@ device_set_groups:
       });
       expect(container.textContent).toContain('Hall summary: 12 rows · 192 rack tiles · 2,646 kW hall power budget');
 
-      // 2. Selecting a group switches `TopoInspector` to `GroupPanel`; clicking `Deselect` (`✕`) returns to `DC spec`:
+      // 2. Selecting a group switches `TopoInspector` to `GroupPanel`, round-trips `Row position` edits losslessly, and clicking `Deselect` (`✕`) returns to `DC spec`:
+      const beforeGroupEdits = liveSource;
       liveSel = { kind: 'group', name: 'server' };
       act(() => renderNow());
       expect(container.textContent).toContain('Device set group');
       expect(container.textContent).not.toContain('DC spec');
+
+      const rowPosSelect = () => container.queryAll((el) => el.getAttribute('aria-label') === 'Row position')[0]!;
+      expect(rowPosSelect().value).toBe('');
+
+      act(() => {
+        nativeValueSetter.call(rowPosSelect(), 'ends');
+        rowPosSelect().dispatch('change', { bubbles: true });
+      });
+      expect(parseVirtual(liveSource).groups.find((g) => g.name === 'server')?.rowPosition).toBe('ends');
+      expect(rowPosSelect().value).toBe('ends');
+
+      // Clearing explicit `row_position: center` or `ends` back to default (`""`) removes `row_position` and restores YAML verbatim:
+      liveSource = setGroupField(liveSource, 'server', ['row_position'], 'center');
+      act(() => renderNow());
+      expect(rowPosSelect().value).toBe('center');
+      act(() => {
+        nativeValueSetter.call(rowPosSelect(), '');
+        rowPosSelect().dispatch('change', { bubbles: true });
+      });
+      expect(liveSource).toBe(beforeGroupEdits);
+      expect(rowPosSelect().value).toBe('');
+
+      // Invalid `row_position` in raw YAML surfaces in the `<select>` and can be fixed directly from the dropdown:
+      liveSource = beforeGroupEdits.replace('    role: server         # compute nodes\n', '    role: server         # compute nodes\n    row_position: bogus\n');
+      act(() => renderNow());
+      expect(rowPosSelect().value).toBe('bogus');
+      expect(rowPosSelect().options.map((o) => o.textContent)).toContain('bogus (invalid — must be center or ends)');
+      act(() => {
+        nativeValueSetter.call(rowPosSelect(), '');
+        rowPosSelect().dispatch('change', { bubbles: true });
+      });
+      expect(liveSource).toBe(beforeGroupEdits);
+      expect(parseVirtual(liveSource).problems).toEqual([]);
 
       const deselectGroupBtn = container.queryAll((el) => el.getAttribute('aria-label') === 'Deselect')[0]!;
       act(() => {

@@ -3,7 +3,7 @@ import { parseYaml, type YamlValue } from './yaml';
 import { flowYaml, renameYamlKey, setYamlIn, type EditOptions, type YamlPath } from './yaml-edit';
 import { DC_KEYS, GROUP_KEYS, LINK_KEYS, PARTITION_KEYS, POOL_KEYS } from './virtual';
 
-export { LINK_KEYS };
+export { GROUP_KEYS, LINK_KEYS };
 
 /**
  * Edits of a topology file the Topo Builder makes for its panels: each rewrites only the lines it changes (see
@@ -102,7 +102,7 @@ export function setDcId(src: string, id: string | undefined): string {
 /** Sets (undefined: removes) a field of a device set group. */
 export function setGroupField(src: string, group: string, path: YamlPath, value: YamlValue | undefined, opts: EditOptions = {}): string {
   const nextVal =
-    path.length === 1 && path[0] === 'rack_design' && typeof value === 'string'
+    path.length === 1 && (path[0] === 'rack_design' || path[0] === 'row_position') && typeof value === 'string'
       ? value.trim() || undefined
       : value;
   // Clearing the last extra key of a pool map collapses `{ ports: X }` back to `X`.

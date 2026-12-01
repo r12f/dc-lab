@@ -428,6 +428,7 @@ describe('spec/ui-map.md canonical path bijection, module coverage, and source s
       'layout.right.trace-panel',
       'topo.left-top.meta',
       'topo.left-bottom.dc-spec',
+      'topo.left-bottom.group-general',
       'topo.left-bottom.partitions',
       'topo.left-bottom.port-pools',
       'topo.canvas.slice-bar',

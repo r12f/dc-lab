@@ -337,7 +337,7 @@ topo:
 `);
     expect(bad.problems.map((p) => p.message)).toEqual([
       'dc takes id, row_blocks, rows_per_block, tiles_per_row, row_power_kw, not region',
-      'group a takes role, count, id_format, partitions, device_type, rack_design, ports, not port_map',
+      'group a takes role, count, id_format, partitions, device_type, rack_design, row_position, ports, not port_map',
       'group b: pool r has no ports',
       'group b: pool s takes ports, optic, not cable',
       'ab takes name, from, to, pattern, map, cable, not bogus',

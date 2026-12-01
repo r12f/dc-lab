@@ -86,6 +86,7 @@ One entry per tier, keyed by group name.
 | `partitions` | list of `{ key, count }` (`count >= 1`) — the group is cut into `count` equal sets by the value of `key`; a set's size is the group's `count` ÷ the partition's, not written; or `{ key, sizes: { "<value>": n, … } }` for uneven sets |
 | `device_type` | optional: the device type of every member — an item type id of the Devices module (`switch-64x800g-osfp`) |
 | `rack_design` | optional: Rack Designer design id binding members to a physical rack template; multiple groups may share one co-located multi-tier rack design |
+| `row_position` | optional: intra-row rack placement preference (`center` \| `ends`; default `center` — middle of row, downlink shortest; `ends` — symmetric row ends, uplink / aisle shortest) |
 | `ports` | named port pools, each in the order its ports are used; a pool is its ports, or `{ ports, optic }` (below) |
 
 Each partition key is a logical property of the member. Its value comes from the mapping, never from the physical
@@ -153,7 +154,7 @@ factor, heat sink, no faster than the cage); a link's `cable` fits both ends of 
 mates both ends' optics or native fiber ports in either A→B or B→A orientation, a copper patch cable mates native
 copper ports, and a DAC / AEC / AOC plugs into both cages at matching speed with no optic on either pool). A key a
 group, partition, pool or link does not take is a problem
-(`group a takes role, count, id_format, partitions, device_type, rack_design, ports, not port_map`).
+(`group a takes role, count, id_format, partitions, device_type, rack_design, row_position, ports, not port_map`).
 
 ### `topo`
 
@@ -286,7 +287,8 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
   - a device set group: name, role, count, `id_format`, category (switch, server, …: the current device type's, else every
     category), device type (the Devices module's types of that category with a port that is not power; the
     category only narrows the list, the file keeps `device_type: <id>`; the matched breakout profile under it), `rack_design`
-    (`Auto (match from Rack Designer)` or compatible `RackDesign`), partitions (key and count with the set size shown, or `sizes` as `1: 54, 2: 18`) and port pools — ports, port count, and
+    (`Auto (match from Rack Designer)` or compatible `RackDesign`), `row_position` (`Middle of row — downlink shortest (default)` or
+    `Row ends — uplink / aisle shortest`), partitions (key and count with the set size shown, or `sizes` as `1: 54, 2: 18`) and port pools — ports, port count, and
     under each the optic (those its cages take);
     a pool given an optic is written `{ ports, optic }`, back to its ports when cleared;
     + adds a row, ✕ removes it; **Delete** removes the group with the link specs and mapping entries naming it, and **✕**

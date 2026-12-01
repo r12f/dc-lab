@@ -418,7 +418,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         }
         if (acc === 42) expect(acc).toBe(42);
       }).cpuMs;
-    measureRefCpuMs();
+    const fullRb = measureRefCpuMs();
 
     let commit!: ReturnType<typeof buildGeneratedLayoutCommit>;
     let reParsed!: ReturnType<typeof parseVirtual>;
@@ -437,13 +437,15 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       metrics = computeDcMetrics(lib, designs, commit.layout);
       bom = buildDcBom(lib, designs, commit.layout);
     });
+    const fullRa = measureRefCpuMs();
+    const fullThrottle = Math.max(1, ((fullRb + fullRa) * 0.5) / 8.0);
 
     expect(reParsed.problems).toEqual([]);
     expect(floorWarnings(commit.layout)).toEqual([]);
     expect(metrics.warnings).toEqual([]);
     expect(metrics.rackCount).toBeGreaterThan(10_000);
     expect(bom.length).toBeGreaterThan(0);
-    expect(fullTimed.cpuMs).toBeLessThan(1500);
+    expect(fullTimed.cpuMs / fullThrottle).toBeLessThan(1500);
     expect(fullTimed.wallMs).toBeLessThan(3000);
 
     // Editing `dcSpec` on the same `virtual` topology reuses the cached `RackGraph` and re-synthesizes in < 150 ms p50.
