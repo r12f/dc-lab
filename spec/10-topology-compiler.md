@@ -388,7 +388,7 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
   - **Link BOM**: one row per `topo:` link spec in `topo` order (`Link`, `From`, `From Mode`, `From Optic`, `To`,
     `To Mode`, `To Optic`, `Links`, `Cable`, `Vendor / Model (PN)`, custom properties, `Qty`, `Power/pcs`, `Total W`). `Cable` is picked
     inline (`no cable` plus compatible cables from Optics & Cables, rewriting `topo[].cable` in YAML; disabled while
-    the YAML does not parse), and `Vendor / Model (PN)` is picked per link spec (`link:<link name>`, falling back to
+    the YAML does not parse), and `Vendor / Model (PN)` is picked per link spec (`link:<link name>` or `link:<link name>#<n>` for duplicate occurrences, reconciled across link edits, renames, insertions, deletions, and reorderings; falling back to
     `items[<cableId>]`). Qty = links / the links one cable carries at its oriented end = its connectors there x the
     lanes each optic connector holds (fanout / connectors per cage: 2x400G on 2xDR4 = 1, 8x100G = 4; a 1 MPO to 4 LC
     breakout = 4);
