@@ -28,8 +28,8 @@ function nextDuplicateFacilityName(facilities: readonly Facility[], src: Facilit
 /**
  * Copies the given elements; returns the new layout and the copies' ids.
  * - row: copy (with its racks: automatic labels updated to the new row, custom labels sequentially suffixed so floor
- *   labels stay unique, and intra-selection power/CDU `serves` + `crossCables` remapped to the copied racks) added at
- *   the east end of the sequence;
+ *   labels stay unique, and intra-selection power/CDU `serves` + `crossCables` remapped to the copied racks while
+ *   dropping unselected cross-row references) added at the east end of the sequence;
  * - aisle: copy added at the east end of the sequence;
  *   several rows/aisles are copied in their west-to-east order, so a selected block repeats as a block;
  * - tray: copy over the nearest aisle to the east that has no tray of the same kind (else same aisle); floating tray
@@ -127,7 +127,6 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
   }
 
   if (copiedRackIds.size > 0) {
-    const validIds = new Set(next.assignments.map((a) => a.id));
     const takenCableIds = (next.crossCables ?? []).map((c) => c.id);
     const copiedCrossCables: CrossRackCable[] = [];
     for (const c of next.crossCables ?? []) {
@@ -147,8 +146,16 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
       assignments: next.assignments.map((a) => {
         if (!copiedRackIds.has(a.id) || !a.serves) return a;
         if (a.serves.length === 0) return a;
-        const mapped = [...new Set(a.serves.map((sid) => rackIdMap.get(sid) ?? sid).filter((sid) => validIds.has(sid)))];
-        return { ...a, serves: mapped.length > 0 ? mapped : undefined };
+        const mapped = [
+          ...new Set(
+            a.serves
+              .map((sid) => rackIdMap.get(sid))
+              .filter((sid): sid is string => sid !== undefined),
+          ),
+        ];
+        if (mapped.length > 0) return { ...a, serves: mapped };
+        const { serves: _serves, ...rest } = a;
+        return rest;
       }),
       ...(copiedCrossCables.length > 0 ? { crossCables: [...(next.crossCables ?? []), ...copiedCrossCables] } : {}),
     };

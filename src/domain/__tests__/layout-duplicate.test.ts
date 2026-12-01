@@ -1,5 +1,10 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
+import { SHIPPED_CATALOG, BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
+import { DcSummaryPanel } from '../../features/layout/dc-summary-panel';
+import { TilePanel } from '../../features/layout/tile-panel';
+import type { LayoutEditor } from '../../features/layout/use-layout-editor';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { newDesign } from '../design/factory';
@@ -333,5 +338,165 @@ describe('duplicate and delete layout elements', () => {
       trays: [...l.trays, newFloatingTray('ft-out', 'row1', 'row2', 16400)],
     };
     expect(floorWarnings(outOfRoom)).toContain('Floating tray ft-out extends outside the room');
+  });
+
+  it('drops unselected cross-row Power and CDU serves when duplicating rows, preventing false pooling and preserving supply/cooling overload warnings', () => {
+    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const rackAt = (u: number) => ({ kind: 'rack' as const, position: u, face: 'front' as const });
+
+    const powerRack = {
+      ...newDesign('pwr-rack', 'Power Rack', 'power-rack-48ru', 'PWR'),
+      placements: [newPlacement('ps-1', 'power-shelf-mgx-110kw', 'Power Shelf 1', rackAt(1))],
+    };
+    const cduRack = {
+      ...newDesign('cdu-rack', 'CDU Rack', 'cdu-rack-sidecar', 'CDU'),
+      placements: [newPlacement('cdu-1', 'cdu-in-row-sidecar-110kw', 'CDU 1', rackAt(1))],
+    };
+    const computeRack = {
+      ...newDesign('cmp-rack', 'Compute Rack', 'mgx-48ru', 'CMP'),
+      placements: Array.from({ length: 8 }, (_, idx) =>
+        newPlacement(`gpu-${idx + 1}`, 'gpu-tray-1ru-lc-4x800g', `GPU ${idx + 1}`, rackAt(idx + 1)),
+      ),
+    };
+    const designMap = new Map([powerRack, cduRack, computeRack].map((d) => [d.id, d]));
+    const designs = (id: string) => designMap.get(id);
+
+    // 1. Power sidecar in Row 1 explicitly serving Row1-02 + cross-row Row2-01 (109.8 kW < 118.4 kW max -> overloaded).
+    let l: DcLayout = {
+      ...newLayout('hall-1', 'Hall 1'),
+      rows: [
+        { ...newRow('row1', 'Row 1'), tileCount: 2 },
+        { ...newRow('row2', 'Row 2'), tileCount: 1 },
+      ],
+      sequence: ['row1', 'row2'],
+    };
+    l = assignTiles(lib, designs, l, [{ rowId: 'row1', tile: 0 }], 'pwr-rack').layout;
+    l = assignTiles(lib, designs, l, [{ rowId: 'row1', tile: 1 }, { rowId: 'row2', tile: 0 }], 'cmp-rack').layout;
+
+    const [r1Pwr, r1Cmp, r2Cmp] = l.assignments;
+    l = {
+      ...l,
+      assignments: l.assignments.map((a) =>
+        a.id === r1Pwr.id ? { ...a, serves: [r1Cmp.id, r2Cmp.id] } : a,
+      ),
+    };
+
+    const beforeMetrics = computeDcMetrics(lib, designs, l);
+    expect(beforeMetrics.rackCount).toBe(3);
+    expect(beforeMetrics.typicalW).toBe(99_200);
+    expect(beforeMetrics.maxW).toBe(118_400);
+    expect(beforeMetrics.warnings).toEqual([
+      'Row1-01: supply 109.80 kW < 118.40 kW max of Row1-02, Row2-01',
+    ]);
+
+    // Duplicate Row 1 alone -> creates Row 3 (Row3-01 PWR, Row3-02 CMP).
+    const dup = duplicateElements(l, 'row', ['row1']);
+    const row3Id = dup.ids[0];
+    const [r3Pwr, r3Cmp] = dup.layout.assignments.filter((a) => a.rowId === row3Id);
+    expect([r3Pwr.label, r3Cmp.label]).toEqual(['Row3-01', 'Row3-02']);
+
+    // Row1-01 still serves Row1-02 and Row2-01; Row3-01 serves ONLY Row3-02 (cross-row Row2-01 is dropped).
+    expect(dup.layout.assignments.find((a) => a.id === r1Pwr.id)?.serves).toEqual([r1Cmp.id, r2Cmp.id]);
+    expect(r3Pwr.serves).toEqual([r3Cmp.id]);
+
+    const powerGroups = infraGroups(lib, designs, dup.layout, 'power');
+    expect(powerGroups).toMatchObject([
+      { infraIds: [r1Pwr.id], itIds: [r1Cmp.id, r2Cmp.id], capacityKw: 109.8, loadKw: 118.4, ok: false },
+      { infraIds: [r3Pwr.id], itIds: [r3Cmp.id], capacityKw: 109.8, loadKw: 59.2, ok: true },
+    ]);
+
+    const afterMetrics = computeDcMetrics(lib, designs, dup.layout);
+    expect(afterMetrics.rackCount).toBe(5);
+    expect(afterMetrics.typicalW).toBe(148_800);
+    expect(afterMetrics.maxW).toBe(177_600);
+    expect(afterMetrics.warnings).toEqual([
+      'Row1-01: supply 109.80 kW < 118.40 kW max of Row1-02, Row2-01',
+    ]);
+
+    // Verify `layout.right.inspector` (`TilePanel`) for Row3-01 and `layout.right.bom-metrics` (`DcSummaryPanel`).
+    const noopEditor = { relabel: () => {}, setServes: () => {} } as unknown as LayoutEditor;
+    const inspectorHtml = renderToStaticMarkup(
+      createElement(TilePanel, {
+        lib,
+        designs,
+        layout: dup.layout,
+        editor: noopEditor,
+        selection: { kind: 'assignment', ids: [r3Pwr.id] },
+        onSelect: () => {},
+      }),
+    );
+    expect(inspectorHtml).toContain('Serves (power)');
+    expect(inspectorHtml).toContain('1 IT rack');
+    expect(inspectorHtml).toContain('Group supply 109.8 kW vs IT max 59.2 kW');
+    expect(inspectorHtml).not.toContain('Group (2 racks)');
+    expect(inspectorHtml).toMatch(/checked=""[^>]*>\s*Row3-02 · Row 3/);
+    expect(inspectorHtml).not.toMatch(/checked=""[^>]*>\s*Row2-01 · Row 2/);
+
+    const summaryHtml = renderToStaticMarkup(
+      createElement(DcSummaryPanel, { lib, designs, layout: dup.layout }),
+    );
+    expect(summaryHtml).toContain('Power Row1-01');
+    expect(summaryHtml).toContain('Row1-02, Row2-01');
+    expect(summaryHtml).toContain('109.8 / 118.4 kW');
+    expect(summaryHtml).toContain('Power Row3-01');
+    expect(summaryHtml).toContain('109.8 / 59.2 kW');
+    expect(summaryHtml).not.toContain('Power Row1-01 + Row3-01');
+    expect(summaryHtml).toContain('Row1-01: supply 109.80 kW &lt; 118.40 kW max of Row1-02, Row2-01');
+
+    // 2. CDU sidecar in Row 1 explicitly serving Row1-02 + cross-row Row2-01 (110.0 kW < 118.4 kW max -> cooling overload).
+    const cduLayout: DcLayout = {
+      ...l,
+      assignments: l.assignments.map((a) =>
+        a.id === r1Pwr.id ? { ...a, designId: 'cdu-rack' } : a,
+      ),
+    };
+    const cduDup = duplicateElements(cduLayout, 'row', ['row1']);
+    const [r3Cdu, r3CduIt] = cduDup.layout.assignments.filter((a) => a.rowId === cduDup.ids[0]);
+    expect(r3Cdu.serves).toEqual([r3CduIt.id]);
+    expect(infraWarnings(lib, designs, cduDup.layout)).toEqual([
+      'Row1-01: cooling 110.00 kW < 118.40 kW max of Row1-02, Row2-01',
+    ]);
+
+    // 3. Multi-row block selection (Row 1 + Row 2 duplicated while Row 3 is unselected):
+    // keeps intra-selection cross-row serves (Row 1 <-> Row 2) and drops unselected Row 3 serves.
+    const threeRowLayout: DcLayout = {
+      ...dup.layout,
+      assignments: dup.layout.assignments.map((a) =>
+        a.id === r1Pwr.id ? { ...a, serves: [r1Cmp.id, r2Cmp.id, r3Cmp.id] } : a,
+      ),
+    };
+    const blockDup = duplicateElements(threeRowLayout, 'row', ['row2', 'row1']);
+    const [r4Id, r5Id] = blockDup.ids;
+    const r4Pwr = blockDup.layout.assignments.find((a) => a.rowId === r4Id && a.startTile === 0)!;
+    const r4Cmp = blockDup.layout.assignments.find((a) => a.rowId === r4Id && a.startTile === 1)!;
+    const r5Cmp = blockDup.layout.assignments.find((a) => a.rowId === r5Id && a.startTile === 0)!;
+    expect(r4Pwr.serves).toEqual([r4Cmp.id, r5Cmp.id]);
+
+    // 4. Sidecar serving ONLY unselected cross-row racks reverts to `undefined` (serves adjacent IT rack in copied row),
+    // whereas explicit empty `serves: []` ("0 IT racks") stays `[]` without array aliasing.
+    const crossOnlyAndEmpty: DcLayout = {
+      ...l,
+      rows: [{ ...newRow('row1', 'Row 1'), tileCount: 3 }, { ...newRow('row2', 'Row 2'), tileCount: 1 }],
+      assignments: [
+        { ...r1Pwr, serves: [r2Cmp.id] },
+        r1Cmp,
+        { id: 'pwr-empty', rowId: 'row1', startTile: 2, designId: 'pwr-rack', label: 'Row1-03', serves: [] },
+        r2Cmp,
+      ],
+    };
+    const edgeDup = duplicateElements(crossOnlyAndEmpty, 'row', ['row1']);
+    const [edgePwrCrossOnly, edgeCmp, edgePwrEmpty] = edgeDup.layout.assignments.filter(
+      (a) => a.rowId === edgeDup.ids[0],
+    );
+    expect(edgePwrCrossOnly.serves).toBeUndefined();
+    expect('serves' in edgePwrCrossOnly).toBe(false);
+    expect(edgePwrEmpty.serves).toEqual([]);
+    expect(edgePwrEmpty.serves).not.toBe(crossOnlyAndEmpty.assignments[2].serves);
+    expect(infraGroups(lib, designs, edgeDup.layout, 'power')).toMatchObject([
+      { infraIds: [r1Pwr.id], itIds: [r2Cmp.id], ok: true },
+      { infraIds: ['pwr-empty'], itIds: [], ok: true },
+      { infraIds: [edgePwrCrossOnly.id], itIds: [edgeCmp.id], ok: true },
+      { infraIds: [edgePwrEmpty.id], itIds: [], ok: true },
+    ]);
   });
 });

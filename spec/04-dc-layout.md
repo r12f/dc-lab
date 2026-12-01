@@ -106,7 +106,7 @@ south (down), units are millimetres.
   - **Duplicate racks**: each copy goes to the first free tile after its original in the same row (racks
     with no room are listed and skipped); copies become the selection. The Selection panel has no move /
     design-swap / remove controls for racks — drag racks to move them, use the title bar to copy or delete.
-  - **Duplicate**: row copies (with their racks: automatic labels updated to the new row, hand-set labels kept, and intra-selection Power/CDU `serves` remapped to the copied IT racks) and aisle copies are appended at the **east end**
+  - **Duplicate**: row copies (with their racks: automatic labels updated to the new row, hand-set labels sequentially suffixed so floor labels stay unique, and intra-selection Power/CDU `serves` + `crossCables` remapped to the copied racks while dropping references outside the duplicated rows) and aisle copies are appended at the **east end**
     of the sequence, in the originals' west-to-east order, so duplicating a row + aisle pattern repeats it;
     a tray copy goes over the next aisle east that has no tray of that kind; a facility copy is
     offset 200 mm.
