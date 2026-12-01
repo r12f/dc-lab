@@ -304,8 +304,10 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
     a pool given an optic is written `{ ports, optic }`, back to its ports when cleared;
     + adds a row, ✕ removes it; **Delete** removes the group with the link specs and mapping entries naming it, and **✕**
     deselects back to **DC spec**;
-  - a link spec: name and its link count, per end the group, port pool and key, the pattern (mesh / round-robin,
-    per pair), and the cable; filters and `map` are shown and edited in the code. **Delete** removes it, and **✕**
+  - a link spec: name and its link count, per end the group, port pool, key (with clickable `${<key>}` and
+    `${<key>.index}` variable chips for that end's group) and filters (`<key>` or `<key>.index` with value/range,
+    `+ Add filter`, written as a flow map), the pattern (mesh / round-robin, per pair), `map` (`from` values → `to`
+    value rows as YAML strings, `+ Add mapping`), and the cable. **Delete** removes it, and **✕**
     deselects back to **DC spec**.
 
   A text field commits on Enter or leaving it (Esc restores). Each edit rewrites only the lines (or, in a flow
