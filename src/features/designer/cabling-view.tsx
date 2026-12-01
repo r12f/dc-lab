@@ -3,7 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState, type PointerEvent, type Ref
 import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, CableRoute, Placement, RackDesign } from '../../domain/design/types';
 import type { DeviceDefinition, PortFace, PortGroup } from '../../domain/device/types';
-import { applicableCables, deviceFaceSeenFrom, endpointKey, endpointLeg, planCable, splitSelection, usedConnectors } from '../../domain/design/cable-assign';
+import { applicableCables, deviceFaceSeenFrom, endFits, endpointKey, endpointLeg, planCable, splitSelection, usedConnectors } from '../../domain/design/cable-assign';
 import { estimateLengthM } from '../../domain/design/cabling';
 import { endpointLabel } from '../../domain/design/connectors';
 import { designIssues } from '../../domain/design/issues';
@@ -24,7 +24,7 @@ import { SelectField } from '../../ui/fields';
 import type { DesignEditor } from './use-design-editor';
 import type { SideName } from '../../domain/rack/side-elements';
 import { memoByDesign } from '../../domain/design/memo';
-import { visibleDesign, type ViewFilter } from '../../domain/design/device-filter';
+import { deviceShown, isUnfiltered, runShown, type ViewFilter } from '../../domain/design/device-filter';
 import { crossRackKeys, toggleCrossRack } from '../../domain/design/cross-rack';
 import { focusedRuns, routeCablingLines, type CablingFace, type CablingLine, type LegAnchor } from './cabling-lines';
 
@@ -190,14 +190,21 @@ interface CablingLayout {
 }
 
 /** Everything the drawing needs that depends only on the design (not on the selection); cached per design snapshot. */
+const NO_FILTER: ViewFilter = { hiddenDevices: new Set(), hiddenCables: new Set() };
 const FACE_SETS: Record<string, readonly PortFace[]> = { both: ['front', 'rear'], front: ['front'], rear: ['rear'] };
 const cablingLayouts = Object.fromEntries(Object.entries(FACE_SETS).map(([k, f]) => [k, memoByDesign((lib, d) => computeCablingLayout(lib, d, f))]));
 const cablingLayout = (lib: Library, design: RackDesign, faces: readonly PortFace[]) =>
   cablingLayouts[faces.length === 1 ? faces[0] : 'both'](lib, design);
 
-export function computeCablingLayout(lib: Library, design: RackDesign, faces: readonly PortFace[]): CablingLayout {
+export function computeCablingLayout(
+  lib: Library,
+  design: RackDesign,
+  faces: readonly PortFace[],
+  filter: ViewFilter = NO_FILTER,
+): CablingLayout {
   const showFront = faces.includes('front');
   const showRear = faces.includes('rear');
+  const unfiltered = isUnfiltered(filter);
   const used = usedConnectors(design, lib);
   const hasRack = Boolean(lib.racks.get(design.templateId));
   const mountedIds = new Set(
@@ -220,6 +227,7 @@ export function computeCablingLayout(lib: Library, design: RackDesign, faces: re
     const out: DeviceLayout[] = [];
     let sy = SECTION_H;
     for (const p of sideOrder(lib, design, side)) {
+      if (!unfiltered && !deviceShown(p.id, filter)) continue;
       const l = layoutDevice(lib, design, p, 'all', 0, sy, true);
       if (!l) continue;
       out.push(l);
@@ -238,6 +246,7 @@ export function computeCablingLayout(lib: Library, design: RackDesign, faces: re
   const rear: DeviceLayout[] = [];
   let y = SECTION_H;
   for (const p of rackOrder(lib, design)) {
+    if (!unfiltered && !deviceShown(p.id, filter)) continue;
     const f = showFront ? layoutDevice(lib, design, p, 'front', frontX, y) : undefined;
     const r = showRear ? layoutDevice(lib, design, p, 'rear', 0, y) : undefined;
     if ((showFront && !f) || (showRear && !r)) continue;
@@ -275,8 +284,9 @@ export function computeCablingLayout(lib: Library, design: RackDesign, faces: re
         exitY: l.y + l.h + 2 });
     }
   }
+  const shownCables = unfiltered ? design.cables : design.cables.filter((c) => runShown(lib, c, filter));
   const lines = routeCablingLines(
-    design.cables,
+    shownCables,
     anchors,
     endpointKey,
     channels,
@@ -375,7 +385,6 @@ const CablingBase = memo(function CablingBase({ L, light }: { L: CablingLayout; 
  * The selection splits into A (first device) and B (other devices); only cables that fit both ends are offered,
  * and the chosen one repeats in faceplate order.
  */
-const NO_FILTER: ViewFilter = { hiddenDevices: new Set(), hiddenCables: new Set() };
 const BOTH: readonly PortFace[] = ['front', 'rear'];
 
 export function CablingView({ ref, lib, design, editor, selectedCableId, onSelectCable, filter = NO_FILTER, faces = BOTH }: Props) {
@@ -390,7 +399,7 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
     const up = () => { drag.current = undefined; };
     // Escape clears the highlighted run and the selection (ignored while typing in a field).
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || (e.target as HTMLElement | null)?.closest('input, select, textarea')) return;
+      if (e.key !== 'Escape' || (e.target as HTMLElement | null)?.closest?.('input, select, textarea')) return;
       onSelectCable(undefined);
       setSelection([]);
     };
@@ -399,15 +408,20 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
     return () => { window.removeEventListener('pointerup', up); window.removeEventListener('keydown', key); };
   }, [onSelectCable]);
 
-  // Drawing uses the filtered design (stable object per filter, so the layout cache holds); edits use the full one.
-  const shown = useMemo(() => visibleDesign(lib, design, filter), [lib, design, filter]);
-  const unmounted = useMemo(() => shown.placements.filter((p) => isUnmountedPlacement(lib, shown, p)), [lib, shown]);
-  const L = cablingLayout(lib, shown, faces);
+  // Filters hide device boxes and cable polylines only; port occupancy, issues and edits always use the full design.
+  const unmounted = useMemo(() => design.placements.filter((p) => isUnmountedPlacement(lib, design, p)), [lib, design]);
+  const L = useMemo(
+    () => (isUnfiltered(filter) ? cablingLayout(lib, design, faces) : computeCablingLayout(lib, design, faces, filter)),
+    [lib, design, faces, filter],
+  );
   const light = useTheme().scheme === 'light';
   const { used, cross, devices, legOrder, epByKey, leftSide, rightSide, leftX, frontX, rearX, rightX, width, height, channels } = L;
   const activeSelection = selection.filter((e) => epByKey.has(endpointKey(e)));
   const selected = new Set(activeSelection.map(endpointKey));
   const focus = focusedRuns(design.cables, used, selected, selectedCableId);
+  const focusedLines = L.lines.filter((ln) => focus.has(ln.runId));
+  const focusedLegs = [...L.used].filter(([, r]) => focus.has(r)).map(([k]) => epByKey.get(k)).filter((l): l is LegBox => !!l);
+  const showFocusVeil = focusedLines.length > 0 || focusedLegs.length > 0;
 
   // A/B split by device, each placement's connectors sorted in faceplate order so repeats pair 1↔1, 2↔2…
   const byFaceplate = (eps: CableEndpoint[]) => {
@@ -424,6 +438,23 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
   const cables = applicableCables(lib, design, a, b);
   const media = cables.find((c) => c.id === mediaId) ?? cables[0];
   const plan = activeSelection.length && media ? planCable(lib, design, a, b, media.id, route) : undefined;
+  const takenEp = activeSelection.find((e) => used.has(endpointKey(e)));
+  const crossEp = !takenEp ? activeSelection.find((e) => cross.has(endpointKey(e))) : undefined;
+  const endFittingMedia =
+    !takenEp && !crossEp && !media && a.length > 0 && b.length > 0
+      ? lib.cableMedia.items().find(
+          (m) =>
+            (a.every((e) => endFits(m, 'a', endpointLeg(lib, design, e))) &&
+              b.every((e) => endFits(m, 'b', endpointLeg(lib, design, e)))) ||
+            (b.every((e) => endFits(m, 'a', endpointLeg(lib, design, e))) &&
+              a.every((e) => endFits(m, 'b', endpointLeg(lib, design, e)))),
+        )
+      : undefined;
+  const assignError = takenEp
+    ? `${endpointLabel(design, takenEp)} is already connected`
+    : crossEp
+      ? `${endpointLabel(design, crossEp)} is a cross-rack port`
+      : plan?.error ?? (endFittingMedia ? planCable(lib, design, a, b, endFittingMedia.id, route).error : undefined);
   const plannedMaxLen = plan && !plan.error && media
     ? Math.max(0, ...plan.runs.map((r) => estimateLengthM(lib, design, r) ?? 0))
     : 0;
@@ -520,8 +551,8 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
           {allCross ? 'Unmark cross-rack' : 'Mark cross-rack'}
         </Button>
         <Button disabled={!activeSelection.length} onClick={() => setSelection([])}>Clear</Button>
-        {plan?.error && <span className="warn">{plan.error}</span>}
-        {!plan?.error && planOverLength && <span className="warn">{planOverLength}</span>}
+        {assignError && <span className="warn">{assignError}</span>}
+        {!assignError && planOverLength && <span className="warn">{planOverLength}</span>}
         {unmounted.length > 0 && (
           <span className="warn">
             {lib.racks.get(design.templateId)
@@ -554,9 +585,11 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
           <text x={10} y={SECTION_H + 16} fontSize={12} fill={paint.inkMuted}>
             {!lib.racks.get(design.templateId)
               ? `Unknown rack template "${design.templateId}" — select a Rack template in the inspector.`
-              : unmounted.length > 0
-                ? 'No mounted devices placed (remount unmounted devices in Elevation).'
-                : 'No devices placed.'}
+              : filter.hiddenDevices.size > 0 && design.placements.some((p) => !isUnmountedPlacement(lib, design, p) && hasCablePorts(lib, design, p))
+                ? 'All devices hidden by the Devices filter.'
+                : unmounted.length > 0
+                  ? 'No mounted devices placed (remount unmounted devices in Elevation).'
+                  : 'No devices placed.'}
           </text>
         )}
         <g onPointerDown={basePointerDown} onPointerOver={basePointerOver} onPointerLeave={() => setHover(undefined)}>
@@ -565,12 +598,12 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
         {/* Overlay (cheap, re-rendered on selection): veil over everything when runs are highlighted, then the
             highlighted runs, A/B device outlines and the selected connectors on top. */}
         <g pointerEvents="none">
-          {focus.size > 0 && <rect width={width} height={height} fill={paint.paper} fillOpacity={0.6} />}
-          {L.lines.filter((ln) => focus.has(ln.runId)).map((ln) => (
+          {showFocusVeil && <rect width={width} height={height} fill={paint.paper} fillOpacity={0.6} />}
+          {focusedLines.map((ln) => (
             <polyline key={ln.key} points={ln.points.map((pt) => pt.join(',')).join(' ')} fill="none"
               stroke={L.runColor.get(ln.runId)} strokeWidth={3.5} strokeLinejoin="round" />
           ))}
-          {[...L.used].filter(([, r]) => focus.has(r)).map(([k]) => epByKey.get(k)).filter((l): l is LegBox => !!l).map((l) => {
+          {focusedLegs.map((l) => {
             const k = endpointKey(l.ep);
             return <LegBlock key={`f${k}`} l={l} fill={legFill(L, k, LEG_STYLE[light ? 'light' : 'dark'], light)} ink="#0f172a" stroke="#fff" strokeWidth={2} cross={cross.has(k)} />;
           })}
