@@ -188,8 +188,11 @@ describe('diagram', () => {
     expect(sets(box('t1'))).toEqual(['plane 1', 'plane 2', 'plane 4']);
     expect(box('t1').body.ellipses).toHaveLength(1);
     expect(sets(box('t0'))).toEqual(['plane 1', 'plane 5', 'plane 2', 'plane 6', 'plane 4', 'plane 8']);
-    // One device per su inside a t0 plane, labelled by su; 16 servers per su labelled 1, 2, ..., 16.
-    expect(labels(box('t0')).slice(0, 3)).toEqual(['1', '2', '4']);
+    // One-device su sets inside a t0 plane draw set boxes holding device 1; 16 servers per su labelled 1, 2, ..., 16.
+    expect(box('t0').caption).toBe('plane 8 x 4 › su 4 x 1');
+    expect(box('t0').body.sets[0].sets[0].sets.map((s) => s.label)).toEqual(['su 1 · 1 dev', 'su 2 · 1 dev', 'su 4 · 1 dev']);
+    expect(labels(box('t0')).slice(0, 3)).toEqual(['1', '1', '1']);
+    expect(groupDevices(box('t0')).slice(0, 3).map((x) => x.values.su)).toEqual(['1', '2', '4']);
     expect(sets(box('server'))).toEqual(['su 1', 'su 2', 'su 4']);
     expect(labels(box('server')).slice(0, 3)).toEqual(['1', '2', '16']);
   });
