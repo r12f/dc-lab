@@ -1327,23 +1327,23 @@ function buildRackGraph(
 
 interface InfraSidecarSpec {
   cduDesign?: RackDesign;
-  cduCapKw: number;
+  cduCapW: number;
   cduTiles: number;
   cduTypicalW: number;
   powerDesign?: RackDesign;
-  powerCapKw: number;
+  powerCapW: number;
   powerTiles: number;
   powerTypicalW: number;
 }
 
 function resolveInfraSidecars(lib: Library, rackDesigns: readonly RackDesign[]): InfraSidecarSpec {
   let cduDesign: RackDesign | undefined;
-  let cduCapKw = 0;
+  let cduCapW = 0;
   let cduTiles = 1;
   let cduTypicalW = 0;
 
   let powerDesign: RackDesign | undefined;
-  let powerCapKw = 0;
+  let powerCapW = 0;
   let powerTiles = 1;
   let powerTypicalW = 0;
 
@@ -1352,14 +1352,14 @@ function resolveInfraSidecars(lib: Library, rackDesigns: readonly RackDesign[]):
     if (!tpl) continue;
     const role = rackRole(tpl.kind);
     const m = computeRackMetrics(lib, d);
-    if (role === 'cdu' && m.coolingCapacityKw > cduCapKw) {
+    if (role === 'cdu' && m.coolingCapacityKw * 1000 > cduCapW) {
       cduDesign = d;
-      cduCapKw = m.coolingCapacityKw;
+      cduCapW = m.coolingCapacityKw * 1000;
       cduTiles = tileWidthOf(lib, d);
       cduTypicalW = m.typicalW;
-    } else if (role === 'power' && m.supplyCapacityW / 1000 > powerCapKw) {
+    } else if (role === 'power' && m.supplyCapacityW > powerCapW) {
       powerDesign = d;
-      powerCapKw = m.supplyCapacityW / 1000;
+      powerCapW = m.supplyCapacityW;
       powerTiles = tileWidthOf(lib, d);
       powerTypicalW = m.typicalW;
     }
@@ -1367,26 +1367,26 @@ function resolveInfraSidecars(lib: Library, rackDesigns: readonly RackDesign[]):
 
   return {
     cduDesign,
-    cduCapKw,
+    cduCapW,
     cduTiles,
     cduTypicalW,
     powerDesign,
-    powerCapKw,
+    powerCapW,
     powerTiles,
     powerTypicalW,
   };
 }
 
 function sidecarCountsForRow(
-  liquidMaxKw: number,
-  powerMaxKw: number,
+  liquidMaxW: number,
+  powerMaxW: number,
   sidecars: InfraSidecarSpec,
 ): { cduCount: number; powerCount: number } {
-  const cduCount = sidecars.cduDesign && sidecars.cduCapKw > 0 && liquidMaxKw > 0
-    ? Math.ceil((liquidMaxKw - EPS) / sidecars.cduCapKw)
+  const cduCount = sidecars.cduDesign && sidecars.cduCapW > 0 && liquidMaxW > 0
+    ? Math.ceil((liquidMaxW - EPS) / sidecars.cduCapW)
     : 0;
-  const powerCount = sidecars.powerDesign && sidecars.powerCapKw > 0 && powerMaxKw > 0
-    ? Math.ceil((powerMaxKw - EPS) / sidecars.powerCapKw)
+  const powerCount = sidecars.powerDesign && sidecars.powerCapW > 0 && powerMaxW > 0
+    ? Math.ceil((powerMaxW - EPS) / sidecars.powerCapW)
     : 0;
   return { cduCount, powerCount };
 }
@@ -1527,18 +1527,97 @@ function buildZoneItemsWithSidecars(
   return { items, tiles };
 }
 
+interface StampLoadMetrics {
+  itTiles: number;
+  itTypicalW: number;
+  liquidMaxW: number;
+  powerMaxW: number;
+}
+
+function computeStampLoadMetrics(blocks: readonly StampGroupBlock[]): StampLoadMetrics {
+  let itTiles = 0;
+  let itTypicalW = 0;
+  let liquidMaxW = 0;
+  let powerMaxW = 0;
+  for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+    const racks = blocks[bIdx].racks;
+    for (let i = 0; i < racks.length; i++) {
+      const r = racks[i];
+      itTiles += r.tileWidth;
+      itTypicalW += r.typicalW;
+      if (r.needsCdu) liquidMaxW += r.maxW;
+      if (r.needsPower) powerMaxW += r.maxW;
+    }
+  }
+  return { itTiles, itTypicalW, liquidMaxW, powerMaxW };
+}
+
+function rowFootprintForMetrics(
+  itTiles: number,
+  itTypicalW: number,
+  liquidMaxW: number,
+  powerMaxW: number,
+  sidecars: InfraSidecarSpec,
+): { neededTiles: number; totalTypicalW: number } {
+  const { cduCount, powerCount } = sidecarCountsForRow(liquidMaxW, powerMaxW, sidecars);
+  return {
+    neededTiles: itTiles + cduCount * sidecars.cduTiles + powerCount * sidecars.powerTiles,
+    totalTypicalW: itTypicalW + cduCount * sidecars.cduTypicalW + powerCount * sidecars.powerTypicalW,
+  };
+}
+
 /**
- * Builds the canonical intra-row stamp template for `blocks`:
- * - `rowPosition === 'ends'`: `ceil(m / 2)` contiguous racks at north end + `floor(m / 2)` contiguous racks at south end;
- * - `rowPosition === 'center' | undefined`: higher-tier intra-stamp block(s) placed contiguously at `floor(B / 2)` of base racks;
- * - Capacity-ratio sidecars: `1..2` high-capacity units (`served >= 2 * count`) at served-zone ends; local sidecars interleaved on served runs.
+ * Builds the canonical intra-row template for one or more pod stamps (`stampBlockSets`) packed into a single row:
+ * - `rowPosition === 'ends'`: merges each `ends` bundle across the row's stamps in pod order and splits its `m` racks
+ *   symmetrically into `ceil(m / 2)` contiguous racks at the north end and `floor(m / 2)` contiguous racks at the south end;
+ * - `rowPosition === 'center' | undefined`: keeps each stamp's higher-tier intra-pod block(s) centered at `floor(B / 2)` of
+ *   that stamp's base racks, concatenating stamps north-to-south in the row interior;
+ * - Capacity-ratio sidecars: sizes CDU and Power sidecars once for the combined row load (`1..2` high-capacity units with
+ *   `served >= 2 * count` at served-zone ends; local sidecars interleaved on served runs).
  */
-function buildCanonicalRowTemplate(
-  blocks: readonly StampGroupBlock[],
+function buildRowTemplateFromStamps(
+  stampBlockSets: readonly (readonly StampGroupBlock[])[],
   sidecars: InfraSidecarSpec,
 ): CompiledRowTemplate {
-  const nonEmpty = blocks.filter((b) => b.racks.length > 0);
-  if (nonEmpty.length === 0) {
+  const endsByBundle = new Map<number, { proto: StampGroupBlock; racks: LogicalRack[] }>();
+  const interiorRacks: LogicalRack[] = [];
+
+  for (let sIdx = 0; sIdx < stampBlockSets.length; sIdx++) {
+    const nonEmpty = stampBlockSets[sIdx].filter((b) => b.racks.length > 0);
+    if (nonEmpty.length === 0) continue;
+
+    for (const b of nonEmpty) {
+      if (isEndsBlock(b)) {
+        let entry = endsByBundle.get(b.bundleIdx);
+        if (!entry) {
+          entry = { proto: b, racks: [] };
+          endsByBundle.set(b.bundleIdx, entry);
+        }
+        entry.racks.push(...b.racks);
+      }
+    }
+
+    const centerBlocks = nonEmpty
+      .filter((b) => !isEndsBlock(b))
+      .sort((a, b) => a.tier - b.tier || a.topoOrder - b.topoOrder);
+    if (centerBlocks.length === 1) {
+      interiorRacks.push(...centerBlocks[0].racks);
+    } else if (centerBlocks.length > 1) {
+      const minTier = centerBlocks[0].tier;
+      const baseBlocks = centerBlocks.filter((b) => b.tier === minTier);
+      const higherBlocks = centerBlocks.filter((b) => b.tier > minTier);
+      if (higherBlocks.length === 0) {
+        for (const bb of baseBlocks) interiorRacks.push(...bb.racks);
+      } else {
+        const baseRacks = baseBlocks.flatMap((b) => b.racks);
+        const higherRacks = higherBlocks.flatMap((b) => b.racks);
+        const mid = baseRacks.length === 1 ? 1 : Math.floor(baseRacks.length / 2);
+        interiorRacks.push(...baseRacks.slice(0, mid), ...higherRacks, ...baseRacks.slice(mid));
+      }
+    }
+  }
+
+  if (endsByBundle.size === 0 && interiorRacks.length === 0) {
     return {
       northItems: [],
       northTiles: 0,
@@ -1553,12 +1632,9 @@ function buildCanonicalRowTemplate(
     };
   }
 
-  const endsBlocks = nonEmpty
-    .filter((b) => isEndsBlock(b))
+  const endsBlocks = [...endsByBundle.values()]
+    .map(({ proto, racks }) => ({ ...proto, racks }))
     .sort((a, b) => b.tier - a.tier || a.topoOrder - b.topoOrder);
-  const centerBlocks = nonEmpty
-    .filter((b) => !isEndsBlock(b))
-    .sort((a, b) => a.tier - b.tier || a.topoOrder - b.topoOrder);
 
   const northEndRacks: LogicalRack[] = [];
   const southEndChunks: (readonly LogicalRack[])[] = [];
@@ -1572,28 +1648,9 @@ function buildCanonicalRowTemplate(
   }
   const southEndRacks: LogicalRack[] = southEndChunks.flat();
 
-  let interiorRacks: LogicalRack[];
-  if (centerBlocks.length === 0) {
-    interiorRacks = [];
-  } else if (centerBlocks.length === 1) {
-    interiorRacks = [...centerBlocks[0].racks];
-  } else {
-    const minTier = centerBlocks[0].tier;
-    const baseBlocks = centerBlocks.filter((b) => b.tier === minTier);
-    const higherBlocks = centerBlocks.filter((b) => b.tier > minTier);
-    if (higherBlocks.length === 0) {
-      interiorRacks = baseBlocks.flatMap((b) => b.racks);
-    } else {
-      const baseRacks = baseBlocks.flatMap((b) => b.racks);
-      const higherRacks = higherBlocks.flatMap((b) => b.racks);
-      const mid = baseRacks.length === 1 ? 1 : Math.floor(baseRacks.length / 2);
-      interiorRacks = [...baseRacks.slice(0, mid), ...higherRacks, ...baseRacks.slice(mid)];
-    }
-  }
-
   const itRacks = [...northEndRacks, ...interiorRacks, ...southEndRacks];
-  let liquidMaxKw = 0;
-  let powerMaxKw = 0;
+  let liquidMaxW = 0;
+  let powerMaxW = 0;
   let itTypicalW = 0;
 
   const countNeeds = (racks: readonly LogicalRack[]) => {
@@ -1610,8 +1667,8 @@ function buildCanonicalRowTemplate(
   for (let i = 0; i < itRacks.length; i++) {
     const r = itRacks[i];
     itTypicalW += r.typicalW;
-    if (r.needsCdu) liquidMaxKw += r.maxW / 1000;
-    if (r.needsPower) powerMaxKw += r.maxW / 1000;
+    if (r.needsCdu) liquidMaxW += r.maxW;
+    if (r.needsPower) powerMaxW += r.maxW;
   }
 
   const northNeeds = countNeeds(northEndRacks);
@@ -1620,7 +1677,7 @@ function buildCanonicalRowTemplate(
   const totalLiqIt = northNeeds.liq + intNeeds.liq + southNeeds.liq;
   const totalPwrIt = northNeeds.pwr + intNeeds.pwr + southNeeds.pwr;
 
-  const { cduCount, powerCount } = sidecarCountsForRow(liquidMaxKw, powerMaxKw, sidecars);
+  const { cduCount, powerCount } = sidecarCountsForRow(liquidMaxW, powerMaxW, sidecars);
   const cduIsRowScale = cduCount >= 1 && cduCount <= 2 && totalLiqIt >= 2 * cduCount;
   const powerIsRowScale = powerCount >= 1 && powerCount <= 2 && totalPwrIt >= 2 * powerCount;
 
@@ -1721,6 +1778,13 @@ function buildCanonicalRowTemplate(
   };
 }
 
+function buildCanonicalRowTemplate(
+  blocks: readonly StampGroupBlock[],
+  sidecars: InfraSidecarSpec,
+): CompiledRowTemplate {
+  return buildRowTemplateFromStamps([blocks], sidecars);
+}
+
 /**
  * Splits a single stamp's `blocks` evenly/proportionally across `subRowCount >= 2` sub-rows so every sub-row
  * receives `floor(m_g / S)` or `ceil(m_g / S)` racks of each group `g`, placing `+1` remainders onto the sub-rows
@@ -1788,32 +1852,6 @@ function splitStampIntoSubRows(
     .map((sb) => buildCanonicalRowTemplate(sb, sidecars));
 }
 
-function mergeTemplatesIntoWideRow(stamps: readonly CompiledRowTemplate[]): CompiledRowTemplate {
-  if (stamps.length === 1) return stamps[0];
-  const allItems: RowItemSpec[] = [];
-  const itRacks: LogicalRack[] = [];
-  let totalNeededTiles = 0;
-  let totalTypicalW = 0;
-  for (const st of stamps) {
-    allItems.push(...st.allItems);
-    itRacks.push(...st.itRacks);
-    totalNeededTiles += st.totalNeededTiles;
-    totalTypicalW += st.totalTypicalW;
-  }
-  return {
-    northItems: [],
-    northTiles: 0,
-    interiorItems: allItems,
-    interiorTiles: totalNeededTiles,
-    southItems: [],
-    southTiles: 0,
-    allItems,
-    itRacks,
-    totalNeededTiles,
-    totalTypicalW,
-  };
-}
-
 function compilePodStampsToRowUnits(
   podStamps: readonly PodStamp[],
   tilesPerRow: number,
@@ -1838,17 +1876,28 @@ function compilePodStampsToRowUnits(
     orderedStamps = [...bySig.values()].flat();
   }
 
-  // Memoize sub-row count `S` (`1` vs `>= 2`) per signature so all isomorphic pods split identically in O(1).
+  // Memoize stamp load metrics and sub-row count `S` (`1` vs `>= 2`) per signature so all isomorphic pods resolve in O(1).
+  const metricsBySig = new Map<string, StampLoadMetrics>();
+  const getStampMetrics = (st: PodStamp): StampLoadMetrics => {
+    let m = metricsBySig.get(st.signature);
+    if (!m) {
+      m = computeStampLoadMetrics(st.blocks);
+      metricsBySig.set(st.signature, m);
+    }
+    return m;
+  };
+
   const subRowCountBySig = new Map<string, number>();
   const resolveSubRowCount = (st: PodStamp): number => {
     const cachedS = subRowCountBySig.get(st.signature);
     if (cachedS !== undefined) return cachedS;
 
     const totalItRacks = st.blocks.reduce((acc, b) => acc + b.racks.length, 0);
-    const single = buildCanonicalRowTemplate(st.blocks, sidecars);
+    const m = getStampMetrics(st);
+    const singleFp = rowFootprintForMetrics(m.itTiles, m.itTypicalW, m.liquidMaxW, m.powerMaxW, sidecars);
     if (
       totalItRacks <= 1 ||
-      (single.totalNeededTiles <= tilesPerRow + EPS && single.totalTypicalW <= rowPowerW + EPS)
+      (singleFp.neededTiles <= tilesPerRow + EPS && singleFp.totalTypicalW <= rowPowerW + EPS)
     ) {
       subRowCountBySig.set(st.signature, 1);
       return 1;
@@ -1856,8 +1905,8 @@ function compilePodStampsToRowUnits(
 
     let s = Math.max(
       2,
-      Math.ceil((single.totalNeededTiles - EPS) / Math.max(1, tilesPerRow)),
-      Math.ceil((single.totalTypicalW - EPS) / Math.max(1, rowPowerW)),
+      Math.ceil((singleFp.neededTiles - EPS) / Math.max(1, tilesPerRow)),
+      Math.ceil((singleFp.totalTypicalW - EPS) / Math.max(1, rowPowerW)),
     );
     if (s > totalItRacks) s = totalItRacks;
     while (s < totalItRacks) {
@@ -1875,37 +1924,48 @@ function compilePodStampsToRowUnits(
   };
 
   const units: CompiledRowTemplate[][] = [];
-  let pendingWideRow: CompiledRowTemplate[] = [];
-  let pendingTiles = 0;
-  let pendingPowerW = 0;
+  let pendingStamps: (readonly StampGroupBlock[])[] = [];
+  let pendingItTiles = 0;
+  let pendingItTypW = 0;
+  let pendingLiqMaxW = 0;
+  let pendingPwrMaxW = 0;
 
   const flushPending = () => {
-    if (pendingWideRow.length > 0) {
-      units.push([mergeTemplatesIntoWideRow(pendingWideRow)]);
-      pendingWideRow = [];
-      pendingTiles = 0;
-      pendingPowerW = 0;
+    if (pendingStamps.length > 0) {
+      units.push([buildRowTemplateFromStamps(pendingStamps, sidecars)]);
+      pendingStamps = [];
+      pendingItTiles = 0;
+      pendingItTypW = 0;
+      pendingLiqMaxW = 0;
+      pendingPwrMaxW = 0;
     }
   };
 
   for (const st of orderedStamps) {
     const s = resolveSubRowCount(st);
     if (s === 1) {
-      const tpl = buildCanonicalRowTemplate(st.blocks, sidecars);
-      if (
-        pendingWideRow.length > 0 &&
-        pendingTiles + tpl.totalNeededTiles <= tilesPerRow + EPS &&
-        pendingPowerW + tpl.totalTypicalW <= rowPowerW + EPS
-      ) {
-        pendingWideRow.push(tpl);
-        pendingTiles += tpl.totalNeededTiles;
-        pendingPowerW += tpl.totalTypicalW;
-      } else {
+      const m = getStampMetrics(st);
+      if (pendingStamps.length > 0) {
+        const combItTiles = pendingItTiles + m.itTiles;
+        const combItTypW = pendingItTypW + m.itTypicalW;
+        const combLiqMaxW = pendingLiqMaxW + m.liquidMaxW;
+        const combPwrMaxW = pendingPwrMaxW + m.powerMaxW;
+        const combFp = rowFootprintForMetrics(combItTiles, combItTypW, combLiqMaxW, combPwrMaxW, sidecars);
+        if (combFp.neededTiles <= tilesPerRow + EPS && combFp.totalTypicalW <= rowPowerW + EPS) {
+          pendingStamps.push(st.blocks);
+          pendingItTiles = combItTiles;
+          pendingItTypW = combItTypW;
+          pendingLiqMaxW = combLiqMaxW;
+          pendingPwrMaxW = combPwrMaxW;
+          continue;
+        }
         flushPending();
-        pendingWideRow.push(tpl);
-        pendingTiles = tpl.totalNeededTiles;
-        pendingPowerW = tpl.totalTypicalW;
       }
+      pendingStamps.push(st.blocks);
+      pendingItTiles = m.itTiles;
+      pendingItTypW = m.itTypicalW;
+      pendingLiqMaxW = m.liquidMaxW;
+      pendingPwrMaxW = m.powerMaxW;
     } else {
       flushPending();
       units.push(splitStampIntoSubRows(st.blocks, s, sidecars));
@@ -1928,32 +1988,36 @@ function packGroupBlockIntoRows(
   let cur: LogicalRack[] = [];
   let itTiles = 0;
   let itTypW = 0;
-  let liqKw = 0;
-  let pwrKw = 0;
+  let liqMaxW = 0;
+  let pwrMaxW = 0;
 
   for (let i = 0; i < racks.length; i++) {
     const r = racks[i];
     const nextItTiles = itTiles + r.tileWidth;
     const nextTypW = itTypW + r.typicalW;
-    const nextLiqKw = liqKw + (r.needsCdu ? r.maxW / 1000 : 0);
-    const nextPwrKw = pwrKw + (r.needsPower ? r.maxW / 1000 : 0);
-    const { cduCount, powerCount } = sidecarCountsForRow(nextLiqKw, nextPwrKw, sidecars);
-    const neededTiles = nextItTiles + cduCount * sidecars.cduTiles + powerCount * sidecars.powerTiles;
-    const neededW = nextTypW + cduCount * sidecars.cduTypicalW + powerCount * sidecars.powerTypicalW;
+    const nextLiqMaxW = liqMaxW + (r.needsCdu ? r.maxW : 0);
+    const nextPwrMaxW = pwrMaxW + (r.needsPower ? r.maxW : 0);
+    const { neededTiles, totalTypicalW: neededW } = rowFootprintForMetrics(
+      nextItTiles,
+      nextTypW,
+      nextLiqMaxW,
+      nextPwrMaxW,
+      sidecars,
+    );
 
     if (cur.length > 0 && (neededTiles > tilesPerRow + EPS || neededW > rowPowerW + EPS)) {
       rows.push(buildCanonicalRowTemplate([{ ...block, racks: cur }], sidecars));
       cur = [r];
       itTiles = r.tileWidth;
       itTypW = r.typicalW;
-      liqKw = r.needsCdu ? r.maxW / 1000 : 0;
-      pwrKw = r.needsPower ? r.maxW / 1000 : 0;
+      liqMaxW = r.needsCdu ? r.maxW : 0;
+      pwrMaxW = r.needsPower ? r.maxW : 0;
     } else {
       cur.push(r);
       itTiles = nextItTiles;
       itTypW = nextTypW;
-      liqKw = nextLiqKw;
-      pwrKw = nextPwrKw;
+      liqMaxW = nextLiqMaxW;
+      pwrMaxW = nextPwrMaxW;
     }
   }
   if (cur.length > 0) {
@@ -2063,24 +2127,28 @@ function deriveTilesAndPowerSpec(
   let maxSingleUnitKw = 0;
 
   for (const r of allRacks) {
-    const cduFrac = r.needsCdu && sidecars.cduDesign && sidecars.cduCapKw > 0
-      ? ((r.maxW / 1000) / sidecars.cduCapKw) * sidecars.cduTiles
+    const cduFrac = r.needsCdu && sidecars.cduDesign && sidecars.cduCapW > 0
+      ? (r.maxW / sidecars.cduCapW) * sidecars.cduTiles
       : 0;
-    const pwrFrac = r.needsPower && sidecars.powerDesign && sidecars.powerCapKw > 0
-      ? ((r.maxW / 1000) / sidecars.powerCapKw) * sidecars.powerTiles
+    const pwrFrac = r.needsPower && sidecars.powerDesign && sidecars.powerCapW > 0
+      ? (r.maxW / sidecars.powerCapW) * sidecars.powerTiles
       : 0;
     const effTiles = r.tileWidth + cduFrac + pwrFrac;
     estTotalTiles += effTiles;
 
-    const singleCdu = r.needsCdu && sidecars.cduDesign && sidecars.cduCapKw > 0
-      ? Math.ceil((r.maxW / 1000) / sidecars.cduCapKw) * sidecars.cduTiles
+    const singleCdu = r.needsCdu && sidecars.cduDesign && sidecars.cduCapW > 0
+      ? Math.ceil((r.maxW - EPS) / sidecars.cduCapW) * sidecars.cduTiles
       : 0;
-    const singlePwr = r.needsPower && sidecars.powerDesign && sidecars.powerCapKw > 0
-      ? Math.ceil((r.maxW / 1000) / sidecars.powerCapKw) * sidecars.powerTiles
+    const singlePwr = r.needsPower && sidecars.powerDesign && sidecars.powerCapW > 0
+      ? Math.ceil((r.maxW - EPS) / sidecars.powerCapW) * sidecars.powerTiles
       : 0;
     minSingleUnitTiles = Math.max(minSingleUnitTiles, Math.ceil(r.tileWidth + singleCdu + singlePwr));
 
-    const singleKw = (r.typicalW + (singleCdu / (sidecars.cduTiles || 1)) * sidecars.cduTypicalW) / 1000;
+    const singleKw =
+      (r.typicalW +
+        (singleCdu / (sidecars.cduTiles || 1)) * sidecars.cduTypicalW +
+        (singlePwr / (sidecars.powerTiles || 1)) * sidecars.powerTypicalW) /
+      1000;
     maxSingleUnitKw = Math.max(maxSingleUnitKw, singleKw);
     if (effTiles > 0) {
       maxKwPerEffectiveTile = Math.max(maxKwPerEffectiveTile, (r.typicalW / 1000) / effTiles);
@@ -2088,6 +2156,7 @@ function deriveTilesAndPowerSpec(
   }
 
   let tilesPerRow = rawSpec.tilesPerRow;
+  let snappedRowKw = 0;
   if (tilesPerRow === undefined) {
     if (estTotalTiles <= 24) {
       tilesPerRow = Math.max(minSingleUnitTiles, Math.min(16, Math.max(8, Math.ceil(estTotalTiles / 2) + 2)));
@@ -2099,25 +2168,72 @@ function deriveTilesAndPowerSpec(
       tilesPerRow = Math.max(minSingleUnitTiles, 48);
     }
 
-    // Snap auto-sized `tilesPerRow` to an exact integer multiple of the repeating pod stamp width so rows don't waste
-    // large unused tile margins across hundreds of repeated pod stamps.
+    // Snap auto-sized `tilesPerRow` to the exact tile width of `k >= 1` repeating pod stamps (accounting for row-shared
+    // sidecars) so rows don't waste unused tile margins or mis-pack due to per-pod sidecar rounding.
     if (podStamps.length >= 2) {
-      const sampleTpl = buildCanonicalRowTemplate(podStamps[0].blocks, sidecars);
-      const stampTiles = Math.ceil(sampleTpl.totalNeededTiles);
+      const firstSig = podStamps[0].signature;
+      const allUniformStamps = podStamps.every((p) => p.signature === firstSig);
+      const m1 = computeStampLoadMetrics(podStamps[0].blocks);
+      const fp1 = rowFootprintForMetrics(m1.itTiles, m1.itTypicalW, m1.liquidMaxW, m1.powerMaxW, sidecars);
+      const stampTiles = Math.ceil(fp1.neededTiles);
       if (stampTiles >= 2 && stampTiles <= tilesPerRow * 1.25) {
-        let stampsPerRow = Math.max(1, Math.round(tilesPerRow / stampTiles));
-        if (rawSpec.rowPowerKw !== undefined && sampleTpl.totalTypicalW > 0) {
-          const maxByPower = Math.max(1, Math.floor((rawSpec.rowPowerKw * 1000 + EPS) / sampleTpl.totalTypicalW));
-          if (stampsPerRow > maxByPower) stampsPerRow = maxByPower;
+        const targetTiles = tilesPerRow;
+        const maxCapped = Math.max(1, Math.ceil((targetTiles * 1.5) / Math.max(1, m1.itTiles)) + 1);
+        const maxK = allUniformStamps ? Math.min(podStamps.length, maxCapped) : maxCapped;
+        let bestK = 1;
+        let bestTiles = stampTiles;
+        let bestKw = fp1.totalTypicalW / 1000;
+        let bestDiff = Math.abs(stampTiles - targetTiles);
+
+        for (let k = 2; k <= maxK; k++) {
+          const fp = rowFootprintForMetrics(
+            k * m1.itTiles,
+            k * m1.itTypicalW,
+            k * m1.liquidMaxW,
+            k * m1.powerMaxW,
+            sidecars,
+          );
+          if (rawSpec.rowPowerKw !== undefined && fp.totalTypicalW > rawSpec.rowPowerKw * 1000 + EPS) {
+            break;
+          }
+          const kTiles = Math.ceil(fp.neededTiles);
+          const diff = Math.abs(kTiles - targetTiles);
+          if (diff <= bestDiff + EPS) {
+            bestDiff = diff;
+            bestK = k;
+            bestTiles = kTiles;
+            bestKw = fp.totalTypicalW / 1000;
+          }
+          if (kTiles > targetTiles * 1.5) break;
         }
-        tilesPerRow = Math.max(minSingleUnitTiles, stampsPerRow * stampTiles);
+
+        // When uniform pods pack into `R = ceil(P / bestK)` rows, `balancedK = ceil(P / R)` achieves the exact same
+        // pod row count `R` with balanced rows (e.g. `4 + 4` instead of `5 + 3`) and zero wasted tiles.
+        if (allUniformStamps && bestK > 1) {
+          const podRows = Math.ceil(podStamps.length / bestK);
+          const balancedK = Math.max(1, Math.ceil(podStamps.length / podRows));
+          if (balancedK < bestK) {
+            const bFp = rowFootprintForMetrics(
+              balancedK * m1.itTiles,
+              balancedK * m1.itTypicalW,
+              balancedK * m1.liquidMaxW,
+              balancedK * m1.powerMaxW,
+              sidecars,
+            );
+            bestTiles = Math.ceil(bFp.neededTiles);
+            bestKw = bFp.totalTypicalW / 1000;
+          }
+        }
+
+        tilesPerRow = Math.max(minSingleUnitTiles, bestTiles);
+        snappedRowKw = bestKw;
       }
     }
   }
 
   const rowPowerKw = rawSpec.rowPowerKw ?? Math.max(
     400,
-    Math.ceil((Math.max(maxSingleUnitKw, maxKwPerEffectiveTile * tilesPerRow) * 1.1) / 50) * 50,
+    Math.ceil((Math.max(maxSingleUnitKw, snappedRowKw, maxKwPerEffectiveTile * tilesPerRow) * 1.1) / 50) * 50,
   );
 
   return { tilesPerRow, rowPowerKw };
