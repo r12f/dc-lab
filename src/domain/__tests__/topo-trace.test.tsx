@@ -30,13 +30,16 @@ const FH = 'fiber-housing-80xmmc16';
 // rack 3's housing rear; rack 3's housing front fm1/1 -> SW3 port 1. SW4 (rack 3) is cabled to nothing.
 function rack(id: string, withPeer: boolean): RackDesign {
   const d = newDesign(id, id, 'network-42ru-600');
-  d.placements.push(newPlacement('sw', SW, 'SW1', { kind: 'rack', position: 1, face: 'front' }));
+  d.placements.push({
+    ...newPlacement('sw', SW, 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+    portSettings: { 'qsfpdd/1': { reach: 'DR4' } },
+  });
   d.placements.push(newPlacement('fh', FH, 'FH1', { kind: 'rack', position: 40, face: 'front' }));
   d.crossRack = [
     { placementId: 'fh', portRef: 'rm1/1', connector: 1 },
     { placementId: 'fh', portRef: 'rm1/2', connector: 1 },
   ];
-  d.cables.push({ id: 'c1', from: [{ placementId: 'sw', portRef: 'qsfpdd/1' }], to: [{ placementId: 'fh', portRef: 'fm1/1', connector: 1 }], route: 'left', mediaId: 'mpo12-smf', quantity: 1 });
+  d.cables.push({ id: 'c1', from: [{ placementId: 'fh', portRef: 'fm1/1', connector: 1 }], to: [{ placementId: 'sw', portRef: 'qsfpdd/1', connector: 1 }], route: 'left', mediaId: 'mmc16-to-mpo8-smf', quantity: 1 });
   if (withPeer) {
     d.placements.push(newPlacement('sw2', SW, 'SW2', { kind: 'rack', position: 3, face: 'front' }));
     d.cables.push({ id: 'c2', from: [{ placementId: 'sw', portRef: 'qsfpdd/2' }], to: [{ placementId: 'sw2', portRef: 'qsfpdd/2' }], route: 'left', mediaId: 'dac-400g-qsfpdd', quantity: 1 });
@@ -246,7 +249,7 @@ describe('topo tracing', () => {
       from: [{ placementId: 'sw1', portRef: 'osfp/1' }],
       to: [{ placementId: 'srv1', portRef: 'be/1' }],
       route: 'left',
-      mediaId: 'mpo8-smf',
+      mediaId: 'dac-800g',
       quantity: 1,
     });
     const rDirect = traceTopology(lib, uncbDesigns, uncbLayout, { assignmentId: 'row2-03' });
@@ -260,12 +263,18 @@ describe('topo tracing', () => {
 
     const buildStructuredPair = (withPatchCords: boolean) => {
       const leaf = newDesign('lfrk', 'Leaf Rack', 'network-48ru-600');
-      leaf.placements.push(newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 20, face: 'front' }));
+      leaf.placements.push({
+        ...newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 20, face: 'front' }),
+        groupSettings: { osfp: { reach: 'DR4' } },
+      });
       leaf.placements.push(newPlacement('pp1', 'fiber-housing-2ru-144xmpo8', 'PP1', { kind: 'rack', position: 45, face: 'front' }));
       leaf.crossRack = trunkPorts.map((portRef) => ({ placementId: 'pp1', portRef, connector: 1 }));
 
       const gpu = newDesign('gpur', 'GPU Rack', 'network-48ru-600');
-      gpu.placements.push(newPlacement('srv1', 'gpu-server-8ru-4x800g', 'SRV1', { kind: 'rack', position: 1, face: 'front' }));
+      gpu.placements.push({
+        ...newPlacement('srv1', 'gpu-server-8ru-4x800g', 'SRV1', { kind: 'rack', position: 1, face: 'front' }),
+        groupSettings: { be: { reach: 'DR4' } },
+      });
       gpu.placements.push(newPlacement('pp1', 'fiber-housing-2ru-144xmpo8', 'PP1', { kind: 'rack', position: 45, face: 'front' }));
       gpu.crossRack = trunkPorts.map((portRef) => ({ placementId: 'pp1', portRef, connector: 1 }));
 

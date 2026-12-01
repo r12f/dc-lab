@@ -143,7 +143,7 @@ describe('Optics & Cables fiber mapping, gender clearing on duplex ends, and MTP
       ...newLayout('l1', 'Hall'),
       assignments: [{ id: 'r1', rowId: 'row-1', startTile: 0, designId: 'd1', label: 'R1' }],
     };
-    const project: Project = { ...emptyProject(), cableMedia: [staleDac], rackDesigns: [design], layouts: [layout] };
+    const project: Project = { ...emptyProject(), cableMedia: [{ ...staleDac, speedGbps: 3200 }], rackDesigns: [design], layouts: [layout] };
     const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, project);
     const trace = traceTopology(
       lib,

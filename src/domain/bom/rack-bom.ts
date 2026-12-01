@@ -3,7 +3,7 @@ import type { Library } from '../library/library';
 import type { RackDesign } from '../design/types';
 import { emptyPortCableSidePlugs, mergePortCableSidePlugs, portCableQuantityAndPower, portItemCounts, type PortCableSidePlugs } from '../design/optics';
 import { RACK_KINDS } from '../rack/types';
-import { effectiveLengthM } from '../design/cabling';
+import { effectiveLengthM, isCompatibleCableRun } from '../design/cabling';
 import { cableAssemblyPowerW, cablePowerWPerEnd, opticPowerW, variantLabel } from '../items/variants';
 import { BomBuilder } from './bom-builder';
 import type { BomLine } from './types';
@@ -78,6 +78,7 @@ function computeBuildRackBom(
       vendorModel: variantLabel(cv), qty, unitW, ...(totalW !== undefined ? { totalW } : {}), notes: ['port-attached'], properties: cv?.properties });
   }
   for (const c of design.cables) {
+    if (!isCompatibleCableRun(lib, design, c)) continue;
     const len = effectiveLengthM(lib, design, c);
     if (len <= 0) continue;
     const media = lib.cableMedia.get(c.mediaId);

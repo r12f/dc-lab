@@ -8,12 +8,9 @@ import { placedDevice } from './sizing';
 import { estimateLengthM } from './cabling';
 import type { CableEndpoint, CableRoute, CableRun, Placement, RackDesign } from './types';
 import type { CableMedia } from '../optics/types';
-import { connectorsMate, genderFits } from '../optics/connectors';
-import { isDirectAttach } from '../optics/cable-types';
-import { directAttachEndFits, fiberTypeFor } from '../ports/optic-match';
-import type { PortLeg } from '../ports/legs';
+import { endFits, type PortLeg } from '../ports/legs';
 
-export { endpointKey };
+export { endFits, endpointKey };
 
 /** Device face whose ports are seen from rack face `face`: a rear-mounted device shows its rear ports at the front. */
 export function deviceFaceSeenFrom(placement: Placement, face: PortFace): PortFace {
@@ -262,18 +259,6 @@ export function planAssignments(
 export function endpointLeg(lib: Library, design: RackDesign, ep: CableEndpoint): PortLeg | undefined {
   const legs = resolvedPortLegs(lib, design, ep.placementId, ep.portRef);
   return legs ? (ep.connector ? legs[ep.connector - 1] : legs[0]) : undefined;
-}
-
-/** True when a cable end fits a leg: connector/cage mates; fiber type matches the reach; direct-attach per-plug speed matches. */
-export function endFits(media: CableMedia, side: 'a' | 'b', leg: PortLeg | undefined): boolean {
-  if (!leg) return false;
-  const end = media.ends[side];
-  if (!genderFits(end.gender, leg.cableGender, end.connector)) return false;
-  if (isDirectAttach(media.type)) return directAttachEndFits(media, side, leg.connector, leg.portGbps);
-  if (!connectorsMate(end.connector, leg.connector)) return false;
-  const fiber = fiberTypeFor(leg.reach);
-  return (!fiber || !media.type.startsWith('fiber') || media.type === fiber)
-    && (!leg.fiberType || !media.type.startsWith('fiber') || media.type === leg.fiberType);
 }
 
 export interface CablePlan extends AssignmentPlan {
