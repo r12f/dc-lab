@@ -1,50 +1,300 @@
+import { useMemo, useRef, useState } from 'react';
 import type { Library } from '../../domain/library/library';
-import type { DcLayout } from '../../domain/layout/types';
-import { displayRackLabel, displayRowName, rackLabelProblem } from '../../domain/layout/assign';
+import type { DcLayout, RackAssignment, Row } from '../../domain/layout/types';
+import { displayRackLabel, displayRowName } from '../../domain/layout/assign';
 import { assignmentAt, formatTiles, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
-import { computeRackMetrics } from '../../domain/design/metrics';
+import { computeRackMetrics, type RackMetrics } from '../../domain/design/metrics';
+import type { RackRole } from '../../domain/rack/types';
 import { formatPower } from '../../domain/units';
 import { Button } from '../../ui/button';
+import { Segmented } from '../../ui/segmented';
 import { ValidatedTextField } from './batch-fields';
 import type { LayoutEditor } from './use-layout-editor';
 import type { LayoutSelection, TileSelection } from './selection';
-import type { RackAssignment } from '../../domain/layout/types';
 import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
-import { assignmentRole, infraGroups, servedRacks } from '../../domain/layout/infra';
+import {
+  assignmentRole,
+  buildAssignmentIndex,
+  infraGroups,
+  servedRacks,
+  type AssignmentIndex,
+  type InfraGroup,
+  type InfraRole,
+} from '../../domain/layout/infra';
+
+/** Multi-row IT rack counts above this threshold default `Serves` to the sidecar's row (+ cross-row served racks) with a 1-click `All rows` switch. */
+export const SERVES_LOCAL_SCOPE_THRESHOLD = 16;
+/** Checklist row height (px) inside `.serves-list` when window virtualization is active. */
+export const SERVES_ROW_HEIGHT_PX = 24;
+/** Max viewport height (px) of `.serves-list`. */
+export const SERVES_LIST_MAX_HEIGHT_PX = 192;
+/** Filtered item counts above this threshold window-virtualize DOM rows inside `.serves-list`. */
+export const SERVES_VIRTUAL_THRESHOLD = 32;
+/** Extra rows rendered above and below the visible scroll window. */
+export const SERVES_OVERSCAN = 6;
+/** Maximum `<label>` checkbox rows mounted at once when virtualized. */
+export const SERVES_WINDOW_SIZE =
+  Math.ceil(SERVES_LIST_MAX_HEIGHT_PX / SERVES_ROW_HEIGHT_PX) + SERVES_OVERSCAN * 2;
+
+const EMPTY_POWER_MAP: ReadonlyMap<string, number> = new Map();
+
+interface ItRackOption {
+  readonly id: string;
+  readonly rowId: string;
+  readonly text: string;
+  readonly search: string;
+}
+
+interface LayoutRackData {
+  readonly index: AssignmentIndex;
+  readonly rowById: ReadonlyMap<string, Row>;
+  readonly roleOf: (a: RackAssignment) => RackRole;
+  readonly crossPower: ReadonlyMap<string, number>;
+  readonly labelCounts: ReadonlyMap<string, number>;
+  readonly itRacks: readonly ItRackOption[];
+}
+
+function buildLayoutRackData(lib: Library, designs: DesignLookup, layout: DcLayout): LayoutRackData {
+  const index = buildAssignmentIndex(layout);
+  const rowById = new Map((layout.rows ?? []).map((r) => [r.id, r]));
+  const roleByDesign = new Map<string, RackRole>();
+  const roleOf = (a: RackAssignment): RackRole => {
+    let r = roleByDesign.get(a.designId);
+    if (!r) {
+      r = assignmentRole(lib, designs, a);
+      roleByDesign.set(a.designId, r);
+    }
+    return r;
+  };
+  const crossPower = layout.crossCables?.length
+    ? crossCablePowerByAssignment(lib, designs, layout)
+    : EMPTY_POWER_MAP;
+  const labelCounts = new Map<string, number>();
+  const itRacks: ItRackOption[] = [];
+  for (const a of layout.assignments) {
+    const trimmed = a.label.trim();
+    if (trimmed) labelCounts.set(trimmed, (labelCounts.get(trimmed) ?? 0) + 1);
+    if (roleOf(a) !== 'it') continue;
+    const row = rowById.get(a.rowId);
+    const text = `${displayRackLabel(a, row)} · ${displayRowName(row)}`;
+    itRacks.push({
+      id: a.id,
+      rowId: a.rowId,
+      text,
+      search: text.toLowerCase(),
+    });
+  }
+  return { index, rowById, roleOf, crossPower, labelCounts, itRacks };
+}
+
+function validateRackLabelFast(
+  labelCounts: ReadonlyMap<string, number>,
+  currentLabel: string,
+  candidateLabel: string,
+): string | undefined {
+  const next = candidateLabel.trim();
+  if (!next) return 'Rack label cannot be empty';
+  const count = labelCounts.get(next) ?? 0;
+  const collides = currentLabel.trim() === next ? count > 1 : count > 0;
+  if (collides) return `Rack label "${next}" is already used`;
+  return undefined;
+}
 
 /** Which IT racks a power / CDU rack serves (default: adjacent), and its group's capacity vs load. */
-function ServesEditor({ lib, designs, layout, editor, infra }: {
-  lib: Library; designs: DesignLookup; layout: DcLayout; editor: LayoutEditor; infra: RackAssignment;
+function ServesEditor({
+  lib,
+  designs,
+  layout,
+  editor,
+  infra,
+  role,
+  rackData,
+  group,
+}: {
+  lib: Library;
+  designs: DesignLookup;
+  layout: DcLayout;
+  editor: LayoutEditor;
+  infra: RackAssignment;
+  role: InfraRole;
+  rackData: LayoutRackData;
+  group?: InfraGroup;
 }) {
-  const role = assignmentRole(lib, designs, infra);
-  if (role === 'it' || role === 'chiller') return null;
-  const served = new Set(servedRacks(lib, designs, layout, infra).map((a) => a.id));
-  const it = layout.assignments.filter((a) => assignmentRole(lib, designs, a) === 'it');
-  const g = infraGroups(lib, designs, layout, role).find((x) => x.infraIds.includes(infra.id));
-  const rowById = new Map((layout.rows ?? []).map((r) => [r.id, r]));
-  const toggle = (id: string) => {
+  const served = useMemo(
+    () => new Set(servedRacks(lib, designs, layout, infra, rackData.index).map((a) => a.id)),
+    [lib, designs, layout, infra, rackData.index],
+  );
+  const infraRow = rackData.rowById.get(infra.rowId);
+  const infraRowName = displayRowName(infraRow, infra.rowId);
+  const hasOtherRowRacks = useMemo(
+    () => rackData.itRacks.some((r) => r.rowId !== infra.rowId),
+    [rackData.itRacks, infra.rowId],
+  );
+  const hasMultiRowScope = rackData.itRacks.length > SERVES_LOCAL_SCOPE_THRESHOLD && hasOtherRowRacks;
+
+  const [scopeOverride, setScopeOverride] = useState<'row' | 'all'>();
+  const scope: 'row' | 'all' = hasMultiRowScope ? (scopeOverride ?? 'row') : 'all';
+  const [pinnedCrossRowIds, setPinnedCrossRowIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [query, setQuery] = useState('');
+  const [scrollTop, setScrollTop] = useState(0);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const resetScroll = () => {
+    setScrollTop(0);
+    if (listRef.current) listRef.current.scrollTop = 0;
+  };
+
+  const localItRacks = useMemo(
+    () =>
+      rackData.itRacks.filter(
+        (r) => r.rowId === infra.rowId || served.has(r.id) || pinnedCrossRowIds.has(r.id),
+      ),
+    [rackData.itRacks, infra.rowId, served, pinnedCrossRowIds],
+  );
+
+  const q = query.trim().toLowerCase();
+  const baseList = scope === 'row' ? localItRacks : rackData.itRacks;
+  const filtered = useMemo(
+    () => (q ? baseList.filter((r) => r.search.includes(q)) : baseList),
+    [baseList, q],
+  );
+  const allMatchesCount = useMemo(
+    () =>
+      scope === 'row' && q && filtered.length === 0
+        ? rackData.itRacks.reduce((n, r) => n + (r.search.includes(q) ? 1 : 0), 0)
+        : 0,
+    [scope, q, filtered.length, rackData.itRacks],
+  );
+
+  const virtualized = filtered.length > SERVES_VIRTUAL_THRESHOLD;
+  const maxStart = Math.max(0, filtered.length - SERVES_WINDOW_SIZE);
+  const startIdx = virtualized
+    ? Math.min(maxStart, Math.max(0, Math.floor(scrollTop / SERVES_ROW_HEIGHT_PX) - SERVES_OVERSCAN))
+    : 0;
+  const endIdx = virtualized ? Math.min(filtered.length, startIdx + SERVES_WINDOW_SIZE) : filtered.length;
+  const topPad = startIdx * SERVES_ROW_HEIGHT_PX;
+  const bottomPad = (filtered.length - endIdx) * SERVES_ROW_HEIGHT_PX;
+  const visibleItems = virtualized ? filtered.slice(startIdx, endIdx) : filtered;
+
+  const toggle = (item: ItRackOption) => {
+    if (item.rowId !== infra.rowId && !pinnedCrossRowIds.has(item.id)) {
+      const nextPinned = new Set(pinnedCrossRowIds);
+      nextPinned.add(item.id);
+      setPinnedCrossRowIds(nextPinned);
+    }
     const next = new Set(served);
-    if (next.has(id)) next.delete(id); else next.add(id);
+    if (next.has(item.id)) next.delete(item.id);
+    else next.add(item.id);
     editor.setServes(infra.id, [...next]);
   };
+
+  const showFilter = rackData.itRacks.length > 8;
+
   return (
     <div className="card">
-      <strong>{`Serves (${role === 'power' ? 'power' : 'cooling'})`}</strong>
-      <p className="muted">{infra.serves ? 'Picked by hand.' : 'Default: the adjacent IT racks in this row.'}</p>
-      {it.map((a) => {
-        const row = rowById.get(a.rowId);
-        return (
-          <label key={a.id} className="checkbox" style={{ display: 'block' }}>
-            <input type="checkbox" checked={served.has(a.id)} onChange={() => toggle(a.id)} />
-            {` ${displayRackLabel(a, row)} · ${displayRowName(row)}`}
-          </label>
-        );
-      })}
-      {infra.serves && <Button onClick={() => editor.setServes(infra.id, undefined)}>Use adjacent racks</Button>}
-      {g && (
-        <p className={g.ok ? 'muted' : 'error'}>
-          {`Group ${g.infraIds.length > 1 ? `(${g.infraIds.length} racks) ` : ''}${role === 'power' ? 'supply' : 'cooling'} ${g.capacityKw.toFixed(1)} kW vs IT max ${g.loadKw.toFixed(1)} kW`}
+      <div className="serves-head">
+        <strong>{`Serves (${role === 'power' ? 'power' : 'cooling'})`}</strong>
+        <span className="badge">{`${served.size} IT rack${served.size === 1 ? '' : 's'}`}</span>
+      </div>
+      <div className="serves-status">
+        <p className="muted">{infra.serves ? 'Picked by hand.' : 'Default: the adjacent IT racks in this row.'}</p>
+        {infra.serves && (
+          <Button
+            onClick={() => {
+              setPinnedCrossRowIds(new Set());
+              editor.setServes(infra.id, undefined);
+            }}
+          >
+            Use adjacent racks
+          </Button>
+        )}
+      </div>
+      {group && (
+        <p className={group.ok ? 'muted' : 'error'}>
+          {`Group ${group.infraIds.length > 1 ? `(${group.infraIds.length} racks) ` : ''}${role === 'power' ? 'supply' : 'cooling'} ${group.capacityKw.toFixed(1)} kW vs IT max ${group.loadKw.toFixed(1)} kW`}
         </p>
+      )}
+      {(hasMultiRowScope || showFilter) && (
+        <div className="serves-controls">
+          {hasMultiRowScope && (
+            <Segmented
+              label="IT rack scope"
+              value={scope}
+              onChange={(next) => {
+                setScopeOverride(next);
+                resetScroll();
+              }}
+              options={[
+                {
+                  value: 'row',
+                  label: `${infraRowName} (${localItRacks.length})`,
+                  title: `Show IT racks in ${infraRowName} plus any cross-row IT racks this sidecar serves`,
+                },
+                {
+                  value: 'all',
+                  label: `All rows (${rackData.itRacks.length})`,
+                  title: 'Show all IT racks across every row in the layout',
+                },
+              ]}
+            />
+          )}
+          {showFilter && (
+            <input
+              type="search"
+              value={query}
+              placeholder="Filter IT racks…"
+              aria-label="Filter IT racks"
+              onChange={(e) => {
+                setQuery(e.target.value);
+                resetScroll();
+              }}
+            />
+          )}
+        </div>
+      )}
+      {rackData.itRacks.length === 0 ? (
+        <p className="muted">No IT racks placed yet.</p>
+      ) : (
+        <div
+          ref={listRef}
+          className="serves-list"
+          role="group"
+          aria-label={`IT racks served by ${displayRackLabel(infra, infraRow)}`}
+          onScroll={virtualized ? (e) => setScrollTop(e.currentTarget.scrollTop ?? 0) : undefined}
+        >
+          {filtered.length === 0 ? (
+            <p className="muted pad">
+              {allMatchesCount > 0 ? (
+                <>
+                  {`No matches in ${infraRowName}. `}
+                  <button
+                    type="button"
+                    className="link"
+                    onClick={() => {
+                      setScopeOverride('all');
+                      resetScroll();
+                    }}
+                  >
+                    {`Show ${allMatchesCount} in all rows`}
+                  </button>
+                </>
+              ) : (
+                'No matching IT racks.'
+              )}
+            </p>
+          ) : (
+            <>
+              {topPad > 0 && <div style={{ height: topPad, flex: 'none' }} aria-hidden="true" />}
+              {visibleItems.map((item) => (
+                <label key={item.id} className="checkbox serves-item">
+                  <input type="checkbox" checked={served.has(item.id)} onChange={() => toggle(item)} />
+                  {` ${item.text}`}
+                </label>
+              ))}
+              {bottomPad > 0 && <div style={{ height: bottomPad, flex: 'none' }} aria-hidden="true" />}
+            </>
+          )}
+        </div>
       )}
     </div>
   );
@@ -61,32 +311,75 @@ interface Props {
 
 /** Assign a rack design to the selected tile(s), or edit the selected assignment. */
 export function TilePanel({ lib, designs, layout, editor, selection }: Props) {
+  const rackData = useMemo(() => buildLayoutRackData(lib, designs, layout), [lib, designs, layout]);
+
+  const groupCacheRef = useRef<{
+    lib: Library;
+    designs: DesignLookup;
+    layout: DcLayout;
+    byRole: Partial<Record<InfraRole, ReadonlyMap<string, InfraGroup>>>;
+  }>(undefined);
+
   // One tile covered by a rack: edit that rack.
   const single = selection.kind === 'tile' && selection.tiles.length === 1 ? selection.tiles[0] : undefined;
   const assignment = selection.kind === 'assignment'
-    ? selection.ids.length === 1 ? layout.assignments.find((a) => a.id === selection.ids[0]) : undefined
+    ? selection.ids.length === 1 ? rackData.index.byId.get(selection.ids[0]) : undefined
     : single && assignmentAt(lib, designs, layout, single.rowId, single.tile);
 
+  const infraRole: InfraRole | undefined = (() => {
+    if (!assignment) return undefined;
+    const r = rackData.roleOf(assignment);
+    return r === 'power' || r === 'cdu' ? r : undefined;
+  })();
+
+  const getInfraGroup = (role: InfraRole, infraId: string): InfraGroup | undefined => {
+    let cache = groupCacheRef.current;
+    if (!cache || cache.lib !== lib || cache.designs !== designs || cache.layout !== layout) {
+      cache = { lib, designs, layout, byRole: {} };
+      groupCacheRef.current = cache;
+    }
+    let map = cache.byRole[role];
+    if (!map) {
+      const next = new Map<string, InfraGroup>();
+      for (const g of infraGroups(lib, designs, layout, role, rackData.index)) {
+        for (const id of g.infraIds) next.set(id, g);
+      }
+      map = next;
+      cache.byRole[role] = map;
+    }
+    return map.get(infraId);
+  };
+
   if (selection.kind === 'assignment' && selection.ids.length > 1) {
-    return <RacksPanel lib={lib} designs={designs} layout={layout} ids={selection.ids} />;
+    return <RacksPanel lib={lib} designs={designs} rackData={rackData} ids={selection.ids} />;
   }
 
   if (assignment) {
     const d = designs(assignment.designId);
     const m = d && computeRackMetrics(lib, d);
-    const crossW = m ? (crossCablePowerByAssignment(lib, designs, layout).get(assignment.id) ?? 0) : 0;
+    const crossW = m ? (rackData.crossPower.get(assignment.id) ?? 0) : 0;
     return (
       <div className="card">
         <ValidatedTextField
-          key={assignment.id}
+          key={`label:${assignment.id}`}
           label="Rack label"
           value={assignment.label}
-          validate={(v) => rackLabelProblem(layout, assignment.id, v)}
+          validate={(v) => validateRackLabelFast(rackData.labelCounts, assignment.label, v)}
           onChange={(v) => editor.relabel(assignment.id, v)}
         />
         <p className="muted">{`${d ? `${d.abbr} · ${d.name}` : assignment.designId} · tiles ${formatTiles(assignment.startTile + 1)}–${formatTiles(assignment.startTile + tileWidthOf(lib, d))} · ${m ? formatPower(m.typicalW + crossW) : ''}`}</p>
-        {assignmentRole(lib, designs, assignment) !== 'it' && (
-          <ServesEditor lib={lib} designs={designs} layout={layout} editor={editor} infra={assignment} />
+        {infraRole && (
+          <ServesEditor
+            key={`serves:${assignment.id}`}
+            lib={lib}
+            designs={designs}
+            layout={layout}
+            editor={editor}
+            infra={assignment}
+            role={infraRole}
+            rackData={rackData}
+            group={getInfraGroup(infraRole, assignment.id)}
+          />
         )}
       </div>
     );
@@ -94,7 +387,7 @@ export function TilePanel({ lib, designs, layout, editor, selection }: Props) {
   if (selection.kind !== 'tile') return null;
   const sel: TileSelection = selection;
   const free = sel.tiles.filter((t) => !assignmentAt(lib, designs, layout, t.rowId, t.tile));
-  const rowName = (id: string) => displayRowName(layout.rows.find((r) => r.id === id), id);
+  const rowName = (id: string) => displayRowName(rackData.rowById.get(id), id);
   const title = sel.tiles.length === 1
     ? `${rowName(sel.tiles[0].rowId)} · tile ${sel.tiles[0].tile + 1}`
     : `${sel.tiles.length} tiles selected · ${free.length} free`;
@@ -107,20 +400,39 @@ export function TilePanel({ lib, designs, layout, editor, selection }: Props) {
 }
 
 /** Several racks selected: list them. */
-function RacksPanel({ lib, designs, layout, ids }: {
-  lib: Library; designs: DesignLookup; layout: DcLayout; ids: string[];
+function RacksPanel({
+  lib,
+  designs,
+  rackData,
+  ids,
+}: {
+  lib: Library;
+  designs: DesignLookup;
+  rackData: LayoutRackData;
+  ids: string[];
 }) {
-  const racks = layout.assignments.filter((a) => ids.includes(a.id));
-  const crossPower = crossCablePowerByAssignment(lib, designs, layout);
-  const kw = racks.reduce((n, a) => {
-    const d = designs(a.designId);
-    return n + (d ? computeRackMetrics(lib, d).typicalW + (crossPower.get(a.id) ?? 0) : 0);
-  }, 0);
-  const rowById = new Map((layout.rows ?? []).map((r) => [r.id, r]));
+  const idSet = new Set(ids);
+  const metricsByDesign = new Map<string, RackMetrics>();
+  const racks: RackAssignment[] = [];
+  let kw = 0;
+  for (const id of idSet) {
+    const a = rackData.index.byId.get(id);
+    if (!a) continue;
+    racks.push(a);
+    let rm = metricsByDesign.get(a.designId);
+    if (!rm) {
+      const d = designs(a.designId);
+      if (d) {
+        rm = computeRackMetrics(lib, d);
+        metricsByDesign.set(a.designId, rm);
+      }
+    }
+    if (rm) kw += rm.typicalW + (rackData.crossPower.get(a.id) ?? 0);
+  }
   return (
     <div className="card">
       <strong>{`${racks.length} racks selected · ${formatPower(kw)}`}</strong>
-      <p className="muted">{racks.map((a) => displayRackLabel(a, rowById.get(a.rowId))).join(', ')}</p>
+      <p className="muted">{racks.map((a) => displayRackLabel(a, rackData.rowById.get(a.rowId))).join(', ')}</p>
       <p className="muted">Ctrl/Shift-click racks to add or remove them.</p>
     </div>
   );

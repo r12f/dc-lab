@@ -1,4 +1,4 @@
-import type { PointerEvent } from 'react';
+import { memo, type PointerEvent } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { DcLayout, RackAssignment, Rect, Row } from '../../domain/layout/types';
 import { assignmentProblem, formatTiles, tilesUsed, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
@@ -35,13 +35,19 @@ interface Props {
   crossPowerSplitMap?: ReadonlyMap<string, CrossCablePowerDelta>;
   /** Pre-computed rack metrics cache by designId. */
   designMetrics?: ReadonlyMap<string, RackMetrics>;
+  /** Pre-computed rack design cable warnings cache by designId. */
+  designCableWarnings?: ReadonlyMap<string, readonly string[]>;
+  /** Pre-computed rack tile width cache by designId. */
+  designWidths?: ReadonlyMap<string, number>;
   /** Pre-computed set of rack IDs served by the currently selected infra rack, plus its role. */
-  selectedInfraServed?: { infraId: string; role: 'power' | 'cdu' | 'chiller'; ids: ReadonlySet<string> };
+  selectedInfraServed?: { infraId: string; role: 'power' | 'cdu' | 'chiller' | 'it'; ids: ReadonlySet<string> };
   /** Pre-computed duplicate trimmed row names and rack labels across `layout`. */
   duplicateNames?: { duplicateRowNames: ReadonlySet<string>; duplicateRackLabels: ReadonlySet<string> };
   selection?: LayoutSelection;
   onSelect(sel: LayoutSelection | undefined): void;
-  onHeaderPointerDown(e: PointerEvent<SVGElement>): void;
+  onHeaderPointerDown?(e: PointerEvent<SVGElement>): void;
+  onRowHeaderPointerDown?(rowId: string, e: PointerEvent<SVGElement>): void;
+  onTileClick?(rowId: string, tile: number, mods: { toggle: boolean; range: boolean }): void;
   /** Press on a rack: select it (Ctrl/Shift adds) and start dragging the selected racks. */
   onRackPointerDown(assignmentId: string, e: PointerEvent<SVGElement>): void;
   /** Hover on a rack: its id and the rack's box on screen (the tooltip goes beside the rack, not at the pointer). */
@@ -73,11 +79,15 @@ export function RowDrawing({
   crossPowerMap,
   crossPowerSplitMap,
   designMetrics,
+  designCableWarnings,
+  designWidths,
   selectedInfraServed,
   duplicateNames,
   selection,
   onSelect,
   onHeaderPointerDown,
+  onRowHeaderPointerDown,
+  onTileClick,
   onRackPointerDown,
   onRackHover,
   showHeader = true,
@@ -106,21 +116,62 @@ export function RowDrawing({
     : dupNames.duplicateRowNames.has(rowTrimmed)
       ? `Duplicate row name "${rowTrimmed}"`
       : undefined;
-  const used = formatTiles(tilesUsed(lib, designs, assignments));
+  const EPS = 1e-9;
+  let isSorted = true;
+  for (let i = 1; i < assignments.length; i++) {
+    if (assignments[i].startTile < assignments[i - 1].startTile) {
+      isSorted = false;
+      break;
+    }
+  }
+  const localCableWarns = new Map<string, readonly string[]>();
+  const localWidths = new Map<string, number>();
+  const widthOf = (designId: string, d: ReturnType<DesignLookup>): number => {
+    if (!d) return tileWidthOf(lib, undefined);
+    const cached = designWidths?.get(designId) ?? localWidths.get(designId);
+    if (cached !== undefined) return cached;
+    const w = tileWidthOf(lib, d);
+    localWidths.set(designId, w);
+    return w;
+  };
+  const cableWarnsOf = (designId: string, d: NonNullable<ReturnType<DesignLookup>>): readonly string[] => {
+    const cached = designCableWarnings?.get(designId) ?? localCableWarns.get(designId);
+    if (cached !== undefined) return cached;
+    const w = rackDesignCableWarnings(lib, d);
+    localCableWarns.set(designId, w);
+    return w;
+  };
   const problemsById = new Map<string, readonly string[]>();
   let rowTileProblem = Boolean(rowNameProb);
-  for (const a of assignments) {
-    const geomProb = assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id, assignments);
+  let maxPrevEnd = -Infinity;
+  let usedTiles = 0;
+  for (let i = 0; i < assignments.length; i++) {
+    const a = assignments[i];
+    const d = designs(a.designId);
+    const width = widthOf(a.designId, d);
+    usedTiles += width;
+    const end = a.startTile + width;
+    const nextStart = i + 1 < assignments.length ? assignments[i + 1].startTile : Infinity;
+    const needsGeomCheck =
+      !isSorted ||
+      !d ||
+      a.startTile < -EPS ||
+      end > row.tileCount + EPS ||
+      maxPrevEnd > a.startTile + EPS ||
+      nextStart < end - EPS;
+    const geomProb = needsGeomCheck
+      ? assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id, assignments)
+      : undefined;
+    if (end > maxPrevEnd) maxPrevEnd = end;
     const labelTrimmed = a.label.trim();
     const labelProb = !labelTrimmed
       ? 'Rack label cannot be empty'
       : dupNames.duplicateRackLabels.has(labelTrimmed)
         ? `Duplicate rack label "${labelTrimmed}"`
         : undefined;
-    const d = designs(a.designId);
     const rackM = d ? (designMetrics?.get(a.designId) ?? computeRackMetrics(lib, d)) : undefined;
     const designWarns = d && rackM
-      ? assignmentDesignWarnings(rackM, rackDesignCableWarnings(lib, d), crossPowerSplit?.get(a.id) ?? (crossPowerMap?.get(a.id) ?? 0))
+      ? assignmentDesignWarnings(rackM, cableWarnsOf(a.designId, d), crossPowerSplit?.get(a.id) ?? (crossPowerMap?.get(a.id) ?? 0))
       : [];
     if (geomProb || labelProb || designWarns.length > 0) {
       const probs = !geomProb && !labelProb
@@ -134,6 +185,7 @@ export function RowDrawing({
       rowTileProblem = true;
     }
   }
+  const used = formatTiles(usedTiles || tilesUsed(lib, designs, assignments));
   const budgetW = row.powerBudgetKw * 1000;
   const over = powerW > budgetW;
   const cx = rect.x + rect.widthMm / 2;
@@ -164,7 +216,12 @@ export function RowDrawing({
 
   return (
     <g>
-      {showHeader && <g style={{ cursor: 'move' }} onPointerDown={onHeaderPointerDown} onClick={(e) => e.stopPropagation()}>
+      {showHeader && <g style={{ cursor: 'move' }}
+        onPointerDown={(e) => {
+          if (onRowHeaderPointerDown) onRowHeaderPointerDown(row.id, e);
+          else onHeaderPointerDown?.(e);
+        }}
+        onClick={(e) => e.stopPropagation()}>
         <title>{`${rowHeaderName}${rowNameProb ? ` — ⚠ ${rowNameProb}` : ''} · ${used}/${row.tileCount} rack tiles — drag sideways to reorder, Ctrl-click to multi-select`}</title>
         <rect x={rect.x} y={rect.y - HEADER_H} width={row.tileDepthMm} height={HEADER_H - 40} rx={60}
           fill={rowSelected ? paint.selection : paint.frame} fillOpacity={rowSelected ? 0.35 : 1} />
@@ -187,7 +244,12 @@ export function RowDrawing({
             fill={sel ? paint.selection : paint.slot} fillOpacity={sel ? 0.5 : 1}
             stroke={rowSelected ? paint.selection : paint.inkMuted} strokeOpacity={rowSelected ? 1 : 0.5} strokeWidth={12}
             style={{ cursor: 'pointer' }}
-            onClick={(e) => { e.stopPropagation(); onSelect(clickTile(selection, row.id, t, { toggle: e.ctrlKey || e.metaKey, range: e.shiftKey })); }}
+            onClick={(e) => {
+              e.stopPropagation();
+              const mods = { toggle: e.ctrlKey || e.metaKey, range: e.shiftKey };
+              if (onTileClick) onTileClick(row.id, t, mods);
+              else onSelect(clickTile(selection, row.id, t, mods));
+            }}
             onDragOver={(e) => { if (e.dataTransfer.types.includes(RACK_DRAG_TYPE)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
             onDrop={(e) => {
               const id = e.dataTransfer.getData(RACK_DRAG_TYPE);
@@ -203,7 +265,7 @@ export function RowDrawing({
         const design = designs(a.designId);
         const problems = problemsById.get(a.id);
         const hasProblem = Boolean(problems && problems.length > 0);
-        const r = tileRect(rect, row, a.startTile, tileWidthOf(lib, design));
+        const r = tileRect(rect, row, a.startTile, widthOf(a.designId, design));
         const rackM = design ? (designMetrics?.get(a.designId) ?? computeRackMetrics(lib, design)) : undefined;
         const power = rackM ? rackM.typicalW + (crossPowerSplit?.get(a.id)?.totalW ?? crossPowerMap?.get(a.id) ?? 0) : 0;
         const sel = isSelected(selection, 'assignment', a.id);
@@ -263,3 +325,5 @@ export function RowDrawing({
     </g>
   );
 }
+
+export const MemoRowDrawing = memo(RowDrawing);
