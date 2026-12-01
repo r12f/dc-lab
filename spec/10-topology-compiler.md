@@ -83,26 +83,37 @@ One entry per tier, keyed by group name.
 | `role` | device role of every member |
 | `count` | number of devices (positive integer `>= 1`) |
 | `id_format` | optional: device ID template (`"{dc.id}-{group.role}-{device.index:3}"`) |
-| `partitions` | list of `{ key, count }` (`count >= 1`) — the group is cut into `count` equal sets by the value of `key`; a set's size is the group's `count` ÷ the partition's, not written; or `{ key, sizes: { "<value>": n, … } }` for uneven sets |
+| `partitions` | forest of partitions over the group's members: each entry is `{ key, count, per? }` (`count >= 1`) or `{ key, sizes: { "<value-or-range>": n, … }, per? }`. `per` is optional and names a single parent partition key of the same group written above it (`per: su`; a legacy one-item list `per: [su]` is read as `per: su`, and any editor write emits the scalar form; a two-or-more-item list is a problem). Without `per`, a partition splits the whole group by member order into consecutive sets summing to `group.count` (`count` equal sets of `group.count / count` members, or `sizes` sets in key order). With `per: P`, a partition splits each set of `P` into `count` equal sub-sets (or `sizes` sub-sets summing to each set of `P`), inheriting scope along the full ancestor chain (`rack per pod`, `pod per region` ⇒ each `(region, pod)` holds `rack` sets). Range/comma keys in `sizes` (`"1-511": 252, "512": 126` or `"1-3,7": 54`) expand to consecutive `"1"`, `"2"`, … keys; overlapping keys, reversed ranges, list form, non-positive sizes, and non-divisible `count`s are reported as problems |
 | `device_type` | optional: the device type of every member — an item type id of the Devices module (`switch-64x800g-osfp`) |
 | `rack_design` | optional: Rack Designer design id binding members to a physical rack template; multiple groups may share one co-located multi-tier rack design |
 | `row_position` | optional: intra-row rack placement preference (`center` \| `ends`; default `center` — middle of row, downlink shortest; `ends` — symmetric row ends, uplink / aisle shortest) |
 | `ports` | named port pools, each in the order its ports are used; a pool is its ports, or `{ ports, optic }` (below) |
 
 Each partition key is a logical property of the member. Its value comes from the mapping, never from the physical
-location. Built in per partition: `<key>.index` = a member's position inside its set (1..size, in member order).
+location. Built in per partition: `<key>.index` = a member's 1-based position inside its set (within `(ancestors..., key)` for a chained `per` partition, or within that flat set of `group.count` for a root partition without `per`). Multiple partitions without `per` are independent flat splits of the same `1..count` member order (e.g. `count: 129024` with `su: 512` of 252 and `rack: 7168` of 18 places racks 1–14 inside `su 1`).
 
 ```yaml
 device_set_groups:
+  # Chained partitions: 4 SUs of 8 TORs, each SU split into 8 planes of 1 TOR
   t0:
     role: tor
     count: 32
     partitions:
       - { key: su,    count: 4 }
-      - { key: plane, count: 8 }
+      - { key: plane, count: 8, per: su }
     ports:
       down: etp{1-8}{a,b}
       up:   etp{9-10}{a-d}
+
+  # Flat splits + range-keyed sizes: independent splits over the same member order
+  server:
+    role: server
+    count: 128898
+    partitions:
+      - { key: su,   sizes: { "1-511": 252, "512": 126 } }
+      - { key: rack, count: 7161 }
+    ports:
+      nic: p{1-8}
 ```
 
 A port pool may be split per peer slot when the ports a device gives a peer depend on where the peer sits
@@ -303,7 +314,7 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
   collapsed state; renaming a pool renames the link ends using it. The panel needs the file to parse.
 - **Left pane — code**: the YAML source, monospace, line numbers, Tab inserts two spaces. Under it the problems found
   in the file (YAML syntax with its line; keys a group, partition or pool does not take; undefined groups, pools or
-  partition keys; a partition count that does not split the group into equal sets, `sizes` that do not add up to `count`; map values that are not strings; a pool too small for a link spec; device types, pool ports,
+  partition keys; `per` naming an unknown, forward, cyclic or multi-key parent; a partition `count` that does not split the group or each parent set into whole equal sets; `sizes` with invalid/overlapping range keys or sums not matching `group.count` / each parent set's size; map values that are not strings; a pool too small for a link spec; device types, pool ports,
   optics, cables and link speeds checked against the Devices and Optics & Cables modules). The divider to the diagram is draggable
   (double-click resets); « hides the pane to a rail (» Code, with the problem count) and » shows it again,
   remembered across sessions.
@@ -319,8 +330,7 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
     hover names the port, its pool and whether it is free), tiers bottom-up by link direction (a group sits one tier above the highest group linking
     into it);
   - the box is split by at most two partition keys (outer › inner): by default the key a mapped link uses on the
-    group, then the key it is reached by from below, then the key it reaches up with. Inner sets hold outer size /
-    inner count devices (a `per` partition: its size inside each set of those keys);
+    group, then the key it is reached by from below, then the key it reaches up with. Chained partitions (`per`) nest along their chain, and a flat finer partition nests inside a coarser flat partition when its set boundaries align (`su: 512` › `rack: 7168` shows racks `1, 2, …, 14` inside `su 1`); otherwise only the chosen split is drawn;
   - every level shows at most three values, first, second and last, with `…` between; each set shows at most
     three devices the same way, labelled by their number in the set (a level whose sets hold one device draws the
     devices labelled by the value);
@@ -381,7 +391,7 @@ The YAML reader covers block maps / lists, flow `{}` / `[]` (may span lines), qu
 comments; anchors, tags and block scalars are not supported.
 
 Code (`src/domain/topo/`): `yaml.ts` reader; `yaml-edit.ts` in-place edits of the YAML text; `edit.ts` the panel's
-topology edits (fields, add / rename / delete groups, pools and link specs); `virtual.ts` parses groups and link specs (link and port counts,
+topology edits (fields, add / rename / delete groups, pools and link specs); `partitions.ts` single-parent partition forest, flat splits and range-keyed `sizes`; `virtual.ts` parses groups and link specs (link and port counts,
 problems); `hardware.ts` puts pool ports on device ports, matches breakout profiles on the Devices module and checks pool optics and cables; `slice.ts` picks the
 drawn values; `ports.ts` lays out a device's ports and their use; `rule.ts` the rule text; `diagram.ts` the layout;
 `bom.ts` the estimated BOM. `src/features/topo/` renders them.
@@ -406,7 +416,7 @@ device_set_groups:
     count: 32
     partitions:
       - { key: su,    count: 4 }
-      - { key: plane, count: 8 }
+      - { key: plane, count: 8, per: su }
     ports:
       down:                       # 8 ports per server rack of the su, racks in member order
         - etp{1-4}{a,b}           # slot 1

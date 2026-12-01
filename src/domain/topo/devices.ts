@@ -1,3 +1,4 @@
+import { analyzeGroupPartitions, type EqualAnalyzedPartition, type MemberPartitionCoord } from './partitions';
 import type { Partition, Problem, VGroup, VirtualTopo } from './virtual';
 
 export const DEFAULT_ID_FORMAT = '{group.id}-{device.index}';
@@ -59,19 +60,7 @@ type TemplateSegment =
   | { kind: 'token'; raw: string; name: string; width?: number }
   | { kind: 'invalid'; raw: string; reason: string };
 
-interface LeafCoord {
-  deviceIndex: number;
-  setIndex: number;
-  setDeviceIndex: number;
-  partitionValues: Record<string, string>;
-  partitionIndices: Record<string, number>;
-}
-
-interface ValidatedPartitions {
-  byKey: Map<string, Partition>;
-  derivedSizes: Map<string, number>;
-  scopeKeysByPartition: Map<string, string[]>;
-}
+type LeafCoord = MemberPartitionCoord;
 
 interface GroupLayoutSummary {
   valid: boolean;
@@ -209,445 +198,56 @@ function parseIdTemplate(template: string): TemplateSegment[] {
   return segments;
 }
 
-function partitionCount(p: Partition): number {
-  return p.sizes ? Object.keys(p.sizes).length : p.count;
-}
-
-function hasPerCycle(partitions: readonly Partition[], byKey: ReadonlyMap<string, Partition>): boolean {
-  const state = new Map<string, 'visiting' | 'done'>();
-
-  const visit = (key: string): boolean => {
-    const cur = state.get(key);
-    if (cur === 'visiting') return true;
-    if (cur === 'done') return false;
-    state.set(key, 'visiting');
-    const part = byKey.get(key);
-    for (const dep of part?.per ?? []) {
-      if (!byKey.has(dep) || visit(dep)) return true;
-    }
-    state.set(key, 'done');
-    return false;
-  };
-
-  for (const p of partitions) {
-    if (visit(p.key)) return true;
-  }
-  return false;
-}
-
-function transitivePerKeys(p: Partition, byKey: ReadonlyMap<string, Partition>): string[] {
-  const ordered: string[] = [];
-  const seen = new Set<string>();
-  const collect = (part: Partition): void => {
-    for (const depKey of part.per ?? []) {
-      const dep = byKey.get(depKey);
-      if (!dep || seen.has(depKey)) continue;
-      collect(dep);
-      if (!seen.has(depKey)) {
-        seen.add(depKey);
-        ordered.push(depKey);
-      }
-    }
-  };
-  collect(p);
-  return ordered;
-}
-
-function derivedEqualSize(
-  totalCount: number,
-  p: Partition,
-  byKey: ReadonlyMap<string, Partition>,
-  deps: readonly string[] = p.per ?? [],
-): number | undefined {
-  if (!Number.isInteger(p.count) || p.count < 1) return undefined;
-  let outer = 1;
-  for (const k of deps) {
-    const dep = byKey.get(k);
-    if (!dep) return undefined;
-    const depCount = partitionCount(dep);
-    if (!Number.isInteger(depCount) || depCount < 1) return undefined;
-    outer *= depCount;
-  }
-  const size = totalCount / outer / p.count;
-  return Number.isInteger(size) && size >= 1 ? size : undefined;
-}
-
-function validatePartitions(total: number, partitions: readonly Partition[]): ValidatedPartitions | undefined {
-  const byKey = new Map<string, Partition>();
-  for (const p of partitions) {
-    if (!p.key || byKey.has(p.key)) return undefined;
-    byKey.set(p.key, p);
-  }
-  if (hasPerCycle(partitions, byKey)) return undefined;
-
-  const derivedSizes = new Map<string, number>();
-  for (const p of partitions) {
-    if (p.sizes) {
-      const entries = Object.entries(p.sizes);
-      if (entries.length === 0) return undefined;
-      let sum = 0;
-      for (const [k, v] of entries) {
-        if (!k || !Number.isInteger(v) || v < 0) return undefined;
-        sum += v;
-      }
-      let outer = 1;
-      for (const depKey of p.per ?? []) {
-        const dep = byKey.get(depKey);
-        if (!dep) return undefined;
-        const depCount = partitionCount(dep);
-        if (!Number.isInteger(depCount) || depCount < 1) return undefined;
-        outer *= depCount;
-      }
-      const expectedSum = total / outer;
-      if (!Number.isInteger(expectedSum) || sum !== expectedSum) return undefined;
-    } else {
-      const directDerived = derivedEqualSize(total, p, byKey, p.per ?? []);
-      const transDerived = derivedEqualSize(total, p, byKey, transitivePerKeys(p, byKey));
-      const derived = transDerived ?? directDerived;
-      if (derived === undefined || directDerived === undefined) return undefined;
-      if (p.size !== 0 && (!Number.isInteger(p.size) || (p.size !== directDerived && p.size !== transDerived))) {
-        return undefined;
-      }
-      derivedSizes.set(p.key, transDerived ?? directDerived);
-    }
-  }
-
-  const scopeKeysByPartition = new Map<string, string[]>(
-    partitions.map((p) => [p.key, [...transitivePerKeys(p, byKey), p.key]]),
-  );
-  return { byKey, derivedSizes, scopeKeysByPartition };
-}
-
-function makeStepSizeFn(
-  total: number,
-  byKey: ReadonlyMap<string, Partition>,
-  derivedSizes: ReadonlyMap<string, number>,
-): (p: Partition, value: string, outerKey: string | undefined, outerSize: number) => number {
-  return (p: Partition, value: string, outerKey: string | undefined, outerSize: number): number => {
-    if (!outerKey) {
-      if (p.sizes) return hasOwn(p.sizes, value) ? p.sizes[value] : 0;
-      return p.per?.length ? outerSize / p.count : (derivedSizes.get(p.key) ?? 0);
-    }
-    if (p.sizes) {
-      const rawVal = hasOwn(p.sizes, value) ? p.sizes[value] : 0;
-      if (p.per?.length) {
-        let outer = 1;
-        for (const depKey of transitivePerKeys(p, byKey)) {
-          const dep = byKey.get(depKey);
-          if (dep) outer *= partitionCount(dep);
-        }
-        const perScopeTotal = total / outer;
-        return perScopeTotal > 0 ? (outerSize * rawVal) / perScopeTotal : NaN;
-      }
-      return (outerSize * rawVal) / total;
-    }
-    return p.count > 0 ? outerSize / p.count : NaN;
-  };
-}
-
 /**
  * Computes exact partition ranges (`setCount`, `maxSetDeviceIndex`, `bucketMax`) and `first`/`last` leaf coordinates
- * in `O(|partitions|)` for equal-sized partitions (and `O(#leafSets × |partitions|)` for uneven `sizes`) without
- * materializing `group.count` `LeafCoord` or `TopoDevice` objects.
+ * via the shared partition-forest model (`analyzeGroupPartitions`) without materializing `group.count` `TopoDevice` objects.
  */
 function analyzeGroupLayout(group: Pick<VGroup, 'count' | 'partitions'>): GroupLayoutSummary {
-  const emptyByKey = new Map<string, Partition>();
+  const byKey = new Map<string, Partition>();
   for (const p of group.partitions) {
-    if (p.key && !emptyByKey.has(p.key)) emptyByKey.set(p.key, p);
+    if (p.key && !byKey.has(p.key)) byKey.set(p.key, p);
   }
-  const invalid: GroupLayoutSummary = {
-    valid: false,
-    count: 0,
-    setCount: 1,
-    maxSetDeviceIndex: 1,
-    bucketMax: new Map(),
-    byKey: emptyByKey,
-    scopeKeysByPartition: new Map(),
-  };
-
-  const total = group.count;
-  if (!Number.isInteger(total) || total <= 0) return invalid;
-
-  const partitions = group.partitions;
-  if (partitions.length === 0) {
+  const model = analyzeGroupPartitions(group);
+  if (!model) {
     return {
-      valid: true,
-      count: total,
+      valid: false,
+      count: 0,
       setCount: 1,
-      maxSetDeviceIndex: total,
+      maxSetDeviceIndex: 1,
       bucketMax: new Map(),
-      first: {
-        deviceIndex: 1,
-        setIndex: 1,
-        setDeviceIndex: 1,
-        partitionValues: {},
-        partitionIndices: {},
-      },
-      last: {
-        deviceIndex: total,
-        setIndex: 1,
-        setDeviceIndex: total,
-        partitionValues: {},
-        partitionIndices: {},
-      },
-      byKey: emptyByKey,
+      byKey,
       scopeKeysByPartition: new Map(),
     };
   }
 
-  const validated = validatePartitions(total, partitions);
-  if (!validated) return invalid;
-  const { byKey, derivedSizes, scopeKeysByPartition } = validated;
-  const stepSize = makeStepSizeFn(total, byKey, derivedSizes);
-
-  // Fast O(|partitions|) exact path when all partitions are equal-sized (`!p.sizes`).
-  if (partitions.every((p) => !p.sizes)) {
-    let curSize = total;
-    let outerKey: string | undefined;
-    for (const p of partitions) {
-      const nextSize = stepSize(p, '1', outerKey, curSize);
-      if (!Number.isInteger(nextSize) || nextSize < 1 || nextSize * p.count !== curSize) {
-        return invalid;
-      }
-      curSize = nextSize;
-      outerKey = p.key;
-    }
-
-    const leafSize = curSize;
-    const setCount = total / leafSize;
-    const bucketMax = new Map<string, number>();
-    const firstValues: Record<string, string> = {};
-    const firstIndices: Record<string, number> = {};
-    const lastValues: Record<string, string> = {};
-    const lastIndices: Record<string, number> = {};
-
-    for (const p of partitions) {
-      const scopeKeys = scopeKeysByPartition.get(p.key) ?? [p.key];
-      let scopeProd = 1;
-      for (const k of scopeKeys) {
-        const dep = byKey.get(k);
-        if (dep) scopeProd *= dep.count;
-      }
-      const bMax = total / scopeProd;
-      bucketMax.set(p.key, bMax);
-      firstValues[p.key] = '1';
-      firstIndices[p.key] = 1;
-      lastValues[p.key] = String(p.count);
-      lastIndices[p.key] = bMax;
-    }
-
-    return {
-      valid: true,
-      count: total,
-      setCount,
-      maxSetDeviceIndex: leafSize,
-      bucketMax,
-      first: {
-        deviceIndex: 1,
-        setIndex: 1,
-        setDeviceIndex: 1,
-        partitionValues: firstValues,
-        partitionIndices: firstIndices,
-      },
-      last: {
-        deviceIndex: total,
-        setIndex: setCount,
-        setDeviceIndex: leafSize,
-        partitionValues: lastValues,
-        partitionIndices: lastIndices,
-      },
-      byKey,
-      scopeKeysByPartition,
-    };
-  }
-
-  // Uneven `sizes` path: recurse over leaf sets, advancing counters by `currentSize` in O(1) per leaf set.
-  let deviceIndex = 0;
-  let setIndex = 0;
-  let maxSetDeviceIndex = 1;
-  let valid = true;
-  let first: LeafCoord | undefined;
-  let last: LeafCoord | undefined;
-  const counters = new Map<string, number>();
   const bucketMax = new Map<string, number>();
-
-  const walkSummary = (
-    level: number,
-    outerKey: string | undefined,
-    currentSize: number,
-    values: Record<string, string>,
-  ): void => {
-    if (!valid) return;
-    if (level === partitions.length) {
-      if (!Number.isInteger(currentSize) || currentSize < 0) {
-        valid = false;
-        return;
-      }
-      if (currentSize === 0) return;
-      setIndex += 1;
-      if (currentSize > maxSetDeviceIndex) maxSetDeviceIndex = currentSize;
-
-      const firstIndices: Record<string, number> = {};
-      const lastIndices: Record<string, number> = {};
-      for (const p of partitions) {
-        const scopeKeys = scopeKeysByPartition.get(p.key) ?? [p.key];
-        const scopeParts = scopeKeys.map((k) => `${k}=${values[k] ?? ''}`);
-        const bucketKey = `${p.key}\u0000${scopeParts.join('\u0000')}`;
-        const prev = counters.get(bucketKey) ?? 0;
-        const end = prev + currentSize;
-        counters.set(bucketKey, end);
-        firstIndices[p.key] = prev + 1;
-        lastIndices[p.key] = end;
-        if (end > (bucketMax.get(p.key) ?? 0)) {
-          bucketMax.set(p.key, end);
-        }
-      }
-
-      if (!first) {
-        first = {
-          deviceIndex: deviceIndex + 1,
-          setIndex,
-          setDeviceIndex: 1,
-          partitionValues: { ...values },
-          partitionIndices: firstIndices,
-        };
-      }
-      last = {
-        deviceIndex: deviceIndex + currentSize,
-        setIndex,
-        setDeviceIndex: currentSize,
-        partitionValues: { ...values },
-        partitionIndices: lastIndices,
-      };
-      deviceIndex += currentSize;
-      return;
-    }
-
-    const p = partitions[level];
-    const keys = p.sizes
-      ? Object.keys(p.sizes)
-      : Array.from({ length: p.count }, (_, idx) => String(idx + 1));
-
-    let sliceSum = 0;
-    for (const val of keys) {
-      const nextSize = stepSize(p, val, outerKey, currentSize);
-      if (!Number.isInteger(nextSize) || nextSize < 0) {
-        valid = false;
-        return;
-      }
-      sliceSum += nextSize;
-      walkSummary(level + 1, p.key, nextSize, { ...values, [p.key]: val });
-      if (!valid) return;
-    }
-    if (sliceSum !== currentSize) {
-      valid = false;
-    }
-  };
-
-  walkSummary(0, undefined, total, {});
-  if (!valid || deviceIndex !== total || !first || !last) return invalid;
+  const scopeKeysByPartition = new Map<string, string[]>();
+  for (const ap of model.partitions) {
+    bucketMax.set(ap.key, ap.bucketMax);
+    scopeKeysByPartition.set(ap.key, [...ap.scopeKeys]);
+  }
 
   return {
     valid: true,
-    count: total,
-    setCount: setIndex,
-    maxSetDeviceIndex,
+    count: model.total,
+    setCount: model.setCount,
+    maxSetDeviceIndex: model.maxSetDeviceIndex,
     bucketMax,
-    first,
-    last,
+    first: model.coordAt(0),
+    last: model.coordAt(model.total - 1),
     byKey,
     scopeKeysByPartition,
   };
 }
 
 /**
- * Decomposes `group.count` devices top-down across `group.partitions` in declaration order,
- * matching `diagram.ts:setSize` for equal `count`, uneven `sizes` in key order, and nested `per` keys.
- * Returns `[]` cleanly when `count` or partition sizes are non-positive or non-integer.
+ * Decomposes `group.count` devices across `group.partitions` using the shared partition-forest model (`partitions.ts`).
+ * Returns `[]` cleanly when `count` or partition sizes are non-positive or invalid.
  */
 function decomposeGroup(group: Pick<VGroup, 'count' | 'partitions'>): LeafCoord[] {
-  const total = group.count;
-  if (!Number.isInteger(total) || total <= 0) return [];
-
-  const partitions = group.partitions;
-  if (partitions.length === 0) {
-    return Array.from({ length: total }, (_, idx) => ({
-      deviceIndex: idx + 1,
-      setIndex: 1,
-      setDeviceIndex: idx + 1,
-      partitionValues: {},
-      partitionIndices: {},
-    }));
-  }
-
-  const validated = validatePartitions(total, partitions);
-  if (!validated) return [];
-  const { byKey, derivedSizes, scopeKeysByPartition } = validated;
-  const stepSize = makeStepSizeFn(total, byKey, derivedSizes);
-
-  const rawCoords: Omit<LeafCoord, 'partitionIndices'>[] = [];
-  let deviceIndex = 0;
-  let setIndex = 0;
-  let valid = true;
-
-  const walk = (level: number, outerKey: string | undefined, currentSize: number, values: Record<string, string>): void => {
-    if (!valid) return;
-    if (level === partitions.length) {
-      if (!Number.isInteger(currentSize) || currentSize < 0) {
-        valid = false;
-        return;
-      }
-      if (currentSize === 0) return;
-      setIndex += 1;
-      for (let pos = 1; pos <= currentSize; pos += 1) {
-        deviceIndex += 1;
-        rawCoords.push({
-          deviceIndex,
-          setIndex,
-          setDeviceIndex: pos,
-          partitionValues: { ...values },
-        });
-      }
-      return;
-    }
-
-    const p = partitions[level];
-    const keys = p.sizes
-      ? Object.keys(p.sizes)
-      : Array.from({ length: p.count }, (_, idx) => String(idx + 1));
-
-    let sliceSum = 0;
-    for (const val of keys) {
-      const nextSize = stepSize(p, val, outerKey, currentSize);
-      if (!Number.isInteger(nextSize) || nextSize < 0) {
-        valid = false;
-        return;
-      }
-      sliceSum += nextSize;
-      walk(level + 1, p.key, nextSize, { ...values, [p.key]: val });
-      if (!valid) return;
-    }
-    if (sliceSum !== currentSize) {
-      valid = false;
-    }
-  };
-
-  walk(0, undefined, total, {});
-  if (!valid || rawCoords.length !== total) return [];
-
-  const counters = new Map<string, number>();
-  return rawCoords.map((coord) => {
-    const partitionIndices: Record<string, number> = {};
-    for (const p of partitions) {
-      const scopeKeys = scopeKeysByPartition.get(p.key) ?? [p.key];
-      const scopeParts = scopeKeys.map((k) => `${k}=${coord.partitionValues[k] ?? ''}`);
-      const bucketKey = `${p.key}\u0000${scopeParts.join('\u0000')}`;
-      const next = (counters.get(bucketKey) ?? 0) + 1;
-      counters.set(bucketKey, next);
-      partitionIndices[p.key] = next;
-    }
-    return { ...coord, partitionIndices };
-  });
+  const model = analyzeGroupPartitions(group);
+  if (!model) return [];
+  return Array.from({ length: model.total }, (_, m) => model.coordAt(m));
 }
 
 function lookupTokenValue(name: string, ctx: DeviceIdContext, topo?: TopoContextInput): string | undefined {
@@ -818,37 +418,19 @@ export function createGroupDeviceIdFormatter(
     };
   }
 
-  const validated = validatePartitions(total, partitions);
-  if (!validated) return fallback;
+  const model = analyzeGroupPartitions(group);
+  if (!model) return fallback;
 
-  if (partitions.every((p) => !p.sizes)) {
-    const { byKey, derivedSizes, scopeKeysByPartition } = validated;
-    const stepSize = makeStepSizeFn(total, byKey, derivedSizes);
-    const k = partitions.length;
+  if (model.allEqual && model.leafLayout.kind === 'uniform') {
+    const equalParts = model.partitions as readonly EqualAnalyzedPartition[];
+    const k = equalParts.length;
     const strides = new Int32Array(k);
     const counts = new Int32Array(k);
-    let curSize = total;
-    let outerKey: string | undefined;
     for (let d = 0; d < k; d++) {
-      const p = partitions[d];
-      const nextSize = stepSize(p, '1', outerKey, curSize);
-      if (!Number.isInteger(nextSize) || nextSize < 1 || nextSize * p.count !== curSize) {
-        return fallback;
-      }
-      strides[d] = nextSize;
-      counts[d] = p.count;
-      curSize = nextSize;
-      outerKey = p.key;
+      strides[d] = equalParts[d].stride;
+      counts[d] = equalParts[d].count;
     }
-    const leafSize = curSize;
-    const freeDimsByPart: Int32Array[] = partitions.map((p) => {
-      const scope = new Set(scopeKeysByPartition.get(p.key) ?? [p.key]);
-      const free: number[] = [];
-      for (let m = 0; m < k; m++) {
-        if (!scope.has(partitions[m].key)) free.push(m);
-      }
-      return Int32Array.from(free);
-    });
+    const leafSize = model.leafLayout.leafSize;
 
     const valIdxScratch = new Int32Array(k);
     return (memberIdx: number): string => {
@@ -898,14 +480,7 @@ export function createGroupDeviceIdFormatter(
                 const baseKey = seg.name.slice(0, -6);
                 const idxPos = partitions.findIndex((p) => p.key === baseKey);
                 if (idxPos >= 0) {
-                  const freeDims = freeDimsByPart[idxPos];
-                  let rank = 0;
-                  for (let f = 0; f < freeDims.length; f++) {
-                    const dim = freeDims[f];
-                    rank = rank * counts[dim] + valIdxScratch[dim];
-                  }
-                  rank = rank * leafSize + posInLeaf;
-                  resolved = String(rank + 1);
+                  resolved = String((memberIdx % strides[idxPos]) + 1);
                 }
               }
               break;
@@ -922,11 +497,9 @@ export function createGroupDeviceIdFormatter(
     };
   }
 
-  const coords = decomposeGroup(group);
-  if (coords.length === 0) return fallback;
   return (memberIdx: number): string => {
-    const coord = coords[memberIdx];
-    if (!coord) return fallback(memberIdx);
+    if (memberIdx < 0 || memberIdx >= total) return fallback(memberIdx);
+    const coord = model.coordAt(memberIdx);
     const rendered = renderParsedSegments(
       segments,
       {
@@ -970,7 +543,6 @@ export function supportedIdVariables(
 
   const setCount = layout.valid ? layout.setCount : 1;
   const maxSetDeviceIndex = layout.valid ? layout.maxSetDeviceIndex : 1;
-  const byKey = layout.byKey;
 
   const hints: IdVariableHint[] = [
     { token: '{dc.id}', description: 'DC id', example: dcExample },
@@ -1002,7 +574,7 @@ export function supportedIdVariables(
     } else if (p.sizes) {
       bucketMax = Math.max(1, ...Object.values(p.sizes));
     } else {
-      bucketMax = (p.size > 0 && Number.isInteger(p.size) ? p.size : derivedEqualSize(group.count, p, byKey)) ?? 1;
+      bucketMax = p.size > 0 && Number.isInteger(p.size) ? p.size : 1;
     }
 
     hints.push(

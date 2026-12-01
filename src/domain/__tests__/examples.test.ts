@@ -6,6 +6,7 @@ import { computeRackMetrics } from '../design/metrics';
 import { designIssues } from '../design/issues';
 import { buildRackBom } from '../bom/rack-bom';
 import { estimateTopoBom } from '../topo/bom';
+import { streamTopoConnectionsCsv } from '../topo/connections';
 import { deviceIdProblems } from '../topo/devices';
 import { DEFAULT_OPTIONS, layoutDiagram } from '../topo/diagram';
 import { hardwareProblems, topoHardware } from '../topo/hardware';
@@ -132,7 +133,10 @@ describe('examples/*.dclab.json', () => {
     expect(hw.get('t1')?.profile?.id).toBe('all-8x100g');
 
     const bom = estimateTopoBom(lib, v, topo.bom ?? {});
+    expect(v.groups.reduce((sum, g) => sum + g.count, 0)).toBe(155_648);
     expect(bom.links).toBe(8_388_608);
+    const firstCsvChunk = streamTopoConnectionsCsv(lib, v, { hardware: hw }).next().value!;
+    expect(firstCsvChunk.totalRows).toBe(8_388_608);
 
     const qtyByItemType = new Map(bom.lines.map((l) => [l.itemTypeId, l.qty]));
     expect(qtyByItemType.get('gpu-tray-1ru-lc-4x800g')).toBe(131_072);

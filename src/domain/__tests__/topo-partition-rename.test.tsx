@@ -130,8 +130,10 @@ mapping:
     const leaf = v.groups.find((g) => g.name === 'leaf')!;
     expect(leaf.partitions.map((p) => ({ key: p.key, per: p.per }))).toEqual([
       { key: 'scale-unit', per: undefined },
-      { key: 'rail', per: ['scale-unit'] },
+      { key: 'rail', per: 'scale-unit' },
     ]);
+    expect(renamed).toContain('per: scale-unit');
+    expect(renamed).not.toContain('[scale-unit]');
     expect(leaf.idFormat).toBe('{dc.id}-{scale-unit:2}-{scale-unit.index:3}-{set.index:2}-{set.device.index:2}-{su_other}');
 
     const leafSpine = v.links.find((l) => l.name === 'leaf-spine')!;
@@ -287,8 +289,10 @@ mapping:
     const leaf = v.groups.find((g) => g.name === 'leaf')!;
     expect(leaf.partitions.map((p) => ({ key: p.key, per: p.per }))).toEqual([
       { key: 'pod', per: undefined },
-      { key: 'plane', per: ['pod'] },
+      { key: 'plane', per: 'pod' },
     ]);
+    expect(afterBoth).toContain('per: pod');
+    expect(afterBoth).not.toContain('[pod]');
     expect(leaf.idFormat).toBe('{group.id}-{pod}-{pod.index:2}');
     expect(v.links[0].from).toMatchObject({
       group: 'leaf',

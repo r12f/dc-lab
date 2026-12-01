@@ -338,7 +338,7 @@ device_set_groups:
     id_format: "{dc.id}-p{pod:2}-su{su:3}-nic{set.device.index:2}"
     partitions:
       - { key: pod, count: 16 }
-      - { key: su, count: 256, per: [pod] }
+      - { key: su, count: 256, per: pod }
     ports:
       nic: { ports: "be{1-4}{a,b}", optic: osfp-800g-2xdr4 }
   t0:
@@ -348,8 +348,8 @@ device_set_groups:
     id_format: "{dc.id}-p{pod:2}-su{su:3}-t0-{plane}"
     partitions:
       - { key: pod, count: 16 }
-      - { key: su, count: 256, per: [pod] }
-      - { key: plane, count: 4 }
+      - { key: su, count: 256, per: pod }
+      - { key: plane, count: 4, per: su }
     ports:
       down: { ports: "osfp{1-32}{a,b}", optic: osfp-800g-2xdr4-ihs }
       up:   { ports: "osfp{33-64}{a,b}", optic: osfp-800g-2xdr4-ihs }
@@ -360,8 +360,8 @@ device_set_groups:
     id_format: "{dc.id}-p{pod:2}-pl{plane}-r{rail}-t1-{set.device.index:2}"
     partitions:
       - { key: pod, count: 16 }
-      - { key: plane, count: 4 }
-      - { key: rail, count: 4 }
+      - { key: plane, count: 4, per: pod }
+      - { key: rail, count: 4, per: plane }
     ports:
       down: { ports: "osfp{1-32}{a,b}", optic: osfp-800g-2xdr4-ihs }
       up:   { ports: "osfp{33-64}{a,b}", optic: osfp-800g-2xdr4-ihs }
@@ -372,8 +372,8 @@ device_set_groups:
     id_format: "{dc.id}-pl{plane}-r{rail}-b{block}-t2-{set.device.index:2}"
     partitions:
       - { key: plane, count: 4 }
-      - { key: rail, count: 4 }
-      - { key: block, count: 4 }
+      - { key: rail, count: 4, per: plane }
+      - { key: block, count: 4, per: rail }
     ports:
       down: { ports: "osfp{1-64}{a,b}", optic: osfp-800g-2xdr4-ihs }
 topo:
@@ -622,8 +622,8 @@ device_set_groups:
     id_format: "{dc.id}-p{pod:2}-su{su:2}-t0-{plane}"
     partitions:
       - { key: pod, count: 2 }
-      - { key: su, count: 3, per: [pod] }
-      - { key: plane, count: 2 }
+      - { key: su, count: 3, per: pod }
+      - { key: plane, count: 2, per: su }
   c:
     role: leaf
     count: 24

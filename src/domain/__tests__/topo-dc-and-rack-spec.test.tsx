@@ -49,7 +49,7 @@ device_set_groups:
     count: 4
     partitions:
       - { key: su, count: 2 }
-      - { key: plane, count: 2 }
+      - { key: plane, count: 2, per: su }
     device_type: switch-64x800g-osfp
     ports:
       down: { ports: "osfp{1-32}", optic: osfp-800g-dr8-ihs }

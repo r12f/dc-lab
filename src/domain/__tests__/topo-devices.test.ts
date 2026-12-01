@@ -122,14 +122,14 @@ describe('topology device ID generator — partition coordinate decomposition', 
       partitionValues: { su: '1', plane: '8' },
       partitionIndices: { su: 8, plane: 1 },
     });
-    // Device 9 is su=2, plane=1 -> 1st device in su=2, 2nd device across the group with plane=1.
+    // Device 9 is su=2, plane=1 -> 1st device in su=2, 1st device in (su=2, plane=1).
     expect(t0s[8]).toMatchObject({
       id: 't0-9',
       deviceIndex: 9,
       setIndex: 9,
       setDeviceIndex: 1,
       partitionValues: { su: '2', plane: '1' },
-      partitionIndices: { su: 1, plane: 2 },
+      partitionIndices: { su: 1, plane: 1 },
     });
     expect(t0s[31]).toMatchObject({
       id: 't0-32',
@@ -137,18 +137,18 @@ describe('topology device ID generator — partition coordinate decomposition', 
       setIndex: 32,
       setDeviceIndex: 1,
       partitionValues: { su: '4', plane: '8' },
-      partitionIndices: { su: 8, plane: 4 },
+      partitionIndices: { su: 8, plane: 1 },
     });
   });
 
-  it('decomposes uneven named sizes in key declaration order and orthogonal sub-partitions', () => {
+  it('decomposes uneven named sizes in key declaration order and chained sub-partitions', () => {
     const v = parseVirtual(`device_set_groups:
   gpu:
     role: compute
     count: 12
     partitions:
       - { key: zone, sizes: { east: 8, west: 4 } }
-      - { key: plane, count: 2 }
+      - { key: plane, count: 2, per: zone }
     ports: { nic: p1 }
 `);
     expect(v.problems).toEqual([]);
@@ -167,10 +167,10 @@ describe('topology device ID generator — partition coordinate decomposition', 
       'east-2-2:2/6.2',
       'east-2-2:3/7.3',
       'east-2-2:4/8.4',
-      'west-1-3:1/1.5',
-      'west-1-3:2/2.6',
-      'west-2-4:1/3.5',
-      'west-2-4:2/4.6',
+      'west-1-3:1/1.1',
+      'west-1-3:2/2.2',
+      'west-2-4:1/3.1',
+      'west-2-4:2/4.2',
     ]);
   });
 
@@ -219,8 +219,8 @@ describe('topology device ID generator — partition coordinate decomposition', 
     count: 24
     partitions:
       - { key: region, count: 2 }
-      - { key: pod, count: 3, per: [region] }
-      - { key: rack, count: 2, per: [region, pod] }
+      - { key: pod, count: 3, per: region }
+      - { key: rack, count: 2, per: pod }
     ports: { up: p1 }
 `);
     expect(multiLevel.problems).toEqual([]);
@@ -246,16 +246,16 @@ describe('topology device ID generator — partition coordinate decomposition', 
 `).groups[0];
     expect(buildGroupDevices(nonDivisible)).toEqual([]);
 
-    const incompatibleOrthogonal = parseVirtual(`device_set_groups:
+    const nonDivisibleChain = parseVirtual(`device_set_groups:
   bad2:
     role: tor
     count: 12
     partitions:
       - { key: su, count: 4 }
-      - { key: plane, count: 6 }
+      - { key: plane, count: 6, per: su }
     ports: { p: e1 }
 `).groups[0];
-    expect(buildGroupDevices(incompatibleOrthogonal)).toEqual([]);
+    expect(buildGroupDevices(nonDivisibleChain)).toEqual([]);
 
     const badSizesSum = parseVirtual(`device_set_groups:
   bad3: { role: tor, count: 10, partitions: [ { key: su, sizes: { a: 4, b: 4 } } ], ports: { p: e1 } }
@@ -267,8 +267,8 @@ describe('topology device ID generator — partition coordinate decomposition', 
       role: 'tor',
       count: 4,
       partitions: [
-        { key: 'a', count: 2, size: 0, per: ['b'] },
-        { key: 'b', count: 2, size: 0, per: ['a'] },
+        { key: 'a', count: 2, size: 0, per: 'b' },
+        { key: 'b', count: 2, size: 0, per: 'a' },
       ],
     });
     expect(buildGroupDevices(cyclicPer)).toEqual([]);
@@ -363,7 +363,7 @@ describe('topology device ID generator — variable hints & preview', () => {
     expect(byToken.get('{su}')?.example).toBe('1..4');
     expect(byToken.get('{su.index}')?.example).toBe('1..8');
     expect(byToken.get('{plane}')?.example).toBe('1..8');
-    expect(byToken.get('{plane.index}')?.example).toBe('1..4');
+    expect(byToken.get('{plane.index}')?.example).toBe('1');
 
     // Unpartitioned group omits partition-specific tokens.
     const unpartVars = supportedIdVariables(makeGroup({ name: 'core', role: 'core', count: 4 }));

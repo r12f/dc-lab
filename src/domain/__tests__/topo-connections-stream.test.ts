@@ -112,7 +112,7 @@ device_set_groups:
     id_format: "{dc.id}-pod{pod:2}-pl{plane}-t0-{device.index:2}"
     partitions:
       - { key: pod, count: 3 }
-      - { key: plane, count: 4 }
+      - { key: plane, count: 4, per: pod }
     ports:
       d4x4: { ports: "osfp1{a-d}", optic: osfp-800g-2xdr4-ihs }
       d2x2: { ports: "osfp1{e-h}", optic: osfp-800g-2xdr4-ihs }

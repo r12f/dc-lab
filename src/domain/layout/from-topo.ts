@@ -19,6 +19,7 @@ const FLOOR_TILE_MM = +IMPORTED_FLOOR_TILE_MM;
 import { rackRole } from '../rack/types';
 import { estimateTopoBom } from '../topo/bom';
 import { isItRackDesign, topoHardware } from '../topo/hardware';
+import { analyzeGroupPartitions, ancestorKeysOfPartition } from '../topo/partitions';
 import { isSelfInstanceLink, keyVars, type VEnd, type VGroup, type VirtualTopo, type VLink } from '../topo/virtual';
 import { rackLabel } from './assign';
 import { computeFloorPlan, type FloorPlan } from './floor-plan';
@@ -362,95 +363,69 @@ interface MemberRun {
 
 function buildPartitionBlocks(group: VGroup): PartBlock[] {
   if (!Number.isInteger(group.count) || group.count <= 0) return [];
-
-  interface RawBlock {
-    count: number;
-    values: Readonly<Record<string, string>>;
-  }
-  const nParts = group.partitions.length;
-  const rawBlocks: RawBlock[] = [];
-  if (nParts === 0) {
-    rawBlocks.push({ count: group.count, values: {} });
-  } else {
-    let maxIdx = 0;
-    for (let d = 0; d < nParts; d++) {
-      const c = group.partitions[d].count;
-      if (c && c > maxIdx) maxIdx = c;
-    }
-    const numStr = new Array<string>(maxIdx + 1);
-    for (let i = 1; i <= maxIdx; i++) numStr[i] = String(i);
-
-    const curAcc: Record<string, string> = {};
-    const walk = (depth: number, subCount: number): boolean => {
-      if (!Number.isInteger(subCount) || subCount < 0) return false;
-      if (depth === nParts) {
-        if (subCount > 0) rawBlocks.push({ count: subCount, values: { ...curAcc } });
-        return true;
-      }
-      const p = group.partitions[depth];
-      const pKey = p.key;
-      if (p.sizes) {
-        const entries = Object.entries(p.sizes);
-        let totalSizes = 0;
-        for (let i = 0; i < entries.length; i++) totalSizes += entries[i][1];
-        if (totalSizes <= 0 || totalSizes !== group.count) return false;
-        for (let i = 0; i < entries.length; i++) {
-          const [val, sz] = entries[i];
-          const childCount = depth === 0 ? sz : (sz * subCount) / totalSizes;
-          curAcc[pKey] = val;
-          if (!walk(depth + 1, childCount)) return false;
-        }
-        return true;
-      }
-      if (!Number.isInteger(p.count) || p.count <= 0) return false;
-      const childCount = subCount / p.count;
-      for (let i = 1; i <= p.count; i++) {
-        curAcc[pKey] = numStr[i];
-        if (!walk(depth + 1, childCount)) return false;
-      }
-      return true;
-    };
-    let totalBuilt = 0;
-    if (walk(0, group.count)) {
-      for (let i = 0; i < rawBlocks.length; i++) totalBuilt += rawBlocks[i].count;
-    } else {
-      totalBuilt = -1;
-    }
-    if (totalBuilt !== group.count) {
-      rawBlocks.length = 0;
-      rawBlocks.push({ count: group.count, values: {} });
-    }
+  const model = analyzeGroupPartitions(group);
+  if (!model || group.partitions.length === 0) {
+    return [{ blockIdx: 0, memberStart: 0, count: group.count, values: {}, startIndices: {} }];
   }
 
-  const bucketCounters = new Map<string, number>();
-  const out: PartBlock[] = new Array(rawBlocks.length);
-  let memberCursor = 0;
-  for (let bIdx = 0; bIdx < rawBlocks.length; bIdx++) {
-    const blk = rawBlocks[bIdx];
-    const startIndices: Record<string, number> = {};
-    for (let d = 0; d < nParts; d++) {
-      const p = group.partitions[d];
-      const per = p.per;
-      let bKey: string;
-      if (per && per.length > 0) {
-        let scope = blk.values[per[0]] ?? '';
-        for (let k = 1; k < per.length; k++) scope += '\u0000' + (blk.values[per[k]] ?? '');
-        bKey = `${p.key}\u0000${scope}\u0000${blk.values[p.key] ?? ''}`;
-      } else {
-        bKey = `${p.key}\u0000\u0000${blk.values[p.key] ?? ''}`;
-      }
-      const cur = bucketCounters.get(bKey) ?? 0;
-      startIndices[p.key] = cur + 1;
-      bucketCounters.set(bKey, cur + blk.count);
+  const { leafLayout } = model;
+  if (leafLayout.kind === 'uniform') {
+    const step = leafLayout.leafSize;
+    const nBlocks = model.total / step;
+    const out: PartBlock[] = new Array(nBlocks);
+    for (let bIdx = 0; bIdx < nBlocks; bIdx++) {
+      const memberStart = bIdx * step;
+      const coord = model.coordAt(memberStart);
+      out[bIdx] = {
+        blockIdx: bIdx,
+        memberStart,
+        count: step,
+        values: coord.partitionValues,
+        startIndices: coord.partitionIndices,
+      };
     }
-    out[bIdx] = {
-      blockIdx: bIdx,
-      memberStart: memberCursor,
-      count: blk.count,
-      values: blk.values,
-      startIndices,
-    };
-    memberCursor += blk.count;
+    return out;
+  }
+
+  if (leafLayout.kind === 'explicit') {
+    const nBlocks = leafLayout.starts.length;
+    const out: PartBlock[] = new Array(nBlocks);
+    for (let bIdx = 0; bIdx < nBlocks; bIdx++) {
+      const memberStart = leafLayout.starts[bIdx];
+      const count = leafLayout.ends[bIdx] - memberStart;
+      const coord = model.coordAt(memberStart);
+      out[bIdx] = {
+        blockIdx: bIdx,
+        memberStart,
+        count,
+        values: coord.partitionValues,
+        startIndices: coord.partitionIndices,
+      };
+    }
+    return out;
+  }
+
+  const { period, cutsInPeriod } = leafLayout;
+  const reps = model.total / period;
+  const nBlocks = reps * cutsInPeriod.length;
+  const out: PartBlock[] = new Array(nBlocks);
+  let bIdx = 0;
+  for (let q = 0; q < reps; q++) {
+    const base = q * period;
+    for (let c = 0; c < cutsInPeriod.length; c++) {
+      const cStart = cutsInPeriod[c];
+      const cEnd = c + 1 < cutsInPeriod.length ? cutsInPeriod[c + 1] : period;
+      const memberStart = base + cStart;
+      const coord = model.coordAt(memberStart);
+      out[bIdx] = {
+        blockIdx: bIdx,
+        memberStart,
+        count: cEnd - cStart,
+        values: coord.partitionValues,
+        startIndices: coord.partitionIndices,
+      };
+      bIdx++;
+    }
   }
   return out;
 }
@@ -3560,8 +3535,8 @@ export function evaluatePhysicalTopoMapping(
         for (const [pk, tmpl] of Object.entries(rawSetKeys)) {
           if (!tmpl.includes('${set.')) continue;
           keys[pk] = tmpl.replace(/\$\{set\.([\w.-]+)\.index\}/g, (_m, parentKey: string) => {
-            const pDef = vGroup.partitions.find((x) => x.key === parentKey);
-            const scope = pDef?.per?.length ? pDef.per.map((sk) => keys[sk] ?? '').join('\u0000') : '';
+            const ancestors = ancestorKeysOfPartition(vGroup.partitions, parentKey);
+            const scope = ancestors.length ? ancestors.map((sk) => keys[sk] ?? '').join('\u0000') : '';
             const bKey = `${parentKey}\u0000${scope}\u0000${keys[parentKey] ?? ''}`;
             const next = (bucketCounts.get(bKey) ?? 0) + 1;
             bucketCounts.set(bKey, next);
@@ -3593,7 +3568,13 @@ export function evaluatePhysicalTopoMapping(
         valCounts.set(kv, (valCounts.get(kv) ?? 0) + 1);
       }
       if (p.sizes) {
-        for (const [val, expectedSz] of Object.entries(p.sizes)) {
+        let outerCount = 1;
+        for (const ancKey of ancestorKeysOfPartition(vGroup.partitions, p.key)) {
+          const anc = vGroup.partitions.find((x) => x.key === ancKey);
+          if (anc) outerCount *= anc.count;
+        }
+        for (const [val, rawSz] of Object.entries(p.sizes)) {
+          const expectedSz = rawSz * outerCount;
           const actualSz = valCounts.get(val) ?? 0;
           if (actualSz !== expectedSz) {
             problems.push(`Group "${vGroup.name}" partition "${p.key}"[${val}]: expected ${expectedSz}, got ${actualSz}`);

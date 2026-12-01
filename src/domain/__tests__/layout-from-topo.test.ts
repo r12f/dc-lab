@@ -433,7 +433,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '    device_type: switch-64x800g-osfp',
       '    partitions:',
       '      - { key: su, count: 8 }',
-      '      - { key: plane, count: 4 }',
+      '      - { key: plane, count: 4, per: su }',
       '    ports:',
       '      down: osfp{1-64}',
       '      up: osfp{1-16}',
@@ -841,7 +841,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '    device_type: switch-64x800g-osfp',
       '    partitions:',
       '      - { key: su, count: 4 }',
-      '      - { key: plane, count: 8 }',
+      '      - { key: plane, count: 8, per: su }',
       '    ports:',
       '      down: osfp{1-16}',
       '      up: osfp{17-24}',
@@ -994,7 +994,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '    rack_design: rack-b',
       '    partitions:',
       '      - { key: su, count: 8 }',
-      '      - { key: plane, count: 4 }',
+      '      - { key: plane, count: 4, per: su }',
       '    ports:',
       '      down: osfp{1-32}',
       '      up:   osfp{33-48}',
@@ -1024,6 +1024,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       .replace('  t0:', '  beta:')
       .replace('  t1:', '  gamma:')
       .replaceAll('key: su', 'key: zone')
+      .replaceAll('per: su', 'per: zone')
       .replaceAll('key: plane', 'key: lane')
       .replaceAll('"${su}"', '"${zone}"')
       .replaceAll('"${plane}"', '"${lane}"')
@@ -1094,7 +1095,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '    rack_design: tor-320',
       '    partitions:',
       '      - { key: zone, count: 32 }',
-      '      - { key: lane, count: 4 }',
+      '      - { key: lane, count: 4, per: zone }',
       '    ports:',
       '      down: osfp{1-32}',
       '      up:   osfp{33-64}',
@@ -1818,7 +1819,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '    rack_design: tor-1t',
       '    partitions:',
       '      - { key: pod, count: 4 }',
-      '      - { key: plane, count: 8 }',
+      '      - { key: plane, count: 8, per: pod }',
       '    ports:',
       '      down: osfp{1-32}{a-d}',
       '      up:   osfp{33-36}',
@@ -2401,7 +2402,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '    rack_design: dual-switch-rack',
       '    partitions:',
       '      - { key: x, count: 4 }',
-      '      - { key: y, count: 4 }',
+      '      - { key: y, count: 4, per: x }',
       '    ports:',
       '      ew: osfp{1-2}',
       '      ns: osfp{3-4}',
@@ -2538,7 +2539,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '    rack_design: switch-rack',
       '    partitions:',
       '      - { key: pod, count: 4 }',
-      '      - { key: plane, count: 2 }',
+      '      - { key: plane, count: 2, per: pod }',
       '    ports:',
       '      up: osfp1',
       '  spine:',

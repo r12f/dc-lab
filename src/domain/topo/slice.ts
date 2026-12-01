@@ -1,3 +1,4 @@
+import { analyzeGroupPartitions } from './partitions';
 import { keyVars, type VGroup, type VirtualTopo } from './virtual';
 
 /**
@@ -14,13 +15,15 @@ export interface KeySlice {
   order: string[];
   /** Optional `1..N` numeric domain length so `drawnValues` computes gaps in `O(1)` without materializing `1..N`. */
   rangeCount?: number;
+  /** True when `values` was selected by an explicit `topo[].map`. */
+  fromMap?: boolean;
 }
 /** Group name -> key -> slice. Keys without an entry are drawn as first, second, ..., last of all values. */
 export type Slice = Map<string, Map<string, KeySlice>>;
 
 /** First two and last. */
-export function pick(xs: string[]): string[] {
-  return xs.length > MAX_SHOWN ? [...xs.slice(0, MAX_SHOWN - 1), xs[xs.length - 1]] : xs;
+export function pick(xs: readonly string[]): string[] {
+  return xs.length > MAX_SHOWN ? [...xs.slice(0, MAX_SHOWN - 1), xs[xs.length - 1]] : [...xs];
 }
 
 /** `pick(['1', ..., String(count)])` in `O(1)` without allocating `1..count`. */
@@ -60,6 +63,49 @@ export function numericRangeWithGaps(count: number): (string | null)[] {
   return withNumericRangeGaps(pickNumericRange(count), count);
 }
 
+/** `pick([String(start), ..., String(end)])` in `O(1)` without allocating `start..end`. */
+export function pickNumericSpan(start: number, end: number): string[] {
+  const s = Math.trunc(start);
+  const e = Math.trunc(end);
+  if (e < s) return [];
+  const len = e - s + 1;
+  if (len <= MAX_SHOWN) {
+    const out: string[] = [];
+    for (let i = s; i <= e; i++) out.push(String(i));
+    return out;
+  }
+  const out: string[] = [];
+  for (let i = 0; i < MAX_SHOWN - 1; i++) out.push(String(s + i));
+  out.push(String(e));
+  return out;
+}
+
+/** `withGaps(values, [String(start), ..., String(end)])` in `O(values.length)` without allocating `start..end`. */
+export function withNumericSpanGaps(values: readonly string[], start: number, end: number): (string | null)[] {
+  const s = Math.trunc(start);
+  const e = Math.trunc(end);
+  if (e < s) return [];
+  const len = e - s + 1;
+  const out: (string | null)[] = [];
+  let prev = -1;
+  for (const x of values) {
+    const parsed = Number(x);
+    const i = Number.isSafeInteger(parsed) && parsed >= s && parsed <= e && String(parsed) === x
+      ? parsed - s
+      : prev + 1;
+    if (i !== prev + 1) out.push(null);
+    out.push(x);
+    prev = i;
+  }
+  if (values.length && prev < len - 1) out.push(null);
+  return out;
+}
+
+/** `withGaps(pick([String(start), ..., String(end)]), [String(start), ..., String(end)])` in `O(1)`. */
+export function numericSpanWithGaps(start: number, end: number): (string | null)[] {
+  return withNumericSpanGaps(pickNumericSpan(start, end), start, end);
+}
+
 function makeNumericKeySlice(count: number): KeySlice {
   const len = Math.max(0, Math.trunc(count));
   const values = pickNumericRange(len);
@@ -75,7 +121,7 @@ function makeNumericKeySlice(count: number): KeySlice {
 }
 
 /** Values in `order` with null wherever values of it are skipped (before, between, after). */
-export function withGaps(values: string[], order: string[]): (string | null)[] {
+export function withGaps(values: readonly string[], order: readonly string[]): (string | null)[] {
   const at = new Map(order.map((x, i) => [x, i]));
   const out: (string | null)[] = [];
   let prev = -1;
@@ -109,6 +155,56 @@ export function drawnValues(slice: Slice, g: VGroup, key: string): (string | nul
   return withGaps(pick(all), all);
 }
 
+function flatOuterKeyForInner(g: VGroup, keys: readonly string[] | undefined, innerKey: string): string | undefined {
+  if (!keys || keys.length < 2 || keys[1] !== innerKey) return undefined;
+  const outerKey = keys[0];
+  return analyzeGroupPartitions(g)?.flatNestsInside(outerKey, innerKey) ? outerKey : undefined;
+}
+
+function collectFlatInnerDrawnValues(slice: Slice, g: VGroup, outerKey: string, innerKey: string): string[] {
+  const model = analyzeGroupPartitions(g);
+  if (!model) return [];
+  const outerDrawn = drawnValues(slice, g, outerKey).filter((x): x is string => x !== null);
+  const out: string[] = [];
+  for (const ov of outerDrawn) {
+    const span = model.nestedInnerValues(outerKey, ov, innerKey);
+    if (!span) continue;
+    if (span.rangeStart !== undefined && span.rangeEnd !== undefined) {
+      out.push(...pickNumericSpan(span.rangeStart, span.rangeEnd));
+    } else if (span.values) {
+      out.push(...pick(span.values));
+    }
+  }
+  return out;
+}
+
+function slicePeerFromCandidates(peerGroup: VGroup, peerKey: string, candidates: readonly string[]): KeySlice | undefined {
+  const pb = peerGroup.partitions.find((x) => x.key === peerKey);
+  if (!pb) return undefined;
+  if (!pb.sizes) {
+    const len = Math.max(0, Math.trunc(pb.count));
+    const valid = candidates.filter((v) => {
+      if (!/^\d+$/.test(v)) return false;
+      const n = Number(v);
+      return Number.isSafeInteger(n) && n >= 1 && n <= len && String(n) === v;
+    });
+    const values = pick(valid);
+    let cachedOrder: string[] | undefined;
+    return {
+      values,
+      rangeCount: len,
+      get order(): string[] {
+        cachedOrder ??= Array.from({ length: len }, (_, i) => String(i + 1));
+        return cachedOrder;
+      },
+    };
+  }
+  const order = Object.keys(pb.sizes);
+  const inPeer = new Set(order);
+  const valid = candidates.filter((v) => inPeer.has(v));
+  return { values: pick(valid), order };
+}
+
 /**
  * Slice of a topology for the drawn nesting of each group.
  * - A mapped link: the first, second and last of its to values; for each, the first, second and last from values
@@ -126,10 +222,10 @@ export function sliceTopo(v: VirtualTopo, nesting: Map<string, string[]>): Slice
     if (!ka || !kb || !drawn(l.to.group, kb)) continue;
     const to = slice.get(l.to.group)!; const from = slice.get(l.from.group)!;
     const targets = [...new Set(l.map.map((m) => m.to))];
-    if (!to.has(kb)) to.set(kb, { values: pick(targets), order: targets });
+    if (!to.has(kb)) to.set(kb, { values: pick(targets), order: targets, fromMap: true });
     if (!from.has(ka) && drawn(l.from.group, ka)) {
       const tv = to.get(kb)!.values;
-      from.set(ka, { values: tv.flatMap((t) => pick(l.map.filter((m) => m.to === t).flatMap((m) => m.from))), order: l.map.flatMap((m) => m.from) });
+      from.set(ka, { values: tv.flatMap((t) => pick(l.map.filter((m) => m.to === t).flatMap((m) => m.from))), order: l.map.flatMap((m) => m.from), fromMap: true });
     }
   }
   // Same values on both ends of keyed links; repeat until nothing changes (chains of links).
@@ -139,13 +235,17 @@ export function sliceTopo(v: VirtualTopo, nesting: Map<string, string[]>): Slice
       if (l.map.length || l.from.group === l.to.group) continue;
       const [ka] = keyVars(l.from.key ?? ''); const [kb] = keyVars(l.to.key ?? '');
       if (!ka || !kb || !drawn(l.from.group, ka) || !drawn(l.to.group, kb)) continue;
+      const ga = group.get(l.from.group)!;
+      const gb = group.get(l.to.group)!;
+      const flatOuterA = flatOuterKeyForInner(ga, nesting.get(ga.name), ka);
+      const flatOuterB = flatOuterKeyForInner(gb, nesting.get(gb.name), kb);
+      if (flatOuterA || flatOuterB) continue;
+
       const a = slice.get(l.from.group)!; const b = slice.get(l.to.group)!;
       if (a.has(ka) && b.has(kb)) continue;
       if (a.has(ka)) b.set(kb, a.get(ka)!);
       else if (b.has(kb)) a.set(ka, b.get(kb)!);
       else {
-        const ga = group.get(l.from.group)!;
-        const gb = group.get(l.to.group)!;
         const pa = ga.partitions.find((x) => x.key === ka);
         const pb = gb.partitions.find((x) => x.key === kb);
         if (pa && !pa.sizes && pb && !pb.sizes) {
@@ -160,6 +260,26 @@ export function sliceTopo(v: VirtualTopo, nesting: Map<string, string[]>): Slice
         }
       }
       changed = true;
+    }
+    if (!changed) {
+      // Align peer groups against flat-nested inner partitions (e.g. `server` `su > rack` linked to `tor` `rack`).
+      for (const l of v.links) {
+        if (l.map.length || l.from.group === l.to.group) continue;
+        const [ka] = keyVars(l.from.key ?? ''); const [kb] = keyVars(l.to.key ?? '');
+        if (!ka || !kb || !drawn(l.from.group, ka) || !drawn(l.to.group, kb)) continue;
+        const ga = group.get(l.from.group)!;
+        const gb = group.get(l.to.group)!;
+        const flatOuterA = flatOuterKeyForInner(ga, nesting.get(ga.name), ka);
+        const flatOuterB = flatOuterKeyForInner(gb, nesting.get(gb.name), kb);
+        const a = slice.get(l.from.group)!; const b = slice.get(l.to.group)!;
+        if (flatOuterA && !flatOuterB && !b.has(kb)) {
+          const s = slicePeerFromCandidates(gb, kb, collectFlatInnerDrawnValues(slice, ga, flatOuterA, ka));
+          if (s) { b.set(kb, s); changed = true; }
+        } else if (flatOuterB && !flatOuterA && !a.has(ka)) {
+          const s = slicePeerFromCandidates(ga, ka, collectFlatInnerDrawnValues(slice, gb, flatOuterB, kb));
+          if (s) { a.set(ka, s); changed = true; }
+        }
+      }
     }
   }
   return slice;
