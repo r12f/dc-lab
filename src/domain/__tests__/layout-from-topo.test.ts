@@ -903,6 +903,13 @@ describe('synthesizeDcLayoutFromTopo', () => {
     expect(closEval.byGroup.get('t1')).toHaveLength(16);
     expect(closEval.byGroup.get('t2')).toHaveLength(8);
 
+    const closMemberAssigns = new Map<string, string[]>(
+      [...closEval.byGroup.entries()].map(([g, members]) => [g, members.map((m) => m.device.assignmentId)]),
+    );
+    const closMeasured = measureCrossRackAverageLengthM(lib, closLookup, closRes.layout, clos4Yaml, closMemberAssigns);
+    expect(closRes.cableStats.crossRackCables).toBe(closMeasured.crossLinks);
+    expect(closRes.averageCableLengthM).toBeCloseTo(closMeasured.avgLengthM, 6);
+
     // 2. Busbar IT rack needing BOTH external `power-rack-48ru` AND `cdu-rack-sidecar` sidecars
     const busbarServerDev = {
       ...lib.devices.get('gpu-tray-1ru-lc-4x800g')!,
@@ -2306,5 +2313,265 @@ describe('synthesizeDcLayoutFromTopo', () => {
         builtinBothRes.mapping,
       ).problems,
     ).toEqual([]);
+  });
+
+  it('pairs intra-group round-robin rings/tori and multi-slice shared-destination round-robin links identically to expandVirtualLinks', () => {
+    const singleSwRack: RackDesign = {
+      ...newDesign('switch-rack', 'Switch Rack', 'network-48ru-600'),
+      abbr: 'SWR',
+      placements: makePlacements('switch-32x800g-osfp', [24], 'sw'),
+    };
+    const dualSwRack: RackDesign = {
+      ...newDesign('dual-switch-rack', 'Dual Switch Rack', 'network-48ru-600'),
+      abbr: 'DSW',
+      placements: makePlacements('switch-32x800g-osfp', [20, 24], 'sw'),
+    };
+    const rackDesigns = [singleSwRack, dualSwRack];
+    const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
+
+    // 1. Intra-group ring (`acme-torus-ring`): 8 switches in 8 separate racks, `per_pair: 2` with `2xDR4+` (`2` MPO-12 cables/link = 32 cables).
+    //    Partial row `R02` (`2/6 tiles`) centers at `R02-03, R02-04` because cross-rack ring edges exist.
+    const ringSource = [
+      'topology: acme-torus-ring',
+      'version: 1',
+      'dc:',
+      '  tiles_per_row: 6',
+      'device_set_groups:',
+      '  ring:',
+      '    role: switch',
+      '    count: 8',
+      '    device_type: switch-32x800g-osfp',
+      '    rack_design: switch-rack',
+      '    ports:',
+      '      peer:',
+      '        ports: osfp{1-4}',
+      '        optic: osfp-800g-2xdr4-ihs',
+      'topo:',
+      '  - name: ring-links',
+      '    from: { group: ring, ports: peer }',
+      '    to:   { group: ring, ports: peer }',
+      '    pattern: { type: round-robin, per_pair: 2 }',
+      '    cable: mpo12-smf',
+    ].join('\n');
+
+    const ringTopo = parseVirtual(ringSource);
+    expect(ringTopo.problems).toEqual([]);
+    const ringRes = synthesizeDcLayoutFromTopo({ topo: ringTopo, rackDesigns, lib });
+    expect(ringRes.warnings).toEqual([]);
+    expect(floorWarnings(ringRes.layout)).toEqual([]);
+    expect(computeDcMetrics(lib, designs, ringRes.layout).warnings).toEqual([]);
+
+    expect(ringRes.cableStats.crossRackCables).toBe(32);
+    expect(ringRes.cableStats.inRackCables).toBe(0);
+    expect(ringRes.averageCableLengthM).toBeGreaterThan(0);
+
+    const r02Labels = ringRes.layout.assignments
+      .filter((a) => a.rowId === 'row-2')
+      .sort((a, b) => a.startTile - b.startTile)
+      .map((a) => a.label);
+    expect(r02Labels).toEqual(['R02-03', 'R02-04']);
+
+    const ringEval = evaluatePhysicalTopoMapping(
+      lib,
+      designs,
+      ringRes.layout,
+      ringTopo,
+      ringRes.deviceLabels,
+      ringRes.mapping,
+    );
+    expect(ringEval.problems).toEqual([]);
+    const ringMemberAssigns = new Map<string, string[]>([
+      ['ring', ringEval.byGroup.get('ring')!.map((m) => m.device.assignmentId)],
+    ]);
+    const ringMeasured = measureCrossRackAverageLengthM(lib, designs, ringRes.layout, ringSource, ringMemberAssigns);
+    // 16 logical links × 2 physical MPO-12 cables/link = 32 cross-rack cables at identical average routed length.
+    expect(ringMeasured.crossLinks).toBe(16);
+    expect(ringRes.averageCableLengthM).toBeCloseTo(ringMeasured.avgLengthM, 6);
+
+    // 2. Partitioned 2D torus (`4 × 4 = 16` switches packed `2` per `Dual Switch Rack` = `8` racks) + intra-group
+    //    non-self-instance `round-robin` (keyed `from` over unkeyed same-group `to` skipping `peer === from`):
+    const torus2dSource = [
+      'topology: acme-2d-torus',
+      'version: 1',
+      'device_set_groups:',
+      '  grid:',
+      '    role: switch',
+      '    count: 16',
+      '    device_type: switch-32x800g-osfp',
+      '    rack_design: dual-switch-rack',
+      '    partitions:',
+      '      - { key: x, count: 4 }',
+      '      - { key: y, count: 4 }',
+      '    ports:',
+      '      ew: osfp{1-2}',
+      '      ns: osfp{3-4}',
+      '      diag_out: osfp5',
+      '      diag_in: osfp{6-7}',
+      'topo:',
+      '  - name: x-ring',
+      '    from: { group: grid, key: "${x}", ports: ew }',
+      '    to:   { group: grid, key: "${x}", ports: ew }',
+      '    pattern: { type: round-robin, per_pair: 1 }',
+      '  - name: y-ring',
+      '    from: { group: grid, key: "${y}", ports: ns }',
+      '    to:   { group: grid, key: "${y}", ports: ns }',
+      '    pattern: { type: round-robin, per_pair: 1 }',
+      '  - name: cross-slice-self-skip',
+      '    from: { group: grid, key: "${x}", ports: diag_out }',
+      '    to:   { group: grid, ports: diag_in }',
+      '    pattern: { type: round-robin, per_pair: 1 }',
+    ].join('\n');
+
+    const torusTopo = parseVirtual(torus2dSource);
+    expect(torusTopo.problems).toEqual([]);
+    const torusRes = synthesizeDcLayoutFromTopo({ topo: torusTopo, rackDesigns, lib });
+    const torusEval = evaluatePhysicalTopoMapping(
+      lib,
+      designs,
+      torusRes.layout,
+      torusTopo,
+      torusRes.deviceLabels,
+      torusRes.mapping,
+    );
+    expect(torusEval.problems).toEqual([]);
+    const torusAssigns = new Map<string, string[]>([
+      ['grid', torusEval.byGroup.get('grid')!.map((m) => m.device.assignmentId)],
+    ]);
+    const torusMeasured = measureCrossRackAverageLengthM(lib, designs, torusRes.layout, torus2dSource, torusAssigns);
+    expect(torusRes.cableStats.crossRackCables).toBe(torusMeasured.crossLinks);
+    expect(torusRes.cableStats.crossRackCables + torusRes.cableStats.inRackCables).toBe(48);
+    expect(torusRes.averageCableLengthM).toBeCloseTo(torusMeasured.avgLengthM, 6);
+
+    // Degenerate 1-member intra-group ring emits 0 cables (`inRackCables = 0`, `crossRackCables = 0`).
+    const singletonRingTopo = parseVirtual(
+      [
+        'topology: singleton-ring',
+        'version: 1',
+        'device_set_groups:',
+        '  solo:',
+        '    role: switch',
+        '    count: 1',
+        '    device_type: switch-32x800g-osfp',
+        '    rack_design: switch-rack',
+        '    ports:',
+        '      peer: osfp{1-2}',
+        'topo:',
+        '  - name: solo-ring',
+        '    from: { group: solo, ports: peer }',
+        '    to:   { group: solo, ports: peer }',
+        '    pattern: { type: round-robin, per_pair: 1 }',
+      ].join('\n'),
+    );
+    const singletonRes = synthesizeDcLayoutFromTopo({ topo: singletonRingTopo, rackDesigns, lib });
+    expect(singletonRes.cableStats.crossRackCables).toBe(0);
+    expect(singletonRes.cableStats.inRackCables).toBe(0);
+    expect(singletonRes.averageCableLengthM).toBe(0);
+
+    // 3. Keyed `from` slices sharing an unkeyed `to` slice in co-located racks (`acme-plane-rr`):
+    //    `plane 1` (`t1-1, t1-2`) pairs with `t2-1, t2-2`, and `plane 2` (`t1-3, t1-4`) advances cursor to `t2-3, t2-4`
+    //    inside the same co-located racks -> `crossRackCables = 0`, `inRackCables = 4`, `averageCableLengthM = 0`.
+    const planeRrSource = [
+      'topology: acme-plane-rr',
+      'version: 1',
+      'device_set_groups:',
+      '  t1:',
+      '    role: leaf',
+      '    count: 4',
+      '    device_type: switch-32x800g-osfp',
+      '    rack_design: dual-switch-rack',
+      '    partitions:',
+      '      - { key: plane, count: 2 }',
+      '    ports:',
+      '      up: osfp{1-2}',
+      '  t2:',
+      '    role: spine',
+      '    count: 4',
+      '    device_type: switch-32x800g-osfp',
+      '    rack_design: dual-switch-rack',
+      '    ports:',
+      '      down: osfp{1-2}',
+      'topo:',
+      '  - name: t1-t2',
+      '    from: { group: t1, key: "${plane}", ports: up }',
+      '    to:   { group: t2, ports: down }',
+      '    pattern: { type: round-robin, per_pair: 1 }',
+      '    cable: dac-800g',
+    ].join('\n');
+
+    const planeRrTopo = parseVirtual(planeRrSource);
+    expect(planeRrTopo.problems).toEqual([]);
+    const planeRrRes = synthesizeDcLayoutFromTopo({ topo: planeRrTopo, rackDesigns, lib });
+    expect(planeRrRes.warnings).toEqual([]);
+    expect(planeRrRes.cableStats.crossRackCables).toBe(0);
+    expect(planeRrRes.cableStats.inRackCables).toBe(4);
+    expect(planeRrRes.averageCableLengthM).toBe(0);
+
+    const planeRrEval = evaluatePhysicalTopoMapping(
+      lib,
+      designs,
+      planeRrRes.layout,
+      planeRrTopo,
+      planeRrRes.deviceLabels,
+      planeRrRes.mapping,
+    );
+    expect(planeRrEval.problems).toEqual([]);
+    const t1Locations = planeRrEval.byGroup.get('t1')!.map((m) => m.device.location);
+    const t2Locations = planeRrEval.byGroup.get('t2')!.map((m) => m.device.location);
+    expect(t1Locations).toEqual(t2Locations);
+
+    // 4. Multi-slice `round-robin` across 4 row blocks (`leaf` `${pod}.${plane}` -> unkeyed `spine` in `Dual Switch Rack`):
+    //    Pods 1..2 (`4` switches) pair with `spine[0..3]` (spine chunk 0) and Pods 3..4 (`4` switches) advance `rrCursor`
+    //    to `spine[4..7]` (spine chunk 1), giving both spine row chunks exact incident link weight and cable-length parity.
+    const zoneRrSource = [
+      'topology: zone-rr-placement',
+      'version: 1',
+      'dc:',
+      '  row_blocks: 4',
+      '  rows_per_block: 2',
+      '  tiles_per_row: 2',
+      '  row_power_kw: 400',
+      'device_set_groups:',
+      '  leaf:',
+      '    role: leaf',
+      '    count: 8',
+      '    device_type: switch-32x800g-osfp',
+      '    rack_design: switch-rack',
+      '    partitions:',
+      '      - { key: pod, count: 4 }',
+      '      - { key: plane, count: 2 }',
+      '    ports:',
+      '      up: osfp1',
+      '  spine:',
+      '    role: spine',
+      '    count: 8',
+      '    device_type: switch-32x800g-osfp',
+      '    rack_design: dual-switch-rack',
+      '    ports:',
+      '      down: osfp1',
+      'topo:',
+      '  - name: leaf-spine',
+      '    from: { group: leaf, key: "${pod}.${plane}", ports: up }',
+      '    to:   { group: spine, ports: down }',
+      '    pattern: { type: round-robin, per_pair: 1 }',
+    ].join('\n');
+
+    const zoneRrTopo = parseVirtual(zoneRrSource);
+    expect(zoneRrTopo.problems).toEqual([]);
+    const zoneRrRes = synthesizeDcLayoutFromTopo({ topo: zoneRrTopo, rackDesigns, lib });
+    const zoneRrEval = evaluatePhysicalTopoMapping(
+      lib,
+      designs,
+      zoneRrRes.layout,
+      zoneRrTopo,
+      zoneRrRes.deviceLabels,
+      zoneRrRes.mapping,
+    );
+    expect(zoneRrEval.problems).toEqual([]);
+    const zoneRrAssigns = new Map<string, string[]>(
+      [...zoneRrEval.byGroup.entries()].map(([g, members]) => [g, members.map((m) => m.device.assignmentId)]),
+    );
+    const zoneRrMeasured = measureCrossRackAverageLengthM(lib, designs, zoneRrRes.layout, zoneRrSource, zoneRrAssigns);
+    expect(zoneRrRes.cableStats.crossRackCables).toBe(zoneRrMeasured.crossLinks);
+    expect(zoneRrRes.averageCableLengthM).toBeCloseTo(zoneRrMeasured.avgLengthM, 6);
   });
 });
