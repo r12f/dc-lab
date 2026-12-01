@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
@@ -9,7 +10,7 @@ import { BatchNumber } from './batch-fields';
 import { ElementPanel, SelectGroups } from './element-panel';
 import { floorWarnings } from '../../domain/layout/floor-plan';
 import { TilePanel } from './tile-panel';
-import { DcSummaryPanel } from './dc-summary-panel';
+import { MemoDcSummaryPanel } from './dc-summary-panel';
 
 interface Props {
   lib: Library;
@@ -39,7 +40,8 @@ function SelectionEditor({ lib, designs, layout, editor, selection, onSelect }: 
 }
 
 export function LayoutInspector(props: Props) {
-  const { layout, editor } = props;
+  const { lib, designs, layout, editor } = props;
+  const warnings = useMemo(() => floorWarnings(layout), [layout]);
   return (
     <div className="inspector-inner">
       <Section title="Layout">
@@ -53,12 +55,12 @@ export function LayoutInspector(props: Props) {
         <RectFields rect={layout.whitespace} onChange={(p) => editor.setWhitespace({ ...layout.whitespace, ...p })} />
         <p className="muted">Rows and aisles pack west to east inside it; drag them sideways to reorder.</p>
       </Section>
-      {floorWarnings(layout).map((w) => <p key={w} className="warn">{w}</p>)}
+      {warnings.map((w) => <p key={w} className="warn">{w}</p>)}
       <Section title="Selection">
         <SelectGroups layout={layout} onSelect={props.onSelect} />
         <SelectionEditor {...props} />
       </Section>
-      <DcSummaryPanel {...props} />
+      <MemoDcSummaryPanel lib={lib} designs={designs} layout={layout} editor={editor} />
     </div>
   );
 }

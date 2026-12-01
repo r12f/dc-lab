@@ -1,20 +1,20 @@
 import { DoorArrowDefs, DoorDrawing } from './door-drawing';
-import { FeedLines } from './feed-lines';
-import { useState, type Ref } from 'react';
+import { MemoFeedLines } from './feed-lines';
+import { memo, useCallback, useMemo, useRef, useState, type PointerEvent, type Ref } from 'react';
 import type { Library } from '../../domain/library/library';
-import type { DcLayout } from '../../domain/layout/types';
+import type { Aisle, CableTray, DcLayout, RackAssignment } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
-import { computeDcMetrics } from '../../domain/layout/metrics';
+import { rackDesignCableWarnings } from '../../domain/design/issues';
 import { computeRackMetrics, type RackMetrics } from '../../domain/design/metrics';
 import { crossCablePowerByAssignment } from '../../domain/layout/cross-cables';
 import { assignmentRole, buildAssignmentIndex, servedRacks } from '../../domain/layout/infra';
 import { computeFacilityLoads, facilityCapacityKw } from '../../domain/layout/facility-load';
-import { computeFloorPlan, tileRect, trayRect, trayRunsEastWest } from '../../domain/layout/floor-plan';
+import { computeFloorPlan, tileRect, trayRect, trayRunsEastWest, type FloorPlan } from '../../domain/layout/floor-plan';
 import { rectOutsideRoom } from '../../domain/layout/geometry';
 import { tileWidthOf } from '../../domain/layout/tiles';
-import { clickSelect, isSelected, type DragKind, type ElementKind, type LayoutSelection } from './selection';
+import { clickSelect, clickTile, isSelected, type DragKind, type ElementKind, type LayoutSelection } from './selection';
 import type { LayoutEditor } from './use-layout-editor';
-import { RowDrawing } from './row-drawing';
+import { MemoRowDrawing } from './row-drawing';
 import { AreaDrawing } from './area-drawing';
 import { RackTooltip } from './rack-tooltip';
 import { rackSummary } from './rack-summary';
@@ -23,11 +23,14 @@ import { AISLE_COLORS, FACILITY_COLORS, TRAY_COLORS } from './layout-colors';
 import { paint } from '../../theme/paint';
 import { axisResizeCursor, labelTransform, planTransform, viewSize } from '../../domain/layout/view-rotation';
 import { ViewRotationContext } from './view-context';
-import { CrossTraces } from './cross-traces';
+import { MemoCrossTraces } from './cross-traces';
 import type { LayoutViewItem } from './layout-view';
 import { duplicateLayoutNames, type TileRef } from '../../domain/layout/assign';
 
 const NONE_HIDDEN: ReadonlySet<LayoutViewItem> = new Set();
+const EMPTY_ASSIGNMENTS: readonly RackAssignment[] = [];
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const NONE_INFRA_SERVED = { infraId: '', role: 'it' as const, ids: EMPTY_STRING_SET };
 
 interface Props {
   ref?: Ref<SVGSVGElement>;
@@ -56,11 +59,109 @@ export const PX_PER_MM = 0.1;
 /** Grab width (mm) of an aisle's resize edge. */
 const HANDLE_MM = 200;
 
+const AislesLayer = memo(function AislesLayer({
+  plan,
+  aisleById,
+  rotation,
+  selectedIds,
+  draggingId,
+  onStartDrag,
+}: {
+  plan: FloorPlan;
+  aisleById: ReadonlyMap<string, Aisle>;
+  rotation: 0 | 90 | 180 | 270;
+  selectedIds: ReadonlySet<string>;
+  draggingId?: string;
+  onStartDrag(kind: DragKind, id: string, e: PointerEvent<SVGElement>): void;
+}) {
+  return (
+    <>
+      {plan.bands.filter((b) => b.kind === 'aisle').map((b) => {
+        const a = aisleById.get(b.id)!;
+        return (
+          <g key={a.id} opacity={draggingId === a.id ? 0.6 : 1}>
+            <AreaDrawing
+              rect={b.rect}
+              fill={AISLE_COLORS[a.kind]}
+              label={`${a.kind}${b.cross ? ' cross' : ''} aisle ${a.widthMm} mm`}
+              cursor={b.cross ? 'pointer' : 'move'}
+              selected={selectedIds.has(a.id)}
+              onPointerDown={(e) => onStartDrag('aisle', a.id, e)}
+            />
+            {/* Width handle: drag the east edge (cross aisle: south edge) to resize; the plan re-packs live. */}
+            <rect
+              data-export="skip"
+              className="resize-handle"
+              x={b.cross ? b.rect.x : b.rect.x + b.rect.widthMm - HANDLE_MM / 2}
+              y={b.cross ? b.rect.y + b.rect.depthMm - HANDLE_MM / 2 : b.rect.y}
+              width={b.cross ? b.rect.widthMm : HANDLE_MM}
+              height={b.cross ? HANDLE_MM : b.rect.depthMm}
+              fill={paint.selection}
+              fillOpacity={0}
+              style={{ cursor: axisResizeCursor(rotation, b.cross ? 'y' : 'x') }}
+              onClick={(e) => e.stopPropagation()}
+              onPointerDown={(e) => onStartDrag('aisle-width', a.id, e)}
+            >
+              <title>{`Drag to change the width (${a.widthMm} mm)`}</title>
+            </rect>
+          </g>
+        );
+      })}
+    </>
+  );
+});
+
+const TraysLayer = memo(function TraysLayer({
+  trays,
+  plan,
+  rotation,
+  hideTrays,
+  hideFloatingTrays,
+  selectedIds,
+  draggingId,
+  onStartDrag,
+}: {
+  trays: readonly CableTray[];
+  plan: FloorPlan;
+  rotation: 0 | 90 | 180 | 270;
+  hideTrays: boolean;
+  hideFloatingTrays: boolean;
+  selectedIds: ReadonlySet<string>;
+  draggingId?: string;
+  onStartDrag(kind: DragKind, id: string, e: PointerEvent<SVGElement>): void;
+}) {
+  return (
+    <>
+      {trays.filter((t) => !(t.floating ? hideFloatingTrays : hideTrays)).map((t) => {
+        const rect = trayRect(plan, t);
+        return (
+          rect && (
+            <g key={t.id} opacity={draggingId === t.id ? 0.6 : 1}>
+              <AreaDrawing
+                rect={rect}
+                fill={TRAY_COLORS[t.kind]}
+                opacity={0.35}
+                label={`${t.kind} tray (${t.floating ? 'floating' : 'overhead'})`}
+                dashed
+                labelAt={0.8}
+                axis={trayRunsEastWest(plan, t) ? 'x' : 'y'}
+                overhead
+                cursor={t.floating ? axisResizeCursor(rotation, 'y') : 'move'}
+                selected={selectedIds.has(t.id)}
+                onPointerDown={(e) => onStartDrag('tray', t.id, e)}
+              />
+            </g>
+          )
+        );
+      })}
+    </>
+  );
+});
+
 export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, selection, onSelect, crossSides, hidden = NONE_HIDDEN, onDropRack }: Props) {
   const [traceTip, setTraceTip] = useState<{ text: string; x: number; y: number }>();
   const drag = useDragMove(lib, designs, stored, editor);
   const layout = drag.preview();
-  const plan = computeFloorPlan(layout);
   const [hover, setHover] = useState<{ id: string; box: DOMRect }>();
   const { widthMm, depthMm } = layout.room;
   const ws = layout.whitespace;
@@ -69,25 +170,71 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
   const view = viewSize(rotation, widthMm, depthMm);
   // Fixed drawing scale (100 % = 0.1 px/mm); the canvas zoom fits it to the pane (fitKey in the module).
   const pxPerMm = PX_PER_MM;
-  const rowPower = new Map(computeDcMetrics(lib, designs, layout).rows.map((r) => [r.rowId, r.typicalW]));
-  const assignIndex = buildAssignmentIndex(layout);
-  const duplicateNames = duplicateLayoutNames(layout);
-  const rowById = new Map(layout.rows.map((r) => [r.id, r]));
-  const aisleById = new Map(layout.aisles.map((a) => [a.id, a]));
-  const itDesignIndex = new Map(
-    [...new Set(layout.assignments.filter((x) => assignmentRole(lib, designs, x) === 'it').map((x) => x.designId))]
-      .sort()
-      .map((id, idx) => [id, idx]),
-  );
-  const crossPowerMap = crossCablePowerByAssignment(lib, designs, layout);
-  const designMetrics = new Map<string, RackMetrics>();
-  for (const a of layout.assignments) {
-    if (!designMetrics.has(a.designId)) {
-      const d = designs(a.designId);
-      if (d) designMetrics.set(a.designId, computeRackMetrics(lib, d));
+  const {
+    plan,
+    assignIndex,
+    duplicateNames,
+    rowById,
+    aisleById,
+    itDesignIndex,
+    crossPowerMap,
+    designMetrics,
+    designCableWarnings,
+    designWidths,
+    rowPower,
+    facilityLoads,
+  } = useMemo(() => {
+    const nextPlan = computeFloorPlan(layout);
+    const nextAssignIndex = buildAssignmentIndex(layout);
+    const nextDupNames = duplicateLayoutNames(layout);
+    const nextRowById = new Map(layout.rows.map((r) => [r.id, r]));
+    const nextAisleById = new Map(layout.aisles.map((a) => [a.id, a]));
+    const nextCrossPower: ReadonlyMap<string, number> = layout.crossCables?.length
+      ? crossCablePowerByAssignment(lib, designs, layout)
+      : new Map();
+    const nextDesignMetrics = new Map<string, RackMetrics>();
+    const nextCableWarnings = new Map<string, readonly string[]>();
+    const nextWidths = new Map<string, number>();
+    const itDesigns = new Set<string>();
+    for (const a of layout.assignments) {
+      if (!nextDesignMetrics.has(a.designId)) {
+        const d = designs(a.designId);
+        if (d) {
+          nextDesignMetrics.set(a.designId, computeRackMetrics(lib, d));
+          nextCableWarnings.set(a.designId, rackDesignCableWarnings(lib, d));
+          nextWidths.set(a.designId, tileWidthOf(lib, d));
+        }
+      }
+      if (assignmentRole(lib, designs, a) === 'it') itDesigns.add(a.designId);
     }
-  }
-  const selectedInfraServed = (() => {
+    const nextItDesignIndex = new Map([...itDesigns].sort().map((id, idx) => [id, idx]));
+    const nextRowPower = new Map<string, number>();
+    for (const r of layout.rows) {
+      let w = 0;
+      for (const a of nextAssignIndex.byRow.get(r.id) ?? EMPTY_ASSIGNMENTS) {
+        const rm = nextDesignMetrics.get(a.designId);
+        if (rm) w += rm.typicalW + (nextCrossPower.get(a.id) ?? 0);
+      }
+      nextRowPower.set(r.id, w);
+    }
+    const nextFacilityLoads = computeFacilityLoads(lib, designs, layout);
+    return {
+      plan: nextPlan,
+      assignIndex: nextAssignIndex,
+      duplicateNames: nextDupNames,
+      rowById: nextRowById,
+      aisleById: nextAisleById,
+      itDesignIndex: nextItDesignIndex,
+      crossPowerMap: nextCrossPower,
+      designMetrics: nextDesignMetrics,
+      designCableWarnings: nextCableWarnings,
+      designWidths: nextWidths,
+      rowPower: nextRowPower,
+      facilityLoads: nextFacilityLoads,
+    };
+  }, [lib, designs, layout]);
+
+  const selectedInfraServed = useMemo(() => {
     const selInfra =
       selection?.kind === 'assignment' && selection.ids.length === 1
         ? assignIndex.byId.get(selection.ids[0])
@@ -95,12 +242,51 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
     if (!selInfra) return undefined;
     const selRole = assignmentRole(lib, designs, selInfra);
     if (selRole === 'it') return undefined;
+    const served = servedRacks(lib, designs, layout, selInfra, assignIndex);
     return {
-      infraId: selInfra.id,
-      role: selRole,
-      ids: new Set(servedRacks(lib, designs, layout, selInfra, assignIndex).map((x) => x.id)),
+      served: {
+        infraId: selInfra.id,
+        role: selRole,
+        ids: new Set(served.map((x) => x.id)),
+      },
+      rowIds: new Set(served.map((x) => x.rowId)),
     };
-  })();
+  }, [lib, designs, layout, assignIndex, selection]);
+
+  const touchedSelectionRows = useMemo((): ReadonlySet<string> => {
+    if (!selection) return EMPTY_STRING_SET;
+    if (selection.kind === 'row') return new Set(selection.ids);
+    if (selection.kind === 'tile') return new Set(selection.tiles.map((t) => t.rowId));
+    if (selection.kind === 'assignment') {
+      const rows = new Set<string>();
+      for (const id of selection.ids) {
+        const a = assignIndex.byId.get(id);
+        if (a) rows.add(a.rowId);
+      }
+      return rows;
+    }
+    return EMPTY_STRING_SET;
+  }, [selection, assignIndex]);
+
+  const selectedAisleIds = useMemo(
+    () => (selection?.kind === 'aisle' ? new Set(selection.ids) : EMPTY_STRING_SET),
+    [selection],
+  );
+  const selectedTrayIds = useMemo(
+    () => (selection?.kind === 'tray' ? new Set(selection.ids) : EMPTY_STRING_SET),
+    [selection],
+  );
+  const feedHighlightIds = useMemo(
+    () =>
+      selection && (selection.kind === 'facility' || selection.kind === 'row' || selection.kind === 'aisle')
+        ? new Set(selection.ids)
+        : EMPTY_STRING_SET,
+    [selection],
+  );
+
+  const ctxRef = useRef({ selection, onSelect, onDropRack, drag });
+  ctxRef.current = { selection, onSelect, onDropRack, drag };
+
   const isSel = (kind: ElementKind, id: string) => isSelected(selection, kind, id);
   // Selection happens on pointer-down: the SVG captures the pointer for dragging, so element clicks never fire.
   const startDrag = (kind: DragKind, id: string) => (e: Parameters<ReturnType<typeof drag.start>>[0]) => {
@@ -112,19 +298,53 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
     setHover(undefined);
     drag.start(kind, id)(e);
   };
-  /** Press on a rack: select it (Ctrl/Shift adds or removes; pressing a selected one keeps the selection) and drag. */
-  const rackDown = (id: string, e: Parameters<ReturnType<typeof drag.start>>[0]) => {
+  const handleElementDrag = useCallback((kind: DragKind, id: string, e: PointerEvent<SVGElement>) => {
     e.stopPropagation();
+    const { selection: curSel, onSelect: curOnSelect, drag: curDrag } = ctxRef.current;
     const additive = e.ctrlKey || e.metaKey || e.shiftKey;
-    let next = selection;
-    if (additive || !isSelected(selection, 'assignment', id)) next = clickSelect(selection, 'assignment', id, additive);
-    onSelect(next);
+    const sel = kind === 'aisle-width' ? 'aisle' : kind;
+    if (additive || !isSelected(curSel, sel, id)) curOnSelect(clickSelect(curSel, sel, id, additive));
     setHover(undefined);
-    if (next?.kind === 'assignment' && next.ids.includes(id)) drag.start('assignment', id, next.ids)(e);
-  };
+    curDrag.start(kind, id)(e);
+  }, []);
+  const handleRowHeaderDown = useCallback((rowId: string, e: PointerEvent<SVGElement>) => {
+    e.stopPropagation();
+    const { selection: curSel, onSelect: curOnSelect, drag: curDrag } = ctxRef.current;
+    const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+    if (additive || !isSelected(curSel, 'row', rowId)) curOnSelect(clickSelect(curSel, 'row', rowId, additive));
+    setHover(undefined);
+    curDrag.start('row', rowId)(e);
+  }, []);
+  const handleTileClick = useCallback((rowId: string, tile: number, mods: { toggle: boolean; range: boolean }) => {
+    const { selection: curSel, onSelect: curOnSelect } = ctxRef.current;
+    curOnSelect(clickTile(curSel, rowId, tile, mods));
+  }, []);
+  /** Press on a rack: select it (Ctrl/Shift adds or removes; pressing a selected one keeps the selection) and drag. */
+  const handleRackDown = useCallback((id: string, e: PointerEvent<SVGElement>) => {
+    e.stopPropagation();
+    const { selection: curSel, onSelect: curOnSelect, drag: curDrag } = ctxRef.current;
+    const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+    let next = curSel;
+    if (additive || !isSelected(curSel, 'assignment', id)) next = clickSelect(curSel, 'assignment', id, additive);
+    curOnSelect(next);
+    setHover(undefined);
+    if (next?.kind === 'assignment' && next.ids.includes(id)) curDrag.start('assignment', id, next.ids)(e);
+  }, []);
+  const handleRackHover = useCallback((id: string | undefined, box?: DOMRect) => {
+    setHover(id && box ? { id, box } : undefined);
+  }, []);
+  const handleDropRack = useCallback((designId: string, tile: TileRef) => {
+    ctxRef.current.onDropRack?.(designId, tile);
+  }, []);
+  const handleRowSelect = useCallback((sel: LayoutSelection | undefined) => {
+    ctxRef.current.onSelect(sel);
+  }, []);
+  const handleTraceHover = useCallback((text: string | undefined, e?: { clientX: number; clientY: number }) => {
+    setTraceTip(text && e ? { text, x: e.clientX, y: e.clientY } : undefined);
+  }, []);
   const ghost = (id: string) => (drag.dragging?.id === id ? 0.6 : 1);
   const rackProblem = drag.rackProblem();
-  const highlightIds = crossSides?.filter((x): x is string => !!x);
+  const highlightIds = useMemo(() => crossSides?.filter((x): x is string => !!x), [crossSides]);
   const sideBadges = (() => {
     if (!crossSides) return [];
     const byId = new Map<string, ('A' | 'B')[]>();
@@ -137,7 +357,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
     });
     return [...byId.entries()].map(([id, labels]) => ({ id, label: labels.join('/') }));
   })();
-  const hovered = hover && !drag.dragging && !crossSides && layout.assignments.find((a) => a.id === hover.id);
+  const hovered = hover && !drag.dragging && !crossSides && assignIndex.byId.get(hover.id);
 
   return (
     <>
@@ -175,51 +395,46 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
               onPointerDown={startDrag('facility', f.id)} />
           </g>
         ))}
-        {plan.bands.filter((b) => b.kind === 'aisle').map((b) => {
-          const a = aisleById.get(b.id)!;
-          return (
-            <g key={a.id} opacity={ghost(a.id)}>
-              <AreaDrawing rect={b.rect} fill={AISLE_COLORS[a.kind]} label={`${a.kind}${b.cross ? ' cross' : ''} aisle ${a.widthMm} mm`} cursor={b.cross ? 'pointer' : 'move'}
-                selected={isSel('aisle', a.id)}
-                onPointerDown={startDrag('aisle', a.id)} />
-              {/* Width handle: drag the east edge (cross aisle: south edge) to resize; the plan re-packs live. */}
-              <rect data-export="skip" className="resize-handle"
-                x={b.cross ? b.rect.x : b.rect.x + b.rect.widthMm - HANDLE_MM / 2} y={b.cross ? b.rect.y + b.rect.depthMm - HANDLE_MM / 2 : b.rect.y}
-                width={b.cross ? b.rect.widthMm : HANDLE_MM} height={b.cross ? HANDLE_MM : b.rect.depthMm}
-                fill={paint.selection} fillOpacity={0} style={{ cursor: axisResizeCursor(rotation, b.cross ? 'y' : 'x') }}
-                onClick={(e) => e.stopPropagation()}
-                onPointerDown={startDrag('aisle-width', a.id)}>
-                <title>{`Drag to change the width (${a.widthMm} mm)`}</title>
-              </rect>
-            </g>
-          );
-        })}
+        <AislesLayer
+          plan={plan}
+          aisleById={aisleById}
+          rotation={rotation}
+          selectedIds={selectedAisleIds}
+          draggingId={drag.dragging?.id}
+          onStartDrag={handleElementDrag}
+        />
         {plan.bands.filter((b) => b.kind === 'row').map((b) => {
           const r = rowById.get(b.id)!;
+          const rowSelection = touchedSelectionRows.has(r.id) ? selection : undefined;
+          const rowInfraServed = selectedInfraServed && selectedInfraServed.rowIds.has(r.id)
+            ? selectedInfraServed.served
+            : NONE_INFRA_SERVED;
           return (
             <g key={r.id} opacity={ghost(r.id)}>
-              <RowDrawing lib={lib} designs={designs} layout={layout} row={r} rect={b.rect} powerW={rowPower.get(r.id) ?? 0} showHeader={!hidden.has('row-labels')}
-                rowAssignments={assignIndex.byRow.get(r.id) ?? []} itDesignIndex={itDesignIndex} crossPowerMap={crossPowerMap}
-                designMetrics={designMetrics} selectedInfraServed={selectedInfraServed} duplicateNames={duplicateNames}
-                selection={selection} onSelect={onSelect} onHeaderPointerDown={startDrag('row', r.id)} onRackPointerDown={rackDown} onDropRack={onDropRack}
-                onRackHover={(id, box) => setHover(id && box ? { id, box } : undefined)} />
+              <MemoRowDrawing lib={lib} designs={designs} layout={layout} row={r} rect={b.rect} powerW={rowPower.get(r.id) ?? 0} showHeader={!hidden.has('row-labels')}
+                rowAssignments={assignIndex.byRow.get(r.id) ?? EMPTY_ASSIGNMENTS} itDesignIndex={itDesignIndex} crossPowerMap={crossPowerMap}
+                designMetrics={designMetrics} designCableWarnings={designCableWarnings} designWidths={designWidths}
+                selectedInfraServed={rowInfraServed} duplicateNames={duplicateNames}
+                selection={rowSelection} onSelect={handleRowSelect}
+                onRowHeaderPointerDown={handleRowHeaderDown} onTileClick={handleTileClick}
+                onRackPointerDown={handleRackDown} onDropRack={onDropRack ? handleDropRack : undefined}
+                onRackHover={handleRackHover} />
             </g>
           );
         })}
-        <FeedLines layout={layout} plan={plan} loads={computeFacilityLoads(lib, designs, layout)}
-          highlight={(fid, tid) => isSel('facility', fid) || isSel('row', tid) || isSel('aisle', tid)} />
-        {layout.trays.filter((t) => !hidden.has(t.floating ? 'floating-trays' : 'trays')).map((t) => {
-          const rect = trayRect(plan, t);
-          return rect && (
-            <g key={t.id} opacity={ghost(t.id)}>
-              <AreaDrawing rect={rect} fill={TRAY_COLORS[t.kind]} opacity={0.35} label={`${t.kind} tray (${t.floating ? 'floating' : 'overhead'})`} dashed labelAt={0.8} axis={trayRunsEastWest(plan, t) ? 'x' : 'y'} overhead
-                cursor={t.floating ? axisResizeCursor(rotation, 'y') : 'move'} selected={isSel('tray', t.id)}
-                onPointerDown={startDrag('tray', t.id)} />
-            </g>
-          );
-        })}
-        {!hidden.has('cables') && <CrossTraces lib={lib} designs={designs} layout={layout} plan={plan} highlight={highlightIds}
-          onHover={(text, e) => setTraceTip(text && e ? { text, x: e.clientX, y: e.clientY } : undefined)} />}
+        <MemoFeedLines layout={layout} plan={plan} loads={facilityLoads} highlightedIds={feedHighlightIds} />
+        <TraysLayer
+          trays={layout.trays}
+          plan={plan}
+          rotation={rotation}
+          hideTrays={hidden.has('trays')}
+          hideFloatingTrays={hidden.has('floating-trays')}
+          selectedIds={selectedTrayIds}
+          draggingId={drag.dragging?.id}
+          onStartDrag={handleElementDrag}
+        />
+        {!hidden.has('cables') && <MemoCrossTraces lib={lib} designs={designs} layout={layout} plan={plan} highlight={highlightIds}
+          onHover={handleTraceHover} />}
         {sideBadges.map(({ id, label }) => {
           const a = layout.assignments.find((x) => x.id === id);
           const row = a && layout.rows.find((r) => r.id === a.rowId);

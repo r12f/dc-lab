@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { displayRackLabel, displayRowName } from '../../domain/layout/assign';
 import { formatTiles } from '../../domain/layout/tiles';
 import type { Library } from '../../domain/library/library';
@@ -24,18 +25,20 @@ function InfraTable({ lib, designs, layout }: { lib: Library; designs: DesignLoo
     return a ? displayRackLabel(a, rowById.get(a.rowId)) : id;
   };
   return (
-    <table className="table">
-      <thead><tr><th>Power / CDU</th><th>Serves</th><th className="num">Capacity / IT max</th></tr></thead>
-      <tbody>
-        {groups.map((g) => (
-          <tr key={`${g.role}:${g.infraIds.join()}`} className={g.ok && g.itIds.length ? '' : 'warn'}>
-            <td>{`${g.role === 'power' ? 'Power' : 'CDU'} ${g.infraIds.map(label).join(' + ')}`}</td>
-            <td>{g.itIds.map(label).join(', ') || '—'}</td>
-            <td className="num">{`${g.capacityKw.toFixed(1)} / ${g.loadKw.toFixed(1)} kW`}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="inspector-table-scroll">
+      <table className="table">
+        <thead><tr><th>Power / CDU</th><th>Serves</th><th className="num">Capacity / IT max</th></tr></thead>
+        <tbody>
+          {groups.map((g) => (
+            <tr key={`${g.role}:${g.infraIds.join()}`} className={g.ok && g.itIds.length ? '' : 'warn'}>
+              <td>{`${g.role === 'power' ? 'Power' : 'CDU'} ${g.infraIds.map(label).join(' + ')}`}</td>
+              <td>{g.itIds.map(label).join(', ') || '—'}</td>
+              <td className="num">{`${g.capacityKw.toFixed(1)} / ${g.loadKw.toFixed(1)} kW`}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -73,22 +76,24 @@ export function DcSummaryPanel({ lib, designs, layout, editor }: { lib: Library;
           { label: 'Max power', value: formatPower(m.maxW) },
           { label: 'Weight', value: formatWeight(m.weightKg) },
         ]} />
-        <table className="table">
-          <thead><tr><th>Row</th><th className="num">Tiles</th><th className="num">Power / budget</th><th className="num">PDU draw</th></tr></thead>
-          <tbody>
-            {m.rows.map((r) => {
-              const row = layout.rows.find((x) => x.id === r.rowId);
-              return (
-                <tr key={r.rowId} className={r.typicalW > r.budgetW || r.hasProblem ? 'warn' : ''}>
-                  <td>{row ? displayRowName(row) : r.rowId}</td>
-                  <td className="num">{`${formatTiles(r.tilesUsed)} / ${row?.tileCount ?? 0}`}</td>
-                  <td className="num">{`${formatPower(r.typicalW)} / ${formatPower(r.budgetW)}`}</td>
-                  <td className="num" title="Max power drawn from PDUs (power racks excluded)">{r.pduCount ? `${r.demandKw.toFixed(1)} kW / ${r.pduCount} PDU` : '—'}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <div className="inspector-table-scroll">
+          <table className="table">
+            <thead><tr><th>Row</th><th className="num">Tiles</th><th className="num">Power / budget</th><th className="num">PDU draw</th></tr></thead>
+            <tbody>
+              {m.rows.map((r) => {
+                const row = layout.rows.find((x) => x.id === r.rowId);
+                return (
+                  <tr key={r.rowId} className={r.typicalW > r.budgetW || r.hasProblem ? 'warn' : ''}>
+                    <td>{row ? displayRowName(row) : r.rowId}</td>
+                    <td className="num">{`${formatTiles(r.tilesUsed)} / ${row?.tileCount ?? 0}`}</td>
+                    <td className="num">{`${formatPower(r.typicalW)} / ${formatPower(r.budgetW)}`}</td>
+                    <td className="num" title="Max power drawn from PDUs (power racks excluded)">{r.pduCount ? `${r.demandKw.toFixed(1)} kW / ${r.pduCount} PDU` : '—'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
         <InfraTable lib={lib} designs={designs} layout={layout} />
         <WarningList warnings={m.warnings} />
       </Section>
@@ -99,3 +104,5 @@ export function DcSummaryPanel({ lib, designs, layout, editor }: { lib: Library;
     </>
   );
 }
+
+export const MemoDcSummaryPanel = memo(DcSummaryPanel);

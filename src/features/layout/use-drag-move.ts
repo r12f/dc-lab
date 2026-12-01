@@ -1,4 +1,4 @@
-import { useState, type PointerEvent } from 'react';
+import { useRef, useState, type PointerEvent } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { DcLayout } from '../../domain/layout/types';
 import { computeFloorPlan, nearestBand, reorderTo, rowOrder } from '../../domain/layout/floor-plan';
@@ -45,21 +45,30 @@ export const aisleWidth = (w: number, d: number) => Math.max(300, snap(w + d));
  * `preview` is the layout as it would be after release; render it while dragging.
  */
 export function useDragMove(lib: Library, designs: DesignLookup, layout: DcLayout, editor: LayoutEditor) {
+  const pressRef = useRef<Drag | undefined>(undefined);
   const [drag, setDrag] = useState<Drag>();
 
   const start = (kind: DragKind, id: string, ids: string[] = [id]) => (e: PointerEvent<SVGElement>) => {
     if (e.button !== 0) return;
-    const svg = e.currentTarget.closest('svg') as SVGSVGElement;
+    const svg = e.currentTarget.closest('svg') as SVGSVGElement | null;
+    if (!svg) return;
     const pt = toSvgPoint(planSpace(svg), e.clientX, e.clientY);
-    svg.setPointerCapture(e.pointerId);
-    setDrag({ kind, id, ids, x0: pt.x, y0: pt.y, x: pt.x, y: pt.y, moved: false });
+    try {
+      svg.setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic pointer events in tests may not have an active pointerId.
+    }
+    pressRef.current = { kind, id, ids, x0: pt.x, y0: pt.y, x: pt.x, y: pt.y, moved: false };
   };
 
   const move = (e: PointerEvent<SVGSVGElement>) => {
-    if (!drag) return;
+    const cur = pressRef.current;
+    if (!cur) return;
     const pt = toSvgPoint(planSpace(e.currentTarget), e.clientX, e.clientY);
-    const moved = drag.moved || Math.hypot(pt.x - drag.x0, pt.y - drag.y0) > DRAG_START_MM;
-    setDrag({ ...drag, x: pt.x, y: pt.y, moved });
+    const moved = cur.moved || Math.hypot(pt.x - cur.x0, pt.y - cur.y0) > DRAG_START_MM;
+    const next: Drag = { ...cur, x: pt.x, y: pt.y, moved };
+    pressRef.current = next;
+    if (moved) setDrag(next);
   };
 
   /** Whole rows / tiles a rack drag has moved: the row nearest the pointer vs the pressed rack's row. */
@@ -87,60 +96,63 @@ export function useDragMove(lib: Library, designs: DesignLookup, layout: DcLayou
   };
 
   /** Layout with the drag applied (or the layout itself when not dragging). */
-  const preview = (): DcLayout => {
-    if (!drag?.moved) return layout;
-    const dx = drag.x - drag.x0;
-    const dy = drag.y - drag.y0;
+  const computePreview = (d: Drag | undefined): DcLayout => {
+    if (!d?.moved) return layout;
+    const dx = d.x - d.x0;
+    const dy = d.y - d.y0;
     const plan = computeFloorPlan(layout);
-    switch (drag.kind) {
+    switch (d.kind) {
       case 'row':
       case 'aisle': {
-        const r = plan.rects.get(drag.id);
+        const r = plan.rects.get(d.id);
         // The band's own centre, moved with the pointer, picks the row block and the slot in it.
-        return r ? { ...layout, sequence: reorderTo(layout, drag.id, r.x + r.widthMm / 2 + dx, r.y + Math.min(r.depthMm, 2000) / 2 + dy) } : layout;
+        return r ? { ...layout, sequence: reorderTo(layout, d.id, r.x + r.widthMm / 2 + dx, r.y + Math.min(r.depthMm, 2000) / 2 + dy) } : layout;
       }
       case 'tray': {
-        const t = layout.trays.find((x) => x.id === drag.id);
+        const t = layout.trays.find((x) => x.id === d.id);
         // Floating trays slide north–south only (they always run across the rows).
         if (t?.floating) {
           const y = Math.max(0, Math.min(layout.room.depthMm - t.widthMm, snap((t.y ?? 0) + dy)));
-          return { ...layout, trays: layout.trays.map((x) => (x.id === drag.id ? { ...x, y } : x)) };
+          return { ...layout, trays: layout.trays.map((x) => (x.id === d.id ? { ...x, y } : x)) };
         }
-        const overId = nearestBand(plan, drag.x, drag.y);
-        return overId ? { ...layout, trays: layout.trays.map((x) => (x.id === drag.id ? { ...x, overId, offsetMm: x.overId === overId ? x.offsetMm : undefined } : x)) } : layout;
+        const overId = nearestBand(plan, d.x, d.y);
+        return overId ? { ...layout, trays: layout.trays.map((x) => (x.id === d.id ? { ...x, overId, offsetMm: x.overId === overId ? x.offsetMm : undefined } : x)) } : layout;
       }
       case 'aisle-width': {
-        const a = layout.aisles.find((x) => x.id === drag.id);
+        const a = layout.aisles.find((x) => x.id === d.id);
         if (!a) return layout;
         const widthMm = aisleWidth(a.widthMm, a.cross ? dy : dx);
-        return { ...layout, aisles: layout.aisles.map((x) => (x.id === drag.id ? { ...x, widthMm } : x)) };
+        return { ...layout, aisles: layout.aisles.map((x) => (x.id === d.id ? { ...x, widthMm } : x)) };
       }
       case 'assignment': {
-        const s = rackStep(drag);
-        const r = moveAssignments(lib, designs, layout, drag.ids, s.dRow, s.dTile);
+        const s = rackStep(d);
+        const r = moveAssignments(lib, designs, layout, d.ids, s.dRow, s.dTile);
         return r.error ? layout : r.layout;
       }
       case 'facility':
         return {
           ...layout,
-          facilities: layout.facilities.map((f) => (f.id === drag.id
+          facilities: layout.facilities.map((f) => (f.id === d.id
             ? { ...f, ...clampToRoom(layout, snap(f.x + dx), snap(f.y + dy), f.widthMm, f.depthMm) } : f)),
         };
       case 'door': {
         // Doors slide along the walls: the pointer picks the nearest wall and the spot on it.
-        const spot = nearestWallSpot(layout, drag.x, drag.y, layout.doors.find((d) => d.id === drag.id)?.widthMm ?? 0);
-        return { ...layout, doors: layout.doors.map((d) => (d.id === drag.id ? clampDoor(layout, { ...d, ...spot }) : d)) };
+        const spot = nearestWallSpot(layout, d.x, d.y, layout.doors.find((x) => x.id === d.id)?.widthMm ?? 0);
+        return { ...layout, doors: layout.doors.map((x) => (x.id === d.id ? clampDoor(layout, { ...x, ...spot }) : x)) };
       }
     }
     return layout;
   };
 
+  const preview = (): DcLayout => computePreview(drag);
+
   /** Commits the drag. Returns true when something was dragged (callers then skip the click). */
   const end = (): boolean => {
-    const d = drag;
-    setDrag(undefined);
+    const d = pressRef.current;
+    pressRef.current = undefined;
     if (!d?.moved) return false;
-    const p = preview();
+    setDrag(undefined);
+    const p = computePreview(d);
     if (d.kind === 'row' || d.kind === 'aisle') editor.setSequence(p.sequence);
     else if (d.kind === 'tray') {
       const t = p.trays.find((x) => x.id === d.id);
