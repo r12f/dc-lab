@@ -57,30 +57,24 @@ export function memoizeDesigns(designs: DesignLookup): DesignLookup {
   };
 }
 
-export function servedRacks(
+function servedRacksWithRole(
   lib: Library,
-  rawDesigns: DesignLookup,
+  designs: DesignLookup,
+  roleOf: (a: RackAssignment) => RackRole,
   layout: DcLayout,
   infra: RackAssignment,
   index?: AssignmentIndex,
 ): RackAssignment[] {
-  const designs = memoizeDesigns(rawDesigns);
-  const roleByDesign = new Map<string, RackRole>();
-  const roleOf = (a: RackAssignment): RackRole => {
-    let r = roleByDesign.get(a.designId);
-    if (!r) {
-      r = assignmentRole(lib, designs, a);
-      roleByDesign.set(a.designId, r);
-    }
-    return r;
-  };
   const role = roleOf(infra);
   if (role === 'it' || role === 'chiller') return [];
-  const isIt = (a: RackAssignment) => roleOf(a) === 'it';
   if (infra.serves) {
-    return infra.serves
-      .map((id) => (index ? index.byId.get(id) : layout.assignments.find((a) => a.id === id)))
-      .filter((a): a is RackAssignment => !!a && isIt(a));
+    const out: RackAssignment[] = [];
+    for (let k = 0; k < infra.serves.length; k++) {
+      const id = infra.serves[k];
+      const a = index ? index.byId.get(id) : layout.assignments.find((x) => x.id === id);
+      if (a && roleOf(a) === 'it') out.push(a);
+    }
+    return out;
   }
   const row = index
     ? (index.byRow.get(infra.rowId) ?? [])
@@ -100,6 +94,26 @@ export function servedRacks(
     }
   }
   return out.sort((a, b) => a.startTile - b.startTile);
+}
+
+export function servedRacks(
+  lib: Library,
+  rawDesigns: DesignLookup,
+  layout: DcLayout,
+  infra: RackAssignment,
+  index?: AssignmentIndex,
+): RackAssignment[] {
+  const designs = memoizeDesigns(rawDesigns);
+  const roleByDesign = new Map<string, RackRole>();
+  const roleOf = (a: RackAssignment): RackRole => {
+    let r = roleByDesign.get(a.designId);
+    if (!r) {
+      r = assignmentRole(lib, designs, a);
+      roleByDesign.set(a.designId, r);
+    }
+    return r;
+  };
+  return servedRacksWithRole(lib, designs, roleOf, layout, infra, index);
 }
 
 export interface InfraGroup {
@@ -154,7 +168,7 @@ export function infraGroups(
     }
     return r;
   };
-  const served = new Map(infra.map((a) => [a.id, servedRacks(lib, designs, layout, a, index)]));
+  const served = new Map(infra.map((a) => [a.id, servedRacksWithRole(lib, designs, roleOf, layout, a, index)]));
   const owner = new Map<string, string>();
   for (const a of infra) {
     for (const it of served.get(a.id)!) {
@@ -163,18 +177,18 @@ export function infraGroups(
       else owner.set(it.id, a.id);
     }
   }
-  const groups = new Map<string, { group: InfraGroup; itSet: Set<string> }>();
+  const groups = new Map<string, { group: InfraGroup; itSet: Set<string>; capacityW: number }>();
   for (const a of infra) {
     const root = find(a.id);
     let entry = groups.get(root);
     if (!entry) {
-      entry = { group: { role, infraIds: [], itIds: [], capacityKw: 0, loadKw: 0, ok: true }, itSet: new Set() };
+      entry = { group: { role, infraIds: [], itIds: [], capacityKw: 0, loadKw: 0, ok: true }, itSet: new Set(), capacityW: 0 };
       groups.set(root, entry);
     }
     const { group: g, itSet } = entry;
     g.infraIds.push(a.id);
     const rm = m(a);
-    g.capacityKw += role === 'power' ? (rm?.supplyCapacityW ?? 0) / 1000 : rm?.coolingCapacityKw ?? 0;
+    entry.capacityW += role === 'power' ? (rm?.supplyCapacityW ?? 0) : (rm?.coolingCapacityKw ?? 0) * 1000;
     for (const it of served.get(a.id)!) {
       if (!itSet.has(it.id)) {
         itSet.add(it.id);
@@ -184,12 +198,14 @@ export function infraGroups(
   }
   const crossPower = crossCablePowerByAssignment(lib, designs, layout);
   const out: InfraGroup[] = [];
-  for (const { group: g } of groups.values()) {
-    g.loadKw = g.itIds.reduce((n, id) => {
+  for (const { group: g, capacityW } of groups.values()) {
+    g.capacityKw = capacityW / 1000;
+    const loadW = g.itIds.reduce((n, id) => {
       const a = index.byId.get(id);
-      return n + (a ? ((m(a)?.maxW ?? 0) + (crossPower.get(a.id) ?? 0)) / 1000 : 0);
+      return n + (a ? (m(a)?.maxW ?? 0) + (crossPower.get(a.id) ?? 0) : 0);
     }, 0);
-    g.ok = g.capacityKw >= g.loadKw;
+    g.loadKw = loadW / 1000;
+    g.ok = g.capacityKw + EPS >= g.loadKw;
     out.push(g);
   }
   return out;
