@@ -179,7 +179,7 @@ spec is written as several specs.
 | `key` | one string template (`"${su}"`, `"${su}.${plane}"`): members with the same key value form one instance. No key = the whole group is one instance. |
 | `filters` | only the members whose key values match: `{ plane: "2" }`, ranges allowed (`{ plane.index: 1-15 }`) |
 | `ports` | the pool both ends take their ports from |
-| `map` | optional: `[ { from: ["1", "5"], to: "1" } ]` — which `from` key values link to which `to` key value. Without it, instances with equal key values link. |
+| `map` | optional: `[ { from: ["1", "5"], to: "1" } ]` — which `from` key values link to which `to` key value (requires `key` on both `from` and `to`). Without it, instances with equal key values link. |
 | `pattern` | `{ type, per_pair }` |
 | `cable` | optional: the cable joining both ends of the link — an item type id of Optics & Cables (`mpo12-smf`, `dac-800g`, `cat6a`) |
 
@@ -311,7 +311,7 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
   - a link spec: name and its link count, per end the group, port pool, key (with clickable `${<key>}` and
     `${<key>.index}` variable chips for that end's group) and filters (`<key>` or `<key>.index` with value/range,
     `+ Add filter`, written as a flow map), the pattern (mesh / round-robin, per pair), `map` (`from` values → `to`
-    value rows as YAML strings, `+ Add mapping`), and the cable. **Delete** removes it, and **✕**
+    value rows as YAML strings, `+ Add mapping` enabled when both ends set a `Key`), and the cable. **Delete** removes it, and **✕**
     deselects back to **DC spec**.
 
   A text field commits on Enter or leaving it (Esc restores). Each edit rewrites only the lines (or, in a flow
@@ -321,7 +321,7 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
   and `filters`), and `mapping` `set_keys`; renaming a pool renames the link ends using it. The panel needs the file to parse.
 - **Left pane — code**: the YAML source, monospace, line numbers, Tab inserts two spaces. Under it the problems found
   in the file (YAML syntax with its line; keys a group, partition or pool does not take; undefined groups, pools or
-  partition keys; `per` naming an unknown, forward, cyclic or multi-key parent; a partition `count` that does not split the group or each parent set into whole equal sets; `sizes` with invalid/overlapping range keys or sums not matching `group.count` / each parent set's size; map values that are not strings; a pool too small for a link spec; device types, pool ports,
+  partition keys; `per` naming an unknown, forward, cyclic or multi-key parent; a partition `count` that does not split the group or each parent set into whole equal sets; `sizes` with invalid/overlapping range keys or sums not matching `group.count` / each parent set's size; `map` without `from.key` and `to.key`, or map values that are not strings; a pool too small for a link spec; device types, pool ports,
   optics, cables and link speeds checked against the Devices and Optics & Cables modules). The divider to the diagram is draggable
   (double-click resets); « hides the pane to a rail (» Code, with the problem count) and » shows it again,
   remembered across sessions.

@@ -1,5 +1,5 @@
 import { analyzeGroupPartitions, type EqualAnalyzedPartition } from './partitions';
-import { keyVars, type VEnd, type VGroup, type VLink, type VirtualTopo } from './virtual';
+import { hasMappedEndKeys, keyVars, type VEnd, type VGroup, type VLink, type VirtualTopo } from './virtual';
 
 /** One concrete member-to-member port pair expanded from a virtual topology link spec. */
 export interface RawPortPair {
@@ -102,11 +102,12 @@ function pairInstances(
 ): [GroupMember[], GroupMember[]][] {
   const pairs: [GroupMember[], GroupMember[]][] = [];
   if (link.map.length > 0) {
+    if (!hasMappedEndKeys(link)) return pairs;
     for (const entry of link.map) {
-      const toDevs = link.to.key ? toInstances.get(entry.to) : toInstances.get('');
+      const toDevs = toInstances.get(entry.to);
       if (!toDevs?.length) continue;
       for (const fromKey of entry.from) {
-        const fromDevs = link.from.key ? fromInstances.get(fromKey) : fromInstances.get('');
+        const fromDevs = fromInstances.get(fromKey);
         if (fromDevs?.length) pairs.push([fromDevs, toDevs]);
       }
     }
@@ -432,11 +433,12 @@ function pairInstancesCompact(
 ): [Int32Array, Int32Array][] {
   const pairs: [Int32Array, Int32Array][] = [];
   if (link.map.length > 0) {
+    if (!hasMappedEndKeys(link)) return pairs;
     for (const entry of link.map) {
-      const toDevs = link.to.key ? toInstances.get(entry.to) : toInstances.get('');
+      const toDevs = toInstances.get(entry.to);
       if (!toDevs?.length) continue;
       for (const fromKey of entry.from) {
-        const fromDevs = link.from.key ? fromInstances.get(fromKey) : fromInstances.get('');
+        const fromDevs = fromInstances.get(fromKey);
         if (fromDevs?.length) pairs.push([fromDevs, toDevs]);
       }
     }

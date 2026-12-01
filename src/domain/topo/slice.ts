@@ -749,7 +749,7 @@ export function sliceTopo(v: VirtualTopo, nesting: Map<string, string[]>): Slice
     if (!ga || !gb) continue;
     const fromTpl = parseKeyTemplate(l.from.key);
     const toTpl = parseKeyTemplate(l.to.key);
-    if (!fromTpl && !toTpl) continue;
+    if (!fromTpl || !toTpl) continue;
 
     const modelA = getModel(ga);
     const modelB = getModel(gb);
@@ -757,8 +757,8 @@ export function sliceTopo(v: VirtualTopo, nesting: Map<string, string[]>): Slice
     const allFromMatchesInOrder: Record<string, string>[] = [];
 
     for (const m of l.map) {
-      const toRaw = toTpl ? m.to : '';
-      const toVars = toTpl ? matchKeyTemplate(toTpl, m.to, gb, modelB) : {};
+      const toRaw = m.to;
+      const toVars = matchKeyTemplate(toTpl, m.to, gb, modelB);
       if (!toVars) continue;
       let bucket = targetByRaw.get(toRaw);
       if (!bucket) {
@@ -766,7 +766,7 @@ export function sliceTopo(v: VirtualTopo, nesting: Map<string, string[]>): Slice
         targetByRaw.set(toRaw, bucket);
       }
       for (const fk of m.from) {
-        const fv = fromTpl ? matchKeyTemplate(fromTpl, fk, ga, modelA) : {};
+        const fv = matchKeyTemplate(fromTpl, fk, ga, modelA);
         if (!fv) continue;
         bucket.fromMatches.push(fv);
         allFromMatchesInOrder.push(fv);

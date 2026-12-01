@@ -1,4 +1,5 @@
 import { Fragment, useMemo, useRef, useState } from 'react';
+import { keyVars } from '../../domain/topo/virtual';
 import type { YamlValue } from '../../domain/topo/yaml';
 import { flowYaml, type YamlPath } from '../../domain/topo/yaml-edit';
 import { Button } from '../../ui/button';
@@ -284,21 +285,69 @@ export function LinkEndFiltersEditor({ side, filters, partitionKeys, onSetField 
   );
 }
 
+export function linkMapKeyGuidance(fromKey: string, toKey: string, hasRows: boolean): string | undefined {
+  const fk = fromKey.trim();
+  const tk = toKey.trim();
+  const fromValid = keyVars(fk).length > 0;
+  const toValid = keyVars(tk).length > 0;
+  if (fromValid && toValid) return undefined;
+
+  if (!fk && !tk) {
+    return hasRows ? 'Map requires From key and To key.' : 'Set From key and To key to map partition values.';
+  }
+  if (!fk && toValid) {
+    return hasRows
+      ? 'Map requires From key and To key (From key is not set).'
+      : 'Set From key to map partition values.';
+  }
+  if (fromValid && !tk) {
+    return hasRows
+      ? 'Map requires From key and To key (To key is not set).'
+      : 'Set To key to map partition values.';
+  }
+  if (!fromValid && !toValid) {
+    return hasRows
+      ? 'Map requires ${partition} variables in From key and To key.'
+      : 'Set ${partition} variables in From key and To key to map partition values.';
+  }
+  if (!fromValid) {
+    return hasRows
+      ? 'Map requires a ${partition} variable in From key.'
+      : 'From key needs a ${partition} variable to map partition values.';
+  }
+  return hasRows
+    ? 'Map requires a ${partition} variable in To key.'
+    : 'To key needs a ${partition} variable to map partition values.';
+}
+
 export interface LinkMapEditorProps {
   map: YamlValue | undefined;
+  fromKey?: string;
+  toKey?: string;
   onSetField(path: YamlPath, value: YamlValue | undefined): void;
 }
 
-export function LinkMapEditor({ map, onSetField }: LinkMapEditorProps) {
+export function LinkMapEditor({ map, fromKey, toKey, onSetField }: LinkMapEditorProps) {
   const rows = Array.isArray(map) ? map : [];
+  const keysProvided = fromKey !== undefined || toKey !== undefined;
+  const guidance = keysProvided ? linkMapKeyGuidance(fromKey ?? '', toKey ?? '', rows.length > 0) : undefined;
+  const canAddMapping = guidance === undefined;
 
   const addMapping = () => {
+    if (!canAddMapping) return;
     const nextVal = String(rows.length + 1);
     onSetField(['map', rows.length], { from: [nextVal], to: nextVal });
   };
 
   return (
-    <Section title="Map" actions={<Button className="btn-sm" onClick={addMapping}>+ Add mapping</Button>}>
+    <Section title="Map" actions={
+      <Button className="btn-sm" disabled={!canAddMapping} title={guidance} onClick={addMapping}>
+        + Add mapping
+      </Button>
+    }>
+      {guidance && (
+        <p className={rows.length > 0 ? 'warn topo-insp-note' : 'muted topo-insp-note'}>{guidance}</p>
+      )}
       {rows.length > 0 && (
         <div className="topo-insp-grid map" aria-label="Link map">
           <span className="head">From</span>
