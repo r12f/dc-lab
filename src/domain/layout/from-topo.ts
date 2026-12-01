@@ -25,7 +25,7 @@ import {
   type AnalyzedPartition,
   type GroupPartitionModel,
 } from '../topo/partitions';
-import { isSelfInstanceLink, keyVars, type VEnd, type VGroup, type VirtualTopo, type VLink } from '../topo/virtual';
+import { hasMappedEndKeys, isSelfInstanceLink, keyVars, type VEnd, type VGroup, type VirtualTopo, type VLink } from '../topo/virtual';
 import { rackLabel } from './assign';
 import { computeFloorPlan, type FloorPlan } from './floor-plan';
 import { tileWidthOf, type DesignLookup } from './tiles';
@@ -632,11 +632,12 @@ function pairInstanceSlices(
 ): [InstanceSlice, InstanceSlice][] {
   const pairs: [InstanceSlice, InstanceSlice][] = [];
   if (link.map.length > 0) {
+    if (!hasMappedEndKeys(link)) return pairs;
     for (const entry of link.map) {
-      const toSlice = link.to.key ? toInstances.get(entry.to) : toInstances.get('');
+      const toSlice = toInstances.get(entry.to);
       if (!toSlice) continue;
       for (const fk of entry.from) {
-        const fromSlice = link.from.key ? fromInstances.get(fk) : fromInstances.get('');
+        const fromSlice = fromInstances.get(fk);
         if (fromSlice) pairs.push([fromSlice, toSlice]);
       }
     }
@@ -1092,7 +1093,7 @@ function resolvePodMembership(
           (l.from.group === g.name && prevNames.has(l.to.group)) ||
           (l.to.group === g.name && prevNames.has(l.from.group)),
       );
-      const hasExplicitMap = sameTierLinks.some((l) => l.map.length > 0);
+      const hasExplicitMap = sameTierLinks.some((l) => l.map.length > 0 && hasMappedEndKeys(l));
 
       // Check co-located same-bundle base group sharing identical outer partition arity, or direct tier-0 link concentration.
       const myBundle = bundleOfGroup.get(g.name);

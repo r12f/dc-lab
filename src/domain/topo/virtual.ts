@@ -445,12 +445,33 @@ export function parseVirtual(source: string): VirtualTopo {
         perPair = parsedPerPair;
       }
     }
-    const map = (Array.isArray(t.map) ? t.map : []).filter(isObj).map((m) => ({
+    if (t.map !== undefined && t.map !== null && !Array.isArray(t.map)) {
+      problems.push({ message: `${name}: map must be a list` });
+    }
+    const rawMapEntries = Array.isArray(t.map) ? t.map : [];
+    const map = rawMapEntries.filter(isObj).map((m) => ({
       from: (Array.isArray(m.from) ? m.from : [m.from]).map((x) => String(x)), to: String(m.to),
     }));
-    for (const m of Array.isArray(t.map) ? t.map : []) {
-      if (isObj(m) && (typeof m.to !== 'string' || (Array.isArray(m.from) && m.from.some((x) => typeof x !== 'string')))) {
+    for (const m of rawMapEntries) {
+      if (!isObj(m)) {
+        problems.push({ message: `${name}: map entries must be maps ({ from, to })` }); break;
+      }
+      if (
+        typeof m.to !== 'string' ||
+        (Array.isArray(m.from) ? m.from.some((x) => typeof x !== 'string') : typeof m.from !== 'string')
+      ) {
         problems.push({ message: `${name}: map values must be strings ("1", not 1)` }); break;
+      }
+    }
+    if (rawMapEntries.length > 0 && from && to) {
+      const hasFromKey = Boolean(from.key && from.key.trim().length > 0);
+      const hasToKey = Boolean(to.key && to.key.trim().length > 0);
+      if (!hasFromKey && !hasToKey) {
+        problems.push({ message: `${name}: map requires from.key and to.key` });
+      } else if (!hasFromKey) {
+        problems.push({ message: `${name}: map requires from.key and to.key (from.key is not set)` });
+      } else if (!hasToKey) {
+        problems.push({ message: `${name}: map requires from.key and to.key (to.key is not set)` });
       }
     }
     if (!from || !to) continue;
@@ -1116,11 +1137,16 @@ interface LinkSizing {
   readonly sharedIntraPoolPorts?: number;
 }
 
-function mapDisplayFanIn(l: VLink): number {
+/** True when both `from.key` and `to.key` contain at least one `${variable}` token required by `map`. */
+export function hasMappedEndKeys(l: Pick<VLink, 'from' | 'to'>): boolean {
+  return keyVars(l.from.key ?? '').length > 0 && keyVars(l.to.key ?? '').length > 0;
+}
+
+/** Nominal maximum `from` fan-in per `to` target declared in `l.map`. */
+export function mapDisplayFanIn(l: Pick<VLink, 'map'>): number {
   const byTo = new Map<string, number>();
   for (const m of l.map) {
-    const toKey = l.to.key ? m.to : '';
-    byTo.set(toKey, (byTo.get(toKey) ?? 0) + m.from.length);
+    byTo.set(m.to, (byTo.get(m.to) ?? 0) + m.from.length);
   }
   return Math.max(1, ...byTo.values());
 }
@@ -1136,6 +1162,7 @@ function evaluateLinkSizing(
   gb: VGroup,
   groups: ReadonlyMap<string, VGroup>,
 ): LinkSizing | undefined {
+  if (l.map.length > 0 && !hasMappedEndKeys(l)) return undefined;
   const a = instances(ga, l.from);
   const b = instances(gb, l.to);
   if (!a || !b) return undefined;
@@ -1238,17 +1265,16 @@ function evaluateLinkSizing(
     let pairs = 0;
     let links = 0;
     for (const m of l.map) {
-      const toKey = l.to.key ? m.to : '';
-      const szB = resolveInstanceSize(b, Boolean(l.to.key), toKey);
+      const toKey = m.to;
+      const szB = resolveInstanceSize(b, true, toKey);
       if (szB <= 0) continue;
       for (const fk of m.from) {
-        const fromKey = l.from.key ? fk : '';
-        const szA = resolveInstanceSize(a, Boolean(l.from.key), fromKey);
+        const szA = resolveInstanceSize(a, true, fk);
         if (szA <= 0) continue;
         pairs++;
         matchedFanInByTo.set(toKey, (matchedFanInByTo.get(toKey) ?? 0) + 1);
         const addFrom = (l.pattern === 'mesh' ? szB : 1) * perPair;
-        byFromPorts.set(fromKey, (byFromPorts.get(fromKey) ?? 0) + addFrom);
+        byFromPorts.set(fk, (byFromPorts.get(fk) ?? 0) + addFrom);
         fromPeersByTo.set(toKey, (fromPeersByTo.get(toKey) ?? 0) + szA);
         links += (l.pattern === 'mesh' ? szA * szB : szA) * perPair;
       }
@@ -1259,7 +1285,7 @@ function evaluateLinkSizing(
     }
     let toPorts = 0;
     for (const [toKey, totalFrom] of fromPeersByTo) {
-      const szB = resolveInstanceSize(b, Boolean(l.to.key), toKey);
+      const szB = resolveInstanceSize(b, true, toKey);
       const p = (l.pattern === 'mesh' ? totalFrom : Math.ceil(totalFrom / szB)) * perPair;
       if (p > toPorts) toPorts = p;
     }
