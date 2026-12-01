@@ -110,6 +110,11 @@ export interface GroupPartitionModel {
   nestedInnerValues(outerKey: string, outerVal: string, innerKey: string): NestedFlatSpan | undefined;
   /** Exact number of group members matching every `partKey -> value` entry in `coords`. */
   countMatchingSubset(coords: Readonly<Record<string, string>>): number;
+  /**
+   * 0-based `memberIdx` (`0 <= memberIdx < total`) of the `ordinal`-th (`1`-based, `ordinal >= 1`) group member
+   * matching every `partKey -> value` entry in `coords`, or `undefined` when out of range or no member matches.
+   */
+  nthMatchingMember(coords: Readonly<Record<string, string>>, ordinal: number): number | undefined;
 }
 
 function gcd(a: number, b: number): number {
@@ -1142,6 +1147,162 @@ function buildGroupPartitionModelUncached(group: PartitionGroupInput): GroupPart
     return sum;
   };
 
+  const nthMatchingSingleKey = (key: string, val: string, z: number): number | undefined => {
+    const p = byKey.get(key);
+    if (!p || !isValidValueForPartition(p, val)) return undefined;
+    if (p.kind === 'equal') {
+      const idx = Number(val) - 1;
+      const totalMatches = (total / p.period) * p.stride;
+      if (z >= totalMatches) return undefined;
+      const periodRep = Math.floor(z / p.stride);
+      const offset = z % p.stride;
+      return periodRep * p.period + idx * p.stride + offset;
+    }
+    if (p.singleIntervalByValue) {
+      const j = p.singleIntervalByValue.get(val);
+      if (j === undefined) return undefined;
+      const start = p.starts[j];
+      const len = p.ends[j] - start;
+      return z < len ? start + z : undefined;
+    }
+    let rem = z;
+    for (let j = 0; j < p.starts.length; j++) {
+      if (p.values[j] !== val) continue;
+      const len = p.ends[j] - p.starts[j];
+      if (rem < len) return p.starts[j] + rem;
+      rem -= len;
+    }
+    return undefined;
+  };
+
+  const nthMatchingMember = (coords: Readonly<Record<string, string>>, ordinal: number): number | undefined => {
+    if (!Number.isSafeInteger(ordinal) || ordinal < 1) return undefined;
+    const z = ordinal - 1;
+    const entries = Object.entries(coords);
+    if (entries.length === 0) {
+      return z < total ? z : undefined;
+    }
+    for (const [k, v] of entries) {
+      const p = byKey.get(k);
+      if (!p || !isValidValueForPartition(p, v)) return undefined;
+    }
+
+    if (entries.length === 1) {
+      const [[k0, v0]] = entries;
+      return nthMatchingSingleKey(k0, v0, z);
+    }
+
+    if (entries.length === 2) {
+      const [[k1, v1], [k2, v2]] = entries;
+      const p1 = byKey.get(k1)!;
+      const p2 = byKey.get(k2)!;
+      if (p1.kind === 'equal' && p2.kind === 'equal' && areOnSingleChain([k1, k2])) {
+        const [coarse, vCoarse, fine, vFine] =
+          p1.scopeKeys.length < p2.scopeKeys.length
+            ? ([p1, v1, p2, v2] as const)
+            : ([p2, v2, p1, v1] as const);
+        const idxCoarse = Number(vCoarse) - 1;
+        const idxFine = Number(vFine) - 1;
+        const innerPeriodsPerCoarse = coarse.stride / fine.period;
+        const membersPerCoarse = innerPeriodsPerCoarse * fine.stride;
+        const totalMatches = (total / coarse.period) * membersPerCoarse;
+        if (z >= totalMatches) return undefined;
+        const coarseRep = Math.floor(z / membersPerCoarse);
+        const remInCoarse = z % membersPerCoarse;
+        const finePeriodRep = Math.floor(remInCoarse / fine.stride);
+        const offsetInFine = remInCoarse % fine.stride;
+        return (
+          coarseRep * coarse.period +
+          idxCoarse * coarse.stride +
+          finePeriodRep * fine.period +
+          idxFine * fine.stride +
+          offsetInFine
+        );
+      }
+
+      const flatPair = flatNestsInside(k1, k2)
+        ? ([k1, v1, k2, v2] as const)
+        : flatNestsInside(k2, k1)
+          ? ([k2, v2, k1, v1] as const)
+          : undefined;
+      if (flatPair) {
+        const [ok, ov, ik, iv] = flatPair;
+        const innerSpan = nestedInnerValues(ok, ov, ik);
+        if (!innerSpan) return undefined;
+        const inside =
+          innerSpan.rangeStart !== undefined && innerSpan.rangeEnd !== undefined
+            ? /^\d+$/.test(iv) &&
+              Number(iv) >= innerSpan.rangeStart &&
+              Number(iv) <= innerSpan.rangeEnd &&
+              String(Number(iv)) === iv
+            : innerSpan.values?.includes(iv) ?? false;
+        if (!inside) return undefined;
+        return nthMatchingSingleKey(ik, iv, z);
+      }
+    }
+
+    if (leafLayout.kind === 'explicit') {
+      let rem = z;
+      for (let s = 0; s < leafLayout.starts.length; s++) {
+        const m = leafLayout.starts[s];
+        let match = true;
+        for (let e = 0; e < entries.length; e++) {
+          if (valueAt(entries[e][0], m) !== entries[e][1]) {
+            match = false;
+            break;
+          }
+        }
+        if (!match) continue;
+        const len = leafLayout.ends[s] - m;
+        if (rem < len) return m + rem;
+        rem -= len;
+      }
+      return undefined;
+    }
+
+    if (leafLayout.kind === 'periodic') {
+      const { period, cutsInPeriod } = leafLayout;
+      const reps = total / period;
+      let rem = z;
+      for (let q = 0; q < reps; q++) {
+        const base = q * period;
+        for (let c = 0; c < cutsInPeriod.length; c++) {
+          const cStart = cutsInPeriod[c];
+          const cEnd = c + 1 < cutsInPeriod.length ? cutsInPeriod[c + 1] : period;
+          const m = base + cStart;
+          let match = true;
+          for (let e = 0; e < entries.length; e++) {
+            if (valueAt(entries[e][0], m) !== entries[e][1]) {
+              match = false;
+              break;
+            }
+          }
+          if (!match) continue;
+          const len = cEnd - cStart;
+          if (rem < len) return m + rem;
+          rem -= len;
+        }
+      }
+      return undefined;
+    }
+
+    const step = leafLayout.leafSize;
+    let rem = z;
+    for (let m = 0; m < total; m += step) {
+      let match = true;
+      for (let e = 0; e < entries.length; e++) {
+        if (valueAt(entries[e][0], m) !== entries[e][1]) {
+          match = false;
+          break;
+        }
+      }
+      if (!match) continue;
+      if (rem < step) return m + rem;
+      rem -= step;
+    }
+    return undefined;
+  };
+
   return {
     total,
     partitions: analyzed,
@@ -1159,6 +1320,7 @@ function buildGroupPartitionModelUncached(group: PartitionGroupInput): GroupPart
     canNestInDiagram,
     nestedInnerValues,
     countMatchingSubset,
+    nthMatchingMember,
   };
 }
 

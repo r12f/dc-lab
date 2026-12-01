@@ -205,6 +205,43 @@ function slicePeerFromCandidates(peerGroup: VGroup, peerKey: string, candidates:
   return { values: pick(valid), order };
 }
 
+function pairedKeyVars(keyA?: string, keyB?: string): [string, string][] {
+  if (!keyA || !keyB) return [];
+  const varsA = keyVars(keyA);
+  const varsB = keyVars(keyB);
+  if (!varsA.length || varsA.length !== varsB.length) return [];
+  const litsA = keyA.split(/\$\{[\w.-]+\}/);
+  const litsB = keyB.split(/\$\{[\w.-]+\}/);
+  if (litsA.length !== litsB.length || !litsA.every((lit, i) => lit === litsB[i])) return [];
+  return varsA.map((va, i) => [va, varsB[i]]);
+}
+
+function slicePartitionAgainstIndex(
+  peerGroup: VGroup,
+  peerKey: string,
+  indexGroup: VGroup,
+  indexVar: string,
+): KeySlice | undefined {
+  const baseKey = indexVar.slice(0, -6);
+  const ap = analyzeGroupPartitions(indexGroup)?.byKey.get(baseKey);
+  if (!ap || ap.bucketMax <= 0) return undefined;
+  const maxIdx = ap.bucketMax;
+  const pb = peerGroup.partitions.find((x) => x.key === peerKey);
+  if (!pb) return undefined;
+  if (!pb.sizes) {
+    if (pb.count <= maxIdx) return undefined;
+    return slicePeerFromCandidates(peerGroup, peerKey, pickNumericRange(maxIdx));
+  }
+  const order = Object.keys(pb.sizes);
+  const valid = order.filter((v) => {
+    if (!/^\d+$/.test(v)) return false;
+    const n = Number(v);
+    return Number.isSafeInteger(n) && n >= 1 && n <= maxIdx && String(n) === v;
+  });
+  if (valid.length === order.length) return undefined;
+  return { values: pick(valid), order };
+}
+
 /**
  * Slice of a topology for the drawn nesting of each group.
  * - A mapped link: the first, second and last of its to values; for each, the first, second and last from values
@@ -216,14 +253,20 @@ export function sliceTopo(v: VirtualTopo, nesting: Map<string, string[]>): Slice
   const slice: Slice = new Map(v.groups.map((g) => [g.name, new Map()]));
   const group = new Map(v.groups.map((g) => [g.name, g]));
   const drawn = (g: string, k: string) => !!nesting.get(g)?.includes(k);
+  const singleKeyVar = (tmpl?: string): string | undefined => {
+    const m = /^\$\{([\w.-]+)\}$/.exec(tmpl?.trim() ?? '');
+    return m ? m[1] : undefined;
+  };
   for (const l of v.links) {
     if (!l.map.length || l.from.group === l.to.group) continue;
-    const [ka] = keyVars(l.from.key ?? ''); const [kb] = keyVars(l.to.key ?? '');
-    if (!ka || !kb || !drawn(l.to.group, kb)) continue;
+    if (!l.from.key || !keyVars(l.from.key).length) continue;
+    const kb = singleKeyVar(l.to.key);
+    if (!kb || !drawn(l.to.group, kb)) continue;
     const to = slice.get(l.to.group)!; const from = slice.get(l.from.group)!;
     const targets = [...new Set(l.map.map((m) => m.to))];
     if (!to.has(kb)) to.set(kb, { values: pick(targets), order: targets, fromMap: true });
-    if (!from.has(ka) && drawn(l.from.group, ka)) {
+    const ka = singleKeyVar(l.from.key);
+    if (ka && !from.has(ka) && drawn(l.from.group, ka)) {
       const tv = to.get(kb)!.values;
       from.set(ka, { values: tv.flatMap((t) => pick(l.map.filter((m) => m.to === t).flatMap((m) => m.from))), order: l.map.flatMap((m) => m.from), fromMap: true });
     }
@@ -233,51 +276,71 @@ export function sliceTopo(v: VirtualTopo, nesting: Map<string, string[]>): Slice
     changed = false;
     for (const l of v.links) {
       if (l.map.length || l.from.group === l.to.group) continue;
-      const [ka] = keyVars(l.from.key ?? ''); const [kb] = keyVars(l.to.key ?? '');
-      if (!ka || !kb || !drawn(l.from.group, ka) || !drawn(l.to.group, kb)) continue;
-      const ga = group.get(l.from.group)!;
-      const gb = group.get(l.to.group)!;
-      const flatOuterA = flatOuterKeyForInner(ga, nesting.get(ga.name), ka);
-      const flatOuterB = flatOuterKeyForInner(gb, nesting.get(gb.name), kb);
-      if (flatOuterA || flatOuterB) continue;
-
+      const ga = group.get(l.from.group);
+      const gb = group.get(l.to.group);
+      if (!ga || !gb) continue;
       const a = slice.get(l.from.group)!; const b = slice.get(l.to.group)!;
-      if (a.has(ka) && b.has(kb)) continue;
-      if (a.has(ka)) b.set(kb, a.get(ka)!);
-      else if (b.has(kb)) a.set(ka, b.get(kb)!);
-      else {
-        const pa = ga.partitions.find((x) => x.key === ka);
-        const pb = gb.partitions.find((x) => x.key === kb);
-        if (pa && !pa.sizes && pb && !pb.sizes) {
-          const shared = makeNumericKeySlice(Math.min(pa.count, pb.count));
-          a.set(ka, shared);
-          b.set(kb, shared);
-        } else {
-          const inB = new Set(allValues(gb, kb));
-          const common = allValues(ga, ka).filter((x) => inB.has(x));
-          a.set(ka, { values: pick(common), order: common });
-          b.set(kb, a.get(ka)!);
+      for (const [ka, kb] of pairedKeyVars(l.from.key, l.to.key)) {
+        if (ka.endsWith('.index') && !kb.endsWith('.index')) {
+          if (!b.has(kb) && drawn(gb.name, kb) && !flatOuterKeyForInner(gb, nesting.get(gb.name), kb)) {
+            const s = slicePartitionAgainstIndex(gb, kb, ga, ka);
+            if (s) { b.set(kb, s); changed = true; }
+          }
+          continue;
         }
+        if (kb.endsWith('.index') && !ka.endsWith('.index')) {
+          if (!a.has(ka) && drawn(ga.name, ka) && !flatOuterKeyForInner(ga, nesting.get(ga.name), ka)) {
+            const s = slicePartitionAgainstIndex(ga, ka, gb, kb);
+            if (s) { a.set(ka, s); changed = true; }
+          }
+          continue;
+        }
+        if (ka.endsWith('.index') || kb.endsWith('.index')) continue;
+        if (!drawn(ga.name, ka) || !drawn(gb.name, kb)) continue;
+        const flatOuterA = flatOuterKeyForInner(ga, nesting.get(ga.name), ka);
+        const flatOuterB = flatOuterKeyForInner(gb, nesting.get(gb.name), kb);
+        if (flatOuterA || flatOuterB) continue;
+
+        if (a.has(ka) && b.has(kb)) continue;
+        if (a.has(ka)) b.set(kb, a.get(ka)!);
+        else if (b.has(kb)) a.set(ka, b.get(kb)!);
+        else {
+          const pa = ga.partitions.find((x) => x.key === ka);
+          const pb = gb.partitions.find((x) => x.key === kb);
+          if (pa && !pa.sizes && pb && !pb.sizes) {
+            const shared = makeNumericKeySlice(Math.min(pa.count, pb.count));
+            a.set(ka, shared);
+            b.set(kb, shared);
+          } else {
+            const inB = new Set(allValues(gb, kb));
+            const common = allValues(ga, ka).filter((x) => inB.has(x));
+            a.set(ka, { values: pick(common), order: common });
+            b.set(kb, a.get(ka)!);
+          }
+        }
+        changed = true;
       }
-      changed = true;
     }
     if (!changed) {
       // Align peer groups against flat-nested inner partitions (e.g. `server` `su > rack` linked to `tor` `rack`).
       for (const l of v.links) {
         if (l.map.length || l.from.group === l.to.group) continue;
-        const [ka] = keyVars(l.from.key ?? ''); const [kb] = keyVars(l.to.key ?? '');
-        if (!ka || !kb || !drawn(l.from.group, ka) || !drawn(l.to.group, kb)) continue;
-        const ga = group.get(l.from.group)!;
-        const gb = group.get(l.to.group)!;
-        const flatOuterA = flatOuterKeyForInner(ga, nesting.get(ga.name), ka);
-        const flatOuterB = flatOuterKeyForInner(gb, nesting.get(gb.name), kb);
+        const ga = group.get(l.from.group);
+        const gb = group.get(l.to.group);
+        if (!ga || !gb) continue;
         const a = slice.get(l.from.group)!; const b = slice.get(l.to.group)!;
-        if (flatOuterA && !flatOuterB && !b.has(kb)) {
-          const s = slicePeerFromCandidates(gb, kb, collectFlatInnerDrawnValues(slice, ga, flatOuterA, ka));
-          if (s) { b.set(kb, s); changed = true; }
-        } else if (flatOuterB && !flatOuterA && !a.has(ka)) {
-          const s = slicePeerFromCandidates(ga, ka, collectFlatInnerDrawnValues(slice, gb, flatOuterB, kb));
-          if (s) { a.set(ka, s); changed = true; }
+        for (const [ka, kb] of pairedKeyVars(l.from.key, l.to.key)) {
+          if (ka.endsWith('.index') || kb.endsWith('.index')) continue;
+          if (!drawn(ga.name, ka) || !drawn(gb.name, kb)) continue;
+          const flatOuterA = flatOuterKeyForInner(ga, nesting.get(ga.name), ka);
+          const flatOuterB = flatOuterKeyForInner(gb, nesting.get(gb.name), kb);
+          if (flatOuterA && !flatOuterB && !b.has(kb)) {
+            const s = slicePeerFromCandidates(gb, kb, collectFlatInnerDrawnValues(slice, ga, flatOuterA, ka));
+            if (s) { b.set(kb, s); changed = true; }
+          } else if (flatOuterB && !flatOuterA && !a.has(ka)) {
+            const s = slicePeerFromCandidates(ga, ka, collectFlatInnerDrawnValues(slice, gb, flatOuterB, kb));
+            if (s) { a.set(ka, s); changed = true; }
+          }
         }
       }
     }

@@ -1,5 +1,5 @@
 import { analyzeGroupPartitions, type GroupPartitionModel } from './partitions';
-import { isSelfInstanceLink, keyVars, type VGroup, type VirtualTopo, type VLink } from './virtual';
+import { keyVars, type VEnd, type VGroup, type VirtualTopo, type VLink } from './virtual';
 import { drawnValues, numericRangeWithGaps, numericSpanWithGaps, pick, sliceTopo, withGaps, withNumericSpanGaps, type Slice } from './slice';
 import { portLayout, portUse } from './ports';
 
@@ -36,8 +36,22 @@ export const M = {
   grid: { cell: 7, head: 24, left: 12 },
 } as const;
 
-/** A drawn device: label, and the key values that place it (`index`: its number inside its innermost set). */
-export interface DevBox { label: string; title: string; x: number; y: number; w: number; h: number; values: Record<string, string>; index?: number }
+/** A drawn device: label, and the partition key values and 1-based `<key>.index` positions that place it. */
+export interface DevBox {
+  label: string;
+  title: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  values: Record<string, string>;
+  /** 1-based `<key>.index` within each partition key's set. */
+  indices?: Record<string, number>;
+  /** 0-based member index in `0 .. group.count - 1` when resolved. */
+  memberIdx?: number;
+  /** Position inside its innermost drawn set (`1..size` on multi-device sets, `1` on 1-device sets). */
+  index?: number;
+}
 /** A drawn set (or the group body): nested sets or a row of devices, with ellipses for skipped values. */
 export interface SetBox { label: string; x: number; y: number; w: number; h: number; sets: SetBox[]; devices: DevBox[]; ellipses: { x: number; y: number }[] }
 export interface PortCell {
@@ -81,7 +95,6 @@ export interface LinkLine { link: number; from: [number, number]; to: [number, n
 export interface RuleAnchor { link: number; x: number; y: number }
 export interface TopoDiagram { width: number; height: number; boxes: GroupBox[]; lines: LinkLine[]; rules: RuleAnchor[] }
 
-const linkKey = (key?: string) => keyVars(key ?? '')[0];
 const fmt = (n: number) => (Number.isInteger(n) ? n.toLocaleString('en-US') : n.toFixed(1));
 const rowW = (xs: { w: number }[], gap: number) => xs.reduce((s, x) => s + x.w, 0) + Math.max(0, xs.length - 1) * gap;
 
@@ -226,8 +239,22 @@ function buildLevel(
   model: GroupPartitionModel | undefined,
 ): SetBox {
   const box: SetBox = { label: '', x: 0, y: 0, w: 0, h: 0, sets: [], devices: [], ellipses: [] };
-  const dev = (label: string, title: string, vals: Record<string, string>, index?: number): DevBox =>
-    ({ label, title, x: 0, y: 0, w: M.dev.w, h: M.dev.h, values: vals, index });
+  const dev = (label: string, title: string, subsetValues: Record<string, string>, ordInSubset: number): DevBox => {
+    const memberIdx = model ? model.nthMatchingMember(subsetValues, ordInSubset) : ordInSubset - 1;
+    const coord = model && memberIdx !== undefined ? model.coordAt(memberIdx) : undefined;
+    return {
+      label,
+      title,
+      x: 0,
+      y: 0,
+      w: M.dev.w,
+      h: M.dev.h,
+      values: coord ? coord.partitionValues : subsetValues,
+      indices: coord ? coord.partitionIndices : {},
+      ...(memberIdx !== undefined && memberIdx >= 0 && memberIdx < g.count ? { memberIdx } : {}),
+      index: ordInSubset,
+    };
+  };
   const [key, ...rest] = keys;
   if (!key) {
     const n = Math.max(0, Math.round(size));
@@ -247,7 +274,7 @@ function buildLevel(
         ap.domainValues.every((val) => Math.round(subSize(val)) === 1))
     : true;
   if (!rest.length && allSingleDevice) {
-    const items = drawn.map((val) => (val === null ? null : dev(val, `${key} ${val}`, { ...values, [key]: val })));
+    const items = drawn.map((val) => (val === null ? null : dev(val, `${key} ${val}`, { ...values, [key]: val }, 1)));
     box.devices = items.filter((x): x is DevBox => !!x);
     placeRow(box, items);
     return box;
@@ -420,77 +447,186 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
   return { width: right, height: Math.max(M.pad * 2, bottomEdge), boxes, lines, rules };
 }
 
-/** Whether a device passes an end's filters: `key.index` by its number in its set, else by its key value. */
+function matchesFilterExpr(val: string, expr: string): boolean {
+  return expr.split(',').some((rawPart) => {
+    const part = rawPart.trim();
+    if (!part) return false;
+    const r = /^(\d+)-(\d+)$/.exec(part);
+    if (r) {
+      return /^\d+$/.test(val) && Number(val) >= Number(r[1]) && Number(val) <= Number(r[2]);
+    }
+    return part === val;
+  });
+}
+
+/** Whether a device passes an end's filters: `<key>.index` by its 1-based position in `<key>`, else by its `<key>` value. */
 function passes(d: DevBox, filters: Record<string, string>): boolean {
   for (const [k, f] of Object.entries(filters)) {
-    const val = k.endsWith('.index') ? (d.index === undefined ? undefined : String(d.index)) : d.values[k];
-    if (val === undefined) continue;
-    const ok = f.split(',').some((part) => {
-      const r = /^(\d+)-(\d+)$/.exec(part.trim());
-      return r ? Number(val) >= Number(r[1]) && Number(val) <= Number(r[2]) : part.trim() === val;
-    });
-    if (!ok) return false;
+    let val: string | undefined;
+    if (k.endsWith('.index')) {
+      const base = k.slice(0, -6);
+      const idx = d.indices !== undefined
+        ? (Object.hasOwn(d.indices, base) ? d.indices[base] : undefined)
+        : d.index;
+      val = idx === undefined ? undefined : String(idx);
+    } else {
+      val = Object.hasOwn(d.values, k) ? d.values[k] : undefined;
+    }
+    if (val === undefined || !matchesFilterExpr(val, f)) return false;
   }
   return true;
 }
 
+function evalEndKey(d: DevBox, keyTemplate: string): string | undefined {
+  const vars = keyVars(keyTemplate);
+  if (!vars.length) return undefined;
+  let missing = false;
+  const rendered = keyTemplate.replace(/\$\{([\w.-]+)\}/g, (_match, varName: string) => {
+    if (varName.endsWith('.index')) {
+      const base = varName.slice(0, -6);
+      const idx = d.indices !== undefined
+        ? (Object.hasOwn(d.indices, base) ? d.indices[base] : undefined)
+        : d.index;
+      if (idx === undefined) {
+        missing = true;
+        return '';
+      }
+      return String(idx);
+    }
+    const val = Object.hasOwn(d.values, varName) ? d.values[varName] : undefined;
+    if (val === undefined) {
+      missing = true;
+      return '';
+    }
+    return val;
+  });
+  return missing ? undefined : rendered;
+}
+
+function groupDrawnInstances(devs: readonly DevBox[], end: VEnd): Map<string, DevBox[]> {
+  const filtered = devs.filter((d) => passes(d, end.filters));
+  const instances = new Map<string, DevBox[]>();
+  if (!end.key) {
+    if (filtered.length) instances.set('', filtered);
+    return instances;
+  }
+  for (const d of filtered) {
+    const k = evalEndKey(d, end.key);
+    if (k === undefined) continue;
+    const list = instances.get(k);
+    if (list) list.push(d);
+    else instances.set(k, [d]);
+  }
+  return instances;
+}
+
+function pairDrawnInstances(
+  l: VLink,
+  fromInstances: ReadonlyMap<string, DevBox[]>,
+  toInstances: ReadonlyMap<string, DevBox[]>,
+  orderedTos: readonly DevBox[],
+): [DevBox[], DevBox[]][] {
+  const pairs: [DevBox[], DevBox[]][] = [];
+  if (l.map.length > 0) {
+    for (const entry of l.map) {
+      const toDevs = l.to.key ? toInstances.get(entry.to) : toInstances.get('');
+      if (!toDevs?.length) continue;
+      for (const fromKey of entry.from) {
+        const fromDevs = l.from.key ? fromInstances.get(fromKey) : fromInstances.get('');
+        if (fromDevs?.length) pairs.push([fromDevs, toDevs]);
+      }
+    }
+    return pairs;
+  }
+
+  if (l.from.key && l.to.key) {
+    for (const [k, fromDevs] of fromInstances) {
+      const toDevs = toInstances.get(k);
+      if (fromDevs.length && toDevs?.length) pairs.push([fromDevs, toDevs]);
+    }
+    return pairs;
+  }
+
+  if (l.from.key && !l.to.key) {
+    const allTo = toInstances.get('');
+    if (!allTo?.length) return pairs;
+    for (const [, fromDevs] of fromInstances) {
+      if (fromDevs.length) pairs.push([fromDevs, allTo]);
+    }
+    return pairs;
+  }
+
+  const allFrom = fromInstances.get('');
+  if (!allFrom?.length) return pairs;
+  if (l.to.key) {
+    if (l.pattern === 'round-robin') {
+      for (const [, toDevs] of toInstances) {
+        if (toDevs.length) pairs.push([allFrom, toDevs]);
+      }
+      return pairs;
+    }
+    const validTo = new Set<DevBox>();
+    for (const arr of toInstances.values()) {
+      for (const d of arr) validTo.add(d);
+    }
+    const allTo = orderedTos.filter((d) => validTo.has(d));
+    if (allTo.length) pairs.push([allFrom, allTo]);
+    return pairs;
+  }
+
+  const allTo = toInstances.get('');
+  if (allTo?.length) pairs.push([allFrom, allTo]);
+  return pairs;
+}
+
 /**
- * Drawn device pairs of a link spec: a from device pairs with the drawn to devices whose key value it maps to
- * (`map`, else the same value; ends without a drawn key pair with all): all of them for mesh, the next in turn for
+ * Drawn device pairs of a link spec: a from device pairs with the drawn to devices whose evaluated key value it maps
+ * to (`map`, else equal key; unkeyed ends form a single instance): all of them for mesh, the next in turn for
  * round-robin.
  */
 function devicePairs(l: VLink, from: DevBox[], to: DevBox[], sameGroup = false): [DevBox, DevBox][] {
-  const ka = linkKey(l.from.key); const kb = linkKey(l.to.key);
-  const peer = (val: string) => (l.map.length ? l.map.find((m) => m.from.includes(val))?.to : val);
-  const froms = from.filter((d) => passes(d, l.from.filters));
-  const tos = to.filter((d) => passes(d, l.to.filters));
-  const sameInst = sameGroup && isSelfInstanceLink(l);
-  const idxOf = sameGroup ? new Map(to.map((d, i) => [d, i])) : undefined;
+  if (l.perPair <= 0) return [];
+  const fromInstances = groupDrawnInstances(from, l.from);
+  const toInstances = groupDrawnInstances(to, l.to);
+  const instancePairs = pairDrawnInstances(l, fromInstances, toInstances, to);
+  if (!instancePairs.length) return [];
+
   const out: [DevBox, DevBox][] = [];
-  if (!ka && kb && l.pattern === 'round-robin' && !l.map.length) {
-    const byTarget = new Map<string, DevBox[]>();
-    for (const y of tos) {
-      const bv = y.values[kb] ?? '';
-      const bucket = byTarget.get(bv);
-      if (bucket) bucket.push(y);
-      else byTarget.set(bv, [y]);
-    }
-    for (const ys of byTarget.values()) {
-      froms.forEach((x, i) => {
-        let y = ys[i % ys.length];
-        if (sameGroup && y === x && ys.length > 1) y = ys[(i + 1) % ys.length];
-        if (!sameGroup || y !== x) out.push([x, y]);
-      });
-    }
-    return out;
-  }
-  const rrAt = new Map<string, number>();
-  for (const x of froms) {
-    const av = ka ? x.values[ka] : undefined;
-    const pv = av === undefined ? undefined : peer(av);
-    if (av !== undefined && pv === undefined) continue;
-    const ys = tos.filter((y) => { const bv = kb ? y.values[kb] : undefined; return pv === undefined || bv === undefined || bv === pv; });
-    if (!ys.length) continue;
+  const rrCursor = new Map<DevBox[], number>();
+  for (const [fromDevs, toDevs] of instancePairs) {
+    if (!toDevs.length) continue;
+    const sameInstance =
+      sameGroup &&
+      fromDevs.length === toDevs.length &&
+      fromDevs.every((d, idx) => d === toDevs[idx]);
     if (l.pattern === 'mesh') {
-      const xi = idxOf?.get(x) ?? -1;
-      for (const y of ys) {
-        const yi = idxOf?.get(y) ?? -1;
-        if (sameInst && yi <= xi) continue;
-        if (sameGroup && y === x) continue;
-        out.push([x, y]);
+      for (let i = 0; i < fromDevs.length; i++) {
+        const x = fromDevs[i];
+        for (let j = 0; j < toDevs.length; j++) {
+          if (sameInstance && j <= i) continue;
+          const y = toDevs[j];
+          if (sameGroup && y === x) continue;
+          out.push([x, y]);
+        }
       }
-    } else if (sameInst) {
-      if (ys.length > 1) {
-        const pos = ys.indexOf(x);
-        if (pos >= 0) out.push([x, ys[(pos + 1) % ys.length]]);
+    } else if (sameInstance) {
+      if (toDevs.length > 1) {
+        for (let i = 0; i < fromDevs.length; i++) {
+          out.push([fromDevs[i], toDevs[(i + 1) % toDevs.length]]);
+        }
       }
     } else {
-      const targetKey = kb ? (pv ?? '') : '';
-      const at = rrAt.get(targetKey) ?? 0;
-      let y = ys[at % ys.length];
-      if (sameGroup && y === x && ys.length > 1) y = ys[(at + 1) % ys.length];
-      if (!sameGroup || y !== x) out.push([x, y]);
-      rrAt.set(targetKey, at + 1);
+      let rrAt = rrCursor.get(toDevs) ?? 0;
+      for (let i = 0; i < fromDevs.length; i++, rrAt++) {
+        let peer = toDevs[rrAt % toDevs.length];
+        if (sameGroup && peer === fromDevs[i] && toDevs.length > 1) {
+          peer = toDevs[(rrAt + 1) % toDevs.length];
+        }
+        if (!sameGroup || peer !== fromDevs[i]) {
+          out.push([fromDevs[i], peer]);
+        }
+      }
+      rrCursor.set(toDevs, rrAt);
     }
   }
   return out;
