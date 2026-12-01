@@ -312,7 +312,9 @@ topo:
     expect(widerPeer.problems).toEqual([]);
     const widerDiag = layoutDiagram(widerPeer);
     const widerT1Box = widerDiag.boxes.find((b) => b.group.name === 't1')!;
-    expect(groupDevices(widerT1Box).map((x) => x.label)).toEqual(['1', '2', '4']);
+    expect(widerT1Box.body.sets.map((s) => s.label)).toEqual(['plane 1 · 1 dev', 'plane 2 · 1 dev', 'plane 4 · 1 dev']);
+    expect(groupDevices(widerT1Box).map((x) => x.values.plane)).toEqual(['1', '2', '4']);
+    expect(groupDevices(widerT1Box).map((x) => x.label)).toEqual(['1', '1', '1']);
     expect(widerT1Box.body.ellipses).toHaveLength(2);
     expect(widerDiag.lines).toHaveLength(6);
     expectMeshDiagramMatchesExpandedSubgraph(widerPeer);
@@ -338,7 +340,9 @@ topo:
     expect(narrowerPeer.problems).toEqual([]);
     const narrowerDiag = layoutDiagram(narrowerPeer);
     const narrowerT1Box = narrowerDiag.boxes.find((b) => b.group.name === 't1')!;
-    expect(groupDevices(narrowerT1Box).map((x) => x.label)).toEqual(['1', '2', '4']);
+    expect(narrowerT1Box.body.sets.map((s) => s.label)).toEqual(['plane 1 · 1 dev', 'plane 2 · 1 dev', 'plane 4 · 1 dev']);
+    expect(groupDevices(narrowerT1Box).map((x) => x.values.plane)).toEqual(['1', '2', '4']);
+    expect(groupDevices(narrowerT1Box).map((x) => x.label)).toEqual(['1', '1', '1']);
     expectMeshDiagramMatchesExpandedSubgraph(narrowerPeer);
   });
 

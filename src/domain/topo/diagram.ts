@@ -97,7 +97,7 @@ export interface GroupBox {
   caption: string;
   /** Device type of the members, as the Devices module names it (shown under the title). */
   device?: string;
-  /** Header height: the title, the device type when set, the split. */
+  /** Header height: the title, the device type when set, the caption. */
   head: number;
   /** Drawn as its header only: no sets, devices or port grids; links end on the box edge. */
   collapsed: boolean;
@@ -111,6 +111,7 @@ export interface RuleAnchor { link: number; x: number; y: number }
 export interface TopoDiagram { width: number; height: number; boxes: GroupBox[]; lines: LinkLine[]; rules: RuleAnchor[] }
 
 const fmt = (n: number) => (Number.isInteger(n) ? n.toLocaleString('en-US') : n.toFixed(1));
+const fmtPlain = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 const rowW = (xs: { w: number }[], gap: number) => xs.reduce((s, x) => s + x.w, 0) + Math.max(0, xs.length - 1) * gap;
 
 /** Tier of each group: one above the highest group linking into it (from -> to). */
@@ -252,8 +253,8 @@ function drawnForLevel(
 }
 
 /**
- * One level of a group box: a set per drawn value of `keys[0]`, each holding the next level. A level whose sets hold
- * one device draws them as devices labelled by the value; past the last key, the set's devices by their number.
+ * One level of a group box: a set box `<key> <value> · <n> dev` per drawn value of `keys[0]`, each holding the next
+ * level; past the last key, the set's devices labelled by their number in the set.
  */
 function buildLevel(
   g: VGroup,
@@ -290,31 +291,47 @@ function buildLevel(
     return box;
   }
   const drawn = drawnForLevel(slice, g, model, outer, values, key);
-  const subSize = (val: string): number => (model ? model.countMatchingSubset({ ...values, [key]: val }) : 0);
-  const ap = model?.byKey.get(key);
-  const nonNull = drawn.filter((x): x is string => x !== null);
-  const allSingleDevice = ap
-    ? nonNull.every((val) => Math.round(subSize(val)) === 1) &&
-      (ap.kind === 'equal' ||
-        ap.bucketMax === 1 ||
-        ap.domainValues.every((val) => Math.round(subSize(val)) === 1))
-    : true;
-  if (!rest.length && allSingleDevice) {
-    const items = drawn.map((val) => (val === null ? null : dev(val, `${key} ${val}`, { ...values, [key]: val }, 1)));
-    box.devices = items.filter((x): x is DevBox => !!x);
-    placeRow(box, items);
-    return box;
-  }
+  const part = g.partitions.find((x) => x.key === key);
+  const subSize = (val: string): number =>
+    model
+      ? model.countMatchingSubset({ ...values, [key]: val })
+      : part?.sizes
+        ? (Object.hasOwn(part.sizes, val) ? part.sizes[val] : 0)
+        : (part?.size ?? 0);
   const items = drawn.map((val) => {
     if (val === null) return null;
     const n = subSize(val);
     const inner = buildLevel(g, rest, key, n, { ...values, [key]: val }, slice, model);
     inner.x = M.set.pad; inner.y = M.set.head;
-    return { label: `${key} ${val} · ${fmt(n)} dev`, x: 0, y: 0, w: Math.max(inner.w + 2 * M.set.pad, M.set.minW), h: M.set.head + inner.h + M.set.pad, sets: [inner], devices: [], ellipses: [] } as SetBox;
+    const label = `${key} ${val} · ${fmt(n)} dev`;
+    const w = Math.max(inner.w + 2 * M.set.pad, Math.ceil(label.length * 6.2) + 2 * M.set.pad, M.set.minW);
+    return { label, x: 0, y: 0, w, h: M.set.head + inner.h + M.set.pad, sets: [inner], devices: [], ellipses: [] } as SetBox;
   });
   box.sets = items.filter((x): x is SetBox => !!x);
   placeRow(box, items);
   return box;
+}
+
+function groupCaption(group: VGroup, keys: readonly string[], model: GroupPartitionModel | undefined): string {
+  if (!keys.length) return 'devices';
+  return keys
+    .map((k, idx) => {
+      const p = group.partitions.find((x) => x.key === k)!;
+      if (p.sizes) return k;
+      if (!model || p.count <= 0) return `${k} ${p.count} x ${fmtPlain(p.size)}`;
+      let perSet: number;
+      if (idx === 0 || model.flatNestsInside(keys[0], k)) {
+        perSet = group.count / p.count;
+      } else {
+        const outerP = group.partitions.find((x) => x.key === keys[0]);
+        const outerCount = outerP?.sizes
+          ? Object.values(outerP.sizes).filter((v) => v > 0).length || outerP.count
+          : (outerP?.count ?? 1);
+        perSet = outerCount > 0 ? group.count / (outerCount * p.count) : p.size;
+      }
+      return `${k} ${p.count} x ${fmtPlain(perSet)}`;
+    })
+    .join(' › ');
 }
 
 /** Every device box of a group, absolute. */
@@ -376,9 +393,7 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
     const folded = collapsed.has(group.name);
     const model = models.get(group.name);
     const body = folded ? { label: '', x: 0, y: 0, w: 0, h: 0, sets: [], devices: [], ellipses: [] } : buildLevel(group, keys, undefined, group.count, {}, slice, model);
-    const caption = keys.length
-      ? keys.map((k) => { const p = group.partitions.find((x) => x.key === k)!; return p.sizes ? k : `${k} ${p.count} x ${p.size}`; }).join(' › ')
-      : 'devices';
+    const caption = groupCaption(group, keys, model);
     const grids = o.ports && !folded ? portGrids(group, v, (pool) => up.has(`${group.name}\u0000${pool}`)) : [];
     const top = grids.find((q) => q.side === 'top'); const bottom = grids.find((q) => q.side === 'bottom');
     const device = devices[group.name];

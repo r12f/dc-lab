@@ -327,7 +327,7 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
   remembered across sessions.
 - **Right pane — virtual topology**: a canvas (zoom, Export SVG, maximize) drawing the VIRTUAL part only as a
   slice, updated as the source changes:
-  - one box per device set group (name, count, role; the device type as the Devices module names it, when set; the split; with **Port grids** on, the device's port grid: every port of the device, a
+  - one box per device set group (name, count, role; the device type as the Devices module names it, when set; the caption `by …` — per shown key `<key> <drawn sets> x <devices per drawn set>`, joined by ` › ` (`su 4 x 32 › plane 32 x 1`), an uneven `sizes` key showing its name only, and no nesting showing `devices`; with **Port grids** on, the device's port grid: every port of the device, a
     column per port number (gaps kept) and a row per lane (`etp12c` = column 12, lane c; ports without a lane: rows
     of 64 in pool order). The pools linking up are drawn above the sets, the others below, both grids the same
     layout and centred, so a column lines up top to bottom. On each edge the ports of its pools are outlined and,
@@ -338,9 +338,12 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
     into it);
   - the box is split by at most two partition keys (outer › inner): by default the key a mapped link uses on the
     group, then the key it is reached by from below, then the key it reaches up with. Chained partitions (`per`) nest along their chain, and a flat finer partition nests inside a coarser flat partition when its set boundaries align (`su: 512` › `rack: 7168` shows racks `1, 2, …, 14` inside `su 1`); otherwise only the chosen split is drawn;
-  - every level shows at most three values, first, second and last, with `…` between; each set shows at most
-    three devices the same way, labelled by their number in the set (a level whose sets hold one device draws the
-    devices labelled by the value);
+  - every shown key draws set boxes `<key> <value> · <n> dev`, including one-device sets, with at most three values per
+    level — first, second and last, with `…` between — and each innermost set holds at most three devices the same way,
+    labelled by their number in the set (`1` when the set holds one device). For example, `t0` (`su: 4`,
+    `plane: 32, per: su`, 128 devices) with `su › plane` has caption `su 4 x 32 › plane 32 x 1` and draws
+    `su 1 · 32 dev` › `plane 1 · 1 dev`, `plane 2 · 1 dev`, `…`, `plane 32 · 1 dev` › device `1`; split by `plane`
+    alone, the caption reads `plane 32 x 4` and each drawn `plane` set holds `4` devices (`1, 2, …, 4`);
   - the slice follows the links: a mapped link shows the first, second and last of its to values, and for each of
     them the first, second and last from values mapping onto it, in map order (e.g. T1 planes 1, 2, …, 4; T0
     planes 1, 5 → 1; 2, 6 → 2; …; 4, 8 → 4); a keyed link without a map shows the same values on both ends;
