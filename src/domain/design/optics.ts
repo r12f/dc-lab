@@ -66,6 +66,29 @@ export function subtractPortCableSidePlugs(base: PortCableSidePlugs, sub: PortCa
   };
 }
 
+export function hasPortCableUsage(usage: PortCableSidePlugs): boolean {
+  return usage.aPlugs > 0 || usage.bPlugs > 0 || usage.symPlugs > 0 || usage.passiveCables > 0;
+}
+
+/**
+ * True when a port-attached cable spans multiple device lines (`groupCount >= 2`) and its physical cable assemblies
+ * pair asymmetric ends (`aPlugs` with `bPlugs`) or pool multi-plug ends (`count > 1`) across those device lines.
+ */
+export function isSharedPortCable(
+  media: CableMedia | undefined,
+  totalUsage: PortCableSidePlugs,
+  groupCount: number,
+): boolean {
+  if (groupCount < 2) return false;
+  const aCount = Math.max(1, media?.ends.a.count ?? 1);
+  const bCount = Math.max(1, media?.ends.b.count ?? 1);
+  if (totalUsage.aPlugs > 0 && totalUsage.bPlugs > 0) return true;
+  if (totalUsage.aPlugs > 0 && aCount > 1) return true;
+  if (totalUsage.bPlugs > 0 && bCount > 1) return true;
+  if (totalUsage.symPlugs > 0 && Math.min(aCount, bCount) > 1) return true;
+  return false;
+}
+
 /**
  * Resolves total purchasable cable count (`qty`) and active plug wattage (`unitW`, `totalW`) from raw unwired
  * port-attached usage, pairing Side-A trunk plugs with Side-B breakout plugs (`max(aPlugs / aCount, bPlugs / bCount)`)

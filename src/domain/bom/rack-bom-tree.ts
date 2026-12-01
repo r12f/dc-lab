@@ -1,7 +1,15 @@
 import { traitsOf } from '../device/categories';
 import type { Library } from '../library/library';
 import type { Placement, RackDesign } from '../design/types';
-import { emptyPortCableSidePlugs, mergePortCableSidePlugs, portCableQuantityAndPower, portItemCounts, type PortCableSidePlugs } from '../design/optics';
+import {
+  emptyPortCableSidePlugs,
+  hasPortCableUsage,
+  isSharedPortCable,
+  mergePortCableSidePlugs,
+  portCableQuantityAndPower,
+  portItemCounts,
+  type PortCableSidePlugs,
+} from '../design/optics';
 import { RACK_KINDS } from '../rack/types';
 import { effectiveLengthM, isCompatibleCableRun } from '../design/cabling';
 import { cableAssemblyPowerW, cablePowerWPerEnd, opticPowerW, variantLabel } from '../items/variants';
@@ -13,7 +21,7 @@ import { placedDevice, repeatCount } from '../design/sizing';
 import { bomItem, cableLengthPickKey, cableRunItem } from '../design/bom-items';
 
 /**
- * A node of the rack BOM tree. Group nodes (rack frame, side elements, in-rack cables) structure
+ * A node of the rack BOM tree. Group nodes (rack frame, side elements, port-attached cables, in-rack cables) structure
  * the tree; nodes with a `line` are purchasable items with a quantity.
  */
 export interface BomNode {
@@ -23,11 +31,18 @@ export interface BomNode {
   children: BomNode[];
 }
 
+interface DeviceGroupAcc {
+  line: BomLine;
+  parts: BomBuilder;
+  partUsage: Map<string, PortCableSidePlugs>;
+}
+
 /**
  * Rack BOM as a tree:
  *   Rack (the designed rack as a whole: the design name)
- *   ├─ Rack frame — <template> (the rack itself as an item, qty 1) — devices in rack units, each with its optics and port-attached cables
+ *   ├─ Rack frame — <template> (the rack itself as an item, qty 1) — devices in rack units, each with its optics and unshared port-attached cables
  *   ├─ <side element> (Sidepod L, PDU bay R…) — devices mounted in it
+ *   ├─ Port-attached cables — asymmetric / multi-plug breakout port-attached cables shared across multiple device lines
  *   └─ In-rack cables
  * Devices with the same item in the same container merge into one line (qty, labels in notes).
  * Empty (Reserved) space is not hardware and is left out.
@@ -42,8 +57,10 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
   const pick = (itemTypeId: string, v: { id: string } | undefined, pickKey = itemTypeId, siKey = pickKey) =>
     ({ itemTypeId, pickKey, itemId: v?.id, siKey, siAdjustable: !!design.bomSiAdjustable?.[siKey] });
 
-  const devicesIn = (placements: Placement[], scope: string): BomNode[] => {
-    const groups = new Map<string, { line: BomLine; parts: BomBuilder; partUsage: Map<string, PortCableSidePlugs> }>();
+  const rackPortCables = new Map<string, { usage: PortCableSidePlugs; groupCount: number }>();
+
+  const collectDevices = (placements: Placement[], scope: string): DeviceGroupAcc[] => {
+    const groups = new Map<string, DeviceGroupAcc>();
     for (const p of placements) {
       const d = placedDevice(lib, design, p);
       if (!d || traitsOf(d.category).filler === 'reserved') continue;
@@ -63,14 +80,15 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
       g.line.qty += n;
       g.line.notes.push(n > 1 ? `${p.label} x${n}` : p.label);
       const counts = portItemCounts(lib, d, p, design);
-      for (const [opticId, n] of counts.optics) {
+      for (const [opticId, opticCount] of counts.optics) {
         const o = lib.optics.get(opticId);
         if (!o) continue;
         const ov = item(o.id);
         g.parts.add({ key: `${key}:optic:${o.id}`, kind: 'optic', item: o.name, category: 'Optic', ...pick(o.id, ov), vendorModel: variantLabel(ov),
-          qty: n, unitW: opticPowerW(ov, o), notes: [], properties: ov?.properties });
+          qty: opticCount, unitW: opticPowerW(ov, o), notes: [], properties: ov?.properties });
       }
       for (const [cableId, u] of counts.cableUsage) {
+        if (!hasPortCableUsage(u)) continue;
         let cur = g.partUsage.get(cableId);
         if (!cur) {
           cur = emptyPortCableSidePlugs();
@@ -79,28 +97,85 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
         mergePortCableSidePlugs(cur, u);
       }
     }
-    return [...groups.values()]
-      .sort((a, b) => a.line.item.localeCompare(b.line.item))
-      .map(({ line, parts, partUsage }) => {
-        for (const [cableId, usage] of partUsage) {
-          const media = lib.cableMedia.get(cableId);
-          const cv = item(cableId);
-          const { qty, unitW, totalW } = portCableQuantityAndPower(media, usage, cablePowerWPerEnd(cv, media));
-          if (qty <= 0) continue;
-          parts.add({ key: `${line.key}:cable:${cableId}`, kind: 'cable', item: media?.name ?? cableId, category: 'Cable', ...pick(cableId, cv),
-            vendorModel: variantLabel(cv), qty, unitW, ...(totalW !== undefined ? { totalW } : {}), notes: ['port-attached'], properties: cv?.properties });
+    const sorted = [...groups.values()].sort((a, b) => a.line.item.localeCompare(b.line.item));
+    for (const g of sorted) {
+      for (const [cableId, u] of g.partUsage) {
+        let rackEntry = rackPortCables.get(cableId);
+        if (!rackEntry) {
+          rackEntry = { usage: emptyPortCableSidePlugs(), groupCount: 0 };
+          rackPortCables.set(cableId, rackEntry);
         }
-        return {
-          key: line.key,
-          label: line.item,
-          line,
-          children: parts.build().map((l) => ({ key: l.key, label: l.item, line: l, children: [] })),
-        };
-      });
+        mergePortCableSidePlugs(rackEntry.usage, u);
+        rackEntry.groupCount += 1;
+      }
+    }
+    return sorted;
   };
 
   const mounted = design.placements.filter((p) => !isUnmountedPlacement(lib, design, p));
-  const inRack = mounted.filter((p) => p.mount.kind === 'rack');
+  const frameGroups = collectDevices(mounted.filter((p) => p.mount.kind === 'rack'), 'frame');
+  const sideGroups = rack.sideElements.map((e) => ({
+    element: e,
+    groups: collectDevices(
+      mounted.filter((p) => p.mount.kind === 'side' && p.mount.elementId === e.id),
+      `side:${e.id}`,
+    ),
+  }));
+
+  const sharedPortCableIds = new Set<string>();
+  const sharedPortCables = new BomBuilder();
+  for (const [cableId, { usage, groupCount }] of rackPortCables) {
+    const media = lib.cableMedia.get(cableId);
+    if (!isSharedPortCable(media, usage, groupCount)) continue;
+    sharedPortCableIds.add(cableId);
+    const cv = item(cableId);
+    const { qty, unitW, totalW } = portCableQuantityAndPower(media, usage, cablePowerWPerEnd(cv, media));
+    if (qty <= 0) continue;
+    sharedPortCables.add({
+      key: `portcable:${cableId}`,
+      kind: 'cable',
+      item: media?.name ?? cableId,
+      category: 'Cable',
+      ...pick(cableId, cv),
+      vendorModel: variantLabel(cv),
+      qty,
+      unitW,
+      ...(totalW !== undefined ? { totalW } : {}),
+      notes: ['port-attached'],
+      properties: cv?.properties,
+    });
+  }
+
+  const finalizeGroups = (groups: DeviceGroupAcc[]): BomNode[] =>
+    groups.map(({ line, parts, partUsage }) => {
+      for (const [cableId, usage] of partUsage) {
+        if (sharedPortCableIds.has(cableId)) continue;
+        const media = lib.cableMedia.get(cableId);
+        const cv = item(cableId);
+        const { qty, unitW, totalW } = portCableQuantityAndPower(media, usage, cablePowerWPerEnd(cv, media));
+        if (qty <= 0) continue;
+        parts.add({
+          key: `${line.key}:cable:${cableId}`,
+          kind: 'cable',
+          item: media?.name ?? cableId,
+          category: 'Cable',
+          ...pick(cableId, cv),
+          vendorModel: variantLabel(cv),
+          qty,
+          unitW,
+          ...(totalW !== undefined ? { totalW } : {}),
+          notes: ['port-attached'],
+          properties: cv?.properties,
+        });
+      }
+      return {
+        key: line.key,
+        label: line.item,
+        line,
+        children: parts.build().map((l) => ({ key: l.key, label: l.item, line: l, children: [] })),
+      };
+    });
+
   // The rack frame as bought: the item picked in the BOM (else Generic) (vendor / PN, its own property values).
   const rackItem = item(rack.id);
   const children: BomNode[] = [
@@ -108,14 +183,23 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
       key: 'frame', label: `Rack frame — ${rack.name}`,
       line: { key: `rack:${rack.id}`, kind: 'rack', item: rack.name, category: RACK_KINDS[rack.kind],
         ...pick(rack.id, rackItem), vendorModel: variantLabel(rackItem), qty: 1, unitW: 0, notes: [], properties: { ...rack.properties, ...rackItem?.properties } },
-      children: devicesIn(inRack, 'frame'),
+      children: finalizeGroups(frameGroups),
     },
-    ...rack.sideElements.map((e) => ({
-      key: `side:${e.id}`,
-      label: e.name,
-      children: devicesIn(mounted.filter((p) => p.mount.kind === 'side' && p.mount.elementId === e.id), `side:${e.id}`),
+    ...sideGroups.map(({ element, groups }) => ({
+      key: `side:${element.id}`,
+      label: element.name,
+      children: finalizeGroups(groups),
     })),
   ];
+
+  const sharedPortCableLines = sharedPortCables.build();
+  if (sharedPortCableLines.length) {
+    children.push({
+      key: 'port-cables',
+      label: 'Port-attached cables',
+      children: sharedPortCableLines.map((l) => ({ key: l.key, label: l.item, line: l, children: [] })),
+    });
+  }
 
   const cables = new BomBuilder();
   for (const c of design.cables) {

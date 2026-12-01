@@ -302,10 +302,13 @@ describe('Breakout port-attached cable (`portcable:*`) DC BOM quantities and act
     const combinedCable = combinedBom.find((l) => l.key === `portcable:${breakoutAec4x100.id}`)!;
     expect(combinedCable).toMatchObject({ qty: 1, unitW: 50 });
     expect(lineTotalW(combinedCable)).toBe(50);
-    const treeCableSumW = treeLines(buildRackBomTree(lib, combinedRack)).reduce(
-      (sum, l) => sum + lineTotalW(l),
-      0,
-    );
+    const combinedTreeLines = treeLines(buildRackBomTree(lib, combinedRack));
+    expect(
+      combinedTreeLines
+        .filter((l) => l.itemTypeId === breakoutAec4x100.id)
+        .map((l) => ({ key: l.key, qty: l.qty, unitW: l.unitW, totalW: lineTotalW(l) })),
+    ).toEqual([{ key: `portcable:${breakoutAec4x100.id}`, qty: 1, unitW: 50, totalW: 50 }]);
+    const treeCableSumW = combinedTreeLines.reduce((sum, l) => sum + lineTotalW(l), 0);
     expect(treeCableSumW).toBe(50);
   });
 
