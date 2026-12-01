@@ -5,7 +5,7 @@ import type { DeviceDefinition } from '../device/types';
 import type { Library } from '../library/library';
 import { formatPower, unitsIn } from '../units';
 import type { CableEndpoint, RackDesign } from './types';
-import { effectiveLengthM, isCompatibleCableRun } from './cabling';
+import { cableRunEndOrientation, effectiveLengthM, isCompatibleCableRun } from './cabling';
 import { activeCableW, opticCounts, placementPortCableProblems } from './optics';
 import { basePlacementId, isUnmountedPlacement, placementProblem } from './placement';
 import { placedDevice, repeatCount } from './sizing';
@@ -213,10 +213,11 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
     const runW = cableAssemblyPowerW(cv, media) * c.quantity;
     if (runW === 0) continue;
     const perEndW = cablePowerWPerEnd(cv, media) * c.quantity;
+    const { fromSide, toSide } = cableRunEndOrientation(lib, design, c);
     const busbarRunW =
       busbarPlacementIds.size > 0
-        ? busbarSideShareW(c.from, perEndW * media.ends.a.count) +
-          busbarSideShareW(c.to, perEndW * media.ends.b.count)
+        ? busbarSideShareW(c.from, perEndW * media.ends[fromSide].count) +
+          busbarSideShareW(c.to, perEndW * media.ends[toSide].count)
         : 0;
     const cordRunW = runW - busbarRunW;
     m.typicalW += runW;

@@ -71,7 +71,7 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
 - **BOM**: shown as a tree — the **rack as a whole** (the design, named after it; a group) → **Rack frame —
   <template>** (the rack template as the rack item line, qty 1, with the devices in rack units below it), and
   at the same level one node per side element (Sidepod L, PDU bay R… with the devices mounted in it) → each device line with its optics and
-  port-attached cables as children; **In-rack cables** (compatible runs by media and length; incompatible or unmounted runs remain flagged in warnings and are excluded from BOM and power metrics) last. Same items in the
+  unwired port-attached cables as children (deducting endpoints already wired by compatible port-bound or `Port: any` in-rack cable runs); **In-rack cables** (compatible runs by media and length; incompatible or unmounted runs remain flagged in warnings and are excluded from BOM and power metrics) last. Same items in the
   same container merge (qty, labels in notes). Empty (Reserved) space is left out. CSV export follows the tree:
   rows in tree order with a leading **Level** column (rack as a whole = 0, rack frame / side elements / in-rack
   cables = 1, devices = 2, their optics and cables = 3); group rows carry only Level and Item.

@@ -4,11 +4,14 @@ import { elementsOn, isInternal } from '../rack/side-elements';
 import { UNIT_MM, unitsIn } from '../units';
 import type { CableEndpoint, CableRoute, CableRun, Placement, RackDesign } from './types';
 import { basePlacementId, findPlacementInstance, isUnmountedPlacement, isUnmountedPlacementInstance, resolveBasePlacement } from './placement';
-import { placedDevice } from './sizing';
+import { placedDevice, repeatCount } from './sizing';
 import { findProfile } from '../device/breakout';
-import { resolvePort } from '../device/port-settings';
-import { findGroup, parsePortRef } from '../device/ports';
+import { resolvePort, type ResolvedPort } from '../device/port-settings';
+import type { PortGroup } from '../device/types';
+import { cablePortRefs, findGroup, parsePortRef } from '../device/ports';
+import type { CableMedia } from '../optics/types';
 import { endFits, portLegs, type PortLeg } from '../ports/legs';
+import { portCableFits } from '../ports/optic-match';
 
 /** Slack for bend radius at both ends; rounding up to ROUND_M adds the rest (0.5 m slack on top double-counted it). */
 const SLACK_M = 0.2;
@@ -81,21 +84,128 @@ export function effectiveLengthM(lib: Library, design: RackDesign, run: CableRun
 
 const EMPTY_WIRED_PORT_MAP: ReadonlyMap<string, number> = new Map();
 
+const DEFAULT_ORIENTATION = { fromSide: 'a' as const, toSide: 'b' as const };
+
+interface EndpointSnap {
+  ref: CableEndpoint;
+  placementId: string;
+  portRef: string;
+  connector: number | undefined;
+}
+
+interface RunSnap {
+  ref: CableRun;
+  mediaId: string;
+  quantity: number;
+  lengthM: number | undefined;
+  route: CableRoute;
+  fromRef: CableEndpoint[];
+  fromSnap: EndpointSnap[];
+  toRef: CableEndpoint[];
+  toSnap: EndpointSnap[];
+}
+
+interface PlacementPortSlot {
+  portRef: string;
+  group: PortGroup;
+  resolved: ResolvedPort | undefined;
+  leg: PortLeg;
+  totalCap: number;
+  nonCrossCap: number;
+}
+
+interface UnboundDemand {
+  srcId: string;
+  media: CableMedia;
+  side: 'a' | 'b';
+  remaining: number;
+}
+
 interface CompatibleCablesCacheEntry {
   templateId: string;
+  placementsRef: Placement[];
   placementsSnap: Placement[];
   profileIds: (string | undefined)[];
   groupSettingsSnap: Placement['groupSettings'][];
   portSettingsSnap: Placement['portSettings'][];
   mountsSnap: Placement['mount'][];
   repeatsSnap: (number | undefined)[];
-  cablesSnap: CableRun[];
+  cablesRef: CableRun[];
+  cablesSnap: RunSnap[];
+  crossRackRef: CableEndpoint[] | undefined;
+  crossRackSnap: EndpointSnap[] | undefined;
   inDesign: Set<CableRun>;
   compatibleRuns: Set<CableRun>;
   wiredByPlacement: Map<string, Map<string, number>>;
+  runOrientation: Map<CableRun, { fromSide: 'a' | 'b'; toSide: 'a' | 'b' }>;
 }
 
 const compatibleCablesCache = new WeakMap<Library, WeakMap<RackDesign, CompatibleCablesCacheEntry>>();
+
+function snapEndpoints(eps: readonly CableEndpoint[]): EndpointSnap[] {
+  return eps.map((e) => ({
+    ref: e,
+    placementId: e.placementId,
+    portRef: e.portRef,
+    connector: e.connector,
+  }));
+}
+
+function sameEndpoints(
+  live: readonly CableEndpoint[],
+  ref: readonly CableEndpoint[],
+  snap: readonly EndpointSnap[],
+): boolean {
+  return (
+    live === ref &&
+    live.length === snap.length &&
+    live.every(
+      (e, i) =>
+        e === snap[i].ref &&
+        e.placementId === snap[i].placementId &&
+        e.portRef === snap[i].portRef &&
+        e.connector === snap[i].connector,
+    )
+  );
+}
+
+function slotBaseTier(s: PlacementPortSlot, media: CableMedia): number {
+  const r = s.resolved;
+  if (r?.cableId === media.id) return 0;
+  const typeMatches = Boolean(r && portCableFits(s.group, media, r.optic, r.reach, r.mode));
+  if (r?.cableId && typeMatches) return 1;
+  if (!r?.cableId && r?.reach && typeMatches) return 2;
+  if (!r?.cableId && typeMatches) return 3;
+  return 4;
+}
+
+function resolveSrcPortLegs(
+  lib: Library,
+  src: Placement,
+  portRef: string,
+  legsBySrcPort?: Map<string, PortLeg[] | null>,
+): PortLeg[] | null {
+  const cacheKey = `${src.id}#${portRef}`;
+  if (legsBySrcPort) {
+    const cached = legsBySrcPort.get(cacheKey);
+    if (cached !== undefined) return cached;
+  }
+  const d = lib.devices.get(src.deviceId);
+  const ref = d ? parsePortRef(portRef) : undefined;
+  const g = d && ref && ref.index >= 1 ? findGroup(d, ref.groupId) : undefined;
+  let legs: PortLeg[] | null;
+  if (!d || !ref || !g || ref.index > g.count) {
+    legs = null;
+  } else {
+    const resolved = resolvePort(lib, d, portRef, findProfile(d, src.breakoutProfileId), {
+      port: src.portSettings[portRef],
+      group: src.groupSettings[ref.groupId],
+    });
+    legs = portLegs(g, resolved);
+  }
+  legsBySrcPort?.set(cacheKey, legs);
+  return legs;
+}
 
 function checkCableRunCompatible(
   lib: Library,
@@ -104,7 +214,7 @@ function checkCableRunCompatible(
   hasRack: boolean,
   srcById?: ReadonlyMap<string, Placement>,
   unmountedSrcIds?: ReadonlySet<string>,
-  legsByEndpoint?: Map<string, PortLeg[] | null>,
+  legsBySrcPort?: Map<string, PortLeg[] | null>,
 ): boolean {
   if (run.quantity <= 0) return false;
   const media = lib.cableMedia.get(run.mediaId);
@@ -122,23 +232,7 @@ function checkCableRunCompatible(
       const d = lib.devices.get(src.deviceId);
       if (!d) return false;
       if (!ep.portRef) continue;
-      let legs: PortLeg[] | null | undefined;
-      const cacheKey = legsByEndpoint ? `${ep.placementId}#${ep.portRef}` : '';
-      if (legsByEndpoint) legs = legsByEndpoint.get(cacheKey);
-      if (legs === undefined) {
-        const ref = parsePortRef(ep.portRef);
-        const g = ref && ref.index >= 1 ? findGroup(d, ref.groupId) : undefined;
-        if (!ref || !g || ref.index > g.count) {
-          legs = null;
-        } else {
-          const resolved = resolvePort(lib, d, ep.portRef, findProfile(d, inst.breakoutProfileId), {
-            port: inst.portSettings[ep.portRef],
-            group: inst.groupSettings[ref.groupId],
-          });
-          legs = portLegs(g, resolved);
-        }
-        if (legsByEndpoint) legsByEndpoint.set(cacheKey, legs);
-      }
+      const legs = resolveSrcPortLegs(lib, src, ep.portRef, legsBySrcPort);
       if (!legs || !legs.length) return false;
       if (ep.connector !== undefined && (ep.connector < 1 || ep.connector > legs.length)) return false;
       const leg = ep.connector !== undefined ? legs[ep.connector - 1] : legs[0];
@@ -158,12 +252,26 @@ function getCompatibleCablesIndex(lib: Library, design: RackDesign): CompatibleC
   const cur = perLib.get(design);
   const pls = design.placements;
   const cbs = design.cables;
+  const crs = design.crossRack;
   if (
     cur &&
     cur.templateId === design.templateId &&
+    cur.placementsRef === pls &&
     cur.placementsSnap.length === pls.length &&
+    cur.cablesRef === cbs &&
     cur.cablesSnap.length === cbs.length &&
-    cbs.every((c, i) => cur.cablesSnap[i] === c) &&
+    cur.crossRackRef === crs &&
+    (crs === undefined || (cur.crossRackSnap !== undefined && sameEndpoints(crs, cur.crossRackRef!, cur.crossRackSnap))) &&
+    cbs.every(
+      (c, i) =>
+        cur.cablesSnap[i].ref === c &&
+        cur.cablesSnap[i].mediaId === c.mediaId &&
+        cur.cablesSnap[i].quantity === c.quantity &&
+        cur.cablesSnap[i].lengthM === c.lengthM &&
+        cur.cablesSnap[i].route === c.route &&
+        sameEndpoints(c.from, cur.cablesSnap[i].fromRef, cur.cablesSnap[i].fromSnap) &&
+        sameEndpoints(c.to, cur.cablesSnap[i].toRef, cur.cablesSnap[i].toSnap),
+    ) &&
     pls.every(
       (p, i) =>
         cur.placementsSnap[i] === p &&
@@ -181,16 +289,26 @@ function getCompatibleCablesIndex(lib: Library, design: RackDesign): CompatibleC
   const unmountedSrcIds = hasRack
     ? new Set(pls.filter((p) => isUnmountedPlacement(lib, design, p)).map((p) => p.id))
     : undefined;
-  const legsByEndpoint = new Map<string, PortLeg[] | null>();
+  const legsBySrcPort = new Map<string, PortLeg[] | null>();
   const inDesign = new Set<CableRun>(cbs);
   const compatibleRuns = new Set<CableRun>();
   const wiredByPlacement = new Map<string, Map<string, number>>();
+  const runOrientation = new Map<CableRun, { fromSide: 'a' | 'b'; toSide: 'a' | 'b' }>();
+  const runsWithUnbound: CableRun[] = [];
+  const hasCrossMarks = Boolean(crs && crs.length > 0);
+  const boundInRackKeys = hasCrossMarks ? new Set<string>() : undefined;
 
   for (const run of cbs) {
-    if (!checkCableRunCompatible(lib, design, run, hasRack, srcById, unmountedSrcIds, legsByEndpoint)) continue;
+    if (!checkCableRunCompatible(lib, design, run, hasRack, srcById, unmountedSrcIds, legsBySrcPort)) continue;
     compatibleRuns.add(run);
+    const hasEffectiveLen = (run.from.length > 0 && run.to.length > 0) || (run.lengthM !== undefined && run.lengthM > 0);
+    if (hasRack && !hasEffectiveLen) continue;
+    let runHasUnbound = false;
     for (const ep of [...run.from, ...run.to]) {
-      if (!ep.portRef) continue;
+      if (!ep.portRef) {
+        runHasUnbound = true;
+        continue;
+      }
       const pid = basePlacementId(ep.placementId);
       let byPort = wiredByPlacement.get(pid);
       if (!byPort) {
@@ -198,24 +316,243 @@ function getCompatibleCablesIndex(lib: Library, design: RackDesign): CompatibleC
         wiredByPlacement.set(pid, byPort);
       }
       byPort.set(ep.portRef, (byPort.get(ep.portRef) ?? 0) + run.quantity);
+      if (boundInRackKeys) {
+        const legs = legsBySrcPort.get(`${pid}#${ep.portRef}`);
+        const canonConn =
+          legs && legs.length === 1
+            ? legs[0].index
+            : legs && legs.length > 1
+              ? ep.connector ?? 1
+              : ep.connector;
+        boundInRackKeys.add(`${ep.placementId}|${ep.portRef}|${canonConn ?? ''}`);
+      }
+    }
+    if (runHasUnbound) runsWithUnbound.push(run);
+  }
+
+  if (runsWithUnbound.length > 0) {
+    const crossUnboundBySrcPort = new Map<string, number>();
+    if (crs && crs.length > 0 && boundInRackKeys) {
+      const marksByInstPort = new Map<
+        string,
+        { instId: string; src: Placement; portRef: string; marks: CableEndpoint[] }
+      >();
+      for (const m of crs) {
+        if (!m.portRef) continue;
+        const inst = findPlacementInstance(lib, design, m.placementId);
+        if (!inst) continue;
+        const src = srcById.get(inst.sourcePlacementId);
+        if (!src || unmountedSrcIds?.has(src.id)) continue;
+        const k = `${m.placementId}|${m.portRef}`;
+        let group = marksByInstPort.get(k);
+        if (!group) {
+          group = { instId: m.placementId, src, portRef: m.portRef, marks: [] };
+          marksByInstPort.set(k, group);
+        }
+        group.marks.push(m);
+      }
+      for (const { instId, src, portRef, marks } of marksByInstPort.values()) {
+        const legs = resolveSrcPortLegs(lib, src, portRef, legsBySrcPort);
+        if (!legs || !legs.length) continue;
+        let count = 0;
+        if (legs.length === 1) {
+          if (
+            marks.some((m) => m.connector === undefined || m.connector === 1) &&
+            !boundInRackKeys.has(`${instId}|${portRef}|${legs[0].index ?? ''}`)
+          ) {
+            count = 1;
+          }
+        } else {
+          const allMarked = marks.some((m) => m.connector === undefined);
+          for (let idx = 1; idx <= legs.length; idx++) {
+            if (
+              (allMarked || marks.some((m) => m.connector === idx)) &&
+              !boundInRackKeys.has(`${instId}|${portRef}|${idx}`)
+            ) {
+              count += 1;
+            }
+          }
+        }
+        if (count > 0) {
+          const sk = `${src.id}#${portRef}`;
+          crossUnboundBySrcPort.set(sk, (crossUnboundBySrcPort.get(sk) ?? 0) + count);
+        }
+      }
+    }
+
+    const slotsBySrcId = new Map<string, PlacementPortSlot[]>();
+    const getSlots = (srcId: string): PlacementPortSlot[] => {
+      const existing = slotsBySrcId.get(srcId);
+      if (existing) return existing;
+      const src = srcById.get(srcId);
+      const d = src && !unmountedSrcIds?.has(src.id) ? lib.devices.get(src.deviceId) : undefined;
+      if (!src || !d) {
+        slotsBySrcId.set(srcId, []);
+        return [];
+      }
+      const copies = repeatCount(d, src.repeat);
+      const profile = findProfile(d, src.breakoutProfileId);
+      const out: PlacementPortSlot[] = [];
+      for (const portRef of cablePortRefs(d)) {
+        const ref = parsePortRef(portRef);
+        const group = ref && ref.index >= 1 ? findGroup(d, ref.groupId) : undefined;
+        if (!ref || !group || ref.index > group.count) continue;
+        const resolved = resolvePort(lib, d, portRef, profile, {
+          port: src.portSettings[portRef],
+          group: src.groupSettings[ref.groupId],
+        });
+        const legs = portLegs(group, resolved);
+        if (!legsBySrcPort.has(`${src.id}#${portRef}`)) {
+          legsBySrcPort.set(`${src.id}#${portRef}`, legs);
+        }
+        if (!legs.length) continue;
+        const totalCap = copies * legs.length;
+        const crossUnbound = crossUnboundBySrcPort.get(`${src.id}#${portRef}`) ?? 0;
+        out.push({
+          portRef,
+          group,
+          resolved,
+          leg: legs[0],
+          totalCap,
+          nonCrossCap: Math.max(0, totalCap - crossUnbound),
+        });
+      }
+      slotsBySrcId.set(srcId, out);
+      return out;
+    };
+
+    const epFitsSide = (media: CableMedia, ep: CableEndpoint, side: 'a' | 'b'): boolean => {
+      const srcId = basePlacementId(ep.placementId);
+      if (ep.portRef) {
+        const src = srcById.get(srcId);
+        const legs = src ? resolveSrcPortLegs(lib, src, ep.portRef, legsBySrcPort) : null;
+        if (!legs || !legs.length) return false;
+        const leg = ep.connector !== undefined ? legs[ep.connector - 1] : legs[0];
+        return endFits(media, side, leg);
+      }
+      return getSlots(srcId).some((s) => endFits(media, side, s.leg));
+    };
+
+    const demands: UnboundDemand[] = [];
+    const pushSideDemands = (run: CableRun, media: CableMedia, eps: readonly CableEndpoint[], side: 'a' | 'b') => {
+      const unbound = eps.filter((e) => !e.portRef);
+      if (!unbound.length) return;
+      const boundCount = eps.length - unbound.length;
+      const endCount = Math.max(1, media.ends[side].count);
+      const totalPlugs = run.quantity * Math.max(0, endCount - boundCount);
+      if (totalPlugs <= 0) return;
+      const m = unbound.length;
+      const q = Math.floor(totalPlugs / m);
+      const rem = totalPlugs % m;
+      for (let i = 0; i < m; i++) {
+        const need = q + (i < rem ? 1 : 0);
+        if (need > 0) {
+          demands.push({ srcId: basePlacementId(unbound[i].placementId), media, side, remaining: need });
+        }
+      }
+    };
+
+    for (const run of runsWithUnbound) {
+      const media = lib.cableMedia.get(run.mediaId);
+      if (!media) continue;
+      const forwardFits =
+        run.from.every((ep) => epFitsSide(media, ep, 'a')) &&
+        run.to.every((ep) => epFitsSide(media, ep, 'b'));
+      const canReverse =
+        !forwardFits &&
+        run.from.length <= media.ends.b.count &&
+        run.to.length <= media.ends.a.count &&
+        run.from.every((ep) => epFitsSide(media, ep, 'b')) &&
+        run.to.every((ep) => epFitsSide(media, ep, 'a'));
+      const orient = canReverse ? { fromSide: 'b' as const, toSide: 'a' as const } : DEFAULT_ORIENTATION;
+      runOrientation.set(run, orient);
+      pushSideDemands(run, media, run.from, orient.fromSide);
+      pushSideDemands(run, media, run.to, orient.toSide);
+    }
+
+    for (let pass = 0; pass < 10; pass++) {
+      if (!demands.some((d) => d.remaining > 0)) break;
+      const allowCross = pass >= 5;
+      const targetTier = pass % 5;
+      for (const d of demands) {
+        if (d.remaining <= 0) continue;
+        const slots = getSlots(d.srcId);
+        if (!slots.length) continue;
+        let byPort = wiredByPlacement.get(d.srcId);
+        for (const s of slots) {
+          if (d.remaining <= 0) break;
+          const cap = allowCross ? s.totalCap : s.nonCrossCap;
+          const used = byPort?.get(s.portRef) ?? 0;
+          const avail = cap - used;
+          if (avail <= 0) continue;
+          if (!endFits(d.media, d.side, s.leg)) continue;
+          if (slotBaseTier(s, d.media) !== targetTier) continue;
+          const take = Math.min(d.remaining, avail);
+          if (!byPort) {
+            byPort = new Map();
+            wiredByPlacement.set(d.srcId, byPort);
+          }
+          byPort.set(s.portRef, used + take);
+          d.remaining -= take;
+        }
+      }
     }
   }
 
   const entry: CompatibleCablesCacheEntry = {
     templateId: design.templateId,
+    placementsRef: pls,
     placementsSnap: [...pls],
     profileIds: pls.map((p) => p.breakoutProfileId),
     groupSettingsSnap: pls.map((p) => p.groupSettings),
     portSettingsSnap: pls.map((p) => p.portSettings),
     mountsSnap: pls.map((p) => p.mount),
     repeatsSnap: pls.map((p) => p.repeat),
-    cablesSnap: [...cbs],
+    cablesRef: cbs,
+    cablesSnap: cbs.map((c) => ({
+      ref: c,
+      mediaId: c.mediaId,
+      quantity: c.quantity,
+      lengthM: c.lengthM,
+      route: c.route,
+      fromRef: c.from,
+      fromSnap: snapEndpoints(c.from),
+      toRef: c.to,
+      toSnap: snapEndpoints(c.to),
+    })),
+    crossRackRef: crs,
+    crossRackSnap: crs ? snapEndpoints(crs) : undefined,
     inDesign,
     compatibleRuns,
     wiredByPlacement,
+    runOrientation,
   };
   perLib.set(design, entry);
   return entry;
+}
+
+/**
+ * Resolves which cable end (`'a'` / `'b'`) attaches to `run.from` and `run.to` (defaulting to `'a'` on `from` and
+ * `'b'` on `to`, and flipping to `'b'` -> `'a'` when unbound `portRef === ''` endpoints on an asymmetric cable fit
+ * only in reverse orientation).
+ */
+export function cableRunEndOrientation(
+  lib: Library,
+  design: RackDesign,
+  run: CableRun,
+): { fromSide: 'a' | 'b'; toSide: 'a' | 'b' } {
+  if (design.cables.length > 0) {
+    const idx = getCompatibleCablesIndex(lib, design);
+    const cached = idx.runOrientation.get(run);
+    if (cached) return cached;
+    if (idx.inDesign.has(run)) return DEFAULT_ORIENTATION;
+  }
+  const hasUnbound = run.from.some((e) => !e.portRef) || run.to.some((e) => !e.portRef);
+  if (!hasUnbound) return DEFAULT_ORIENTATION;
+  const media = lib.cableMedia.get(run.mediaId);
+  if (!media) return DEFAULT_ORIENTATION;
+  const tempDesign: RackDesign = { ...design, cables: [run] };
+  return getCompatibleCablesIndex(lib, tempDesign).runOrientation.get(run) ?? DEFAULT_ORIENTATION;
 }
 
 /**
@@ -232,7 +569,10 @@ export function isCompatibleCableRun(lib: Library, design: RackDesign, run: Cabl
   return checkCableRunCompatible(lib, design, run, Boolean(lib.racks.get(design.templateId)));
 }
 
-/** Wired leg count per `portRef` on `placementId` across all compatible mounted in-rack `design.cables`. */
+/**
+ * Wired leg count per `portRef` on `placementId` across all compatible mounted in-rack `design.cables` (including
+ * unbound `portRef === ''` device-level runs matched against the placement's compatible ports).
+ */
 export function compatibleWiredLegsByPort(
   lib: Library,
   design: RackDesign | undefined,
