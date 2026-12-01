@@ -2280,5 +2280,31 @@ describe('synthesizeDcLayoutFromTopo', () => {
         bb8AutoRes.mapping,
       ).problems,
     ).toEqual([]);
+
+    // Built-in busbar GPU trays (`gpu-tray-1ru-lc-4x800g`, `psus: undefined`) in wide-row `acme-wide-row`
+    // with both CDU (`110.0 kW`) and Power (`109.8 kW`) sidecars: sizes 2 CDUs + 2 Power sidecars row-wide (not 4 + 4)
+    // while keeping `t0` (`row_position: ends`) pinned to `R02-01..04` and `R02-17..20`.
+    const builtinBothDesigns = [computeRack, torRack, spineRack, cduSidecar, pwrSidecar];
+    const builtinBothLookup: DesignLookup = (id) => builtinBothDesigns.find((d) => d.id === id);
+    const builtinBothRes = synthesizeDcLayoutFromTopo({ topo, rackDesigns: builtinBothDesigns, lib });
+    expect(builtinBothRes.warnings).toEqual([]);
+    expect(computeDcMetrics(lib, builtinBothLookup, builtinBothRes.layout).warnings).toEqual([]);
+    expect(builtinBothRes.layout.assignments.filter((a) => a.designId === 'cdu-sidecar')).toHaveLength(2);
+    expect(builtinBothRes.layout.assignments.filter((a) => a.designId === 'pwr-sidecar')).toHaveLength(2);
+    const builtinPodRow = builtinBothRes.layout.assignments
+      .filter((a) => a.rowId === 'row-2')
+      .sort((a, b) => a.startTile - b.startTile);
+    expect(builtinPodRow.slice(0, 4).map((a) => a.label)).toEqual(['R02-01', 'R02-02', 'R02-03', 'R02-04']);
+    expect(builtinPodRow.slice(-4).map((a) => a.label)).toEqual(['R02-17', 'R02-18', 'R02-19', 'R02-20']);
+    expect(
+      evaluatePhysicalTopoMapping(
+        lib,
+        builtinBothLookup,
+        builtinBothRes.layout,
+        topo,
+        builtinBothRes.deviceLabels,
+        builtinBothRes.mapping,
+      ).problems,
+    ).toEqual([]);
   });
 });

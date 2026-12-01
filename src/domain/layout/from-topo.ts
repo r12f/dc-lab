@@ -1,7 +1,21 @@
+import { bomItem, cableRunItem } from '../design/bom-items';
+import { effectiveLengthM, isCompatibleCableRun } from '../design/cabling';
 import { computeRackMetrics, type RackMetrics } from '../design/metrics';
-import { expandPlacements, isUnmountedPlacement, isUnmountedPlacementInstance, unitSystemProblem } from '../design/placement';
+import { activeCableW, opticCounts } from '../design/optics';
+import {
+  basePlacementId,
+  expandPlacements,
+  isUnmountedPlacement,
+  isUnmountedPlacementInstance,
+  placementProblem,
+  unitSystemProblem,
+} from '../design/placement';
 import { placedDevice } from '../design/sizing';
 import type { Placement, RackDesign } from '../design/types';
+import { isCoolingCategory, traitsOf } from '../device/categories';
+import { powerInletGroup } from '../device/ports';
+import type { DeviceDefinition } from '../device/types';
+import { cableAssemblyPowerW, opticPowerW } from '../items/variants';
 import type { Library } from '../library/library';
 import { FLOOR_TILE_MM as IMPORTED_FLOOR_TILE_MM, footprintTiles } from '../rack/side-elements';
 const FLOOR_TILE_MM = +IMPORTED_FLOOR_TILE_MM;
@@ -258,20 +272,82 @@ function designNeedsLiquidCdu(lib: Library, design: RackDesign, metrics: RackMet
   return false;
 }
 
-function designNeedsPowerSidecar(lib: Library, design: RackDesign, metrics: RackMetrics): boolean {
+/**
+ * True when `device` is an active IT consumer powered from a rack busbar rather than cordable AC PSU inlets:
+ * excludes power suppliers (`pdu`, `power-shelf`, `dc-pdu`), cooling units (`cdu`, `chiller`), passive fillers,
+ * and passive patch panels / fiber housings, and requires `powerInletGroup(device) === undefined` (`psus` omitted,
+ * `psus.count === 0`, or `psus.inlet` naming a busbar).
+ */
+export function isBusbarFedDevice(device: DeviceDefinition): boolean {
+  const traits = traitsOf(device.category);
+  if (
+    traits.suppliesPower ||
+    traits.filler ||
+    isCoolingCategory(device.category) ||
+    device.category === 'patch-panel'
+  ) {
+    return false;
+  }
+  return !powerInletGroup(device);
+}
+
+function suppliesBusbarPower(device: DeviceDefinition): boolean {
+  if (!traitsOf(device.category).suppliesPower) return false;
+  return device.category === 'power-shelf' || Boolean(device.psus && /busbar/i.test(device.psus.inlet));
+}
+
+export function designNeedsPowerSidecar(
+  lib: Library,
+  design: RackDesign,
+  metrics: RackMetrics = computeRackMetrics(lib, design),
+): boolean {
   if (metrics.maxW <= 0) return false;
-  if (metrics.supplyCapacityW >= metrics.maxW - EPS) return false;
-  let hasBusbarDevice = false;
+  const rack = lib.racks.get(design.templateId);
+  let busbarMaxW = 0;
+  let busbarSupplyW = 0;
+  const busbarPlacementIds = new Set<string>();
+
   for (const p of design.placements) {
-    if (isUnmountedPlacement(lib, design, p)) continue;
+    if (rack && isUnmountedPlacement(lib, design, p)) continue;
     const dev = placedDevice(lib, design, p);
-    if (!dev || dev.power.maxW <= 0) continue;
-    if (dev.psus?.inlet === 'Busbar') {
-      hasBusbarDevice = true;
-      break;
+    if (!dev) continue;
+    if (suppliesBusbarPower(dev)) {
+      if (!rack || !placementProblem(lib, design, dev, p.mount, p.id)) {
+        busbarSupplyW += dev.power.capacityW ?? 0;
+      }
+      continue;
+    }
+    if (!isBusbarFedDevice(dev)) continue;
+    busbarPlacementIds.add(p.id);
+    let devMaxW = Math.max(dev.power.typicalW, dev.power.maxW);
+    for (const [opticId, n] of opticCounts(lib, dev, p)) {
+      const optic = lib.optics.get(opticId);
+      if (optic) devMaxW += opticPowerW(bomItem(lib, design, optic.id), optic) * n;
+    }
+    devMaxW += activeCableW(lib, design, dev, p);
+    busbarMaxW += devMaxW;
+  }
+
+  if (busbarPlacementIds.size === 0) return false;
+
+  if (design.cables.length > 0) {
+    for (const c of design.cables) {
+      if (!isCompatibleCableRun(lib, design, c)) continue;
+      const media = lib.cableMedia.get(c.mediaId);
+      if (!media) continue;
+      const len = effectiveLengthM(lib, design, c);
+      if (len <= 0) continue;
+      const { item: cv } = cableRunItem(lib, design, c, len);
+      const runW = cableAssemblyPowerW(cv, media) * c.quantity;
+      if (runW <= 0) continue;
+      const fromBusbar = c.from.some((e) => busbarPlacementIds.has(basePlacementId(e.placementId)));
+      const toBusbar = c.to.some((e) => busbarPlacementIds.has(basePlacementId(e.placementId)));
+      if (fromBusbar && toBusbar) busbarMaxW += runW;
+      else if (fromBusbar || toBusbar) busbarMaxW += runW * 0.5;
     }
   }
-  return hasBusbarDevice;
+
+  return busbarMaxW > EPS && busbarSupplyW < busbarMaxW - EPS;
 }
 
 /**
@@ -2136,19 +2212,17 @@ function deriveTilesAndPowerSpec(
     const effTiles = r.tileWidth + cduFrac + pwrFrac;
     estTotalTiles += effTiles;
 
-    const singleCdu = r.needsCdu && sidecars.cduDesign && sidecars.cduCapW > 0
-      ? Math.ceil((r.maxW - EPS) / sidecars.cduCapW) * sidecars.cduTiles
+    const singleCduCount = r.needsCdu && sidecars.cduDesign && sidecars.cduCapW > 0
+      ? Math.ceil((r.maxW - EPS) / sidecars.cduCapW)
       : 0;
-    const singlePwr = r.needsPower && sidecars.powerDesign && sidecars.powerCapW > 0
-      ? Math.ceil((r.maxW - EPS) / sidecars.powerCapW) * sidecars.powerTiles
+    const singlePwrCount = r.needsPower && sidecars.powerDesign && sidecars.powerCapW > 0
+      ? Math.ceil((r.maxW - EPS) / sidecars.powerCapW)
       : 0;
+    const singleCdu = singleCduCount * sidecars.cduTiles;
+    const singlePwr = singlePwrCount * sidecars.powerTiles;
     minSingleUnitTiles = Math.max(minSingleUnitTiles, Math.ceil(r.tileWidth + singleCdu + singlePwr));
 
-    const singleKw =
-      (r.typicalW +
-        (singleCdu / (sidecars.cduTiles || 1)) * sidecars.cduTypicalW +
-        (singlePwr / (sidecars.powerTiles || 1)) * sidecars.powerTypicalW) /
-      1000;
+    const singleKw = (r.typicalW + singleCduCount * sidecars.cduTypicalW + singlePwrCount * sidecars.powerTypicalW) / 1000;
     maxSingleUnitKw = Math.max(maxSingleUnitKw, singleKw);
     if (effTiles > 0) {
       maxKwPerEffectiveTile = Math.max(maxKwPerEffectiveTile, (r.typicalW / 1000) / effTiles);
@@ -3784,13 +3858,15 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
       }
     }
 
+    const needsCdu = designNeedsLiquidCdu(lib, design, metrics);
+    const needsPower = designNeedsPowerSidecar(lib, design, metrics);
     const bundle: DesignBundle = {
       design,
       metrics,
       tileWidth,
       heightMm,
-      needsCdu: designNeedsLiquidCdu(lib, design, metrics),
-      needsPower: designNeedsPowerSidecar(lib, design, metrics),
+      needsCdu,
+      needsPower,
       rackCount: 0,
       groups: slices,
     };
@@ -3812,8 +3888,8 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
         metrics,
         tileWidth,
         heightMm,
-        needsCdu: designNeedsLiquidCdu(lib, design, metrics),
-        needsPower: designNeedsPowerSidecar(lib, design, metrics),
+        needsCdu,
+        needsPower,
         rackCount: 0,
         groups: [ovSlice],
       };
