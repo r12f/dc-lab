@@ -1685,9 +1685,126 @@ export interface TraceRackBox {
   x: number; y: number; w: number; h: number;
 }
 
-export interface TraceDrawing { nodes: TraceNode[]; edges: TraceEdge[]; racks: TraceRackBox[]; width: number; height: number }
+export interface TraceDrawing {
+  nodes: TraceNode[];
+  edges: TraceEdge[];
+  racks: TraceRackBox[];
+  width: number;
+  height: number;
+  totalDevices: number;
+  totalCables: number;
+  totalPorts: number;
+  mediaIds: readonly string[];
+}
+
+export interface TraceLegendItem {
+  mediaId: string;
+  fullLabel: string;
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+}
+
+export interface TraceHeaderLayout {
+  summaryText: string;
+  titleHeight: number;
+  svgWidth: number;
+  svgHeight: number;
+  legend: TraceLegendItem[];
+}
 
 export const TRACE_GEOM = { nodeW: 200, nodeH: 44, colGap: 140, rowGap: 14, rackPad: 10, rackHead: 22, margin: 24, lane: 10, groupPad: 8 } as const;
+
+const LEGEND_SWATCH_TEXT_X = 28;
+const LEGEND_GAP = 20;
+const LEGEND_ROW_H = 18;
+const LEGEND_WRAP_MIN_W = 800;
+
+function traceCharEmWidth(ch: string): number {
+  const code = ch.codePointAt(0) ?? 0;
+  if (code >= 0x2e80 || (code >= 0x1100 && code <= 0x11ff)) return 1.05;
+  if (ch === 'W' || ch === 'M' || ch === '@' || ch === '%' || ch === '→' || ch === '↔' || ch === '…') return 0.95;
+  if (
+    ch === 'w' ||
+    ch === 'm' ||
+    ch === 'O' ||
+    ch === 'Q' ||
+    ch === 'G' ||
+    ch === 'D' ||
+    ch === 'H' ||
+    ch === 'N' ||
+    ch === 'U'
+  ) {
+    return 0.8;
+  }
+  if (code >= 65 && code <= 90) return 0.72;
+  if (code >= 48 && code <= 57) return 0.64;
+  if (" .,:;'|!ilI/()-·[]".includes(ch)) return 0.36;
+  return 0.58;
+}
+
+/** Conservative pixel width upper bound for SVG sans-serif `<text>` so `viewBox` never clips titles or legends. */
+export function estimateTraceTextWidth(text: string, fontSize: number, bold = false): number {
+  let em = 0;
+  for (const ch of text) em += traceCharEmWidth(ch);
+  return Math.ceil(em * fontSize * (bold ? 1.08 : 1.04) + 6);
+}
+
+function traceMediaLabel(lib: Library, mediaId: string): string {
+  return lib.cableMedia.get(mediaId)?.name ?? (mediaId ? mediaId.replace(/^via:/, 'via ') : 'unknown cable');
+}
+
+/**
+ * Lays out the trace summary heading and cable-type legend above `y = 0` and widens/grows the SVG bounds so neither
+ * long headings nor multi-cable legends clip horizontally or vertically (on screen or in `Export SVG`).
+ */
+export function layoutTraceHeader(lib: Library, d: TraceDrawing, heading: string): TraceHeaderLayout {
+  const G = TRACE_GEOM;
+  const summaryText = `${heading} · ${d.totalDevices} devices · ${d.totalCables} cables · ${d.totalPorts} ports`;
+  const headerMinWidth = G.margin * 2 + estimateTraceTextWidth(summaryText, 14, true);
+  const wrapWidth = Math.max(d.width, headerMinWidth, LEGEND_WRAP_MIN_W);
+
+  const placed: { mediaId: string; fullLabel: string; label: string; width: number; x: number; row: number }[] = [];
+  let curX = G.margin;
+  let curRow = 0;
+  let maxLegendRight = 0;
+  for (let i = 0; i < d.mediaIds.length; i++) {
+    const mediaId = d.mediaIds[i];
+    const fullLabel = traceMediaLabel(lib, mediaId);
+    const label = fullLabel.length > 34 ? `${fullLabel.slice(0, 33)}…` : fullLabel;
+    const width = LEGEND_SWATCH_TEXT_X + estimateTraceTextWidth(label, 11, false);
+    if (curX > G.margin && curX + width + G.margin > wrapWidth) {
+      curRow += 1;
+      curX = G.margin;
+    }
+    const x = curX;
+    placed.push({ mediaId, fullLabel, label, width, x, row: curRow });
+    if (x + width > maxLegendRight) maxLegendRight = x + width;
+    curX = x + width + LEGEND_GAP;
+  }
+
+  const rowCount = placed.length > 0 ? curRow + 1 : 0;
+  const titleHeight = 50 + Math.max(0, rowCount - 1) * LEGEND_ROW_H;
+  const legend: TraceLegendItem[] = placed.map((it) => ({
+    mediaId: it.mediaId,
+    fullLabel: it.fullLabel,
+    label: it.label,
+    x: it.x,
+    y: -titleHeight + 38 + it.row * LEGEND_ROW_H,
+    width: it.width,
+  }));
+  const svgWidth = Math.ceil(
+    Math.max(d.width, headerMinWidth, maxLegendRight > 0 ? maxLegendRight + G.margin : 0),
+  );
+  return {
+    summaryText,
+    titleHeight,
+    svgWidth,
+    svgHeight: d.height + titleHeight,
+    legend,
+  };
+}
 
 /** Rack blocks with more devices than this start collapsed. */
 export const TRACE_COLLAPSE_OVER = 8;
@@ -1847,6 +1964,10 @@ interface PreparedTraceDrawing {
   readonly racksPerDesign: ReadonlyMap<string, ReadonlySet<string>>;
   readonly maxCol: number;
   readonly defaultCollapsedKeys: readonly string[];
+  readonly totalDevices: number;
+  readonly totalCables: number;
+  readonly totalPorts: number;
+  readonly mediaIds: readonly string[];
 }
 
 interface PreparedDrawingCacheEntry {
@@ -2099,6 +2220,10 @@ function getPreparedTraceDrawing(
       racksPerDesign: new Map(),
       maxCol: 0,
       defaultCollapsedKeys: [],
+      totalDevices: 0,
+      totalCables: 0,
+      totalPorts: 0,
+      mediaIds: [],
     };
   } else {
     const startDevs = new Set<string>();
@@ -2329,16 +2454,35 @@ function getPreparedTraceDrawing(
     }
 
     const devEdges: PreparedDevEdge[] = [];
+    const distinctCables = new Set<string>();
+    let fallbackCables = 0;
+    let totalPorts = 0;
+    const mediaSet = new Set<string>();
     for (const e of rawDevEdges.values()) {
+      const portSpan = Math.max(e.ends[0].size, e.ends[1].size);
       devEdges.push({
         a: e.a,
         b: e.b,
         mediaId: e.mediaId,
-        portSpan: Math.max(e.ends[0].size, e.ends[1].size),
+        portSpan,
         cables: e.cables,
         kinds: e.kinds,
       });
+      const edgeCables = e.cables.size || portSpan;
+      if (portSpan <= 0 || edgeCables <= 0) continue;
+      totalPorts += portSpan;
+      mediaSet.add(e.mediaId);
+      if (e.cables.size > 0) {
+        for (const c of e.cables) distinctCables.add(c);
+      } else {
+        fallbackCables += portSpan;
+      }
     }
+    const mediaIds = [...mediaSet].sort((x, y) => {
+      const nx = traceMediaLabel(lib, x);
+      const ny = traceMediaLabel(lib, y);
+      return nx < ny ? -1 : nx > ny ? 1 : x < y ? -1 : x > y ? 1 : 0;
+    });
 
     prepared = {
       empty: false,
@@ -2349,6 +2493,10 @@ function getPreparedTraceDrawing(
       racksPerDesign,
       maxCol,
       defaultCollapsedKeys,
+      totalDevices: devNodes.length,
+      totalCables: distinctCables.size + fallbackCables,
+      totalPorts,
+      mediaIds,
     };
   }
 
@@ -2399,7 +2547,19 @@ export function traceDrawing(
 ): TraceDrawing {
   const G = TRACE_GEOM;
   const prepared = getPreparedTraceDrawing(lib, designs, layout, trace0, hidePass);
-  if (prepared.empty) return { nodes: [], edges: [], racks: [], width: 360, height: G.margin * 2 };
+  if (prepared.empty) {
+    return {
+      nodes: [],
+      edges: [],
+      racks: [],
+      width: 360,
+      height: G.margin * 2,
+      totalDevices: 0,
+      totalCables: 0,
+      totalPorts: 0,
+      mediaIds: [],
+    };
+  }
 
   const devNodes: TraceNode[] = prepared.devNodes.map((n) => ({ ...n, x: 0, y: 0 }));
   const designOf = (rid: string) => prepared.designIdByRack.get(rid) ?? '';
@@ -2669,7 +2829,17 @@ export function traceDrawing(
     }
     x += W + 2 * G.groupPad + (c < prepared.maxCol ? G.colGap : 0);
   }
-  return { nodes, edges, racks, width: x + G.margin, height: height + G.margin };
+  return {
+    nodes,
+    edges,
+    racks,
+    width: x + G.margin,
+    height: height + G.margin,
+    totalDevices: prepared.totalDevices,
+    totalCables: prepared.totalCables,
+    totalPorts: prepared.totalPorts,
+    mediaIds: prepared.mediaIds,
+  };
 }
 
 /**
