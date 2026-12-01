@@ -13,7 +13,8 @@ import {
   evaluatePhysicalTopoMapping,
   synthesizeDcLayoutFromTopo,
 } from '../layout/from-topo';
-import { computeDcMetrics } from '../layout/metrics';
+import { infraGroups } from '../layout/infra';
+import { buildDcBom, computeDcMetrics } from '../layout/metrics';
 import { tileWidthOf, type DesignLookup } from '../layout/tiles';
 import type { DcLayout, RackAssignment } from '../layout/types';
 import { Library } from '../library/library';
@@ -1992,5 +1993,318 @@ describe('synthesizeDcLayoutFromTopo', () => {
     expect(evalUneven.problems).toEqual([]);
     expect(evalUneven.byGroup.get('server')).toHaveLength(192);
     expect(evalUneven.byGroup.get('t0')).toHaveLength(12);
+  });
+
+  it('pins row_position: ends racks to wide-row north/south ends and sizes CDU/Power sidecars to combined row load', () => {
+    const computeRack: RackDesign = {
+      ...newDesign('compute-rack', 'Compute Rack', 'mgx-48ru'),
+      abbr: 'GPU',
+      placements: makePlacements('gpu-tray-1ru-lc-4x800g', [1, 2, 3, 4], 'gpu'),
+    };
+    const torRack = makeSwitchRackDesign('tor-switch-rack', 'ToR Switch Rack', 'TOR', 1, 'network-48ru-600');
+    const spineRack = makeSwitchRackDesign('spine-switch-rack', 'Spine Switch Rack', 'SPN', 2, 'network-48ru-600');
+    const cduSidecar: RackDesign = {
+      ...newDesign('cdu-sidecar', 'CDU Sidecar', 'cdu-rack-sidecar'),
+      abbr: 'CDU',
+      placements: makePlacements('cdu-in-row-sidecar-110kw', [1], 'cdu'),
+    };
+    const rackDesigns = [computeRack, torRack, spineRack, cduSidecar];
+    const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
+
+    const wideEndsSource = [
+      'topology: acme-wide-row',
+      'version: 1',
+      'dc:',
+      '  tiles_per_row: 20',
+      '  row_power_kw: 400',
+      'device_set_groups:',
+      '  server:',
+      '    role: server',
+      '    count: 16',
+      '    device_type: gpu-tray-1ru-lc-4x800g',
+      '    rack_design: compute-rack',
+      '    partitions:',
+      '      - { key: su, count: 4 }',
+      '    ports:',
+      '      nic: be{1-2}',
+      '  t0:',
+      '    role: tor',
+      '    count: 8',
+      '    device_type: switch-64x800g-osfp',
+      '    rack_design: tor-switch-rack',
+      '    row_position: ends',
+      '    partitions:',
+      '      - { key: su, count: 4 }',
+      '    ports:',
+      '      down: etp{1-4}',
+      '      up: etp{5-6}',
+      '  spine:',
+      '    role: spine',
+      '    count: 2',
+      '    device_type: switch-64x800g-osfp',
+      '    rack_design: spine-switch-rack',
+      '    ports:',
+      '      down: etp{1-8}',
+      'topo:',
+      '  - name: server-t0',
+      '    from: { group: server, key: "${su}", ports: nic }',
+      '    to:   { group: t0,     key: "${su}", ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+      '  - name: t0-spine',
+      '    from: { group: t0,    ports: up }',
+      '    to:   { group: spine, ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+    ].join('\n');
+
+    const topo = parseVirtual(wideEndsSource);
+    expect(topo.problems).toEqual([]);
+
+    const res = synthesizeDcLayoutFromTopo({ topo, rackDesigns, lib });
+    expect(res.warnings).toEqual([]);
+    expect(floorWarnings(res.layout)).toEqual([]);
+    expect(computeDcMetrics(lib, designs, res.layout).warnings).toEqual([]);
+
+    // Pod row `R02` (`row-2`, 20 tiles): 4 contiguous TOR racks at north end (`R02-01..04`),
+    // centered `[CDU, 4x GPU, CDU]` interior (`R02-08..13`), and 4 contiguous TOR racks at south end (`R02-17..20`).
+    const podRowAssigns = res.layout.assignments
+      .filter((a) => a.rowId === 'row-2')
+      .sort((a, b) => a.startTile - b.startTile);
+    expect(podRowAssigns.map((a) => ({ label: a.label, designId: a.designId }))).toEqual([
+      { label: 'R02-01', designId: 'tor-switch-rack' },
+      { label: 'R02-02', designId: 'tor-switch-rack' },
+      { label: 'R02-03', designId: 'tor-switch-rack' },
+      { label: 'R02-04', designId: 'tor-switch-rack' },
+      { label: 'R02-08', designId: 'cdu-sidecar' },
+      { label: 'R02-09', designId: 'compute-rack' },
+      { label: 'R02-10', designId: 'compute-rack' },
+      { label: 'R02-11', designId: 'compute-rack' },
+      { label: 'R02-12', designId: 'compute-rack' },
+      { label: 'R02-13', designId: 'cdu-sidecar' },
+      { label: 'R02-17', designId: 'tor-switch-rack' },
+      { label: 'R02-18', designId: 'tor-switch-rack' },
+      { label: 'R02-19', designId: 'tor-switch-rack' },
+      { label: 'R02-20', designId: 'tor-switch-rack' },
+    ]);
+
+    // Row-wide CDU pooling: `ceil(118.4 / 110.0) = 2` CDUs (`220.0 kW`), billing Qty 2 in DC BOM.
+    const cduGroups = infraGroups(lib, designs, res.layout, 'cdu');
+    expect(cduGroups).toHaveLength(1);
+    expect(cduGroups[0]).toMatchObject({
+      capacityKw: 220,
+      loadKw: 118.4,
+      ok: true,
+    });
+    expect(cduGroups[0].infraIds).toHaveLength(2);
+    expect(cduGroups[0].itIds).toHaveLength(4);
+
+    const dcBom = buildDcBom(lib, designs, res.layout);
+    expect(dcBom.find((l) => l.itemTypeId === 'cdu-rack-sidecar')?.qty).toBe(2);
+    expect(dcBom.find((l) => l.itemTypeId === 'cdu-in-row-sidecar-110kw')?.qty).toBe(2);
+
+    // Physical mapping & cable length parity: north pods (`su 1..2`) map to north TORs (`R02-01..04`) and
+    // south pods (`su 3..4`) map to south TORs (`R02-17..20`).
+    const evalRes = evaluatePhysicalTopoMapping(lib, designs, res.layout, topo, res.deviceLabels, res.mapping);
+    expect(evalRes.problems).toEqual([]);
+    const t0Members = evalRes.byGroup.get('t0')!;
+    expect(t0Members).toHaveLength(8);
+    expect(t0Members.filter((m) => m.keys.su === '1' || m.keys.su === '2').map((m) => m.device.location)).toEqual([
+      'R02-01',
+      'R02-02',
+      'R02-03',
+      'R02-04',
+    ]);
+    expect(t0Members.filter((m) => m.keys.su === '3' || m.keys.su === '4').map((m) => m.device.location)).toEqual([
+      'R02-17',
+      'R02-18',
+      'R02-19',
+      'R02-20',
+    ]);
+
+    const mappedAssigns = new Map<string, string[]>();
+    for (const [g, ms] of evalRes.byGroup) mappedAssigns.set(g, ms.map((m) => m.device.assignmentId));
+    const measured = measureCrossRackAverageLengthM(lib, designs, res.layout, wideEndsSource, mappedAssigns);
+    expect(res.averageCableLengthM).toBeCloseTo(measured.avgLengthM, 6);
+
+    // Exact-fit wide-row packing (`tiles_per_row: 14`): 12 IT tiles + 2 shared CDU tiles = 14 tiles fits in 1 pod row
+    // without falsely overflowing due to per-pod CDU rounding (`4 * 4 = 16 > 14`).
+    const exact14Res = synthesizeDcLayoutFromTopo({
+      topo,
+      rackDesigns,
+      lib,
+      dcSpec: { tilesPerRow: 14, rowPowerKw: 400 },
+    });
+    expect(exact14Res.warnings).toEqual([]);
+    expect(exact14Res.layout.rows).toHaveLength(2);
+    expect(exact14Res.layout.assignments.filter((a) => a.rowId === 'row-2')).toHaveLength(14);
+    expect(computeDcMetrics(lib, designs, exact14Res.layout).warnings).toEqual([]);
+
+    // Busbar + liquid multi-pod wide row (`3` pods × `28 kW = 84 kW` -> `1` CDU + `1` Power sidecar;
+    // `4` pods × `28 kW = 112 kW` -> `2` CDUs + `2` Power sidecars) for both `center` and `ends`.
+    const busbarDev = {
+      ...lib.devices.get('gpu-tray-1ru-lc-4x800g')!,
+      id: 'busbar-lc-node-1ou',
+      name: '1OU Busbar Liquid-Cooled Compute Node',
+      height: { units: 1, system: 'OU' as const },
+      power: { typicalW: 3000, maxW: 3500 },
+      psus: { count: 2, inlet: 'Busbar' as const, ratedW: 0 },
+    };
+    const bbLib = new Library(SHIPPED_CATALOG, {
+      devices: [busbarDev],
+      racks: [],
+      optics: [],
+      cableMedia: [],
+      variants: [],
+    });
+    const bbComputeRack: RackDesign = {
+      ...newDesign('bb-cmp', 'Busbar Compute Rack', 'orv3-44ou'),
+      abbr: 'GPU',
+      placements: makePlacements('busbar-lc-node-1ou', [1, 2, 3, 4, 5, 6, 7, 8], 'gpu'),
+    };
+    const pwrSidecar: RackDesign = {
+      ...newDesign('pwr-sidecar', 'Power Sidecar', 'power-rack-48ru'),
+      abbr: 'PWR',
+      placements: makePlacements('power-shelf-mgx-110kw', [1], 'ps'),
+    };
+    const bbDesigns = [bbComputeRack, torRack, cduSidecar, pwrSidecar];
+    const bbLookup: DesignLookup = (id) => bbDesigns.find((d) => d.id === id);
+
+    const bb3PodTopo = parseVirtual(
+      [
+        'topology: acme-3pod-busbar',
+        'version: 1',
+        'dc:',
+        '  row_blocks: 1',
+        '  rows_per_block: 1',
+        '  tiles_per_row: 12',
+        '  row_power_kw: 400',
+        'device_set_groups:',
+        '  server:',
+        '    role: server',
+        '    count: 24',
+        '    device_type: busbar-lc-node-1ou',
+        '    rack_design: bb-cmp',
+        '    partitions:',
+        '      - { key: su, count: 3 }',
+        '    ports:',
+        '      nic: be1',
+        '  t0:',
+        '    role: tor',
+        '    count: 3',
+        '    device_type: switch-64x800g-osfp',
+        '    rack_design: tor-switch-rack',
+        '    partitions:',
+        '      - { key: su, count: 3 }',
+        '    ports:',
+        '      down: etp{1-8}',
+        'topo:',
+        '  - name: srv-t0',
+        '    from: { group: server, key: "${su}", ports: nic }',
+        '    to:   { group: t0,     key: "${su}", ports: down }',
+        '    pattern: { type: mesh, per_pair: 1 }',
+      ].join('\n'),
+    );
+    const bb3Res = synthesizeDcLayoutFromTopo({ topo: bb3PodTopo, rackDesigns: bbDesigns, lib: bbLib });
+    expect(bb3Res.warnings).toEqual([]);
+    expect(computeDcMetrics(bbLib, bbLookup, bb3Res.layout).warnings).toEqual([]);
+    // 84 kW total liquid & busbar load <= 109.8 / 110 kW -> 1 CDU + 1 Power sidecar (not 3 + 3).
+    expect(bb3Res.layout.assignments.filter((a) => a.designId === 'cdu-sidecar')).toHaveLength(1);
+    expect(bb3Res.layout.assignments.filter((a) => a.designId === 'pwr-sidecar')).toHaveLength(1);
+    expect(
+      evaluatePhysicalTopoMapping(bbLib, bbLookup, bb3Res.layout, bb3PodTopo, bb3Res.deviceLabels, bb3Res.mapping)
+        .problems,
+    ).toEqual([]);
+
+    // 8 pods × 28 kW across 2 auto-sized 12-tile wide rows (4 pods = 112 kW/row > 109.8 kW Power & > 110 kW CDU)
+    // with `row_position: ends` provisions 2 CDUs + 2 Power sidecars per row (4 + 4 total, not 8 + 8) and pins ToRs to [0, 1] and [10, 11].
+    const bb8PodAutoTopo = parseVirtual(
+      [
+        'topology: acme-8pod-busbar-auto',
+        'version: 1',
+        'device_set_groups:',
+        '  server:',
+        '    role: server',
+        '    count: 64',
+        '    device_type: busbar-lc-node-1ou',
+        '    rack_design: bb-cmp',
+        '    partitions:',
+        '      - { key: su, count: 8 }',
+        '    ports:',
+        '      nic: be1',
+        '  t0:',
+        '    role: tor',
+        '    count: 8',
+        '    device_type: switch-64x800g-osfp',
+        '    rack_design: tor-switch-rack',
+        '    row_position: ends',
+        '    partitions:',
+        '      - { key: su, count: 8 }',
+        '    ports:',
+        '      down: etp{1-8}',
+        'topo:',
+        '  - name: srv-t0',
+        '    from: { group: server, key: "${su}", ports: nic }',
+        '    to:   { group: t0,     key: "${su}", ports: down }',
+        '    pattern: { type: mesh, per_pair: 1 }',
+      ].join('\n'),
+    );
+    const bb8AutoRes = synthesizeDcLayoutFromTopo({ topo: bb8PodAutoTopo, rackDesigns: bbDesigns, lib: bbLib });
+    expect(bb8AutoRes.warnings).toEqual([]);
+    expect(floorWarnings(bb8AutoRes.layout)).toEqual([]);
+    expect(computeDcMetrics(bbLib, bbLookup, bb8AutoRes.layout).warnings).toEqual([]);
+    expect(bb8AutoRes.layout.rows).toHaveLength(2);
+    expect(bb8AutoRes.effectiveDcSpec.tilesPerRow).toBe(12);
+    expect(bb8AutoRes.layout.assignments.filter((a) => a.designId === 'cdu-sidecar')).toHaveLength(4);
+    expect(bb8AutoRes.layout.assignments.filter((a) => a.designId === 'pwr-sidecar')).toHaveLength(4);
+    for (const row of bb8AutoRes.layout.rows) {
+      const rowSeq = bb8AutoRes.layout.assignments
+        .filter((a) => a.rowId === row.id)
+        .sort((a, b) => a.startTile - b.startTile)
+        .map((a) => ({ tile: a.startTile, designId: a.designId }));
+      expect(rowSeq).toHaveLength(12);
+      expect(rowSeq.slice(0, 2)).toEqual([
+        { tile: 0, designId: 'tor-switch-rack' },
+        { tile: 1, designId: 'tor-switch-rack' },
+      ]);
+      expect(rowSeq.slice(-2)).toEqual([
+        { tile: 10, designId: 'tor-switch-rack' },
+        { tile: 11, designId: 'tor-switch-rack' },
+      ]);
+    }
+    expect(
+      evaluatePhysicalTopoMapping(
+        bbLib,
+        bbLookup,
+        bb8AutoRes.layout,
+        bb8PodAutoTopo,
+        bb8AutoRes.deviceLabels,
+        bb8AutoRes.mapping,
+      ).problems,
+    ).toEqual([]);
+
+    // Built-in busbar GPU trays (`gpu-tray-1ru-lc-4x800g`, `psus: undefined`) in wide-row `acme-wide-row`
+    // with both CDU (`110.0 kW`) and Power (`109.8 kW`) sidecars: sizes 2 CDUs + 2 Power sidecars row-wide (not 4 + 4)
+    // while keeping `t0` (`row_position: ends`) pinned to `R02-01..04` and `R02-17..20`.
+    const builtinBothDesigns = [computeRack, torRack, spineRack, cduSidecar, pwrSidecar];
+    const builtinBothLookup: DesignLookup = (id) => builtinBothDesigns.find((d) => d.id === id);
+    const builtinBothRes = synthesizeDcLayoutFromTopo({ topo, rackDesigns: builtinBothDesigns, lib });
+    expect(builtinBothRes.warnings).toEqual([]);
+    expect(computeDcMetrics(lib, builtinBothLookup, builtinBothRes.layout).warnings).toEqual([]);
+    expect(builtinBothRes.layout.assignments.filter((a) => a.designId === 'cdu-sidecar')).toHaveLength(2);
+    expect(builtinBothRes.layout.assignments.filter((a) => a.designId === 'pwr-sidecar')).toHaveLength(2);
+    const builtinPodRow = builtinBothRes.layout.assignments
+      .filter((a) => a.rowId === 'row-2')
+      .sort((a, b) => a.startTile - b.startTile);
+    expect(builtinPodRow.slice(0, 4).map((a) => a.label)).toEqual(['R02-01', 'R02-02', 'R02-03', 'R02-04']);
+    expect(builtinPodRow.slice(-4).map((a) => a.label)).toEqual(['R02-17', 'R02-18', 'R02-19', 'R02-20']);
+    expect(
+      evaluatePhysicalTopoMapping(
+        lib,
+        builtinBothLookup,
+        builtinBothRes.layout,
+        topo,
+        builtinBothRes.deviceLabels,
+        builtinBothRes.mapping,
+      ).problems,
+    ).toEqual([]);
   });
 });

@@ -430,4 +430,138 @@ describe('synthesizeDcLayoutFromTopo multi-sidecar CDU and Power row serves pool
       `${cduRacks[1].label} + ${cduRacks[2].label}: cooling 220.00 kW < 256.00 kW max of ${cmpLabels.join(', ')}`,
     );
   });
+
+  it('renders row-wide Power / CDU pooling (220.0 / 118.4 kW) and Qty 2 DC BOM in DcSummaryPanel for wide-row multi-pod stamps with row_position: ends', () => {
+    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+
+    const computeRack: RackDesign = {
+      ...newDesign('compute-rack', 'Compute Rack', 'mgx-48ru', 'GPU'),
+      placements: [1, 2, 3, 4].map((u) =>
+        newPlacement(`gpu-${u}`, 'gpu-tray-1ru-lc-4x800g', `GPU${u}`, {
+          kind: 'rack',
+          position: u,
+          face: 'front',
+        }),
+      ),
+    };
+    const torRack: RackDesign = {
+      ...newDesign('tor-switch-rack', 'ToR Switch Rack', 'network-48ru-600', 'TOR'),
+      placements: [
+        newPlacement('sw-1', 'switch-64x800g-osfp', 'SW1', {
+          kind: 'rack',
+          position: 1,
+          face: 'front',
+        }),
+      ],
+    };
+    const spineRack: RackDesign = {
+      ...newDesign('spine-switch-rack', 'Spine Switch Rack', 'network-48ru-600', 'SPN'),
+      placements: [1, 3].map((u, idx) =>
+        newPlacement(`spn-${idx + 1}`, 'switch-64x800g-osfp', `SPN${idx + 1}`, {
+          kind: 'rack',
+          position: u,
+          face: 'front',
+        }),
+      ),
+    };
+    const cduSidecar: RackDesign = {
+      ...newDesign('cdu-sidecar', 'CDU Sidecar', 'cdu-rack-sidecar', 'CDU'),
+      placements: [
+        newPlacement('cdu-1', 'cdu-in-row-sidecar-110kw', 'CDU1', {
+          kind: 'rack',
+          position: 1,
+          face: 'front',
+        }),
+      ],
+    };
+    const rackDesigns = [computeRack, torRack, spineRack, cduSidecar];
+    const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
+
+    const source = [
+      'topology: acme-wide-row',
+      'version: 1',
+      'dc:',
+      '  tiles_per_row: 20',
+      '  row_power_kw: 400',
+      'device_set_groups:',
+      '  server:',
+      '    role: server',
+      '    count: 16',
+      '    device_type: gpu-tray-1ru-lc-4x800g',
+      '    rack_design: compute-rack',
+      '    partitions:',
+      '      - { key: su, count: 4 }',
+      '    ports:',
+      '      nic: be{1-2}',
+      '  t0:',
+      '    role: tor',
+      '    count: 8',
+      '    device_type: switch-64x800g-osfp',
+      '    rack_design: tor-switch-rack',
+      '    row_position: ends',
+      '    partitions:',
+      '      - { key: su, count: 4 }',
+      '    ports:',
+      '      down: etp{1-4}',
+      '      up: etp{5-6}',
+      '  spine:',
+      '    role: spine',
+      '    count: 2',
+      '    device_type: switch-64x800g-osfp',
+      '    rack_design: spine-switch-rack',
+      '    ports:',
+      '      down: etp{1-8}',
+      'topo:',
+      '  - name: server-t0',
+      '    from: { group: server, key: "${su}", ports: nic }',
+      '    to:   { group: t0,     key: "${su}", ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+      '  - name: t0-spine',
+      '    from: { group: t0,    ports: up }',
+      '    to:   { group: spine, ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+    ].join('\n');
+
+    const topo: Topology = {
+      schema: TOPOLOGY_SCHEMA,
+      id: 'acme-wide-row',
+      name: 'Acme Wide Row',
+      source,
+    };
+    const virtual = parseVirtual(source);
+    const commit = buildGeneratedLayoutCommit({
+      topo,
+      virtual,
+      lib,
+      rackDesigns,
+      existingLayouts: [],
+      layoutName: 'Acme Wide Row',
+    });
+
+    expect(parseVirtual(commit.nextSource).problems).toEqual([]);
+    expect(computeDcMetrics(lib, designs, commit.layout).warnings).toEqual([]);
+
+    const summaryHtml = renderToStaticMarkup(
+      <DcSummaryPanel lib={lib} designs={designs} layout={commit.layout} />,
+    );
+    expect(summaryHtml).toContain('CDU R02-08 + R02-13');
+    expect(summaryHtml).toContain('R02-09, R02-10, R02-11, R02-12');
+    expect(summaryHtml).toContain('220.0 / 118.4 kW');
+    expect(summaryHtml).not.toContain('440.0 / 118.4 kW');
+
+    const canvasHtml = renderToStaticMarkup(
+      <LayoutCanvas
+        lib={lib}
+        designs={designs}
+        layout={commit.layout}
+        editor={noopEditor}
+        selection={undefined}
+        onSelect={() => {}}
+      />,
+    );
+    expect(canvasHtml).toContain('14/20 tiles');
+    for (const endLabel of ['R02-01', 'R02-02', 'R02-03', 'R02-04', 'R02-17', 'R02-18', 'R02-19', 'R02-20']) {
+      expect(canvasHtml).toContain(endLabel);
+    }
+  });
 });
