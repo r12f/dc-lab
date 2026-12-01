@@ -1,5 +1,6 @@
 import type { Library } from '../library/library';
-import type { CableEndpoint, RackDesign } from '../design/types';
+import type { CableEndpoint, CableRun, RackDesign } from '../design/types';
+import { isCompatibleCableRun } from '../design/cabling';
 import { resolvedPortLegs } from '../design/cross-rack';
 import { cableGroupsOnFace, drawOrder, formatPortRef } from '../device/ports';
 import type { DeviceDefinition, PortGroup } from '../device/types';
@@ -266,10 +267,19 @@ export function traceGraph(
       add({ kind, mediaId, cable: cableId, a: endKey(aid, x), b: endKey(bid, y) });
     }
   };
+  const compatibleRunsByDesign = new Map<RackDesign, readonly CableRun[]>();
+  const compatibleRunsOf = (d: RackDesign): readonly CableRun[] => {
+    let runs = compatibleRunsByDesign.get(d);
+    if (!runs) {
+      runs = d.cables.filter((run) => isCompatibleCableRun(lib, d, run));
+      compatibleRunsByDesign.set(d, runs);
+    }
+    return runs;
+  };
   for (const a of layout.assignments) {
     const design: RackDesign | undefined = designs(a.designId);
     if (!design) continue;
-    for (const run of design.cables) cable(a.id, run.from, run.to, run.mediaId, 'cable', a.id, `${a.id}/${run.id}`);
+    for (const run of compatibleRunsOf(design)) cable(a.id, run.from, run.to, run.mediaId, 'cable', a.id, `${a.id}/${run.id}`);
   }
   for (const c of pruneCrossCables(designs, layout, lib).crossCables ?? []) {
     const ia = c.from[0]?.assignmentId;

@@ -3,7 +3,7 @@ import type { Library } from '../library/library';
 import type { Placement, RackDesign } from '../design/types';
 import { emptyPortCableSidePlugs, mergePortCableSidePlugs, portCableQuantityAndPower, portItemCounts, type PortCableSidePlugs } from '../design/optics';
 import { RACK_KINDS } from '../rack/types';
-import { effectiveLengthM } from '../design/cabling';
+import { effectiveLengthM, isCompatibleCableRun } from '../design/cabling';
 import { cableAssemblyPowerW, cablePowerWPerEnd, opticPowerW, variantLabel } from '../items/variants';
 import { BomBuilder } from './bom-builder';
 import type { BomLine } from './types';
@@ -119,6 +119,7 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
 
   const cables = new BomBuilder();
   for (const c of design.cables) {
+    if (!isCompatibleCableRun(lib, design, c)) continue;
     const len = effectiveLengthM(lib, design, c);
     if (len <= 0) continue;
     const media = lib.cableMedia.get(c.mediaId);

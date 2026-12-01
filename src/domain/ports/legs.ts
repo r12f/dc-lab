@@ -2,9 +2,10 @@ import type { ResolvedPort } from '../device/port-settings';
 import type { PortGroup } from '../device/types';
 import { parseMode } from '../device/breakout';
 import { formatGbps } from '../units';
-import { portConnectors } from './optic-match';
-import { genderedConnector } from '../optics/connectors';
-import type { ConnectorGender } from '../optics/types';
+import { directAttachEndFits, fiberTypeFor, portConnectors } from './optic-match';
+import { connectorsMate, genderedConnector, genderFits } from '../optics/connectors';
+import { isDirectAttach } from '../optics/cable-types';
+import type { CableMedia, ConnectorGender } from '../optics/types';
 
 /**
  * One physical cable connector of a port and the traffic it carries: a 2xDR4 module running 8x100G has two
@@ -123,4 +124,16 @@ export function portLegs(group: PortGroup, r: ResolvedPort | undefined): PortLeg
     portGbps, cableGender: conns.cableGender,
     label: [lm, reach, genderedConnector(conns.connector, conns.cableGender)].filter(Boolean).join(' '),
   }));
+}
+
+/** True when a cable end fits a leg: connector/cage mates; fiber type matches the reach; direct-attach per-plug speed matches. */
+export function endFits(media: CableMedia, side: 'a' | 'b', leg: PortLeg | undefined): boolean {
+  if (!leg) return false;
+  const end = media.ends[side];
+  if (!genderFits(end.gender, leg.cableGender, end.connector)) return false;
+  if (isDirectAttach(media.type)) return directAttachEndFits(media, side, leg.connector, leg.portGbps);
+  if (!connectorsMate(end.connector, leg.connector)) return false;
+  const fiber = fiberTypeFor(leg.reach);
+  return (!fiber || !media.type.startsWith('fiber') || media.type === fiber)
+    && (!leg.fiberType || !media.type.startsWith('fiber') || media.type === leg.fiberType);
 }
