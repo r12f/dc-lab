@@ -633,6 +633,13 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
     expect(res.warnings.some((w) => w.includes('mystery') && w.includes('no device_type'))).toBe(true);
     expect(res.warnings.some((w) => w.includes('Hall capacity overflow'))).toBe(true);
+    expect(res.layout.rows).toHaveLength(4);
+    expect(res.effectiveDcSpec).toEqual({
+      rowBlocks: 4,
+      rowsPerBlock: 1,
+      tilesPerRow: 3,
+      rowPowerKw: 400,
+    });
     expect(floorWarnings(res.layout)).toEqual([]);
   });
 

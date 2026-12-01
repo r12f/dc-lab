@@ -131,14 +131,18 @@ export function GenerateLayoutDialog({
     [virtual, rackDesigns, lib],
   );
   const initialDefaults = initialSynthesis.effectiveDcSpec;
+  const initialInputRowBlocks = virtual.dc?.rowBlocks ?? initialDefaults.rowBlocks;
+  const initialInputRowsPerBlock = virtual.dc?.rowsPerBlock ?? initialDefaults.rowsPerBlock;
+  const initialInputTilesPerRow = virtual.dc?.tilesPerRow ?? initialDefaults.tilesPerRow;
+  const initialInputRowPowerKw = virtual.dc?.rowPowerKw ?? initialDefaults.rowPowerKw;
 
   const [layoutName, setLayoutName] = useState(topo.name);
   const [writeBackDeviceLabels, setWriteBackDeviceLabels] = useState(true);
   const [confirmedOverwriteId, setConfirmedOverwriteId] = useState<string | undefined>(undefined);
-  const [rowBlocksRaw, setRowBlocksRaw] = useState(() => String(virtual.dc?.rowBlocks ?? initialDefaults.rowBlocks));
-  const [rowsPerBlockRaw, setRowsPerBlockRaw] = useState(() => String(virtual.dc?.rowsPerBlock ?? initialDefaults.rowsPerBlock));
-  const [tilesPerRowRaw, setTilesPerRowRaw] = useState(() => String(virtual.dc?.tilesPerRow ?? initialDefaults.tilesPerRow));
-  const [rowPowerKwRaw, setRowPowerKwRaw] = useState(() => String(virtual.dc?.rowPowerKw ?? initialDefaults.rowPowerKw));
+  const [rowBlocksRaw, setRowBlocksRaw] = useState(() => String(initialInputRowBlocks));
+  const [rowsPerBlockRaw, setRowsPerBlockRaw] = useState(() => String(initialInputRowsPerBlock));
+  const [tilesPerRowRaw, setTilesPerRowRaw] = useState(() => String(initialInputTilesPerRow));
+  const [rowPowerKwRaw, setRowPowerKwRaw] = useState(() => String(initialInputRowPowerKw));
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -191,10 +195,10 @@ export function GenerateLayoutDialog({
     }
     const matchesInitial =
       dcSpec.id === virtual.dc?.id &&
-      (dcSpec.rowBlocks ?? virtual.dc?.rowBlocks ?? initialDefaults.rowBlocks) === initialDefaults.rowBlocks &&
-      (dcSpec.rowsPerBlock ?? virtual.dc?.rowsPerBlock ?? initialDefaults.rowsPerBlock) === initialDefaults.rowsPerBlock &&
-      (dcSpec.tilesPerRow ?? virtual.dc?.tilesPerRow ?? initialDefaults.tilesPerRow) === initialDefaults.tilesPerRow &&
-      (dcSpec.rowPowerKw ?? virtual.dc?.rowPowerKw ?? initialDefaults.rowPowerKw) === initialDefaults.rowPowerKw;
+      dcSpec.rowBlocks === initialInputRowBlocks &&
+      dcSpec.rowsPerBlock === initialInputRowsPerBlock &&
+      dcSpec.tilesPerRow === initialInputTilesPerRow &&
+      dcSpec.rowPowerKw === initialInputRowPowerKw;
     const res = matchesInitial
       ? initialSynthesis
       : synthesizeDcLayoutFromTopo({
@@ -208,7 +212,10 @@ export function GenerateLayoutDialog({
   }, [
     dcInputsValid,
     initialSynthesis,
-    initialDefaults,
+    initialInputRowBlocks,
+    initialInputRowsPerBlock,
+    initialInputTilesPerRow,
+    initialInputRowPowerKw,
     virtual,
     rackDesigns,
     lib,
@@ -298,11 +305,15 @@ export function GenerateLayoutDialog({
           )}
 
           <Section title="DC floorplan parameters">
+            <p className="muted" style={{ margin: '0 0 8px' }}>
+              Leave any field blank to auto-size it from rack count, power, and floorplan aspect ratio.
+            </p>
             <div className="row4">
               <Field label="Row blocks">
                 <input
                   aria-label="Dialog row blocks"
                   inputMode="numeric"
+                  placeholder="auto"
                   value={rowBlocksRaw}
                   onChange={(e) => setRowBlocksRaw(e.target.value)}
                 />
@@ -311,6 +322,7 @@ export function GenerateLayoutDialog({
                 <input
                   aria-label="Dialog rows per block"
                   inputMode="numeric"
+                  placeholder="auto"
                   value={rowsPerBlockRaw}
                   onChange={(e) => setRowsPerBlockRaw(e.target.value)}
                 />
@@ -319,6 +331,7 @@ export function GenerateLayoutDialog({
                 <input
                   aria-label="Dialog tiles per row"
                   inputMode="numeric"
+                  placeholder="auto"
                   value={tilesPerRowRaw}
                   onChange={(e) => setTilesPerRowRaw(e.target.value)}
                 />
@@ -327,6 +340,7 @@ export function GenerateLayoutDialog({
                 <input
                   aria-label="Dialog row power (kW)"
                   inputMode="decimal"
+                  placeholder="auto"
                   value={rowPowerKwRaw}
                   onChange={(e) => setRowPowerKwRaw(e.target.value)}
                 />
@@ -348,7 +362,10 @@ export function GenerateLayoutDialog({
                   value: preview.layout.assignments.length.toLocaleString('en-US'),
                   warn: !hasMappedRacks,
                 },
-                { label: 'Hall size', value: `${roomW} × ${roomD} m (${preview.layout.rows.length} rows)` },
+                {
+                  label: 'Hall size',
+                  value: `${roomW} × ${roomD} m (${preview.effectiveDcSpec.rowBlocks * preview.effectiveDcSpec.rowsPerBlock} rows · ${preview.effectiveDcSpec.tilesPerRow} tiles/row)`,
+                },
                 { label: 'Avg cable length', value: `${preview.averageCableLengthM.toFixed(1)} m` },
                 { label: 'Cross-rack cables', value: preview.cableStats.crossRackCables.toLocaleString('en-US') },
               ]}
