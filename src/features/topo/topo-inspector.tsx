@@ -13,6 +13,7 @@ import type { RackDesign } from '../../domain/design/types';
 import type { VirtualTopo } from '../../domain/topo/virtual';
 import { Button } from '../../ui/button';
 import { Field, Section } from '../../ui/fields';
+import { groupPartitionKeys, LinkEndFiltersEditor, LinkEndKeyField, LinkMapEditor } from './link-panel-editors';
 
 /** What the panel edits: a device set group (by name) or a link spec (by its index in the file's `topo` list). */
 export type TopoSelection = { kind: 'group'; name: string } | { kind: 'link'; index: number };
@@ -672,9 +673,8 @@ function GroupPanel({
 function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, index, t }: Props & { doc: Obj; index: number; t: Obj }) {
   const set = (path: YamlPath, v: YamlValue | undefined) => onSource(setLinkField(source, index, path, v));
   const groups = isObj(doc.device_set_groups) ? doc.device_set_groups : {};
-  const poolsOf = (group: string) => { const g = groups[group]; return isObj(g) && isObj(g.ports) ? Object.keys(g.ports) : []; };
+  const poolsOf = (group: string) => { const g = Object.hasOwn(groups, group) ? groups[group] : undefined; return isObj(g) && isObj(g.ports) ? Object.keys(g.ports) : []; };
   const pattern = isObj(t.pattern) ? t.pattern : {};
-  const map = Array.isArray(t.map) ? t.map : [];
   const vl = useMemo(() => virtual.links.find((l) => l.index === index), [virtual, index]);
   const cableId = text(t.cable);
   const compatible = useMemo(
@@ -695,7 +695,7 @@ function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, in
     const e = isObj(t[side]) ? t[side] : {};
     const group = text(e.group);
     const pools = poolsOf(group);
-    const filters = isObj(e.filters) ? Object.entries(e.filters).map(([k, v]) => `${k} = ${text(v)}`).join(', ') : '';
+    const partitionKeys = groupPartitionKeys(groups, group);
     return (
       <Section title={side === 'from' ? 'From' : 'To'}>
         <div className="row2">
@@ -707,7 +707,7 @@ function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, in
               if (!poolsOf(g).includes(text(e.ports)) && poolsOf(g).length) s = setLinkField(s, index, [side, 'ports'], poolsOf(g)[0]);
               onSource(s);
             }}>
-              {!(group in groups) && <option value={group}>{group || '—'}</option>}
+              {!Object.hasOwn(groups, group) && <option value={group}>{group || '—'}</option>}
               {Object.keys(groups).map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
           </Field>
@@ -718,11 +718,18 @@ function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, in
             </select>
           </Field>
         </div>
-        <Field label="Key (instances pair by it)">
-          <Draft value={text(e.key)} label={`${side} key`} placeholder="${partition}, e.g. ${pod}"
-            onCommit={(v) => set([side, 'key'], v.trim() || undefined)} />
-        </Field>
-        {filters && <p className="muted topo-insp-note">{`Filters: ${filters} (edit in code)`}</p>}
+        <LinkEndKeyField
+          side={side}
+          value={text(e.key)}
+          partitionKeys={partitionKeys}
+          onCommit={(v) => set([side, 'key'], v)}
+        />
+        <LinkEndFiltersEditor
+          side={side}
+          filters={e.filters}
+          partitionKeys={partitionKeys}
+          onSetField={set}
+        />
       </Section>
     );
   };
@@ -756,12 +763,8 @@ function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, in
             <Draft value={text(pattern.per_pair) || '1'} label="Links per pair" accept={(v) => parseOptionalPositiveInt(v) !== undefined} onCommit={(v) => set(['pattern', 'per_pair'], parseOptionalPositiveInt(v)!)} />
           </Field>
         </div>
-        {map.length > 0 && (
-          <p className="muted topo-insp-note">
-            {`Map (edit in code): ${map.map((m) => (isObj(m) ? `${Array.isArray(m.from) ? m.from.map(text).join(', ') : text(m.from)} → ${text(m.to)}` : '')).join('; ')}`}
-          </p>
-        )}
       </Section>
+      <LinkMapEditor map={t.map} onSetField={set} />
       <Section title="Cable">
         <Field label="Cable">
           <select

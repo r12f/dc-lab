@@ -127,9 +127,119 @@ export function setGroupField(src: string, group: string, path: YamlPath, value:
   return setYamlIn(src, ['device_set_groups', group, ...path], nextVal, { order: editOrder, ...opts });
 }
 
+/** Keys of a link spec's `from` / `to` end, in the order the file writes them. */
+export const END_KEYS = ['group', 'key', 'ports', 'filters'];
+
+const LINK_EDIT_ORDER = [...LINK_KEYS, ...END_KEYS];
+
+function normalizeFilterMap(raw: Obj): Obj {
+  const out: Obj = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === undefined || v === null) continue;
+    out[k] = typeof v === 'object' ? v : String(v);
+  }
+  return out;
+}
+
+function normalizeMapEntry(raw: YamlValue): YamlValue {
+  if (!isObj(raw)) return raw;
+  const rawFrom = Array.isArray(raw.from) ? raw.from : raw.from === undefined || raw.from === null ? [] : [raw.from];
+  const rawTo = raw.to === undefined || raw.to === null ? '' : String(raw.to);
+  return {
+    from: rawFrom.map((x) => String(x)),
+    to: rawTo,
+  };
+}
+
 /** Sets (undefined: removes) a field of the link spec at `index` of the `topo` list. */
 export function setLinkField(src: string, index: number, path: YamlPath, value: YamlValue | undefined): string {
-  return setYamlIn(src, ['topo', index, ...path], value, { order: LINK_KEYS });
+  // `from.filters` / `to.filters`: always written as a flow map; removing the last entry removes `filters`.
+  if ((path[0] === 'from' || path[0] === 'to') && path[1] === 'filters') {
+    const side = path[0];
+    const linkObj = linksOf(topoDoc(src))[index];
+    const endObj = isObj(linkObj) && isObj(linkObj[side]) ? linkObj[side] : undefined;
+    const curFilters = endObj && isObj(endObj.filters) ? endObj.filters : undefined;
+    const withoutFilters = curFilters
+      ? setYamlIn(src, ['topo', index, side, 'filters'], undefined, { order: LINK_EDIT_ORDER })
+      : src;
+    const hasBlockFilters = Boolean(
+      curFilters && src.split('\n').length - withoutFilters.split('\n').length >= 2,
+    );
+    if (path.length === 2) {
+      const norm = isObj(value) ? normalizeFilterMap(value) : undefined;
+      if (value === undefined || (norm !== undefined && Object.keys(norm).length === 0)) {
+        if (!endObj || !Object.hasOwn(endObj, 'filters')) return src;
+        return withoutFilters;
+      }
+      const base = hasBlockFilters ? withoutFilters : src;
+      return setYamlIn(base, ['topo', index, side, 'filters'], norm ?? value, { order: LINK_EDIT_ORDER, depth: 0 });
+    }
+    if (path.length === 3 && typeof path[2] === 'string') {
+      const filterKey = path[2];
+      if (value === undefined) {
+        if (!curFilters || !Object.hasOwn(curFilters, filterKey)) return src;
+        const restKeys = Object.keys(curFilters).filter((k) => k !== filterKey);
+        if (restKeys.length === 0) {
+          return withoutFilters;
+        }
+        if (hasBlockFilters) {
+          const nextMap = normalizeFilterMap(
+            Object.fromEntries(Object.entries(curFilters).filter(([k]) => k !== filterKey)),
+          );
+          return setYamlIn(withoutFilters, ['topo', index, side, 'filters'], nextMap, { order: LINK_EDIT_ORDER, depth: 0 });
+        }
+        return setYamlIn(src, ['topo', index, side, 'filters', filterKey], undefined, { order: LINK_EDIT_ORDER });
+      }
+      const scalarVal = typeof value === 'object' ? value : String(value);
+      if (!curFilters || Object.keys(curFilters).length === 0) {
+        return setYamlIn(src, ['topo', index, side, 'filters'], { [filterKey]: scalarVal }, { order: LINK_EDIT_ORDER, depth: 0 });
+      }
+      if (hasBlockFilters) {
+        const nextMap = normalizeFilterMap({ ...curFilters, [filterKey]: scalarVal });
+        return setYamlIn(withoutFilters, ['topo', index, side, 'filters'], nextMap, { order: LINK_EDIT_ORDER, depth: 0 });
+      }
+      return setYamlIn(src, ['topo', index, side, 'filters', filterKey], scalarVal, { order: LINK_EDIT_ORDER, depth: 0 });
+    }
+  }
+
+  // `map`: values always written as YAML strings (`["1", "5"]`, `"1"`); removing the last row removes `map`.
+  if (path[0] === 'map') {
+    const linkObj = linksOf(topoDoc(src))[index];
+    const curMap = isObj(linkObj) && Array.isArray(linkObj.map) ? linkObj.map : undefined;
+    if (path.length === 1) {
+      if (value === undefined || (Array.isArray(value) && value.length === 0)) {
+        if (!isObj(linkObj) || !Object.hasOwn(linkObj, 'map')) return src;
+        return setYamlIn(src, ['topo', index, 'map'], undefined, { order: LINK_EDIT_ORDER });
+      }
+      const normList = Array.isArray(value) ? value.map(normalizeMapEntry) : value;
+      return setYamlIn(src, ['topo', index, 'map'], normList, { order: LINK_EDIT_ORDER });
+    }
+    if (path.length === 2 && typeof path[1] === 'number') {
+      const rowIdx = path[1];
+      if (value === undefined) {
+        if (!curMap || rowIdx < 0 || rowIdx >= curMap.length) return src;
+        if (curMap.length <= 1) {
+          return setYamlIn(src, ['topo', index, 'map'], undefined, { order: LINK_EDIT_ORDER });
+        }
+        return setYamlIn(src, ['topo', index, 'map', rowIdx], undefined, { order: LINK_EDIT_ORDER });
+      }
+      const normEntry = normalizeMapEntry(value);
+      if ((!curMap || curMap.length === 0) && rowIdx === 0) {
+        return setYamlIn(src, ['topo', index, 'map'], [normEntry], { order: LINK_EDIT_ORDER });
+      }
+      return setYamlIn(src, ['topo', index, 'map', rowIdx], normEntry, { order: LINK_EDIT_ORDER, depth: 0 });
+    }
+    if (path.length === 3 && typeof path[1] === 'number' && path[2] === 'from') {
+      const normFrom = value === undefined ? undefined : (Array.isArray(value) ? value : [value]).map((x) => String(x));
+      return setYamlIn(src, ['topo', index, 'map', path[1], 'from'], normFrom, { order: LINK_EDIT_ORDER, depth: 0 });
+    }
+    if (path.length === 3 && typeof path[1] === 'number' && path[2] === 'to') {
+      const normTo = value === undefined ? undefined : String(value);
+      return setYamlIn(src, ['topo', index, 'map', path[1], 'to'], normTo, { order: LINK_EDIT_ORDER, depth: 0 });
+    }
+  }
+
+  return setYamlIn(src, ['topo', index, ...path], value, { order: LINK_EDIT_ORDER });
 }
 
 function formatDeviceLabelsBlock(deviceLabels: readonly GeneratedDeviceLabel[]): string[] {
