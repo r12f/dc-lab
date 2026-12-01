@@ -1,3 +1,4 @@
+import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SHIPPED_CATALOG } from './catalog-fixture';
@@ -15,9 +16,11 @@ import { DEFAULT_OPTIONS, layoutDiagram } from '../topo/diagram';
 import { topoDoc } from '../topo/edit';
 import { useAppStore } from '../../state/store';
 import { applyGeneratedLayoutToStore, TopoDiagramPane } from '../../features/topo/topo-module';
+import { formatDcSpecSummary } from '../../features/topo/topo-inspector';
 import {
   buildGeneratedLayoutCommit,
   GenerateLayoutDialog,
+  type GeneratedLayoutCommit,
 } from '../../features/topo/generate-layout-dialog';
 
 const RAW_EXAMPLES = import.meta.glob('../../../examples/**/*', {
@@ -475,4 +478,512 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     expect(sortedWarmRaw[Math.floor(sortedWarmRaw.length / 2)]).toBeLessThan(750);
     expect(warmCommit.layout.rows).toHaveLength(512);
   }, 15_000);
+
+  it('auto-sizes cleared DC floorplan fields in GenerateLayoutDialog when YAML dc: exists and writes back expanded dimensions on hall overflow', async () => {
+    class FakeStyle {
+      private vars = new Map<string, string>();
+      setProperty(k: string, v: string) {
+        this.vars.set(k, v);
+      }
+      getPropertyValue(k: string): string {
+        return this.vars.get(k) ?? '';
+      }
+    }
+
+    class FakeEvent {
+      type: string;
+      bubbles: boolean;
+      cancelable: boolean;
+      defaultPrevented = false;
+      stopped = false;
+      target: unknown = null;
+      srcElement: unknown = null;
+      currentTarget: unknown = null;
+      constructor(type: string, init?: { bubbles?: boolean; cancelable?: boolean }) {
+        this.type = type;
+        this.bubbles = init?.bubbles ?? false;
+        this.cancelable = init?.cancelable ?? false;
+      }
+      preventDefault() {
+        if (this.cancelable) this.defaultPrevented = true;
+      }
+      stopPropagation() {
+        this.stopped = true;
+      }
+    }
+
+    type Listener = (ev: FakeEvent) => void;
+
+    class FakeNode {
+      nodeType = 1;
+      nodeName = 'DIV';
+      tagName = 'DIV';
+      namespaceURI = 'http://www.w3.org/1999/xhtml';
+      parentNode: FakeElement | null = null;
+      childNodes: FakeNode[] = [];
+      ownerDocument: FakeDocument;
+      private listeners = new Map<string, { fn: Listener; capture: boolean }[]>();
+
+      constructor(doc: FakeDocument) {
+        this.ownerDocument = doc;
+      }
+      get firstChild(): FakeNode | null {
+        return this.childNodes[0] ?? null;
+      }
+      get nextSibling(): FakeNode | null {
+        if (!this.parentNode) return null;
+        const idx = this.parentNode.childNodes.indexOf(this);
+        return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+      }
+      appendChild<T extends FakeNode>(child: T): T {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this as unknown as FakeElement;
+        this.childNodes.push(child);
+        return child;
+      }
+      insertBefore<T extends FakeNode>(child: T, refNode: FakeNode | null): T {
+        if (!refNode) return this.appendChild(child);
+        if (child.parentNode) child.parentNode.removeChild(child);
+        const idx = this.childNodes.indexOf(refNode);
+        if (idx < 0) return this.appendChild(child);
+        child.parentNode = this as unknown as FakeElement;
+        this.childNodes.splice(idx, 0, child);
+        return child;
+      }
+      removeChild<T extends FakeNode>(child: T): T {
+        const idx = this.childNodes.indexOf(child);
+        if (idx >= 0) {
+          this.childNodes.splice(idx, 1);
+          child.parentNode = null;
+        }
+        return child;
+      }
+      addEventListener(type: string, fn: Listener, opts?: boolean | { capture?: boolean }) {
+        const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+        const list = this.listeners.get(type) ?? [];
+        list.push({ fn, capture });
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: Listener, opts?: boolean | { capture?: boolean }) {
+        const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+        const list = this.listeners.get(type);
+        if (!list) return;
+        const idx = list.findIndex((l) => l.fn === fn && l.capture === capture);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      dispatchEvent(ev: FakeEvent): boolean {
+        if (!ev.target) ev.target = this;
+        if (!ev.srcElement) ev.srcElement = this;
+        const path: FakeNode[] = [];
+        for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) path.push(cur);
+        if (ev.bubbles && path[path.length - 1] !== this.ownerDocument) path.push(this.ownerDocument);
+        for (let i = path.length - 1; i >= 0 && !ev.stopped; i -= 1) {
+          const node = path[i]!;
+          ev.currentTarget = node;
+          for (const entry of [...(node.listeners.get(ev.type) ?? [])]) {
+            if (entry.capture) entry.fn(ev);
+          }
+        }
+        for (let i = 0; i < path.length && !ev.stopped; i += 1) {
+          const node = path[i]!;
+          ev.currentTarget = node;
+          for (const entry of [...(node.listeners.get(ev.type) ?? [])]) {
+            if (!entry.capture) entry.fn(ev);
+          }
+          if (!ev.bubbles) break;
+        }
+        return !ev.defaultPrevented;
+      }
+      get textContent(): string {
+        return this.childNodes.map((c) => c.textContent).join('');
+      }
+      set textContent(v: string) {
+        this.childNodes = [];
+        if (v) this.appendChild(new FakeText(this.ownerDocument, v));
+      }
+    }
+
+    class FakeText extends FakeNode {
+      data: string;
+      constructor(doc: FakeDocument, text: string) {
+        super(doc);
+        this.nodeType = 3;
+        this.nodeName = '#text';
+        this.tagName = '#text';
+        this.data = text;
+      }
+      override get textContent(): string {
+        return this.data;
+      }
+      override set textContent(v: string) {
+        this.data = v;
+      }
+      get nodeValue(): string {
+        return this.data;
+      }
+      set nodeValue(v: string) {
+        this.data = v;
+      }
+    }
+
+    class FakeElement extends FakeNode {
+      attributes = new Map<string, string>();
+      style = new FakeStyle();
+      className = '';
+      disabled = false;
+      checked = false;
+      selected = false;
+      type = 'text';
+      oninput: unknown = null;
+      onchange: unknown = null;
+      onclick: unknown = null;
+      private _value = '';
+
+      constructor(doc: FakeDocument, tag: string, ns?: string) {
+        super(doc);
+        const name = ns ? tag : tag.toUpperCase();
+        this.nodeName = name;
+        this.tagName = name;
+        if (ns) this.namespaceURI = ns;
+      }
+      get value(): string {
+        return this._value;
+      }
+      set value(v: string) {
+        this._value = String(v);
+      }
+      setAttribute(k: string, v: string) {
+        const s = String(v);
+        this.attributes.set(k, s);
+        if (k === 'class') this.className = s;
+        if (k === 'type') this.type = s;
+        if (k === 'value' && this.tagName !== 'OPTION') this._value = s;
+        if (k === 'disabled') this.disabled = true;
+      }
+      removeAttribute(k: string) {
+        this.attributes.delete(k);
+        if (k === 'disabled') this.disabled = false;
+      }
+      getAttribute(k: string): string | null {
+        return this.attributes.get(k) ?? null;
+      }
+      focus() {
+        this.ownerDocument.activeElement = this;
+        this.dispatchEvent(new FakeEvent('focusin', { bubbles: true }));
+      }
+      blur() {
+        if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body;
+        this.dispatchEvent(new FakeEvent('focusout', { bubbles: true }));
+      }
+      queryAll(pred: (el: FakeElement) => boolean, acc: FakeElement[] = []): FakeElement[] {
+        for (const c of this.childNodes) {
+          if (c instanceof FakeElement) {
+            if (pred(c)) acc.push(c);
+            c.queryAll(pred, acc);
+          }
+        }
+        return acc;
+      }
+    }
+
+    class FakeDocument extends FakeNode {
+      body: FakeElement;
+      documentElement: FakeElement;
+      activeElement: FakeElement;
+      defaultView: Record<string, unknown>;
+      oninput: unknown = null;
+      onclick: unknown = null;
+      constructor(win: Record<string, unknown>) {
+        super(null as unknown as FakeDocument);
+        this.ownerDocument = this;
+        this.nodeType = 9;
+        this.nodeName = '#document';
+        this.tagName = '#document';
+        this.defaultView = win;
+        this.documentElement = new FakeElement(this, 'html');
+        this.body = new FakeElement(this, 'body');
+        this.documentElement.appendChild(this.body);
+        this.appendChild(this.documentElement);
+        this.activeElement = this.body;
+      }
+      createElement(tag: string) {
+        return new FakeElement(this, tag);
+      }
+      createElementNS(ns: string, tag: string) {
+        return new FakeElement(this, tag, ns);
+      }
+      createTextNode(text: string) {
+        return new FakeText(this, text);
+      }
+    }
+
+    const serverRack = {
+      ...newDesign('srv-rack-600', 'Server Rack', 'network-48ru-600', 'SRV'),
+      placements: Array.from({ length: 4 }, (_, i) =>
+        newPlacement(`srv-${i + 1}`, 'server-2u-2s', `SRV${i + 1}`, {
+          kind: 'rack',
+          position: 1 + i * 2,
+          face: 'front',
+        }),
+      ),
+    };
+    const switchRack = {
+      ...newDesign('sw-rack-600', 'Switch Rack', 'network-48ru-600', 'SW'),
+      placements: [
+        newPlacement('sw-1', 'switch-32x400g-qsfpdd', 'SW1', {
+          kind: 'rack',
+          position: 1,
+          face: 'front',
+        }),
+      ],
+    };
+    const rackDesigns = [serverRack, switchRack];
+    const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
+    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+
+    const acmeSource = [
+      'topology: acme-pod',
+      'version: 1',
+      'dc:',
+      '  id: hall-a',
+      '  row_blocks: 1',
+      '  rows_per_block: 2',
+      '  tiles_per_row: 2',
+      '  row_power_kw: 200',
+      'device_set_groups:',
+      '  server:',
+      '    role: server',
+      '    count: 24',
+      '    device_type: server-2u-2s',
+      '    partitions:',
+      '      - { key: su, count: 2 }',
+      '    ports:',
+      '      nic: eth1',
+      '  t0:',
+      '    role: tor',
+      '    count: 2',
+      '    device_type: switch-32x400g-qsfpdd',
+      '    partitions:',
+      '      - { key: su, count: 2 }',
+      '    ports:',
+      '      down: p{1-12}',
+      'topo:',
+      '  - name: server-t0',
+      '    from: { group: server, key: "${su}", ports: nic }',
+      '    to:   { group: t0,     key: "${su}", ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+      '    cable: dac-400g-qsfpdd',
+    ].join('\n');
+    const acmeTopo: Topology = {
+      schema: TOPOLOGY_SCHEMA,
+      id: 'acme-pod',
+      name: 'acme-pod',
+      source: acmeSource,
+    };
+    const acmeVirtual = parseVirtual(acmeSource);
+    expect(acmeVirtual.problems).toEqual([]);
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWin = g.window;
+    const prevDoc = g.document;
+    const prevAct = g.IS_REACT_ACT_ENVIRONMENT;
+
+    const win: Record<string, unknown> = {
+      Event: FakeEvent,
+      HTMLElement: FakeElement,
+      HTMLInputElement: FakeElement,
+      HTMLIFrameElement: class {},
+      Node: FakeNode,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const doc = new FakeDocument(win);
+    win.document = doc;
+    g.window = win;
+    g.document = doc;
+    g.IS_REACT_ACT_ENVIRONMENT = true;
+
+    const { createRoot } = await import('react-dom/client');
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+
+    let confirmedCommit: GeneratedLayoutCommit | undefined;
+    const synthSpy = vi.spyOn(fromTopo, 'synthesizeDcLayoutFromTopo');
+
+    try {
+      act(() => {
+        root.render(
+          <GenerateLayoutDialog
+            topo={acmeTopo}
+            virtual={acmeVirtual}
+            lib={lib}
+            rackDesigns={rackDesigns}
+            existingLayouts={[]}
+            onCancel={() => {}}
+            onConfirm={(c) => {
+              confirmedCommit = c;
+            }}
+          />,
+        );
+      });
+
+      // 1. Even when YAML `dc:` (`row_blocks: 1`) overflows to 2 blocks, initial mount synthesizes only once.
+      expect(synthSpy).toHaveBeenCalledTimes(1);
+
+      const findInputByAria = (aria: string): FakeElement =>
+        container.queryAll((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === aria)[0]!;
+
+      const rowBlocksInput = findInputByAria('Dialog row blocks');
+      const rowsPerBlockInput = findInputByAria('Dialog rows per block');
+      const tilesPerRowInput = findInputByAria('Dialog tiles per row');
+      const rowPowerKwInput = findInputByAria('Dialog row power (kW)');
+
+      for (const inp of [rowBlocksInput, rowsPerBlockInput, tilesPerRowInput, rowPowerKwInput]) {
+        expect(inp.getAttribute('placeholder')).toBe('auto');
+      }
+      expect(rowBlocksInput.value).toBe('1');
+      expect(rowsPerBlockInput.value).toBe('2');
+      expect(tilesPerRowInput.value).toBe('2');
+      expect(rowPowerKwInput.value).toBe('200');
+
+      // Initial preview already shows the expanded 4-row hall geometry alongside the overflow warning.
+      expect(container.textContent).toContain('4 rows · 2 tiles/row');
+      expect(container.textContent).toContain('Hall capacity overflow: topology requires 4 rows');
+
+      // 2. Submitting directly on overflow writes expanded `row_blocks: 2` (never stale `row_blocks: 1`) back to YAML.
+      const findGenerateBtn = (): FakeElement =>
+        container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent === 'Generate')[0]!;
+
+      act(() => {
+        findGenerateBtn().dispatchEvent(new FakeEvent('click', { bubbles: true, cancelable: true }));
+      });
+      expect(confirmedCommit).toBeDefined();
+      expect(confirmedCommit!.layout.rows.map((r) => r.name)).toEqual(['R01', 'R02', 'R03', 'R04']);
+      expect(floorWarnings(confirmedCommit!.layout)).toEqual([]);
+      expect(computeDcMetrics(lib, designs, confirmedCommit!.layout).warnings).toEqual([]);
+      expect(confirmedCommit!.nextSource).toContain('R03-{01-02}');
+      expect(confirmedCommit!.nextSource).toContain('R04-01');
+      const overflowParsed = parseVirtual(confirmedCommit!.nextSource);
+      expect(overflowParsed.problems).toEqual([]);
+      expect(overflowParsed.dc).toEqual({
+        id: 'hall-a',
+        rowBlocks: 2,
+        rowsPerBlock: 2,
+        tilesPerRow: 2,
+        rowPowerKw: 200,
+      });
+      expect(formatDcSpecSummary(overflowParsed.dc)).toBe('4 rows · 8 rack tiles · 800 kW hall power budget');
+
+      // 3. Clearing `Row blocks` and `Tiles / row` auto-sizes both instead of falling back to YAML `dc:`.
+      const setInputValue = (inp: FakeElement, next: string) => {
+        const setter = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!;
+        act(() => {
+          inp.focus();
+          setter.call(inp, next);
+          inp.dispatchEvent(new FakeEvent('input', { bubbles: true }));
+        });
+      };
+
+      confirmedCommit = undefined;
+      setInputValue(rowBlocksInput, '');
+      setInputValue(tilesPerRowInput, '');
+
+      expect(rowBlocksInput.value).toBe('');
+      expect(tilesPerRowInput.value).toBe('');
+      expect(container.textContent).not.toContain('Hall capacity overflow');
+      expect(container.textContent).toContain('2 rows · 8 tiles/row');
+
+      act(() => {
+        findGenerateBtn().dispatchEvent(new FakeEvent('click', { bubbles: true, cancelable: true }));
+      });
+      expect(confirmedCommit).toBeDefined();
+      expect(confirmedCommit!.layout.rows).toHaveLength(2);
+      expect(confirmedCommit!.layout.rows.every((r) => r.tileCount === 8)).toBe(true);
+      const autoSizedParsed = parseVirtual(confirmedCommit!.nextSource);
+      expect(autoSizedParsed.problems).toEqual([]);
+      expect(autoSizedParsed.dc).toEqual({
+        id: 'hall-a',
+        rowBlocks: 1,
+        rowsPerBlock: 2,
+        tilesPerRow: 8,
+        rowPowerKw: 200,
+      });
+
+      // 4. Clearing `Rows / block` and `Row power (kW)` also auto-sizes them rather than reverting to `virtual.dc`.
+      confirmedCommit = undefined;
+      setInputValue(rowsPerBlockInput, '');
+      setInputValue(rowPowerKwInput, '');
+      act(() => {
+        findGenerateBtn().dispatchEvent(new FakeEvent('click', { bubbles: true, cancelable: true }));
+      });
+      expect(confirmedCommit).toBeDefined();
+      const allClearedParsed = parseVirtual(confirmedCommit!.nextSource);
+      expect(allClearedParsed.problems).toEqual([]);
+      expect(allClearedParsed.dc?.rowPowerKw).toBe(400);
+      expect(allClearedParsed.dc?.tilesPerRow).toBe(8);
+    } finally {
+      synthSpy.mockRestore();
+      act(() => {
+        root.unmount();
+      });
+      g.window = prevWin;
+      g.document = prevDoc;
+      g.IS_REACT_ACT_ENVIRONMENT = prevAct;
+    }
+
+    // 5. `tiles_per_row` overflow (wide 2-tile rack on `tiles_per_row: 1`) expands row `tileCount` and writes back `tiles_per_row: 2`.
+    const wideServerRack = {
+      ...newDesign('wide-srv-800', 'Wide 800mm Server Rack', 'server-48ru-800', 'WSRV'),
+      placements: [
+        newPlacement('wsrv-1', 'server-2u-2s', 'WSRV1', { kind: 'rack', position: 1, face: 'front' }),
+      ],
+    };
+    const wideDesigns = [wideServerRack];
+    const wideLookup: DesignLookup = (id) => wideDesigns.find((d) => d.id === id);
+    const narrowHallSource = [
+      'topology: narrow-hall',
+      'version: 1',
+      'dc:',
+      '  id: narrow-a',
+      '  row_blocks: 1',
+      '  rows_per_block: 2',
+      '  tiles_per_row: 1',
+      '  row_power_kw: 200',
+      'device_set_groups:',
+      '  server:',
+      '    role: server',
+      '    count: 2',
+      '    device_type: server-2u-2s',
+      '    ports:',
+      '      nic: eth1',
+      'topo: []',
+    ].join('\n');
+    const narrowTopo: Topology = {
+      schema: TOPOLOGY_SCHEMA,
+      id: 'narrow-hall',
+      name: 'narrow-hall',
+      source: narrowHallSource,
+    };
+    const narrowVirtual = parseVirtual(narrowHallSource);
+    const wideCommit = buildGeneratedLayoutCommit({
+      topo: narrowTopo,
+      virtual: narrowVirtual,
+      lib,
+      rackDesigns: wideDesigns,
+      existingLayouts: [],
+      layoutName: 'narrow-hall',
+    });
+    expect(wideCommit.synthesis.warnings.some((w) => w.includes('exceeding tiles_per_row (1)'))).toBe(true);
+    expect(wideCommit.layout.rows.map((r) => r.tileCount)).toEqual([2, 2]);
+    expect(floorWarnings(wideCommit.layout)).toEqual([]);
+    expect(computeDcMetrics(lib, wideLookup, wideCommit.layout).warnings).toEqual([]);
+    expect(parseVirtual(wideCommit.nextSource).dc).toEqual({
+      id: 'narrow-a',
+      rowBlocks: 1,
+      rowsPerBlock: 2,
+      tilesPerRow: 2,
+      rowPowerKw: 200,
+    });
+  });
 });

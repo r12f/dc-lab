@@ -2002,14 +2002,24 @@ function countRowsRequired(
 
 function extractRawDcSpec(topo: VirtualTopo, override?: DcFloorplanSpec): DcFloorplanSpec {
   const raw = (topo.dc ?? {}) as Record<string, unknown>;
+  const rawId = typeof raw.id === 'string' && raw.id ? raw.id : undefined;
   const posInt = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 1 ? v : undefined);
   const posNum = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
+  if (override !== undefined) {
+    return {
+      id: (typeof override.id === 'string' && override.id ? override.id : undefined) ?? rawId,
+      rowBlocks: posInt(override.rowBlocks),
+      rowsPerBlock: posInt(override.rowsPerBlock),
+      tilesPerRow: posInt(override.tilesPerRow),
+      rowPowerKw: posNum(override.rowPowerKw),
+    };
+  }
   return {
-    id: override?.id ?? (typeof raw.id === 'string' && raw.id ? raw.id : undefined),
-    rowBlocks: override?.rowBlocks ?? posInt(raw.rowBlocks ?? raw.row_blocks),
-    rowsPerBlock: override?.rowsPerBlock ?? posInt(raw.rowsPerBlock ?? raw.rows_per_block),
-    tilesPerRow: override?.tilesPerRow ?? posInt(raw.tilesPerRow ?? raw.tiles_per_row),
-    rowPowerKw: override?.rowPowerKw ?? posNum(raw.rowPowerKw ?? raw.row_power_kw),
+    id: rawId,
+    rowBlocks: posInt(raw.rowBlocks ?? raw.row_blocks),
+    rowsPerBlock: posInt(raw.rowsPerBlock ?? raw.rows_per_block),
+    tilesPerRow: posInt(raw.tilesPerRow ?? raw.tiles_per_row),
+    rowPowerKw: posNum(raw.rowPowerKw ?? raw.row_power_kw),
   };
 }
 
@@ -6092,17 +6102,18 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
   const effectiveDcSpec = deriveEffectiveDcSpec(rawSpec, clusterSequence, hubSequence, sidecars);
 
   const rowPowerW = effectiveDcSpec.rowPowerKw * 1000;
-  let rowBlocks = effectiveDcSpec.rowBlocks;
+  const configuredRowBlocks = effectiveDcSpec.rowBlocks;
+  let rowBlocks = configuredRowBlocks;
   const rowsPerBlock = effectiveDcSpec.rowsPerBlock;
   const tilesPerRow = effectiveDcSpec.tilesPerRow;
+  const configuredTotalRows = configuredRowBlocks * rowsPerBlock;
 
   // Check single-rack budget violations against explicit constraints.
+  const widerRackBundles: (typeof bundles)[number][] = [];
   for (const b of bundles) {
     if (b.rackCount === 0) continue;
     if (b.tileWidth > tilesPerRow + EPS) {
-      warnings.push(
-        `Hall capacity overflow: rack design "${b.design.name}" requires ${b.tileWidth} tiles wide, exceeding tiles_per_row (${tilesPerRow}).`,
-      );
+      widerRackBundles.push(b);
     }
     if (b.metrics.typicalW > rowPowerW + EPS) {
       warnings.push(
@@ -6119,7 +6130,8 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     }),
   );
 
-  let plannedTotalRows = rowBlocks * rowsPerBlock;
+  let plannedTotalRows = configuredTotalRows;
+  let minOverflowRows = 0;
   let hubChunks: LogicalRack[][] = [];
   let clusterChunks: LogicalRack[][] = [];
 
@@ -6143,9 +6155,7 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
       const combinedSeq = [...clusterSequence, ...hubSequence];
       const kMinCombined = countRowsRequired([combinedSeq], tilesPerRow, effectiveDcSpec.rowPowerKw, sidecars);
       if (kMinCombined > plannedTotalRows) {
-        warnings.push(
-          `Hall capacity overflow: topology requires ${kMinCombined} rows at ${tilesPerRow} tiles/row and ${effectiveDcSpec.rowPowerKw} kW/row, exceeding ${rowBlocks} × ${rowsPerBlock} = ${plannedTotalRows} configured row(s); expanded row blocks to place all racks.`,
-        );
+        minOverflowRows = kMinCombined;
         rowBlocks = Math.ceil(kMinCombined / rowsPerBlock);
         plannedTotalRows = rowBlocks * rowsPerBlock;
       }
@@ -6180,6 +6190,7 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
           clusterChunks.push(acc.itRacks);
         }
         if (clusterChunks.length > plannedTotalRows) {
+          minOverflowRows = Math.max(minOverflowRows, clusterChunks.length);
           rowBlocks = Math.ceil(clusterChunks.length / rowsPerBlock);
           plannedTotalRows = rowBlocks * rowsPerBlock;
         }
@@ -6209,6 +6220,12 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     }
   }
 
+  if (rowBlocks > configuredRowBlocks) {
+    warnings.push(
+      `Hall capacity overflow: topology requires ${minOverflowRows} rows at ${tilesPerRow} tiles/row and ${effectiveDcSpec.rowPowerKw} kW/row, exceeding ${configuredRowBlocks} × ${rowsPerBlock} = ${configuredTotalRows} configured row(s); expanded row blocks to place all racks.`,
+    );
+  }
+
   const finalRowOrderedRacks = assignChunksTo2DFloorplan(
     hubChunks,
     clusterChunks,
@@ -6220,6 +6237,27 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
   );
 
   // 5. Materialize `DcLayout` rows, hot/cold aisles, cross-aisles, overhead data trays, and room geometry.
+  let maxNeededRowTiles = 0;
+  for (let globalRowIdx = 0; globalRowIdx < rowBlocks * rowsPerBlock; globalRowIdx++) {
+    const rowRacks = finalRowOrderedRacks[globalRowIdx].racks;
+    if (rowRacks.length > 0) {
+      const { neededTiles } = buildInterleavedRowItems(rowRacks, sidecars);
+      maxNeededRowTiles = Math.max(maxNeededRowTiles, Math.ceil(neededTiles));
+    }
+  }
+  const actualTilesPerRow = Math.max(1, tilesPerRow, maxNeededRowTiles);
+  if (widerRackBundles.length > 0) {
+    for (const b of widerRackBundles) {
+      warnings.push(
+        `Hall capacity overflow: rack design "${b.design.name}" requires ${b.tileWidth} tiles wide, exceeding tiles_per_row (${tilesPerRow}); expanded tiles per row to ${actualTilesPerRow}.`,
+      );
+    }
+  } else if (actualTilesPerRow > tilesPerRow) {
+    warnings.push(
+      `Hall capacity overflow: row requires ${actualTilesPerRow} tiles (including support sidecars), exceeding tiles_per_row (${tilesPerRow}); expanded tiles per row to ${actualTilesPerRow}.`,
+    );
+  }
+
   const rows: Row[] = [];
   const aisles: Aisle[] = [];
   const sequence: string[] = [];
@@ -6250,15 +6288,10 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     for (let c = 0; c < rowsPerBlock; c++) {
       const globalRowIdx = b * rowsPerBlock + c;
       const rowName = `R${String(globalRowIdx + 1).padStart(rowPad, '0')}`;
-      const rowRacks = finalRowOrderedRacks[globalRowIdx].racks;
-      const { neededTiles } = rowRacks.length > 0
-        ? buildInterleavedRowItems(rowRacks, sidecars)
-        : { neededTiles: 0 };
-      const rowTileCount = Math.max(2, tilesPerRow, Math.ceil(neededTiles));
       const row: Row = {
         id: `row-${globalRowIdx + 1}`,
         name: rowName,
-        tileCount: rowTileCount,
+        tileCount: actualTilesPerRow,
         tileWidthMm: FLOOR_TILE_MM,
         tileDepthMm: rowTileDepthMm,
         powerBudgetKw: effectiveDcSpec.rowPowerKw,
@@ -6294,9 +6327,8 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     trays.push({ id: `tray-${traySeq++}`, kind: 'data', overId: id, widthMm: AISLE_TRAY_WIDTH_MM });
   }
 
-  const maxRowTiles = rows.reduce((m, r) => Math.max(m, r.tileCount), tilesPerRow);
   const blockWidthMm = rowsPerBlock * rowTileDepthMm + (rowsPerBlock + 1) * AISLE_WIDTH_MM;
-  const blockDepthMm = Math.max(1200, maxRowTiles * FLOOR_TILE_MM);
+  const blockDepthMm = Math.max(FLOOR_TILE_MM, actualTilesPerRow * FLOOR_TILE_MM);
   const totalDepthMm = rowBlocks * blockDepthMm + Math.max(0, rowBlocks - 1) * CROSS_AISLE_WIDTH_MM;
 
   const whitespace = {
@@ -6504,9 +6536,18 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     rowDirByRowName,
   );
 
+  const finalEffectiveDcSpec: EffectiveDcFloorplanSpec =
+    rowBlocks === effectiveDcSpec.rowBlocks && actualTilesPerRow === effectiveDcSpec.tilesPerRow
+      ? effectiveDcSpec
+      : {
+          ...effectiveDcSpec,
+          rowBlocks,
+          tilesPerRow: actualTilesPerRow,
+        };
+
   return {
     layout,
-    effectiveDcSpec,
+    effectiveDcSpec: finalEffectiveDcSpec,
     groupPlans,
     deviceLabels,
     mapping,
