@@ -6476,10 +6476,8 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
 
     const linkSidecarsForRow = (infraList: RackAssignment[], targetItIds: readonly string[]) => {
       if (!infraList.length || !targetItIds.length) return;
-      infraList[0].serves = [...targetItIds];
-      const anchor = [targetItIds[0]];
-      for (let sIdx = 1; sIdx < infraList.length; sIdx++) {
-        infraList[sIdx].serves = anchor;
+      for (let sIdx = 0; sIdx < infraList.length; sIdx++) {
+        infraList[sIdx].serves = [...targetItIds];
       }
     };
     linkSidecarsForRow(rowCduAssignments, rowLiquidItAssignmentIds);
