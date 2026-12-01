@@ -1,5 +1,6 @@
+import { analyzeGroupPartitions, type GroupPartitionModel } from './partitions';
 import { isSelfInstanceLink, keyVars, type VGroup, type VirtualTopo, type VLink } from './virtual';
-import { drawnValues, numericRangeWithGaps, sliceTopo, type Slice } from './slice';
+import { drawnValues, numericRangeWithGaps, numericSpanWithGaps, pick, sliceTopo, withGaps, withNumericSpanGaps, type Slice } from './slice';
 import { portLayout, portUse } from './ports';
 
 /** What the diagram shows. */
@@ -99,10 +100,12 @@ function tiers(v: VirtualTopo): Map<string, number> {
   return tier;
 }
 
-/** Nestings a group can be drawn with: each key, each ordered pair of keys. */
+/** Nestings a group can be drawn with: each valid key, and each valid ordered pair `outer>inner`. */
 export function nestingChoices(g: VGroup): string[] {
-  const keys = g.partitions.map((p) => p.key);
-  return [...keys, ...keys.flatMap((a) => keys.filter((b) => b !== a).map((b) => `${a}>${b}`))];
+  const model = analyzeGroupPartitions(g);
+  if (!model) return [];
+  const keys = model.partitions.map((p) => p.key);
+  return [...keys, ...keys.flatMap((a) => keys.filter((b) => model.canNestInDiagram(a, b)).map((b) => `${a}>${b}`))];
 }
 
 /** Updates a group's chosen partition split (`su`, `su>plane`) when one of its partition keys is renamed. */
@@ -116,27 +119,49 @@ export function renamePartitionInOptions(o: DiagramOptions, group: string, from:
 /**
  * The nesting shown for a group: the option when valid; else at most two keys, in this order: the key a mapped
  * link uses on the group (the planes that pair up), the key it is reached by from below, the key it reaches up with.
+ * A flat finer partition is nested inside a coarser one when it nests exactly (`su>rack`); otherwise only the chosen split is drawn.
  */
 export function shownNesting(g: VGroup, o: DiagramOptions, v: VirtualTopo): string {
+  const choices = nestingChoices(g);
   const p = o.partition[g.name];
-  if (p !== undefined && (p === '' || nestingChoices(g).includes(p))) return p;
+  if (p !== undefined) {
+    if (p === '' || choices.includes(p)) return p;
+    const outerChoice = p.split('>')[0];
+    if (outerChoice && choices.includes(outerChoice)) return outerChoice;
+  }
+  const model = analyzeGroupPartitions(g);
+  if (!model || !choices.length) return '';
+
   const keys: string[] = [];
-  const add = (key?: string) => { for (const k of keyVars(key ?? '')) if (g.partitions.some((q) => q.key === k) && !keys.includes(k)) keys.push(k); };
+  const add = (key?: string) => {
+    for (const raw of keyVars(key ?? '')) {
+      const k = raw.endsWith('.index') ? raw.slice(0, -6) : raw;
+      if (model.byKey.has(k) && !keys.includes(k)) keys.push(k);
+    }
+  };
   const links = v.links.filter((l) => l.from.group !== l.to.group);
   for (const l of links) if (l.map.length) { if (l.from.group === g.name) add(l.from.key); if (l.to.group === g.name) add(l.to.key); }
   for (const l of links) if (l.to.group === g.name) add(l.to.key);
   for (const l of links) if (l.from.group === g.name) add(l.from.key);
   for (const l of v.links) if (l.from.group === g.name && l.to.group === g.name) { add(l.from.key); add(l.to.key); }
-  return keys.length ? keys.slice(0, 2).join('>') : g.partitions[0]?.key ?? '';
-}
 
-/** Devices in one set of `key` inside a set of `outerSize` devices (orthogonal unless declared `per` the outer key). */
-function setSize(g: VGroup, key: string, value: string, outer: string | undefined, outerSize: number): number {
-  const p = g.partitions.find((x) => x.key === key)!;
-  if (!outer) return p.sizes ? p.sizes[value] ?? 0 : p.size;
-  if (p.per?.includes(outer)) return p.size;
-  const n = p.sizes ? Object.keys(p.sizes).length : p.count;
-  return n ? outerSize / n : 0;
+  const primary = keys.length ? keys.slice(0, 2) : [model.partitions[0].key];
+  if (primary.length === 2) {
+    const [k0, k1] = primary;
+    if (model.canNestInDiagram(k0, k1)) return `${k0}>${k1}`;
+    if (model.canNestInDiagram(k1, k0)) return `${k1}>${k0}`;
+    return k0;
+  }
+
+  const [k0] = primary;
+  const outerPart = model.byKey.get(k0);
+  if (outerPart) {
+    const finer = model.partitions.find(
+      (cand) => cand.key !== k0 && cand.count > outerPart.count && model.flatNestsInside(k0, cand.key),
+    );
+    if (finer) return `${k0}>${finer.key}`;
+  }
+  return k0;
 }
 
 /** Places a row of items (devices or sets) and ellipses left to right, and sizes the box to it. */
@@ -150,29 +175,77 @@ function placeRow(box: SetBox, items: ({ w: number; h: number; x: number } | nul
   box.w = Math.max(0, x - M.gap); box.h = h;
 }
 
+function drawnForLevel(
+  slice: Slice,
+  g: VGroup,
+  model: GroupPartitionModel | undefined,
+  outer: string | undefined,
+  values: Readonly<Record<string, string>>,
+  key: string,
+): (string | null)[] {
+  if (outer !== undefined && model?.flatNestsInside(outer, key)) {
+    const outerVal = values[outer];
+    const span = outerVal !== undefined ? model.nestedInnerValues(outer, outerVal, key) : undefined;
+    if (span) {
+      const s = slice.get(g.name)?.get(key);
+      if (s?.fromMap) {
+        if (span.rangeStart !== undefined && span.rangeEnd !== undefined) {
+          const rs = span.rangeStart;
+          const re = span.rangeEnd;
+          const inSpan = s.values.filter(
+            (v) => /^\d+$/.test(v) && Number(v) >= rs && Number(v) <= re && String(Number(v)) === v,
+          );
+          if (inSpan.length) return withNumericSpanGaps(pick(inSpan), rs, re);
+        } else if (span.values) {
+          const set = new Set(span.values);
+          const inSpan = s.values.filter((v) => set.has(v));
+          if (inSpan.length) return withGaps(pick(inSpan), span.values);
+        }
+      }
+      if (span.rangeStart !== undefined && span.rangeEnd !== undefined) {
+        return numericSpanWithGaps(span.rangeStart, span.rangeEnd);
+      }
+      const sv = span.values ?? [];
+      return withGaps(pick(sv), sv);
+    }
+  }
+  return drawnValues(slice, g, key);
+}
+
 /**
  * One level of a group box: a set per drawn value of `keys[0]`, each holding the next level. A level whose sets hold
  * one device draws them as devices labelled by the value; past the last key, the set's devices by their number.
  */
-function buildLevel(g: VGroup, keys: string[], outer: string | undefined, size: number, values: Record<string, string>, slice: Slice): SetBox {
+function buildLevel(
+  g: VGroup,
+  keys: string[],
+  outer: string | undefined,
+  size: number,
+  values: Record<string, string>,
+  slice: Slice,
+  model: GroupPartitionModel | undefined,
+): SetBox {
   const box: SetBox = { label: '', x: 0, y: 0, w: 0, h: 0, sets: [], devices: [], ellipses: [] };
   const dev = (label: string, title: string, vals: Record<string, string>, index?: number): DevBox =>
     ({ label, title, x: 0, y: 0, w: M.dev.w, h: M.dev.h, values: vals, index });
   const [key, ...rest] = keys;
   if (!key) {
-    const n = Math.round(size);
+    const n = Math.max(0, Math.round(size));
     const items = numericRangeWithGaps(n).map((i) => (i === null ? null : dev(i, `device ${i} of ${n}`, values, Number(i))));
     box.devices = items.filter((x): x is DevBox => !!x);
     placeRow(box, items);
     return box;
   }
-  const drawn = drawnValues(slice, g, key);
-  const part = g.partitions.find((x) => x.key === key);
-  const allSingleDevice = part?.sizes
-    ? Object.keys(part.sizes).every((val) => Math.round(setSize(g, key, val, outer, size)) === 1)
-    : part
-      ? (part.count === 0 || Math.round(setSize(g, key, '1', outer, size)) === 1)
-      : true;
+  const drawn = drawnForLevel(slice, g, model, outer, values, key);
+  const subSize = (val: string): number => (model ? model.countMatchingSubset({ ...values, [key]: val }) : 0);
+  const ap = model?.byKey.get(key);
+  const nonNull = drawn.filter((x): x is string => x !== null);
+  const allSingleDevice = ap
+    ? nonNull.every((val) => Math.round(subSize(val)) === 1) &&
+      (ap.kind === 'equal' ||
+        ap.bucketMax === 1 ||
+        ap.domainValues.every((val) => Math.round(subSize(val)) === 1))
+    : true;
   if (!rest.length && allSingleDevice) {
     const items = drawn.map((val) => (val === null ? null : dev(val, `${key} ${val}`, { ...values, [key]: val })));
     box.devices = items.filter((x): x is DevBox => !!x);
@@ -181,8 +254,8 @@ function buildLevel(g: VGroup, keys: string[], outer: string | undefined, size: 
   }
   const items = drawn.map((val) => {
     if (val === null) return null;
-    const n = part ? setSize(g, key, val, outer, size) : 0;
-    const inner = buildLevel(g, rest, key, n, { ...values, [key]: val }, slice);
+    const n = subSize(val);
+    const inner = buildLevel(g, rest, key, n, { ...values, [key]: val }, slice, model);
     inner.x = M.set.pad; inner.y = M.set.head;
     return { label: `${key} ${val} · ${fmt(n)} dev`, x: 0, y: 0, w: Math.max(inner.w + 2 * M.set.pad, M.set.minW), h: M.set.head + inner.h + M.set.pad, sets: [inner], devices: [], ellipses: [] } as SetBox;
   });
@@ -247,7 +320,8 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
   const boxes: GroupBox[] = v.groups.map((group) => {
     const keys = nesting.get(group.name)!;
     const folded = collapsed.has(group.name);
-    const body = folded ? { label: '', x: 0, y: 0, w: 0, h: 0, sets: [], devices: [], ellipses: [] } : buildLevel(group, keys, undefined, group.count, {}, slice);
+    const model = analyzeGroupPartitions(group);
+    const body = folded ? { label: '', x: 0, y: 0, w: 0, h: 0, sets: [], devices: [], ellipses: [] } : buildLevel(group, keys, undefined, group.count, {}, slice, model);
     const caption = keys.length
       ? keys.map((k) => { const p = group.partitions.find((x) => x.key === k)!; return p.sizes ? k : `${k} ${p.count} x ${p.size}`; }).join(' › ')
       : 'devices';

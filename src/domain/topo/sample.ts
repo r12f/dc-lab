@@ -17,7 +17,7 @@ device_set_groups:
     count: 32
     partitions:
       - { key: su,    count: 4 }
-      - { key: plane, count: 8 }
+      - { key: plane, count: 8, per: su }
     ports:
       down:                       # 8 ports per server rack of the su, racks in member order
         - etp{1-4}{a,b}           # slot 1

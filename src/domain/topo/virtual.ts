@@ -1,4 +1,5 @@
 import { parseYaml, YamlError, type YamlValue } from './yaml';
+import { analyzeGroupPartitions, expandSizesMap, validateGroupPartitions } from './partitions';
 import type { DiagramView } from './diagram';
 import type { TopoBomSettings } from './bom';
 
@@ -19,10 +20,19 @@ export interface Topology {
 export type GroupRowPosition = 'center' | 'ends';
 
 /**
- * A partition key: `count` sets of `size` devices, size derived (the group's count ÷ count; inside each set of the
- * `per` keys ÷ their counts too), or uneven `sizes` per value (size 0).
+ * A partition key: `count` equal sets of `size` devices (whole-group flat split when `per` is unset, or inside each
+ * set of parent key `per`), or uneven `sizes` per value (`size === 0`).
  */
-export interface Partition { key: string; count: number; size: number; sizes?: Record<string, number>; /** Shape holds inside each set of these keys. */ per?: string[] }
+export interface Partition {
+  key: string;
+  count: number;
+  size: number;
+  sizes?: Record<string, number>;
+  /** Single parent partition key whose sets this partition splits. */
+  per?: string;
+  /** Set when the partition entry failed syntax / `per` / `sizes` validation. */
+  invalid?: boolean;
+}
 export interface VGroup {
   name: string;
   role: string;
@@ -93,7 +103,6 @@ export interface VirtualTopo {
 type Obj = { [k: string]: YamlValue };
 const isObj = (v: YamlValue | undefined): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = (v: YamlValue | undefined) => (v === undefined || v === null ? undefined : String(v));
-const num = (v: YamlValue | undefined) => (typeof v === 'number' ? v : typeof v === 'string' && /^\d+$/.test(v) ? Number(v) : undefined);
 const posInt = (v: YamlValue | undefined): number | undefined => {
   if (typeof v === 'number') return Number.isSafeInteger(v) && v >= 1 ? v : undefined;
   if (typeof v === 'string' && /^\d+$/.test(v.trim())) {
@@ -156,18 +165,6 @@ export function poolPorts(v: YamlValue | undefined): string[] {
   if (typeof v === 'string') return expandPorts(v);
   if (Array.isArray(v)) return v.flatMap(poolPorts);
   return [];
-}
-
-/** Numbers in a filter range: "1-15", "3", "1-3,7". */
-function rangeSize(v: string): number | undefined {
-  let n = 0;
-  for (const part of v.split(',')) {
-    const r = /^(\d+)-(\d+)$/.exec(part.trim());
-    if (r) n += Number(r[2]) - Number(r[1]) + 1;
-    else if (/^\d+$/.test(part.trim())) n += 1;
-    else return undefined;
-  }
-  return n;
 }
 
 /** Variables of a key template: "${su}.${plane}" -> [su, plane]. */
@@ -234,38 +231,113 @@ export function parseVirtual(source: string): VirtualTopo {
     }
     if (!str(g.role)) problems.push({ message: `group ${name}: role missing` });
     const partitions: Partition[] = [];
+    const seenPartKeys = new Set<string>();
+    const definedPartKeys: string[] = [];
+    if (g.partitions !== undefined && g.partitions !== null && !Array.isArray(g.partitions)) {
+      problems.push({ message: `group ${name}: partitions must be a list` });
+    }
     for (const p of Array.isArray(g.partitions) ? g.partitions : []) {
-      if (!isObj(p) || !str(p.key)) { problems.push({ message: `group ${name}: partition needs a key` }); continue; }
-      problems.push(...extraKeys(`group ${name}: partition ${p.key}`, p, PARTITION_KEYS));
-      if (isObj(p.sizes)) {
-        const sizes = Object.fromEntries(Object.entries(p.sizes).map(([k, v]) => [k, num(v) ?? 0]));
-        const total = Object.values(sizes).reduce((a, b) => a + b, 0);
-        if (count !== undefined && total !== count) problems.push({ message: `group ${name}: partition ${p.key} sizes add up to ${total}, count is ${count}` });
-        partitions.push({ key: String(p.key), count: Object.keys(sizes).length, size: 0, sizes });
+      const rawKey = isObj(p) && typeof p.key !== 'object' ? str(p.key)?.trim() : undefined;
+      if (!isObj(p) || !rawKey) {
+        problems.push({ message: `group ${name}: partition needs a key` });
         continue;
       }
+      problems.push(...extraKeys(`group ${name}: partition ${rawKey}`, p, PARTITION_KEYS));
+      if (seenPartKeys.has(rawKey)) {
+        problems.push({ message: `group ${name}: duplicate partition key "${rawKey}"` });
+        continue;
+      }
+      seenPartKeys.add(rawKey);
+      definedPartKeys.push(rawKey);
+
+      let per: string | undefined;
+      let perInvalid = false;
+      if (p.per !== undefined && p.per !== null) {
+        if (Array.isArray(p.per)) {
+          if (p.per.length >= 2) {
+            problems.push({
+              message: `group ${name}: partition ${rawKey}: per takes one parent key; nest partitions as a chain instead`,
+            });
+            perInvalid = true;
+          } else if (p.per.length === 0) {
+            problems.push({ message: `group ${name}: partition ${rawKey}: per must name a parent partition key` });
+            perInvalid = true;
+          } else {
+            const first = p.per[0];
+            const parsedPer = first === undefined || first === null || typeof first === 'object' ? '' : String(first).trim();
+            if (!parsedPer) {
+              problems.push({ message: `group ${name}: partition ${rawKey}: per must name a parent partition key` });
+              perInvalid = true;
+            } else {
+              per = parsedPer;
+            }
+          }
+        } else if (typeof p.per === 'object') {
+          problems.push({ message: `group ${name}: partition ${rawKey}: per must be a parent partition key` });
+          perInvalid = true;
+        } else {
+          const parsedPer = String(p.per).trim();
+          if (!parsedPer) {
+            problems.push({ message: `group ${name}: partition ${rawKey}: per must not be empty` });
+            perInvalid = true;
+          } else {
+            per = parsedPer;
+          }
+        }
+      }
+
+      if (p.sizes !== undefined && p.sizes !== null) {
+        if (p.count !== undefined && p.count !== null) {
+          problems.push({ message: `group ${name}: partition ${rawKey}: give count or sizes, not both` });
+          partitions.push({ key: rawKey, count: 0, size: 0, ...(per ? { per } : {}), invalid: true });
+          continue;
+        }
+        if (!isObj(p.sizes)) {
+          problems.push({
+            message: Array.isArray(p.sizes)
+              ? `group ${name}: partition ${rawKey}: sizes must be a map, not a list`
+              : `group ${name}: partition ${rawKey}: sizes must be a map`,
+          });
+          partitions.push({ key: rawKey, count: 0, size: 0, ...(per ? { per } : {}), invalid: true });
+          continue;
+        }
+        const expanded = expandSizesMap(name, rawKey, p.sizes);
+        problems.push(...expanded.problems);
+        if (!expanded.sizes) {
+          partitions.push({ key: rawKey, count: 0, size: 0, ...(per ? { per } : {}), invalid: true });
+          continue;
+        }
+        partitions.push({
+          key: rawKey,
+          count: Object.keys(expanded.sizes).length,
+          size: 0,
+          sizes: expanded.sizes,
+          ...(per ? { per } : {}),
+          ...(perInvalid ? { invalid: true } : {}),
+        });
+        continue;
+      }
+
       if (p.count === undefined || p.count === null) {
-        problems.push({ message: `group ${name}: partition ${p.key} needs a count (or sizes)` });
+        problems.push({ message: `group ${name}: partition ${rawKey} needs a count (or sizes)` });
+        partitions.push({ key: rawKey, count: 0, size: 0, ...(per ? { per } : {}), invalid: true });
         continue;
       }
       const c = posInt(p.count);
       if (c === undefined) {
-        problems.push({ message: `group ${name}: partition ${p.key} count must be a positive integer (>= 1)` });
+        problems.push({ message: `group ${name}: partition ${rawKey} count must be a positive integer (>= 1)` });
+        partitions.push({ key: rawKey, count: 0, size: 0, ...(per ? { per } : {}), invalid: true });
         continue;
       }
-      const per = Array.isArray(p.per) ? p.per.map(String) : [];
-      partitions.push({ key: String(p.key), count: c, size: 0, ...(per.length ? { per } : {}) });
+      partitions.push({
+        key: rawKey,
+        count: c,
+        size: 0,
+        ...(per ? { per } : {}),
+        ...(perInvalid ? { invalid: true } : {}),
+      });
     }
-    // A set's size follows from the group's count (inside each set of the `per` keys, from theirs).
-    for (const p of partitions) {
-      if (p.sizes) continue;
-      const outer = (p.per ?? []).reduce((n, k) => n * (partitions.find((x) => x.key === k)?.count || 1), 1);
-      const devices = (count ?? 0) / outer;
-      p.size = devices / p.count;
-      if (count !== undefined && !Number.isInteger(p.size)) {
-        problems.push({ message: `group ${name}: partition ${p.key}: ${devices} devices${outer === 1 ? '' : ` per ${p.per!.join(' x ')} set`} do not split into ${p.count} equal sets (give sizes)` });
-      }
-    }
+    problems.push(...validateGroupPartitions(name, count, partitions, definedPartKeys));
     const pools: Record<string, number> = {};
     const poolSlots: Record<string, number[]> = {};
     const poolNames: Record<string, string[]> = {};
@@ -345,7 +417,8 @@ export function parseVirtual(source: string): VirtualTopo {
       const key = str(v.key);
       if (key !== undefined && !keyVars(key).length) problems.push({ message: `${name}: ${side} key "${key}" has no \${variable}` });
       for (const k of key ? keyVars(key) : []) {
-        if (g && !g.partitions.some((p) => p.key === k)) problems.push({ message: `${name}: ${side} key uses \${${k}}, not a partition key of ${group}` });
+        const base = k.endsWith('.index') ? k.slice(0, -6) : k;
+        if (g && !g.partitions.some((p) => p.key === base)) problems.push({ message: `${name}: ${side} key uses \${${k}}, not a partition key of ${group}` });
       }
       const filters: Record<string, string> = {};
       if (isObj(v.filters)) for (const [k, fv] of Object.entries(v.filters)) {
@@ -428,38 +501,178 @@ export function parseVirtual(source: string): VirtualTopo {
   return { name: str(doc.topology) ?? '', ...(dc ? { dc } : {}), groups, links, problems };
 }
 
+interface UniformKeySpec {
+  readonly literals: readonly string[];
+  readonly counts: readonly number[];
+}
+
 /** Instances of an end: how many, devices per instance (mean), and devices in the largest instance. */
-interface Inst { n: number; size: number; max: number }
+interface Inst {
+  n: number;
+  size: number;
+  max: number;
+  /** Present on the O(1) uniform equal-sized single-chain path (`!byKey`). */
+  keySpec?: UniformKeySpec;
+  /** Exact `instanceKey -> deviceCount` map when uneven `sizes`, `filters`, `.index`, or multi-root keys are present. */
+  byKey?: ReadonlyMap<string, number>;
+}
+
+function hasUniformKey(spec: UniformKeySpec, key: string): boolean {
+  const { literals, counts } = spec;
+  const prefix = literals[0];
+  const suffix = literals[literals.length - 1];
+  if (!key.startsWith(prefix) || !key.endsWith(suffix)) return false;
+  if (key.length < prefix.length + suffix.length) return false;
+  let rem = key.slice(prefix.length, key.length - suffix.length);
+  for (let i = 0; i < counts.length; i++) {
+    let tok: string;
+    if (i < counts.length - 1) {
+      const sep = literals[i + 1];
+      const idx = rem.indexOf(sep);
+      if (idx < 0) return false;
+      tok = rem.slice(0, idx);
+      rem = rem.slice(idx + sep.length);
+    } else {
+      tok = rem;
+    }
+    if (!/^\d+$/.test(tok)) return false;
+    const n = Number(tok);
+    if (!Number.isSafeInteger(n) || n < 1 || n > counts[i] || String(n) !== tok) return false;
+  }
+  return true;
+}
+
+function resolveInstanceSize(inst: Inst, keyed: boolean, key: string): number {
+  if (inst.byKey) return inst.byKey.get(key) ?? 0;
+  if (!keyed) return key === '' ? inst.size : 0;
+  if (inst.keySpec) return hasUniformKey(inst.keySpec, key) ? inst.size : 0;
+  return 0;
+}
 
 function instances(g: VGroup, e: VEnd): Inst | undefined {
   const vars = e.key ? keyVars(e.key) : [];
-  let n = 1;
+  if (e.key !== undefined && vars.length === 0) return undefined;
   for (const v of vars) {
-    const p = g.partitions.find((x) => x.key === v);
-    if (!p) return undefined;
-    n *= p.count;
+    const base = v.endsWith('.index') ? v.slice(0, -6) : v;
+    const p = g.partitions.find((x) => x.key === base);
+    if (!p || p.invalid) return undefined;
   }
-  let size = g.count / n;
-  // Uneven sets (`sizes`): the largest one bounds the ports a device needs.
-  let max = size;
-  for (const v of vars) {
-    const p = g.partitions.find((x) => x.key === v)!;
-    if (p.sizes && vars.length === 1) max = Math.max(...Object.values(p.sizes));
+  const filterEntries = Object.entries(e.filters);
+  for (const [k] of filterEntries) {
+    const base = k.endsWith('.index') ? k.slice(0, -6) : k;
+    const p = g.partitions.find((x) => x.key === base);
+    if (!p || p.invalid) return undefined;
   }
-  for (const [k, v] of Object.entries(e.filters)) {
-    const p = g.partitions.find((x) => x.key === (k.endsWith('.index') ? k.slice(0, -6) : k));
-    if (!p) return undefined;
-    if (k.endsWith('.index')) {
-      const r = rangeSize(v);
-      if (r === undefined || !p.size) return undefined;
-      size = (size * r) / p.size;
-      max = (max * r) / p.size;
-    } else {
-      const share = p.sizes ? (p.sizes[v] ?? 0) / g.count : 1 / p.count;
-      if (vars.includes(p.key)) { n = Math.max(1, n / p.count); } else { size *= share; max *= share; }
+
+  if (!e.key && filterEntries.length === 0) {
+    if (g.count <= 0) return { n: 1, size: 0, max: 0 };
+    if (g.partitions.length > 0 && !analyzeGroupPartitions(g)) return undefined;
+    return { n: 1, size: g.count, max: g.count };
+  }
+
+  const model = analyzeGroupPartitions(g);
+  if (!model) return undefined;
+
+  // O(1) uniform path: equal-sized partitions along a single `per` chain with no filters and distinct separated vars.
+  if (
+    e.key &&
+    filterEntries.length === 0 &&
+    model.allEqual &&
+    !vars.some((v) => v.endsWith('.index')) &&
+    new Set(vars).size === vars.length &&
+    model.areOnSingleChain(vars)
+  ) {
+    const literals = e.key.split(/\$\{[\w.-]+\}/);
+    const separated =
+      literals.length === vars.length + 1 &&
+      literals.slice(1, -1).every((lit) => /\D/.test(lit));
+    if (separated) {
+      const counts = vars.map((v) => model.byKey.get(v)!.count);
+      const n = counts.reduce((acc, c) => acc * c, 1);
+      const size = model.total / n;
+      return { n, size, max: size, keySpec: { literals, counts } };
     }
   }
-  return { n, size, max };
+
+  const usesIndex =
+    vars.some((v) => v.endsWith('.index')) ||
+    filterEntries.some(([k]) => k.endsWith('.index'));
+
+  const byKey = new Map<string, number>();
+  const getProp = (m: number, prop: string): string | undefined => {
+    if (prop.endsWith('.index')) {
+      const idx = model.indexAt(prop.slice(0, -6), m);
+      return idx === undefined ? undefined : String(idx);
+    }
+    return model.valueAt(prop, m);
+  };
+
+  const addSpan = (m: number, weight: number): void => {
+    for (let f = 0; f < filterEntries.length; f++) {
+      const [fk, expr] = filterEntries[f];
+      const val = getProp(m, fk);
+      if (val === undefined || !matchesFilterValue(val, expr)) return;
+    }
+    let instKey = '';
+    if (e.key) {
+      let missing = false;
+      instKey = e.key.replace(/\$\{([\w.-]+)\}/g, (_match, varName: string) => {
+        const val = getProp(m, varName);
+        if (val === undefined) {
+          missing = true;
+          return '';
+        }
+        return val;
+      });
+      if (missing) return;
+    }
+    byKey.set(instKey, (byKey.get(instKey) ?? 0) + weight);
+  };
+
+  if (!usesIndex) {
+    const { leafLayout } = model;
+    if (leafLayout.kind === 'explicit') {
+      for (let s = 0; s < leafLayout.starts.length; s++) {
+        const start = leafLayout.starts[s];
+        addSpan(start, leafLayout.ends[s] - start);
+      }
+    } else if (leafLayout.kind === 'uniform') {
+      const step = leafLayout.leafSize;
+      for (let m = 0; m < model.total; m += step) {
+        addSpan(m, step);
+      }
+    } else {
+      const { period, cutsInPeriod } = leafLayout;
+      const reps = model.total / period;
+      for (let q = 0; q < reps; q++) {
+        const base = q * period;
+        for (let c = 0; c < cutsInPeriod.length; c++) {
+          const cStart = cutsInPeriod[c];
+          const cEnd = c + 1 < cutsInPeriod.length ? cutsInPeriod[c + 1] : period;
+          addSpan(base + cStart, cEnd - cStart);
+        }
+      }
+    }
+  } else {
+    for (let m = 0; m < model.total; m++) {
+      addSpan(m, 1);
+    }
+  }
+
+  if (!e.key) {
+    const cnt = byKey.get('') ?? 0;
+    return { n: 1, size: cnt, max: cnt, byKey };
+  }
+  if (byKey.size === 0) {
+    return { n: 0, size: 0, max: 0, byKey };
+  }
+  let totalMatched = 0;
+  let max = 0;
+  for (const cnt of byKey.values()) {
+    totalMatched += cnt;
+    if (cnt > max) max = cnt;
+  }
+  return { n: byKey.size, size: totalMatched / byKey.size, max, byKey };
 }
 
 interface PairingShape {
@@ -488,7 +701,32 @@ function pairingShape(l: VLink, a: Inst, b: Inst): PairingShape {
       fanOut: Math.max(1, ...byFrom.values()),
     };
   }
-  if (l.from.key && l.to.key) return { pairs: Math.min(a.n, b.n), fanIn: 1, fanOut: 1 };
+  if (l.from.key && l.to.key) {
+    const specA = a.keySpec;
+    const specB = b.keySpec;
+    if (specA && specB) {
+      if (
+        specA.literals.length === specB.literals.length &&
+        specA.literals.every((lit, i) => lit === specB.literals[i])
+      ) {
+        let pairs = 1;
+        for (let i = 0; i < specA.counts.length; i++) {
+          pairs *= Math.min(specA.counts[i], specB.counts[i]);
+        }
+        return { pairs, fanIn: 1, fanOut: 1 };
+      }
+    }
+    if (a.byKey || b.byKey) {
+      const iterMap = a.byKey && (!b.byKey || a.byKey.size <= b.byKey.size) ? a.byKey : b.byKey!;
+      const otherInst = iterMap === a.byKey ? b : a;
+      let pairs = 0;
+      for (const [k, cnt] of iterMap) {
+        if (cnt > 0 && resolveInstanceSize(otherInst, true, k) > 0) pairs++;
+      }
+      return { pairs, fanIn: 1, fanOut: 1 };
+    }
+    return { pairs: Math.min(a.n, b.n), fanIn: 1, fanOut: 1 };
+  }
   if (l.from.key && !l.to.key) return { pairs: a.n, fanIn: a.n, fanOut: 1 };
   if (!l.from.key && l.to.key) return { pairs: b.n, fanIn: 1, fanOut: b.n };
   return { pairs: 1, fanIn: 1, fanOut: 1 };
@@ -523,8 +761,18 @@ function matchesFilterValue(val: string, expr: string): boolean {
 function filterKeyDomain(g: VGroup, fk: string): string[] | undefined {
   const isIdx = fk.endsWith('.index');
   const base = isIdx ? fk.slice(0, -6) : fk;
+  const model = analyzeGroupPartitions(g);
+  const ap = model?.byKey.get(base);
+  if (ap) {
+    if (isIdx) {
+      return ap.bucketMax > 0 ? Array.from({ length: ap.bucketMax }, (_, i) => String(i + 1)) : undefined;
+    }
+    return ap.kind === 'intervals'
+      ? [...ap.domainValues]
+      : Array.from({ length: ap.count }, (_, i) => String(i + 1));
+  }
   const p = g.partitions.find((x) => x.key === base);
-  if (!p) return undefined;
+  if (!p || p.invalid) return undefined;
   if (isIdx) {
     const n = Math.max(0, Math.round(p.size));
     return n > 0 ? Array.from({ length: n }, (_, i) => String(i + 1)) : undefined;
@@ -648,6 +896,14 @@ function devicePorts(l: VLink, side: 'from' | 'to', a: Inst, b: Inst): number {
   return (side === 'from' ? fanOut : Math.ceil(fromPeersOfTo / b.size)) * l.perPair;
 }
 
+function pairLinkCount(l: VLink, szA: number, szB: number, sameInst: boolean): number {
+  if (szA <= 0 || szB <= 0) return 0;
+  if (l.pattern === 'mesh') {
+    return (sameInst ? (szA * Math.max(0, szA - 1)) / 2 : szA * szB) * l.perPair;
+  }
+  return (sameInst ? (szA > 1 ? szA : 0) : szA) * l.perPair;
+}
+
 function linkCount(l: VLink, groups: Map<string, VGroup>): Pick<VLink, 'links' | 'pairs'> {
   const ga = groups.get(l.from.group); const gb = groups.get(l.to.group);
   if (!ga || !gb) return {};
@@ -655,6 +911,32 @@ function linkCount(l: VLink, groups: Map<string, VGroup>): Pick<VLink, 'links' |
   if (!a || !b) return {};
   const { pairs } = pairingShape(l, a, b);
   const same = isSelfInstanceLink(l);
+
+  // Exact summation across paired instances when `map` or non-uniform `byKey` buckets are present.
+  if (l.map.length > 0) {
+    let links = 0;
+    for (const m of l.map) {
+      const szB = resolveInstanceSize(b, Boolean(l.to.key), l.to.key ? m.to : '');
+      if (szB <= 0) continue;
+      for (const fk of m.from) {
+        const szA = resolveInstanceSize(a, Boolean(l.from.key), l.from.key ? fk : '');
+        if (szA > 0) links += pairLinkCount(l, szA, szB, false);
+      }
+    }
+    return { pairs, links: Math.round(links) };
+  }
+
+  if ((a.byKey || b.byKey) && l.from.key && l.to.key) {
+    const iterMap = a.byKey && (!b.byKey || a.byKey.size <= b.byKey.size) ? a.byKey : b.byKey!;
+    let links = 0;
+    for (const [k] of iterMap) {
+      const szA = resolveInstanceSize(a, true, k);
+      const szB = same ? szA : resolveInstanceSize(b, true, k);
+      if (szA > 0 && szB > 0) links += pairLinkCount(l, szA, szB, same);
+    }
+    return { pairs, links: Math.round(links) };
+  }
+
   const per = l.pattern === 'mesh'
     ? (same ? (a.size * Math.max(0, a.size - 1)) / 2 : a.size * b.size)
     : (same ? (a.size > 1 ? a.size : 0) : a.size);

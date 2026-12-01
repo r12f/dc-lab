@@ -101,10 +101,18 @@ export function setDcId(src: string, id: string | undefined): string {
 
 /** Sets (undefined: removes) a field of a device set group. */
 export function setGroupField(src: string, group: string, path: YamlPath, value: YamlValue | undefined, opts: EditOptions = {}): string {
-  const nextVal =
-    path.length === 1 && (path[0] === 'rack_design' || path[0] === 'row_position') && typeof value === 'string'
-      ? value.trim() || undefined
-      : value;
+  let nextVal = value;
+  if (path.length === 1 && (path[0] === 'rack_design' || path[0] === 'row_position') && typeof value === 'string') {
+    nextVal = value.trim() || undefined;
+  } else if (path.length === 3 && path[0] === 'partitions' && path[2] === 'per') {
+    if (Array.isArray(value)) {
+      nextVal = value.length === 1 ? scalarStr(value[0]).trim() || undefined : value.length === 0 ? undefined : value;
+    } else if (typeof value === 'string') {
+      nextVal = value.trim() || undefined;
+    }
+  }
+  const editOrder =
+    path[0] === 'partitions' ? [...GROUP_KEYS, ...PARTITION_KEYS] : [...GROUP_KEYS, ...POOL_KEYS];
   // Clearing the last extra key of a pool map collapses `{ ports: X }` back to `X`.
   if (path.length === 3 && path[0] === 'ports' && typeof path[1] === 'string' && nextVal === undefined) {
     const g = groupsOf(topoDoc(src))[group];
@@ -112,11 +120,11 @@ export function setGroupField(src: string, group: string, path: YamlPath, value:
     if (isObj(rawPool) && rawPool.ports !== undefined) {
       const restKeys = Object.keys(rawPool).filter((k) => k !== path[2]);
       if (restKeys.length === 1 && restKeys[0] === 'ports') {
-        return setYamlIn(src, ['device_set_groups', group, 'ports', path[1]], rawPool.ports, { order: [...GROUP_KEYS, ...POOL_KEYS], ...opts });
+        return setYamlIn(src, ['device_set_groups', group, 'ports', path[1]], rawPool.ports, { order: editOrder, ...opts });
       }
     }
   }
-  return setYamlIn(src, ['device_set_groups', group, ...path], nextVal, { order: [...GROUP_KEYS, ...POOL_KEYS], ...opts });
+  return setYamlIn(src, ['device_set_groups', group, ...path], nextVal, { order: editOrder, ...opts });
 }
 
 /** Sets (undefined: removes) a field of the link spec at `index` of the `topo` list. */
@@ -300,19 +308,34 @@ export function renamePartition(src: string, group: string, index: number, to: s
   if (parts0.some((p, j) => j !== index && isObj(p) && scalarStr(p.key) === to)) return src;
 
   let out = setYamlIn(src, ['device_set_groups', group, 'partitions', index, 'key'], to, { order: PARTITION_KEYS });
+  if (Array.isArray(target.per) && target.per.length === 1) {
+    const singlePer = scalarStr(target.per[0]).trim();
+    if (singlePer) {
+      out = setYamlIn(out, ['device_set_groups', group, 'partitions', index, 'per'], singlePer, { order: PARTITION_KEYS });
+    }
+  }
   if (!from) return out;
 
-  // Sibling `per` dependencies and `id_format` on the same group.
+  // Sibling `per` dependencies (rewriting 1-item `[su]` lists to scalar form) and `id_format` on the same group.
   const g1 = groupsOf(topoDoc(out))[group];
   if (isObj(g1)) {
     if (Array.isArray(g1.partitions)) {
       g1.partitions.forEach((p, j) => {
-        if (j !== index && isObj(p) && Array.isArray(p.per)) {
-          p.per.forEach((dep, m) => {
-            if (scalarStr(dep) === from) {
-              out = setYamlIn(out, ['device_set_groups', group, 'partitions', j, 'per', m], to);
+        if (j === index || !isObj(p)) return;
+        if (Array.isArray(p.per)) {
+          if (p.per.length === 1) {
+            if (scalarStr(p.per[0]) === from) {
+              out = setYamlIn(out, ['device_set_groups', group, 'partitions', j, 'per'], to, { order: PARTITION_KEYS });
             }
-          });
+          } else {
+            p.per.forEach((dep, m) => {
+              if (scalarStr(dep) === from) {
+                out = setYamlIn(out, ['device_set_groups', group, 'partitions', j, 'per', m], to);
+              }
+            });
+          }
+        } else if (scalarStr(p.per) === from) {
+          out = setYamlIn(out, ['device_set_groups', group, 'partitions', j, 'per'], to, { order: PARTITION_KEYS });
         }
       });
     }

@@ -156,7 +156,7 @@ topo:
     count: 4
     partitions:
       - { key: su, count: 2 }
-      - { key: plane, count: 2 }
+      - { key: plane, count: 2, per: su }
     ports: { up: q1 }
 topo:
   - { name: a-to-b, from: { group: a, ports: down }, to: { group: b, key: "\${plane}", ports: up }, pattern: { type: mesh, per_pair: 1 } }

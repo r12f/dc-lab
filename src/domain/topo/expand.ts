@@ -1,3 +1,4 @@
+import { analyzeGroupPartitions, type EqualAnalyzedPartition } from './partitions';
 import { keyVars, type VEnd, type VGroup, type VLink, type VirtualTopo } from './virtual';
 
 /** One concrete member-to-member port pair expanded from a virtual topology link spec. */
@@ -20,48 +21,13 @@ function decomposeGroupMembers(g: VGroup): GroupMember[] {
   if (!g.partitions.length) {
     return Array.from({ length: g.count }, (_, memberIdx) => ({ memberIdx, values: {}, indices: {} }));
   }
-
-  const rawValues: Record<string, string>[] = [];
-  const walk = (depth: number, subCount: number, acc: Record<string, string>): boolean => {
-    if (!Number.isInteger(subCount) || subCount < 0) return false;
-    if (depth === g.partitions.length) {
-      for (let i = 0; i < subCount; i++) rawValues.push({ ...acc });
-      return true;
-    }
-    const p = g.partitions[depth];
-    if (p.sizes) {
-      const entries = Object.entries(p.sizes);
-      const totalSizes = entries.reduce((sum, [, sz]) => sum + sz, 0);
-      if (totalSizes <= 0 || totalSizes !== g.count) return false;
-      for (const [val, sz] of entries) {
-        const childCount = depth === 0 ? sz : (sz * subCount) / totalSizes;
-        if (!walk(depth + 1, childCount, { ...acc, [p.key]: val })) return false;
-      }
-      return true;
-    }
-    if (!Number.isInteger(p.count) || p.count <= 0) return false;
-    const childCount = subCount / p.count;
-    for (let i = 1; i <= p.count; i++) {
-      if (!walk(depth + 1, childCount, { ...acc, [p.key]: String(i) })) return false;
-    }
-    return true;
-  };
-
-  if (!walk(0, g.count, {}) || rawValues.length !== g.count) {
+  const model = analyzeGroupPartitions(g);
+  if (!model) {
     return Array.from({ length: g.count }, (_, memberIdx) => ({ memberIdx, values: {}, indices: {} }));
   }
-
-  const bucketCounts = new Map<string, number>();
-  return rawValues.map((values, memberIdx) => {
-    const indices: Record<string, number> = {};
-    for (const p of g.partitions) {
-      const scopeParts = p.per?.length ? p.per.map((pk) => values[pk] ?? '') : [];
-      const bucketKey = `${p.key}\u0000${scopeParts.join('\u0000')}\u0000${values[p.key] ?? ''}`;
-      const nextIdx = (bucketCounts.get(bucketKey) ?? 0) + 1;
-      bucketCounts.set(bucketKey, nextIdx);
-      indices[p.key] = nextIdx;
-    }
-    return { memberIdx, values, indices };
+  return Array.from({ length: model.total }, (_, memberIdx) => {
+    const c = model.coordAt(memberIdx);
+    return { memberIdx, values: c.partitionValues, indices: c.partitionIndices };
   });
 }
 
@@ -312,42 +278,6 @@ export interface LinkInstanceSlice {
   readonly sameInstance: boolean;
 }
 
-interface EqualPartitionAccessor {
-  readonly total: number;
-  readonly keys: readonly string[];
-  readonly strides: Int32Array;
-  readonly counts: Int32Array;
-  readonly leafSize: number;
-  readonly freeDimsByPart: readonly Int32Array[];
-}
-
-function tryBuildEqualPartitionAccessor(g: VGroup): EqualPartitionAccessor | undefined {
-  if (!Number.isInteger(g.count) || g.count <= 0) return undefined;
-  if (g.partitions.some((p) => !!p.sizes)) return undefined;
-  const k = g.partitions.length;
-  const strides = new Int32Array(k);
-  const counts = new Int32Array(k);
-  let subCount = g.count;
-  for (let d = 0; d < k; d++) {
-    const c = g.partitions[d].count;
-    if (!Number.isInteger(c) || c <= 0 || subCount % c !== 0) return undefined;
-    subCount = subCount / c;
-    strides[d] = subCount;
-    counts[d] = c;
-  }
-  const leafSize = subCount;
-  const keys = g.partitions.map((p) => p.key);
-  const freeDimsByPart = g.partitions.map((p) => {
-    const scope = new Set<string>([...(p.per ?? []), p.key]);
-    const free: number[] = [];
-    for (let m = 0; m < k; m++) {
-      if (!scope.has(keys[m])) free.push(m);
-    }
-    return Int32Array.from(free);
-  });
-  return { total: g.count, keys, strides, counts, leafSize, freeDimsByPart };
-}
-
 function groupIntoInstancesCompact(g: VGroup, end: VEnd): Map<string, Int32Array> {
   const out = new Map<string, Int32Array>();
   if (!Number.isInteger(g.count) || g.count <= 0) return out;
@@ -360,21 +290,32 @@ function groupIntoInstancesCompact(g: VGroup, end: VEnd): Map<string, Int32Array
     return out;
   }
 
-  const acc = tryBuildEqualPartitionAccessor(g);
-  if (acc) {
-    const k = acc.keys.length;
-    // Fast single-partition `${key}` bucketing with no filters (the standard rail/pod slice case):
+  const model = analyzeGroupPartitions(g);
+  if (!model) return out;
+
+  if (model.allEqual) {
+    const equalParts = model.partitions as readonly EqualAnalyzedPartition[];
+    const k = equalParts.length;
+    const keys = equalParts.map((p) => p.key);
+    const strides = new Int32Array(k);
+    const counts = new Int32Array(k);
+    for (let d = 0; d < k; d++) {
+      strides[d] = equalParts[d].stride;
+      counts[d] = equalParts[d].count;
+    }
+
+    // Fast single-partition `${key}` bucketing with no filters (covers both flat splits and chained partitions):
     const singleKeyMatch = filterEntries.length === 0 && end.key ? /^\$\{([\w.-]+)\}$/.exec(end.key) : null;
     if (singleKeyMatch) {
       const varName = singleKeyMatch[1];
-      const pIdx = acc.keys.indexOf(varName);
+      const pIdx = keys.indexOf(varName);
       if (pIdx >= 0) {
-        const c = acc.counts[pIdx];
-        const bucketLen = acc.total / c;
+        const c = counts[pIdx];
+        const bucketLen = model.total / c;
         const buckets: Int32Array[] = Array.from({ length: c }, () => new Int32Array(bucketLen));
         const fillPos = new Int32Array(c);
-        const stride = acc.strides[pIdx];
-        for (let m = 0; m < acc.total; m++) {
+        const stride = strides[pIdx];
+        for (let m = 0; m < model.total; m++) {
           const b = Math.floor(m / stride) % c;
           buckets[b][fillPos[b]++] = m;
         }
@@ -389,26 +330,19 @@ function groupIntoInstancesCompact(g: VGroup, end: VEnd): Map<string, Int32Array
     const getCoordProp = (memberIdx: number, prop: string): string | undefined => {
       if (prop.endsWith('.index')) {
         const base = prop.slice(0, -6);
-        const idxPos = acc.keys.indexOf(base);
+        const idxPos = keys.indexOf(base);
         if (idxPos < 0) return undefined;
-        const freeDims = acc.freeDimsByPart[idxPos];
-        let rank = 0;
-        for (let f = 0; f < freeDims.length; f++) {
-          const dim = freeDims[f];
-          rank = rank * acc.counts[dim] + valIdxScratch[dim];
-        }
-        rank = rank * acc.leafSize + (memberIdx % acc.leafSize);
-        return String(rank + 1);
+        return String((memberIdx % strides[idxPos]) + 1);
       }
-      const pPos = acc.keys.indexOf(prop);
+      const pPos = keys.indexOf(prop);
       return pPos >= 0 ? String(valIdxScratch[pPos] + 1) : undefined;
     };
 
     const vars = end.key ? keyVars(end.key) : [];
     const buckets = new Map<string, number[]>();
-    for (let m = 0; m < acc.total; m++) {
+    for (let m = 0; m < model.total; m++) {
       for (let d = 0; d < k; d++) {
-        valIdxScratch[d] = Math.floor(m / acc.strides[d]) % acc.counts[d];
+        valIdxScratch[d] = Math.floor(m / strides[d]) % counts[d];
       }
       let ok = true;
       for (let f = 0; f < filterEntries.length; f++) {
@@ -445,13 +379,48 @@ function groupIntoInstancesCompact(g: VGroup, end: VEnd): Map<string, Int32Array
     return out;
   }
 
-  // Uneven `sizes` or invalid-partition fallback using exact `decomposeGroupMembers`:
-  const members = decomposeGroupMembers(g);
-  const raw = groupIntoInstances(members, end);
-  for (const [instKey, list] of raw) {
-    const arr = new Int32Array(list.length);
-    for (let i = 0; i < list.length; i++) arr[i] = list[i].memberIdx;
-    out.set(instKey, arr);
+  // Uneven `sizes` path: evaluate directly via `model.valueAt` / `model.indexAt` without allocating `GroupMember` objects.
+  const vars = end.key ? keyVars(end.key) : [];
+  const getProp = (memberIdx: number, prop: string): string | undefined => {
+    if (prop.endsWith('.index')) {
+      const idx = model.indexAt(prop.slice(0, -6), memberIdx);
+      return idx === undefined ? undefined : String(idx);
+    }
+    return model.valueAt(prop, memberIdx);
+  };
+  const buckets = new Map<string, number[]>();
+  for (let m = 0; m < model.total; m++) {
+    let ok = true;
+    for (let f = 0; f < filterEntries.length; f++) {
+      const [fk, expr] = filterEntries[f];
+      const val = getProp(m, fk);
+      if (val === undefined || !matchesFilterExpr(val, expr)) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) continue;
+
+    let instKey = '';
+    if (end.key) {
+      if (!vars.length) continue;
+      let missing = false;
+      instKey = end.key.replace(/\$\{([\w.-]+)\}/g, (_match, varName: string) => {
+        const v = getProp(m, varName);
+        if (v === undefined) {
+          missing = true;
+          return '';
+        }
+        return v;
+      });
+      if (missing) continue;
+    }
+    const list = buckets.get(instKey);
+    if (list) list.push(m);
+    else buckets.set(instKey, [m]);
+  }
+  for (const [instKey, list] of buckets) {
+    out.set(instKey, Int32Array.from(list));
   }
   return out;
 }

@@ -25,6 +25,7 @@ import { pigtailFiberMismatch } from '../optics/factory';
 import { fiberMap } from '../optics/fiber-map';
 import { formatGbps } from '../units';
 import { expandVirtualLink, expandVirtualLinks, type RawPortPair } from './expand';
+import { analyzeGroupPartitions } from './partitions';
 import {
   isSelfInstanceLink,
   keyVars,
@@ -985,20 +986,6 @@ type UniformLinkPlan =
       perPair: number;
     };
 
-function isEqualPartitionGridGroup(g: VGroup): boolean {
-  if (!Number.isInteger(g.count) || g.count <= 0) return false;
-  let sub = g.count;
-  const seen = new Set<string>();
-  for (const p of g.partitions) {
-    if (!p.key || seen.has(p.key) || p.sizes) return false;
-    if (!Number.isInteger(p.count) || p.count <= 0) return false;
-    if (sub % p.count !== 0) return false;
-    sub /= p.count;
-    seen.add(p.key);
-  }
-  return true;
-}
-
 interface UniformEndSpec {
   instanceCount: number;
   instanceSize: number;
@@ -1007,22 +994,23 @@ interface UniformEndSpec {
 }
 
 function parseUniformEndSpec(g: VGroup, keyTemplate: string | undefined): UniformEndSpec | undefined {
-  if (!isEqualPartitionGridGroup(g)) return undefined;
+  const model = analyzeGroupPartitions(g);
+  if (!model || !model.allEqual) return undefined;
   if (!keyTemplate) {
     return { instanceCount: 1, instanceSize: g.count, literals: [''], counts: [] };
   }
   const vars = keyVars(keyTemplate);
   if (!vars.length) return undefined;
   const seen = new Set<string>();
-  const byKey = new Map(g.partitions.map((p) => [p.key, p]));
   const counts: number[] = [];
   for (const vName of vars) {
-    if (seen.has(vName)) return undefined;
-    const p = byKey.get(vName);
-    if (!p) return undefined;
+    if (seen.has(vName) || vName.endsWith('.index')) return undefined;
+    const ap = model.byKey.get(vName);
+    if (!ap) return undefined;
     seen.add(vName);
-    counts.push(p.count);
+    counts.push(ap.count);
   }
+  if (!model.areOnSingleChain(vars)) return undefined;
   const literals = keyTemplate.split(/\$\{[\w.-]+\}/);
   if (literals.length !== vars.length + 1) return undefined;
   // Adjacent numeric variables must have at least one non-digit separator to prevent key collisions (`1`+`12` vs `11`+`2`).
