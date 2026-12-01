@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useAppStore } from '../../state/store';
 import { useLibrary } from '../../state/use-library';
 import { useDesignLookup } from '../../state/use-designs';
@@ -62,7 +62,18 @@ export function LayoutModule() {
     sides: CrossSides;
   }>({ key: layoutSessionKey, traceSides: {}, sides: {} });
   const active = scoped.key === layoutSessionKey ? scoped : { key: layoutSessionKey, traceSides: {}, sides: {} };
-  const validRackIds = layout ? new Set(layout.assignments.map((a) => a.id)) : undefined;
+  const validRackIds = useMemo(() => (layout ? new Set(layout.assignments.map((a) => a.id)) : undefined), [layout]);
+  const sidebarItems = useMemo(
+    () =>
+      layouts.map((l) => ({
+        id: l.id,
+        name: l.name,
+        path: [] as string[],
+        badge: `${l.assignments.length} racks`,
+        keywords: [...l.rows.map((r) => r.name), ...l.assignments.map((a) => a.label)].join(' '),
+      })),
+    [layouts],
+  );
   const activePicked = picked && rackDesigns.some((d) => d.id === picked) ? picked : undefined;
   const sel: LayoutSelection | undefined = (() => {
     const raw = active.sel;
@@ -102,12 +113,21 @@ export function LayoutModule() {
     a: active.sides.a && validRackIds?.has(active.sides.a) ? active.sides.a : undefined,
     b: active.sides.b && validRackIds?.has(active.sides.b) ? active.sides.b : undefined,
   };
-  const setSel = (next: LayoutSelection | undefined) =>
-    setScoped((cur) => ({ ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, traceSides: {}, sides: {} }), sel: next }));
-  const setTraceSides = (next: TraceSides) =>
-    setScoped((cur) => ({ ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, traceSides: {}, sides: {} }), traceSides: next }));
-  const setSides = (next: CrossSides) =>
-    setScoped((cur) => ({ ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, traceSides: {}, sides: {} }), sides: next }));
+  const setSel = useCallback(
+    (next: LayoutSelection | undefined) =>
+      setScoped((cur) => ({ ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, traceSides: {}, sides: {} }), sel: next })),
+    [layoutSessionKey],
+  );
+  const setTraceSides = useCallback(
+    (next: TraceSides) =>
+      setScoped((cur) => ({ ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, traceSides: {}, sides: {} }), traceSides: next })),
+    [layoutSessionKey],
+  );
+  const setSides = useCallback(
+    (next: CrossSides) =>
+      setScoped((cur) => ({ ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, traceSides: {}, sides: {} }), sides: next })),
+    [layoutSessionKey],
+  );
 
   const layoutTraces = layout ? reconcileLayoutTraces(lib, designs, layout, allTraces) : [];
   const shownTrace = tracing ? layoutTraces.find((t) => t.id === traceId) : undefined;
@@ -143,10 +163,7 @@ export function LayoutModule() {
       sidebar={
         <Sidebar
           title="DC layouts"
-          items={layouts.map((l) => ({
-            id: l.id, name: l.name, path: [], badge: `${l.assignments.length} racks`,
-            keywords: [...l.rows.map((r) => r.name), ...l.assignments.map((a) => a.label)].join(' '),
-          }))}
+          items={sidebarItems}
           filterable
           selectedId={selectedId}
           onSelect={(id) => { select('layout', id); openTrace(undefined); }}

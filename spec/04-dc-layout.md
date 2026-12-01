@@ -71,7 +71,7 @@ south (down), units are millimetres.
   **max** power of the IT racks served; heat removed = power drawn). Under-sized groups and sidecars that serve
   nothing are warnings.
 - Canvas: power racks amber, CDU racks cyan (labelled POWER / CDU); selecting one marks the IT racks it serves
-  with a dashed ring. Inspector: "Serves" checklist + group capacity vs IT max; DC totals list every group.
+  with a dashed ring. Inspector: "Serves" checklist (scoped to the sidecar's row + any served cross-row IT racks by default with an `All rows` switch, filter input, and viewport virtualization) + group capacity vs IT max; DC totals list every group in bounded scrollable tables.
 
 ## Derived data
 

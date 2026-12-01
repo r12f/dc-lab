@@ -103,7 +103,7 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .error { color: var(--danger); margin: 4px 0; }
 .notice { background: color-mix(in srgb, var(--status-warn) 18%, var(--panel)); border: 1px solid color-mix(in srgb, var(--status-warn) 50%, transparent);
   padding: 8px; border-radius: 6px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.warnings { margin: 4px 0; padding: 6px 6px 6px 22px; background: color-mix(in srgb, var(--danger) 15%, var(--panel)); border-radius: 6px; color: var(--danger); }
+.warnings { margin: 4px 0; padding: 6px 6px 6px 22px; max-height: 220px; overflow-y: auto; background: color-mix(in srgb, var(--danger) 15%, var(--panel)); border-radius: 6px; color: var(--danger); }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
 .chip { border: 2px solid var(--border); border-radius: 10px; padding: 1px 6px; font-size: 11px; }
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -192,6 +192,20 @@ body.resizing-rows .splitter-h { background: color-mix(in srgb, var(--accent) 50
 .checks input { width: auto; }
 input[type="checkbox"], input[type="radio"] { width: auto; }
 .table-scroll { overflow-x: auto; }
+.inspector-table-scroll { max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 4px; margin: 6px 0; }
+.inspector-table-scroll .table { margin: 0; }
+.inspector-table-scroll .table th { position: sticky; top: 0; z-index: 1; }
+.serves-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.serves-status { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.serves-status .muted { margin: 0; }
+.serves-status .btn { padding: 2px 8px; font-size: 12px; flex: none; }
+.serves-controls { display: flex; flex-direction: column; gap: 4px; }
+.serves-controls .segmented { width: 100%; }
+.serves-controls .segmented button { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 2px 8px; font-size: 12px; }
+.serves-list { max-height: 192px; overflow-y: auto; border: 1px solid var(--border); border-radius: 4px; background: var(--surface-input); padding: 2px 0; }
+.serves-item { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; margin: 0; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: none; }
+.serves-item:hover { background: var(--surface-hover); }
+.serves-item input { flex: none; margin: 0; }
 p.warn { color: var(--danger); margin: 4px 0; font-size: 12px; }
 .toolbar-group { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .cabling-view { display: flex; flex-direction: column; gap: 8px; }

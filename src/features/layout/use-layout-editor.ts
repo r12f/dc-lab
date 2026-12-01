@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { Aisle, CableTray, DcLayout, Door, Facility, FacilityKind, Rect, Row, Wall } from '../../domain/layout/types';
 import { addDoor, clampDoor } from '../../domain/layout/doors';
@@ -174,10 +175,10 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
   /** Turns the view 90° clockwise (+90) or counter-clockwise (-90); the plan data is unchanged. */
   const rotateView = (step: 90 | -90) => mutate((l) => ({ ...l, viewRotation: rotateBy(l.viewRotation, step) }));
 
-  return {
+  return useMemo(() => ({
     addRow, addAisle, addCrossAisle, addTray, addFloating, moveFloatingTray, addFacility, updateElement, updateElements, duplicate, removeElement, removeElements, reorder, setSequence, moveTray, moveFacility,
     assign, assignTiles, duplicateRacks, unassign, unassignAll, moveRacks, changeDesign, relabel, setServes, setRoom, setWhitespace, rename, setFacilityLinks, rotateView, addDoor: addDoorTo, moveDoor, setCrossCables, pickBomItem, setSiAdjustable,
-  };
+  }), [lib, designs, layout, update]);
 }
 
 export type LayoutEditor = ReturnType<typeof useLayoutEditor>;

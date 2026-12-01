@@ -26,14 +26,19 @@ export function FacilityLinksForm({ lib, designs, layout, facility: f, editor }:
       <p className="muted">{isPdu
         ? "Each row's load (max power of its racks, power racks excluded) is split evenly over the PDUs feeding it."
         : "Each hot aisle's heat (rows exhausting into it, minus their in-row chillers) is split evenly over the units serving it."}</p>
-      {targets.length === 0 && <p className="muted">{isPdu ? 'Add rows first.' : 'No hot aisles yet.'}</p>}
-      {targets.map((t) => (
-        <label key={t.id} className="checkbox" style={{ display: 'block' }}>
-          <input type="checkbox" checked={!!links?.includes(t.id)}
-            onChange={() => editor.setFacilityLinks(f.id, isPdu ? { rowIds: toggle(f.rowIds, t.id) } : { aisleIds: toggle(f.aisleIds, t.id) })} />
-          {` ${t.name}${kw(t.id) !== undefined ? ` — ${kw(t.id)!.toFixed(1)} kW` : ''}`}
-        </label>
-      ))}
+      {targets.length === 0 ? (
+        <p className="muted">{isPdu ? 'Add rows first.' : 'No hot aisles yet.'}</p>
+      ) : (
+        <div className="serves-list">
+          {targets.map((t) => (
+            <label key={t.id} className="checkbox serves-item">
+              <input type="checkbox" checked={!!links?.includes(t.id)}
+                onChange={() => editor.setFacilityLinks(f.id, isPdu ? { rowIds: toggle(f.rowIds, t.id) } : { aisleIds: toggle(f.aisleIds, t.id) })} />
+              {` ${t.name}${kw(t.id) !== undefined ? ` — ${kw(t.id)!.toFixed(1)} kW` : ''}`}
+            </label>
+          ))}
+        </div>
+      )}
       {summary && <p className={over ? 'error' : 'muted'}>{summary}</p>}
     </div>
   );

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
@@ -34,16 +34,19 @@ export function CrossTraces({ lib, designs, layout, plan, highlight, onHover }: 
   highlight?: string[];
   onHover(text: string | undefined, e?: { clientX: number; clientY: number }): void;
 }) {
-  const traces = crossTraces(lib, designs, layout, plan);
+  const traces = useMemo(() => crossTraces(lib, designs, layout, plan), [lib, designs, layout, plan]);
   const [over, setOver] = useState<string>();
   const { upright } = useLabels();
+  const bundles = useMemo(
+    () => (traces.length ? traceBundles(traces).filter((b) => Math.abs(b.a.x - b.b.x) + Math.abs(b.a.y - b.b.y) >= MIN_RUN) : []),
+    [traces],
+  );
   if (!traces.length) return null;
   const byKey = new Map(traces.map((t) => [t.key, t]));
   const drawn = traces.map((t, i) => ({
     t, color: t.hasOverLength || t.unrouted ? paint.danger : TRACE_COLORS[i % TRACE_COLORS.length], points: t.points,
     strong: over === t.key || !highlight?.length || (highlight.includes(t.a.id) && highlight.includes(t.b.id)),
   }));
-  const bundles = traceBundles(traces).filter((b) => Math.abs(b.a.x - b.b.x) + Math.abs(b.a.y - b.b.y) >= MIN_RUN);
   const hover = (key: string | undefined, text: string | undefined) => ({
     onPointerEnter: (e: { clientX: number; clientY: number }) => { setOver(key); onHover(text, e); },
     onPointerMove: (e: { clientX: number; clientY: number }) => onHover(text, e),
@@ -85,3 +88,5 @@ export function CrossTraces({ lib, designs, layout, plan, highlight, onHover }: 
     </g>
   );
 }
+
+export const MemoCrossTraces = memo(CrossTraces);
