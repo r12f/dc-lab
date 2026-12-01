@@ -299,7 +299,11 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
     category), device type (the Devices module's types of that category with a port that is not power; the
     category only narrows the list, the file keeps `device_type: <id>`; the matched breakout profile under it), `rack_design`
     (`Auto (match from Rack Designer)` or compatible `RackDesign`), `row_position` (`Middle of row — downlink shortest (default)` or
-    `Row ends — uplink / aisle shortest`), partitions (key and count with the set size shown, or `sizes` as `1: 54, 2: 18`) and port pools — ports, port count, and
+    `Row ends — uplink / aisle shortest`), partitions (per row: key, parent dropdown `— (whole group)` or any partition key
+    written above it writing scalar `per: <key>` / clearing `per` with invalid `per` values shown as `(invalid — …)`,
+    `Equal (count)` ↔ `Uneven (sizes)` toggle prefilling `sizes` with the current equal split as one range such as
+    `"1-512": 252` or setting `count` to the expanded value count, `count` or range-keyed `sizes` as `1-511: 252, 512: 126`,
+    and derived `Size` per parent set or `—` when uneven) and port pools — ports, port count, and
     under each the optic (those its cages take);
     a pool given an optic is written `{ ports, optic }`, back to its ports when cleared;
     + adds a row, ✕ removes it; **Delete** removes the group with the link specs and mapping entries naming it, and **✕**
@@ -313,7 +317,8 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
   A text field commits on Enter or leaving it (Esc restores). Each edit rewrites only the lines (or, in a flow
   `{ }` / `[ ]`, only the value) it changes, so comments and alignment stay; a new key goes where the file's key
   order puts it. Renaming a group renames the link ends and mapping entries naming it and carries its moved /
-  collapsed state; renaming a pool renames the link ends using it. The panel needs the file to parse.
+  collapsed state; renaming a partition key updates sibling `per` references, the group's `id_format`, link ends (`key`
+  and `filters`), and `mapping` `set_keys`; renaming a pool renames the link ends using it. The panel needs the file to parse.
 - **Left pane — code**: the YAML source, monospace, line numbers, Tab inserts two spaces. Under it the problems found
   in the file (YAML syntax with its line; keys a group, partition or pool does not take; undefined groups, pools or
   partition keys; `per` naming an unknown, forward, cyclic or multi-key parent; a partition `count` that does not split the group or each parent set into whole equal sets; `sizes` with invalid/overlapping range keys or sums not matching `group.count` / each parent set's size; map values that are not strings; a pool too small for a link spec; device types, pool ports,

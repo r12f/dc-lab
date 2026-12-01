@@ -443,6 +443,9 @@ describe('Port: any (`portRef = ""`) in-rack cable runs deduct wired endpoints f
       const brkBom = buildRackBom(lib, brk);
       expect(brkBom.find((l) => l.key === `portcable:${breakoutAec4x100.id}`)).toBeUndefined();
       expect(brkBom.find((l) => l.itemTypeId === breakoutAec4x100.id)).toMatchObject({ qty: 8, unitW: 50 });
+      const brkTree = buildRackBomTree(lib, brk)!;
+      expect(brkTree.children.find((n) => n.key === 'port-cables')).toBeUndefined();
+      expect(treeLines(brkTree).reduce((sum, l) => sum + lineTotalW(l), 0)).toBe(computeRackMetrics(lib, brk).typicalW);
 
       const brkM = computeRackMetrics(lib, brk);
       const sw400 = lib.devices.get('switch-32x400g-qsfpdd')!;

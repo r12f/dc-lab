@@ -323,7 +323,10 @@ button.link { width: auto; background: none; border: none; padding: 0; color: va
 .topo-end-filters { margin-top: 6px; }
 .topo-subhead { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
 .topo-insp-grid { display: grid; gap: 4px; align-items: center; }
-.topo-insp-grid.part { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) auto; }
+.topo-insp-grid.part { grid-template-columns: minmax(0, .85fr) minmax(0, 1.85fr) auto auto; }
+.topo-insp-grid.part .num { min-width: 24px; white-space: nowrap; }
+.topo-insp-part-meta { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px; margin-bottom: 6px; }
+.topo-insp-part-meta select { min-width: 0; width: 100%; font-size: 12px; padding: 2px 4px; }
 .topo-insp-grid.pool { grid-template-columns: minmax(0, .8fr) minmax(0, 2fr) auto auto; }
 .topo-insp-grid.filter { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.2fr) auto; }
 .topo-insp-grid.map { grid-template-columns: minmax(0, 1.4fr) auto minmax(0, 1fr) auto; }
