@@ -327,7 +327,7 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
   remembered across sessions.
 - **Right pane — virtual topology**: a canvas (zoom, Export SVG, maximize) drawing the VIRTUAL part only as a
   slice, updated as the source changes:
-  - one box per device set group (name, count, role; the device type as the Devices module names it, when set; the caption `by …` — per shown key `<key> <drawn sets> x <devices per drawn set>`, joined by ` › ` (`su 4 x 32 › plane 32 x 1`), an uneven `sizes` key showing its name only, and no nesting showing `devices`; with **Port grids** on, the device's port grid: every port of the device, a
+  - one box per device set group (name, count, role; the device type as the Devices module names it, when set; the caption `by …` — per shown key `<key> <drawn sets> x <devices per drawn set>`, joined by ` › ` (`su 4 x 32 › plane 32 x 1`), an uneven `sizes` key or a key whose drawn set sizes vary across an uneven outer key showing its name only (`pod › plane`), and no nesting showing `devices`; with **Port grids** on, the device's port grid: every port of the device, a
     column per port number (gaps kept) and a row per lane (`etp12c` = column 12, lane c; ports without a lane: rows
     of 64 in pool order). The pools linking up are drawn above the sets, the others below, both grids the same
     layout and centred, so a column lines up top to bottom. On each edge the ports of its pools are outlined and,
