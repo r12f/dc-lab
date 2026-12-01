@@ -1,8 +1,8 @@
 import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, CableRoute, CableRun, RackDesign } from '../../domain/design/types';
 import type { CableEnd } from '../../domain/optics/types';
-import { estimateLengthM } from '../../domain/design/cabling';
-import { cableIssues, trimEndpointsForEndCount } from '../../domain/design/connectors';
+import { cableRunEndOrientation, estimateLengthM } from '../../domain/design/cabling';
+import { cableIssues, trimCableRunForMedia } from '../../domain/design/connectors';
 import { expandPlacements, findPlacementInstance, isUnmountedPlacementInstance } from '../../domain/design/placement';
 import { isFiber } from '../../domain/optics/cable-types';
 import { cableSummary, describeEnd, fiberMap } from '../../domain/optics/fiber-map';
@@ -66,6 +66,7 @@ export function CableEditor({ lib, design, editor, c }: Props) {
     : [{ value: c.mediaId, label: `${c.mediaId} (unknown)` }, ...media.map((x) => ({ value: x.id, label: `${x.name} · ${cableSummary(x)}` }))];
   const set = (patch: Partial<CableRun>) => editor.updateCable(c.id, (x) => ({ ...x, ...patch }));
   const m = lib.cableMedia.get(c.mediaId);
+  const orient = cableRunEndOrientation(lib, design, c);
   const fm = m && fiberMap(m);
   const estimate = estimateLengthM(lib, design, c);
   const issues = cableIssues(lib, design, c);
@@ -75,9 +76,7 @@ export function CableEditor({ lib, design, editor, c }: Props) {
       <SelectField label="Cable" value={c.mediaId}
         options={mediaOptions}
         onChange={(mediaId) => {
-          const nextMedia = lib.cableMedia.get(mediaId);
-          const from = nextMedia ? trimEndpointsForEndCount(c.from, nextMedia.ends.a.count) : c.from;
-          const to = nextMedia ? trimEndpointsForEndCount(c.to, nextMedia.ends.b.count) : c.to;
+          const { from, to } = trimCableRunForMedia(lib, design, { ...c, mediaId });
           const nextBound = [...from, ...to].some((ep) => Boolean(ep.portRef));
           set({
             mediaId,
@@ -104,9 +103,9 @@ export function CableEditor({ lib, design, editor, c }: Props) {
       <SelectField label="Item (vendor / PN)" value={lib.variants.get(c.itemId)?.itemId === c.mediaId ? c.itemId ?? '' : ''}
         options={[{ value: '', label: 'Decided in BOM' }, ...lib.variants.of(c.mediaId).map((v) => ({ value: v.id, label: v.id.endsWith(GENERIC_SUFFIX) ? 'Generic' : variantLabel(v) || v.id }))]}
         onChange={(itemId) => set({ itemId: itemId || undefined })} />
-      <EndList lib={lib} design={design} side="A" end={m?.ends.a} eps={c.from}
+      <EndList lib={lib} design={design} side="A" end={m?.ends[orient.fromSide]} eps={c.from}
         onChange={(from) => set({ from, ...(from.some((e) => e.portRef) && c.quantity > 1 ? { quantity: 1 } : {}) })} />
-      <EndList lib={lib} design={design} side="B" end={m?.ends.b} eps={c.to}
+      <EndList lib={lib} design={design} side="B" end={m?.ends[orient.toSide]} eps={c.to}
         onChange={(to) => set({ to, ...(to.some((e) => e.portRef) && c.quantity > 1 ? { quantity: 1 } : {}) })} />
       <div className="row2">
         <SelectField<CableRoute> label="Route" value={c.route} options={routeOptions} onChange={(route) => set({ route })} />

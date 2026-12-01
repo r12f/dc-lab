@@ -15,8 +15,8 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
   - `portSettings[portRef]` / `groupSettings[groupId]` — instance `{ mode, opticId, cableId }` overriding the profile
 - `cables[]` — in-rack cable runs:
   - `from[]` — A-end connectors, up to `ends.a.count`; `to[]` — B-end connectors, up to `ends.b.count`
-    (one each for a patch cord; 1 + 4 for an MPO → 4x LC breakout; 4 + 4 for a 4x4 shuffle; 20 + 20 for
-    a 160F MPO-8 trunk)
+    (or `ends.b.count` / `ends.a.count` when an asymmetric cable is oriented in reverse; one each for a patch cord;
+    1 + 4 for an MPO → 4x LC breakout; 4 + 4 for a 4x4 shuffle; 20 + 20 for a 160F MPO-8 trunk)
   - endpoint = `placementId` + `portRef` (empty = any port) + `connector` (1-based **leg** of the port:
     a `2xDR4` module has legs 1 and 2, each an MPO-12). Runs connect **connector to connector**, not
     port to port: one physical port may terminate several runs, one per leg.
@@ -59,8 +59,8 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
   clicking a run selects it, clicking empty space clears it.
 - Endpoints are drawn at the device's vertical centre; port-level position is not drawn. Multi-connector
   runs are drawn as one stub per endpoint joined by a spine in the run's lane.
-- **Checks** (shown on the run): every A endpoint must mate with the cable's A connector and every B
-  endpoint with the B connector (MPO-8 ≡ MPO-12 ferrule), including `Port: any` (`portRef === ""`) endpoints, which require compatible non-cross-rack ports on the target device sufficient for the run's quantity (flipping orientation automatically when an asymmetric cable fits in reverse); no more endpoints than the end has connectors;
+- **Checks** (shown on the run): every A endpoint must mate with the cable's matched end (`ends.a` by default, or `ends.b` when an asymmetric cable fits in reverse) and every B
+  endpoint with the opposite end (MPO-8 ≡ MPO-12 ferrule), including `Port: any` (`portRef === ""`) endpoints, which require compatible non-cross-rack ports on the target device sufficient for the run's quantity; no more endpoints than the matched end has connectors (and `+ A connector` / `+ B connector` slot limits follow the matched end);
   a male (pinned) cable end on a transceiver port is pinned-to-pinned; a port leg may not be used by two
   runs; a cable's effective length may not exceed the cable media's `maxLengthM` or an attached transceiver / pigtail / CPO / NPO engine's `reachM`. The editor shows the cable's used/unused fibers.
 

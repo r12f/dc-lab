@@ -5,7 +5,7 @@ import { formFactorSpec, moduleFits } from '../ports/form-factors';
 import { isDirectAttach } from '../optics/cable-types';
 import { connectorsMate, genderFits } from '../optics/connectors';
 import { formatGbps, unitsIn } from '../units';
-import { cableRunEndOrientation, effectiveLengthM, estimateLengthM, unboundCableRunDiagnostics } from './cabling';
+import { cableRunEndOrientation, effectiveLengthM, estimateLengthM, isCompatibleCableRun, unboundCableRunDiagnostics } from './cabling';
 import { resolvePlacedPort } from './optics';
 import { canonicalEndpoint, crossRackKeys, endpointKey, resolvedPortLegs } from './cross-rack';
 import { findPlacementInstance, isUnmountedPlacement, placementInstanceLabel, placementProblem, resolveBasePlacement } from './placement';
@@ -79,6 +79,48 @@ export function trimEndpointsForEndCount(eps: CableEndpoint[], maxCount: number)
     if (!next[i].portRef) next.splice(i, 1);
   }
   return next.length === eps.length ? eps : next;
+}
+
+/**
+ * Trims unbound (`portRef === ''`) excess endpoints on `run.from` and `run.to` down to the active cable end counts
+ * matched to each side (`cableRunEndOrientation`, probing with unbound tails trimmed to `1` when leftover unbound
+ * endpoints from a wider cable exceed counts or block compatibility). Explicitly bound endpoints are always preserved.
+ */
+export function trimCableRunForMedia(
+  lib: Library,
+  design: RackDesign,
+  run: CableRun,
+): { from: CableEndpoint[]; to: CableEndpoint[] } {
+  const media = lib.cableMedia.get(run.mediaId);
+  if (!media) return { from: run.from, to: run.to };
+  const minCount = Math.max(1, Math.min(media.ends.a.count, media.ends.b.count));
+  if (run.from.length <= minCount && run.to.length <= minCount) {
+    return { from: run.from, to: run.to };
+  }
+  if (media.ends.a.count === media.ends.b.count) {
+    return {
+      from: trimEndpointsForEndCount(run.from, media.ends.a.count),
+      to: trimEndpointsForEndCount(run.to, media.ends.b.count),
+    };
+  }
+  let orient = cableRunEndOrientation(lib, design, run);
+  const fitsCounts =
+    run.from.length <= media.ends[orient.fromSide].count &&
+    run.to.length <= media.ends[orient.toSide].count;
+  if (!fitsCounts || !isCompatibleCableRun(lib, design, run)) {
+    const trimmedFrom = trimEndpointsForEndCount(run.from, 1);
+    const trimmedTo = trimEndpointsForEndCount(run.to, 1);
+    if (trimmedFrom !== run.from || trimmedTo !== run.to) {
+      const trimmedRun = { ...run, from: trimmedFrom, to: trimmedTo };
+      if (!fitsCounts || isCompatibleCableRun(lib, design, trimmedRun)) {
+        orient = cableRunEndOrientation(lib, design, trimmedRun);
+      }
+    }
+  }
+  return {
+    from: trimEndpointsForEndCount(run.from, media.ends[orient.fromSide].count),
+    to: trimEndpointsForEndCount(run.to, media.ends[orient.toSide].count),
+  };
 }
 
 /**
