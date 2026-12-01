@@ -555,12 +555,12 @@ describe('Rack Designer CablingView port cabled status and run click-select unde
       expect(container.queryAll((el) => el.tagName === 'polyline')).toHaveLength(0);
       expect(container.queryAll((el) => el.tagName === 'rect' && el.getAttribute('fill-opacity') === '0.6')).toHaveLength(1);
 
-      //    3) Selecting a second port on SW1 (`qsfp28/5`) keeps surfacing `SW2 qsfp28/1 is already connected` even when `Cable (0 fit)`.
+      //    3) Selecting a second port on SW1 (`qsfp28/5`) keeps compatible cables (`Cable (2 fit)`) and surfaces `SW2 qsfp28/1 is already connected`.
       await act(async () => {
         portRect('p-1|qsfp28/5|').dispatch('pointerdown', { button: 0 });
         for (const fn of doc.winListeners.get('pointerup') ?? []) fn({ type: 'pointerup' });
       });
-      expect(barText()).toContain('Cable (0 fit)');
+      expect(barText()).toContain('Cable (2 fit)');
       expect(barText()).toContain('SW2 qsfp28/1 is already connected');
 
       // Clear selection and switch back to `Devices` filter (`SW1` unchecked, `DAC` checked):

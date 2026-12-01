@@ -110,8 +110,21 @@ export function planCrossCables(
   if ([...aRacks][0] === [...bRacks][0]) {
     return { cables: [], error: 'Cross-rack cables must connect two different racks' };
   }
+  const assignmentById = new Map(layout.assignments.map((x) => [x.id, x]));
+  const canonEnd = (e: CrossRackEnd): CrossRackEnd => {
+    const rack = assignmentById.get(e.assignmentId);
+    const d = rack && designs(rack.designId);
+    if (!d) return e;
+    const c = canonicalEndpoint(lib, d, toEndpoint(e));
+    if (c.connector === e.connector) return e;
+    return c.connector === undefined
+      ? { assignmentId: e.assignmentId, placementId: e.placementId, portRef: e.portRef }
+      : { assignmentId: e.assignmentId, placementId: e.placementId, portRef: e.portRef, connector: c.connector };
+  };
+  const normA = a.map(canonEnd);
+  const normB = b.map(canonEnd);
   const seenKeys = new Set<string>();
-  for (const e of [...a, ...b]) {
+  for (const e of [...normA, ...normB]) {
     const k = crossEndKey(e);
     if (seenKeys.has(k)) return { cables: [], error: 'Duplicate connector in selection' };
     seenKeys.add(k);
@@ -119,25 +132,37 @@ export function planCrossCables(
   const media = lib.cableMedia.get(mediaId);
   if (!media) return { cables: [], error: 'Pick a cable' };
   const used = usedCrossEnds(layout, designs, lib);
-  const taken = [...a, ...b].find((e) => used.has(crossEndKey(e)));
+  const taken = [...normA, ...normB].find((e) => used.has(crossEndKey(e)));
   if (taken) return { cables: [], error: `${taken.portRef}${taken.connector ? `.${taken.connector}` : ''} already has a cable` };
-  const fit = (side: 'a' | 'b', ends: CrossRackEnd[]) => ends.every((e) => endFitsCross(lib, designs, layout, media, side, e));
-  const build = (x: CrossRackEnd[], y: CrossRackEnd[]): CrossPlan => {
+  const fit = (side: 'a' | 'b', ends: CrossRackEnd[]) => ends.every((e) => endFitsCross(lib, designs, layout, media, side, e, assignmentById));
+  const build = (x: CrossRackEnd[], y: CrossRackEnd[], xLabel: 'A' | 'B', yLabel: 'A' | 'B'): CrossPlan => {
     const na = media.ends.a.count;
     const nb = media.ends.b.count;
     // Fewer connectors than one cable has on both sides: one cable, its other legs stay spare (a 20-leg trunk on
     // 16 switch ports).
     if (x.length <= na && y.length <= nb) return { cables: [{ mediaId, from: x, to: y }] };
-    if (x.length % na) return { cables: [], error: `${x.length} connectors is not a multiple of ${na} (cable A end)` };
-    if (y.length % nb) return { cables: [], error: `${y.length} connectors is not a multiple of ${nb} (cable B end)` };
-    if (x.length / na !== y.length / nb) return { cables: [], error: `${x.length / na} cable(s) on one side but ${y.length / nb} on the other` };
+    if (x.length % na) return { cables: [], error: `${x.length} ${xLabel} connectors is not a multiple of ${na} (cable A end)` };
+    if (y.length % nb) return { cables: [], error: `${y.length} ${yLabel} connectors is not a multiple of ${nb} (cable B end)` };
+    if (x.length / na !== y.length / nb) {
+      const aCables = xLabel === 'A' ? x.length / na : y.length / nb;
+      const bCables = xLabel === 'A' ? y.length / nb : x.length / na;
+      return { cables: [], error: `${aCables} cable(s) on A but ${bCables} on B` };
+    }
     const cables = Array.from({ length: x.length / na }, (_, i) => ({
       mediaId, from: x.slice(i * na, i * na + na), to: y.slice(i * nb, i * nb + nb),
     }));
     return { cables };
   };
-  if (fit('a', a) && fit('b', b)) return build(a, b);
-  if (fit('a', b) && fit('b', a)) return build(b, a);
+  const fitsForward = fit('a', a) && fit('b', b);
+  const fitsReverse = fit('a', b) && fit('b', a);
+  if (fitsForward) {
+    const p = build(a, b, 'A', 'B');
+    if (!p.error || !fitsReverse) return p;
+    const rev = build(b, a, 'B', 'A');
+    if (!rev.error) return rev;
+    return p;
+  }
+  if (fitsReverse) return build(b, a, 'B', 'A');
   return { cables: [], error: `${media.name} does not fit the selected connectors` };
 }
 
@@ -157,15 +182,26 @@ function endFitsCross(
   return endFits(media, side, endpointLeg(lib, design, toEndpoint(e)));
 }
 
-/** Cables that fit the selection; with one side selected, cables with an end that fits it. */
+/**
+ * Cables whose physical ends fit the selected cross-rack connectors (all cables when nothing is selected;
+ * with one side selected, cables with an end that fits it). Keeps physically compatible cables selectable even
+ * when `planCrossCables` rejects the assignment due to count/fanout mismatch or an already-cabled connector so
+ * `CrossCablingPanel` can surface `plan.error`.
+ */
 export function applicableCrossCables(lib: Library, designs: DesignLookup, layout: DcLayout, a: CrossRackEnd[], b: CrossRackEnd[]): CableMedia[] {
   const all = lib.cableMedia.items();
   if (!a.length && !b.length) return all;
+  const assignmentById = new Map(layout.assignments.map((x) => [x.id, x]));
+  const fit = (m: CableMedia, side: 'a' | 'b', ends: CrossRackEnd[]) =>
+    ends.every((e) => endFitsCross(lib, designs, layout, m, side, e, assignmentById));
   if (!a.length || !b.length) {
     const ends = [...a, ...b];
-    return all.filter((m) => (['a', 'b'] as const).some((s) => ends.every((e) => endFitsCross(lib, designs, layout, m, s, e))));
+    return all.filter((m) => (['a', 'b'] as const).some((s) => fit(m, s, ends)));
   }
-  return all.filter((m) => !planCrossCables(lib, designs, layout, a, b, m.id).error);
+  const aRacks = new Set(a.map((e) => e.assignmentId));
+  const bRacks = new Set(b.map((e) => e.assignmentId));
+  if (aRacks.size > 1 || bRacks.size > 1 || [...aRacks][0] === [...bRacks][0]) return [];
+  return all.filter((m) => (fit(m, 'a', a) && fit(m, 'b', b)) || (fit(m, 'a', b) && fit(m, 'b', a)));
 }
 
 /** Fibers of one cable: its stated fiber count, else connectors × fibers per connector of its A end. */

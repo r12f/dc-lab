@@ -92,12 +92,16 @@ export function splitSelection(
     b: order.filter((id) => !aSet.has(id)).flatMap((id) => byPlacement.get(id)!),
   });
 
-  const fitsAny = (cand: { a: CableEndpoint[]; b: CableEndpoint[] }) =>
+  const hasPhysicallyFittingCable = (cand: { a: CableEndpoint[]; b: CableEndpoint[] }) =>
     cand.a.length > 0 &&
     cand.b.length > 0 &&
     !!lib &&
     !!design &&
     applicableCables(lib, design, cand.a, cand.b).length > 0;
+
+  const hasCleanCablePlan = (cand: { a: CableEndpoint[]; b: CableEndpoint[] }) =>
+    hasPhysicallyFittingCable(cand) &&
+    lib!.cableMedia.items().some((m) => !planCable(lib!, design!, cand.a, cand.b, m.id, 'left').error);
 
   const uniformOf = (eps: CableEndpoint[], fn: (ep: CableEndpoint) => string | undefined): string | undefined => {
     const vals = new Set<string>();
@@ -160,7 +164,7 @@ export function splitSelection(
   }
 
   for (const cand of traitCandidates) {
-    if (fitsAny(cand)) return cand;
+    if (hasCleanCablePlan(cand)) return cand;
   }
 
   const distinctDeviceIds = placementById
@@ -185,7 +189,7 @@ export function splitSelection(
   const equalCut = cutIndices.find((m) => prefixCounts.get(m)! * 2 === total && isCleanCut(m));
   if (equalCut !== undefined) {
     const eqCand = contiguousCut(equalCut);
-    if (fitsAny(eqCand) || traitCandidates.length === 0) return eqCand;
+    if (hasCleanCablePlan(eqCand) || traitCandidates.length === 0) return eqCand;
   }
 
   if (lib && design) {
@@ -197,10 +201,13 @@ export function splitSelection(
       });
     for (const m of rankedCuts) {
       const cand = contiguousCut(m);
-      if (fitsAny(cand)) return cand;
+      if (hasCleanCablePlan(cand)) return cand;
     }
   }
 
+  for (const cand of traitCandidates) {
+    if (hasPhysicallyFittingCable(cand)) return cand;
+  }
   if (traitCandidates.length > 0) return traitCandidates[0];
   const anyEqualCut = cutIndices.find((m) => prefixCounts.get(m)! * 2 === total);
   if (anyEqualCut !== undefined) return contiguousCut(anyEqualCut);
@@ -210,6 +217,56 @@ export function splitSelection(
 export interface AssignmentPlan {
   runs: Omit<CableRun, 'id'>[];
   error?: string;
+}
+
+function planOrientedAssignments(
+  lib: Library,
+  design: RackDesign,
+  fromEnds: CableEndpoint[],
+  toEnds: CableEndpoint[],
+  media: CableMedia,
+  route: CableRoute | 'auto',
+  fromLabel: 'A' | 'B',
+  toLabel: 'A' | 'B',
+): AssignmentPlan {
+  if (fromEnds.length === 0 || toEnds.length === 0) return { runs: [], error: 'Select connectors on both ends' };
+  const normFrom = fromEnds.map((e) => canonicalEndpoint(lib, design, e));
+  const normTo = toEnds.map((e) => canonicalEndpoint(lib, design, e));
+  const uiOrdered = fromLabel === 'A' ? [...normFrom, ...normTo] : [...normTo, ...normFrom];
+  if (lib.racks.get(design.templateId)) {
+    const unmountedEnd = uiOrdered.find((e) => isUnmountedPlacementInstance(lib, design, e.placementId));
+    if (unmountedEnd) {
+      const lbl = placementInstanceLabel(design, unmountedEnd.placementId);
+      return { runs: [], error: `${lbl ?? unmountedEnd.placementId} is unmounted` };
+    }
+  }
+  const used = usedConnectors(design, lib);
+  const taken = uiOrdered.find((e) => used.has(endpointKey(e)));
+  if (taken) return { runs: [], error: `${taken.portRef}${taken.connector ? `.${taken.connector}` : ''} is already connected` };
+  const cross = crossRackKeys(design, lib);
+  const out = uiOrdered.find((e) => cross.has(endpointKey(e)));
+  if (out) return { runs: [], error: `${out.portRef}${out.connector ? `.${out.connector}` : ''} is a cross-rack port` };
+  const na = media.ends.a.count;
+  const nb = media.ends.b.count;
+  if (fromEnds.length % na !== 0) {
+    return { runs: [], error: `${fromEnds.length} ${fromLabel} connectors is not a multiple of ${na} (cable A end)` };
+  }
+  if (toEnds.length % nb !== 0) {
+    return { runs: [], error: `${toEnds.length} ${toLabel} connectors is not a multiple of ${nb} (cable B end)` };
+  }
+  if (fromEnds.length / na !== toEnds.length / nb) {
+    const aCables = fromLabel === 'A' ? fromEnds.length / na : toEnds.length / nb;
+    const bCables = fromLabel === 'A' ? toEnds.length / nb : fromEnds.length / na;
+    return { runs: [], error: `${aCables} cable(s) on A but ${bCables} on B` };
+  }
+  const runs: Omit<CableRun, 'id'>[] = [];
+  for (let i = 0; i < normFrom.length / na; i++) {
+    const from = normFrom.slice(i * na, i * na + na);
+    const to = normTo.slice(i * nb, i * nb + nb);
+    const side = route === 'auto' ? shorterRoute(lib, design, from, to) : route;
+    runs.push({ from, to, route: side, mediaId: media.id, quantity: 1 });
+  }
+  return { runs };
 }
 
 /**
@@ -222,37 +279,7 @@ export function planAssignments(
 ): AssignmentPlan {
   const media = lib.cableMedia.get(mediaId);
   if (!media) return { runs: [], error: 'Pick a cable' };
-  if (a.length === 0 || b.length === 0) return { runs: [], error: 'Select connectors on both ends' };
-  const na = media.ends.a.count;
-  const nb = media.ends.b.count;
-  if (a.length % na !== 0) return { runs: [], error: `${a.length} A connectors is not a multiple of ${na} (cable A end)` };
-  if (b.length % nb !== 0) return { runs: [], error: `${b.length} B connectors is not a multiple of ${nb} (cable B end)` };
-  if (a.length / na !== b.length / nb) {
-    return { runs: [], error: `${a.length / na} cable(s) on A but ${b.length / nb} on B` };
-  }
-  const normA = a.map((e) => canonicalEndpoint(lib, design, e));
-  const normB = b.map((e) => canonicalEndpoint(lib, design, e));
-  if (lib.racks.get(design.templateId)) {
-    const unmountedEnd = [...normA, ...normB].find((e) => isUnmountedPlacementInstance(lib, design, e.placementId));
-    if (unmountedEnd) {
-      const lbl = placementInstanceLabel(design, unmountedEnd.placementId);
-      return { runs: [], error: `${lbl ?? unmountedEnd.placementId} is unmounted` };
-    }
-  }
-  const used = usedConnectors(design, lib);
-  const taken = [...normA, ...normB].find((e) => used.has(endpointKey(e)));
-  if (taken) return { runs: [], error: `${taken.portRef}${taken.connector ? `.${taken.connector}` : ''} is already connected` };
-  const cross = crossRackKeys(design, lib);
-  const out = [...normA, ...normB].find((e) => cross.has(endpointKey(e)));
-  if (out) return { runs: [], error: `${out.portRef}${out.connector ? `.${out.connector}` : ''} is a cross-rack port` };
-  const runs: Omit<CableRun, 'id'>[] = [];
-  for (let i = 0; i < normA.length / na; i++) {
-    const from = normA.slice(i * na, i * na + na);
-    const to = normB.slice(i * nb, i * nb + nb);
-    const side = route === 'auto' ? shorterRoute(lib, design, from, to) : route;
-    runs.push({ from, to, route: side, mediaId, quantity: 1 });
-  }
-  return { runs };
+  return planOrientedAssignments(lib, design, a, b, media, route, 'A', 'B');
 }
 
 /** Leg of an endpoint (the physical connector and what runs on it). */
@@ -275,28 +302,74 @@ export function planCable(lib: Library, design: RackDesign, a: CableEndpoint[], 
   if (!media) return { runs: [], error: 'Pick a cable' };
   const fits = (x: CableEndpoint[], y: CableEndpoint[]) =>
     x.every((e) => endFits(media, 'a', endpointLeg(lib, design, e))) && y.every((e) => endFits(media, 'b', endpointLeg(lib, design, e)));
-  if (fits(a, b)) {
-    const p = planAssignments(lib, design, a, b, mediaId, route);
-    if (!p.error || !fits(b, a)) return p;
+  const fitsForward = fits(a, b);
+  const fitsReverse = fits(b, a);
+  if (fitsForward) {
+    const p = planOrientedAssignments(lib, design, a, b, media, route, 'A', 'B');
+    if (!p.error || !fitsReverse) return p;
+    const rev = planOrientedAssignments(lib, design, b, a, media, route, 'B', 'A');
+    if (!rev.error) return { ...rev, reversed: true };
+    return p;
   }
-  if (fits(b, a)) {
-    const p = planAssignments(lib, design, b, a, mediaId, route);
-    return { ...p, reversed: true };
+  if (fitsReverse) {
+    const rev = planOrientedAssignments(lib, design, b, a, media, route, 'B', 'A');
+    return { ...rev, reversed: true };
   }
   return { runs: [], error: `${media.name} does not fit the selected connectors` };
 }
 
-/** Cables that can be assigned over the selection (all cables when nothing is selected). */
+/**
+ * Cables whose physical ends fit the selected connectors (all cables when nothing is selected).
+ * Keeps physically compatible cables selectable even when `planCable` rejects the assignment due to
+ * count/fanout mismatch, an already-connected port, or a cross-rack port so the UI can surface `plan.error`.
+ */
 export function applicableCables(lib: Library, design: RackDesign, a: CableEndpoint[], b: CableEndpoint[]): CableMedia[] {
   const all = lib.cableMedia.items();
   if (a.length === 0 && b.length === 0) return all;
+  if (
+    lib.racks.get(design.templateId) &&
+    [...a, ...b].some((e) => isUnmountedPlacementInstance(lib, design, e.placementId))
+  ) {
+    return [];
+  }
   // One end selected so far (e.g. a PSU inlet): cables with an end that fits it, so the list never goes empty
   // before the other end is picked.
   if (a.length === 0 || b.length === 0) {
     const legs = [...a, ...b].map((e) => endpointLeg(lib, design, e));
     return all.filter((m) => (['a', 'b'] as const).some((s) => legs.every((l) => endFits(m, s, l))));
   }
-  return all.filter((m) => !planCable(lib, design, a, b, m.id, 'left').error);
+  const legsA = a.map((e) => endpointLeg(lib, design, e));
+  const legsB = b.map((e) => endpointLeg(lib, design, e));
+  return all.filter(
+    (m) =>
+      (legsA.every((l) => endFits(m, 'a', l)) && legsB.every((l) => endFits(m, 'b', l))) ||
+      (legsB.every((l) => endFits(m, 'a', l)) && legsA.every((l) => endFits(m, 'b', l))),
+  );
+}
+
+/**
+ * Picks the active cable in a cabling picker: honors an explicit user `mediaId` when it remains in `cables`,
+ * and when auto-picking across two selected sides prefers a 1:1 cable that plans cleanly, then any cable that
+ * plans cleanly, then a 1:1 cable (so alphabetical multi-connector shuffles do not shadow 1:1 patch cords).
+ */
+export function pickDefaultCable<P extends { error?: string }>(
+  cables: readonly CableMedia[],
+  mediaId: string,
+  bothSidesSelected: boolean,
+  planOf: (m: CableMedia) => P,
+): CableMedia | undefined {
+  if (mediaId) {
+    const explicit = cables.find((c) => c.id === mediaId);
+    if (explicit) return explicit;
+  }
+  if (!bothSidesSelected) return cables[0];
+  const isOneToOne = (c: CableMedia) => c.ends.a.count === 1 && c.ends.b.count === 1;
+  return (
+    cables.find((c) => isOneToOne(c) && !planOf(c).error) ??
+    cables.find((c) => !planOf(c).error) ??
+    cables.find(isOneToOne) ??
+    cables[0]
+  );
 }
 
 function shorterRoute(lib: Library, design: RackDesign, from: CableEndpoint[], to: CableEndpoint[]): CableRoute {

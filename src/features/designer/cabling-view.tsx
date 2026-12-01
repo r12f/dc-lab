@@ -3,7 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState, type PointerEvent, type Ref
 import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, CableRoute, Placement, RackDesign } from '../../domain/design/types';
 import type { DeviceDefinition, PortFace, PortGroup } from '../../domain/device/types';
-import { applicableCables, deviceFaceSeenFrom, endFits, endpointKey, endpointLeg, planCable, splitSelection, usedConnectors } from '../../domain/design/cable-assign';
+import { applicableCables, deviceFaceSeenFrom, endpointKey, endpointLeg, pickDefaultCable, planCable, splitSelection, usedConnectors } from '../../domain/design/cable-assign';
 import { estimateLengthM } from '../../domain/design/cabling';
 import { endpointLabel } from '../../domain/design/connectors';
 import { designIssues } from '../../domain/design/issues';
@@ -436,25 +436,17 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
   const a = byFaceplate(split.a);
   const b = byFaceplate(split.b);
   const cables = applicableCables(lib, design, a, b);
-  const media = cables.find((c) => c.id === mediaId) ?? cables[0];
+  const media = pickDefaultCable(cables, mediaId, a.length > 0 && b.length > 0, (m) =>
+    planCable(lib, design, a, b, m.id, route),
+  );
   const plan = activeSelection.length && media ? planCable(lib, design, a, b, media.id, route) : undefined;
   const takenEp = activeSelection.find((e) => used.has(endpointKey(e)));
   const crossEp = !takenEp ? activeSelection.find((e) => cross.has(endpointKey(e))) : undefined;
-  const endFittingMedia =
-    !takenEp && !crossEp && !media && a.length > 0 && b.length > 0
-      ? lib.cableMedia.items().find(
-          (m) =>
-            (a.every((e) => endFits(m, 'a', endpointLeg(lib, design, e))) &&
-              b.every((e) => endFits(m, 'b', endpointLeg(lib, design, e)))) ||
-            (b.every((e) => endFits(m, 'a', endpointLeg(lib, design, e))) &&
-              a.every((e) => endFits(m, 'b', endpointLeg(lib, design, e)))),
-        )
-      : undefined;
   const assignError = takenEp
     ? `${endpointLabel(design, takenEp)} is already connected`
     : crossEp
       ? `${endpointLabel(design, crossEp)} is a cross-rack port`
-      : plan?.error ?? (endFittingMedia ? planCable(lib, design, a, b, endFittingMedia.id, route).error : undefined);
+      : plan?.error;
   const plannedMaxLen = plan && !plan.error && media
     ? Math.max(0, ...plan.runs.map((r) => estimateLengthM(lib, design, r) ?? 0))
     : 0;
