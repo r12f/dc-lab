@@ -129,7 +129,14 @@ export function LayoutModule() {
     [layoutSessionKey],
   );
 
-  const layoutTraces = layout ? reconcileLayoutTraces(lib, designs, layout, allTraces) : [];
+  const layoutTraces = useMemo(
+    () => (layout ? reconcileLayoutTraces(lib, designs, layout, allTraces) : []),
+    [lib, designs, layout, allTraces],
+  );
+  const crossSides = useMemo(
+    () => (cabling ? [sides.a, sides.b] : tracing ? [traceSides.a?.assignmentId, traceSides.b?.assignmentId] : undefined),
+    [cabling, tracing, sides.a, sides.b, traceSides.a?.assignmentId, traceSides.b?.assignmentId],
+  );
   const shownTrace = tracing ? layoutTraces.find((t) => t.id === traceId) : undefined;
   const editor = useLayoutEditor(lib, designs, layout);
   useLayoutShortcuts(editor, sel, setSel, !!layout);
@@ -202,8 +209,7 @@ export function LayoutModule() {
             </>}>
             {(ref) => shownTrace ? <TraceView ref={ref} lib={lib} designs={designs} layout={layout} trace={shownTrace} /> : <LayoutCanvas ref={ref} lib={lib} designs={designs} layout={layout} editor={editor} selection={sel} onSelect={setSel}
               onDropRack={(designId, tile) => { const r = assignTo([tile], designId); if (r.error) alert(r.lines.join('\n')); }}
-              crossSides={cabling ? [sides.a, sides.b]
-                : tracing ? [traceSides.a?.assignmentId, traceSides.b?.assignmentId] : undefined}
+              crossSides={crossSides}
               hidden={hiddenView as ReadonlySet<LayoutViewItem>} />}
           </CanvasFrame>
         ) : (

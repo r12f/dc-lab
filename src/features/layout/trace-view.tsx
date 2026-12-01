@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
@@ -10,6 +10,7 @@ import { categoryStyle, LAYOUT_PAINT, paint, RACK_FRAME } from '../../theme/pain
 const FONT = 12;
 /** Gap between parallel lines of one box pair (one per cable type). */
 const PAR = 9;
+const EMPTY_OFFSETS: Readonly<Record<string, BlockOffset>> = {};
 
 const edgeKey = (e: TraceEdge) => `${e.a}|${e.b}|${e.mediaId}`;
 /** Hover text of a line: how many cables of which type, and the ports they join. */
@@ -30,18 +31,44 @@ export function TraceView({ ref, lib, designs, layout, trace, initialCollapsed }
   initialCollapsed?: Set<string>;
 }) {
   const hidePass = useTraces((s) => s.hidePass);
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => initialCollapsed ?? defaultCollapsed(lib, designs, layout, trace, hidePass));
-  useEffect(() => setCollapsed(defaultCollapsed(lib, designs, layout, trace, hidePass)), [trace.id, hidePass]);
-  const toggle = (k: string) => setCollapsed((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  const collapseKey = `${trace.id}:${hidePass ? '1' : '0'}`;
+  const defaultSet = useMemo(
+    () => defaultCollapsed(lib, designs, layout, trace, hidePass),
+    [lib, designs, layout, trace, hidePass],
+  );
+  const [collapsedState, setCollapsedState] = useState<{ key: string; set: Set<string> }>(() => ({
+    key: collapseKey,
+    set: initialCollapsed ?? defaultSet,
+  }));
+  const collapsed = collapsedState.key === collapseKey ? collapsedState.set : defaultSet;
+  const toggle = (k: string) =>
+    setCollapsedState((cur) => {
+      const n = new Set(cur.key === collapseKey ? cur.set : defaultSet);
+      if (n.has(k)) n.delete(k);
+      else n.add(k);
+      return { key: collapseKey, set: n };
+    });
+
   const saved = useTraces((s) => s.offsets[trace.id]);
   const setOffset = useTraces((s) => s.setOffset);
   // Live drag: the block being dragged and its offset so far (committed to the store on release).
-  const [drag, setDrag] = useState<{ key: string; o: BlockOffset }>();
+  const [dragState, setDragState] = useState<{ traceId: string; key: string; o: BlockOffset }>();
+  const drag = dragState?.traceId === trace.id ? dragState : undefined;
   const moved = useRef(false);
+  const dragCleanup = useRef<(() => void) | undefined>(undefined);
   const svgEl = useRef<SVGSVGElement | null>(null);
-  const offsets = { ...saved, ...(drag ? { [drag.key]: drag.o } : {}) };
-  const base = traceDrawing(lib, designs, layout, trace, collapsed, hidePass);
-  const d = moveBlocks(base, offsets);
+  useEffect(() => () => dragCleanup.current?.(), []);
+
+  const offsets = useMemo(
+    () => (drag ? { ...(saved ?? EMPTY_OFFSETS), [drag.key]: drag.o } : (saved ?? EMPTY_OFFSETS)),
+    [saved, drag],
+  );
+  const base = useMemo(
+    () => traceDrawing(lib, designs, layout, trace, collapsed, hidePass),
+    [lib, designs, layout, trace, collapsed, hidePass],
+  );
+  const d = useMemo(() => moveBlocks(base, offsets), [base, offsets]);
+
   /** Drawing coordinates of a pointer (CSS zoom-safe via the screen CTM). */
   const toSvg = (e: { clientX: number; clientY: number }) => {
     const m = svgEl.current?.getScreenCTM();
@@ -58,23 +85,30 @@ export function TraceView({ ref, lib, designs, layout, trace, initialCollapsed }
     const shown = topBlockOf(d, box);
     const top = shown && base.racks.find((r) => r.key === shown.key);
     if (!top) return;
+    dragCleanup.current?.();
+    const activeTraceId = trace.id;
     const start = toSvg(ev);
-    const from = saved?.[top.key] ?? { dx: 0, dy: 0 };
+    const from = saved && Object.hasOwn(saved, top.key) ? saved[top.key] : { dx: 0, dy: 0 };
     // Blocks stay inside the drawing's top-left corner (the drawing grows to the right / down).
     const clamp = (dx: number, dy: number) => ({ dx: Math.max(4 - top.x, dx), dy: Math.max(4 - top.y, dy) });
     const move = (e: PointerEvent) => {
       const p = toSvg(e);
       const o = clamp(from.dx + p.x - start.x, from.dy + p.y - start.y);
       if (Math.abs(p.x - start.x) + Math.abs(p.y - start.y) > 3) moved.current = true;
-      if (moved.current) setDrag({ key: top.key, o });
+      if (moved.current) setDragState({ traceId: activeTraceId, key: top.key, o });
     };
-    const up = (e: PointerEvent) => {
+    const cleanup = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
-      const p = toSvg(e);
-      if (moved.current) setOffset(trace.id, top.key, clamp(from.dx + p.x - start.x, from.dy + p.y - start.y));
-      setDrag(undefined);
+      if (dragCleanup.current === cleanup) dragCleanup.current = undefined;
     };
+    const up = (e: PointerEvent) => {
+      cleanup();
+      const p = toSvg(e);
+      if (moved.current) setOffset(activeTraceId, top.key, clamp(from.dx + p.x - start.x, from.dy + p.y - start.y));
+      setDragState(undefined);
+    };
+    dragCleanup.current = cleanup;
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   };
