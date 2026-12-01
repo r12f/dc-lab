@@ -1,14 +1,18 @@
 import type { Library } from '../library/library';
-import type { CableEndpoint, CableRun, RackDesign } from '../design/types';
+import type { CableEndpoint, CableRun, Mount, Placement, RackDesign } from '../design/types';
 import { isCompatibleCableRun } from '../design/cabling';
 import { resolvedPortLegs } from '../design/cross-rack';
 import { cableGroupsOnFace, drawOrder, formatPortRef } from '../device/ports';
-import type { DeviceDefinition, PortGroup } from '../device/types';
-import type { DcLayout } from './types';
+import type { DeviceCategory, DeviceDefinition, PortGroup, PortSetting } from '../device/types';
+import type { CrossRackCable, DcLayout, RackAssignment, Row } from './types';
 import { displayRackLabel } from './assign';
 import type { DesignLookup } from './tiles';
-import type { Placement } from '../design/types';
-import { expandPlacements, findPlacementInstance, isUnmountedPlacementInstance, placementInstanceLabel } from '../design/placement';
+import {
+  expandPlacements,
+  isUnmountedPlacement,
+  placementInstanceLabel,
+  type PlacementInstance,
+} from '../design/placement';
 import { placedDevice } from '../design/sizing';
 import { unitsIn } from '../units';
 import { CATEGORY_TRAITS } from '../device/categories';
@@ -54,52 +58,36 @@ export const tracePortKey = (p: TracePort, connector?: number) => {
   return `${p.assignmentId}#${p.placementId}#${p.portRef}${c ? `~${c}` : ''}`;
 };
 
-const groupOfRef = (portRef: string) => portRef.split('~')[0].split('/')[0];
-
-/**
- * Number of physical cable connectors on a placed device's port (0 when the placement/device/port does not exist,
- * 1 for single-connector / empty-cage ports, 2+ for multi-receptacle optics like 2xDR4+ or multi-connector slots).
- */
-export function portConnectorCount(lib: Library, design: RackDesign, placementId: string, portRef: string): number {
-  const legs = resolvedPortLegs(lib, design, placementId, portRef);
-  return legs ? Math.max(1, legs.length) : 0;
+function groupOfRef(portRef: string): string {
+  const slash = portRef.indexOf('/');
+  const tilde = portRef.indexOf('~');
+  const end = slash >= 0 && tilde >= 0 ? Math.min(slash, tilde) : slash >= 0 ? slash : tilde;
+  return end < 0 ? portRef : portRef.slice(0, end);
 }
 
-/** Normalizes and filters picked side ports against the rack design's current placements and per-port connector legs. */
-export function normalizeTracePicks(
-  lib: Library,
-  design: RackDesign | undefined,
-  ports: readonly TracePortPick[] | undefined,
-): TracePortPick[] {
-  if (!design || !ports?.length) return [];
-  const out: TracePortPick[] = [];
-  const seen = new Set<string>();
-  const push = (pick: TracePortPick) => {
-    const k = `${pick.placementId}#${pick.portRef}#${pick.connector ?? ''}`;
-    if (seen.has(k)) return;
-    seen.add(k);
-    out.push(pick);
-  };
-  const hasRack = Boolean(lib.racks.get(design.templateId));
-  for (const p of ports) {
-    const pl = findPlacementInstance(lib, design, p.placementId);
-    if (!pl || (hasRack && isUnmountedPlacementInstance(lib, design, p.placementId))) continue;
-    const n = portConnectorCount(lib, design, p.placementId, p.portRef);
-    if (n <= 0) continue;
-    if (n === 1) {
-      if (p.connector === undefined || p.connector === 1) push({ placementId: p.placementId, portRef: p.portRef });
-    } else if (p.connector === undefined) {
-      for (let c = 1; c <= n; c++) push({ placementId: p.placementId, portRef: p.portRef, connector: c });
-    } else if (p.connector >= 1 && p.connector <= n) {
-      push({ placementId: p.placementId, portRef: p.portRef, connector: p.connector });
-    }
-  }
-  return out;
+function assignmentIdOfKey(key: string): string {
+  const h1 = key.indexOf('#');
+  return h1 < 0 ? key : key.slice(0, h1);
+}
+
+function deviceKey(portKey: string): string {
+  const h1 = portKey.indexOf('#');
+  if (h1 < 0) return `${portKey}#`;
+  const h2 = portKey.indexOf('#', h1 + 1);
+  return h2 < 0 ? portKey : portKey.slice(0, h2);
+}
+
+function canonLinkKey(a: string, b: string, kind: string): string {
+  return a <= b ? `${a}|${b}|${kind}` : `${b}|${a}|${kind}`;
 }
 
 export function parseTracePortKey(key: string): TracePort {
-  const [assignmentId, placementId, ...rest] = key.split('#');
-  const raw = rest.join('#');
+  const h1 = key.indexOf('#');
+  if (h1 < 0) return { assignmentId: key, placementId: '', portRef: '' };
+  const h2 = key.indexOf('#', h1 + 1);
+  const assignmentId = key.slice(0, h1);
+  const placementId = h2 < 0 ? key.slice(h1 + 1) : key.slice(h1 + 1, h2);
+  const raw = h2 < 0 ? '' : key.slice(h2 + 1);
   const tilde = raw.indexOf('~');
   if (tilde < 0) return { assignmentId, placementId, portRef: raw };
   const c = Number(raw.slice(tilde + 1));
@@ -115,6 +103,7 @@ export function parseTracePortKey(key: string): TracePort {
 export const hasPassThrough = (d: DeviceDefinition | undefined) => !!d?.ports.some((g) => g.passThrough);
 
 const POWER_ROLES = new Set<PortGroup['role']>(['inlet', 'outlet']);
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
 /** Cable ports of a device on both faces; power inlets / outlets only when `power` is set. */
 function devicePorts(device: DeviceDefinition, power: boolean): string[] {
@@ -128,40 +117,825 @@ function devicePorts(device: DeviceDefinition, power: boolean): string[] {
   return out;
 }
 
+// ------------------------------------------------------------------------------------------------ memoized indices
+
+class Deque<T> {
+  private buf: (T | undefined)[];
+  private head = 0;
+  private tail = 0;
+  private sizeCount = 0;
+
+  constructor(initialCap = 64) {
+    let cap = 16;
+    while (cap < initialCap) cap <<= 1;
+    this.buf = new Array<T | undefined>(cap);
+  }
+
+  get length(): number {
+    return this.sizeCount;
+  }
+
+  push(item: T): void {
+    if (this.sizeCount === this.buf.length) this.grow();
+    this.buf[this.tail] = item;
+    this.tail = (this.tail + 1) & (this.buf.length - 1);
+    this.sizeCount += 1;
+  }
+
+  unshift(item: T): void {
+    if (this.sizeCount === this.buf.length) this.grow();
+    this.head = (this.head - 1) & (this.buf.length - 1);
+    this.buf[this.head] = item;
+    this.sizeCount += 1;
+  }
+
+  shift(): T | undefined {
+    if (this.sizeCount === 0) return undefined;
+    const item = this.buf[this.head];
+    this.buf[this.head] = undefined;
+    this.head = (this.head + 1) & (this.buf.length - 1);
+    this.sizeCount -= 1;
+    return item;
+  }
+
+  private grow(): void {
+    const oldLen = this.buf.length;
+    const next = new Array<T | undefined>(oldLen << 1);
+    for (let i = 0; i < this.sizeCount; i++) {
+      next[i] = this.buf[(this.head + i) & (oldLen - 1)];
+    }
+    this.buf = next;
+    this.head = 0;
+    this.tail = this.sizeCount;
+  }
+}
+
+interface DeviceRoleInfo {
+  transitGroupIds: ReadonlySet<string>;
+  passGroupIds: ReadonlySet<string>;
+  isPassDevice: boolean;
+}
+
+const deviceRoleCache = new WeakMap<DeviceDefinition, DeviceRoleInfo>();
+
+function getDeviceRoleInfo(d: DeviceDefinition): DeviceRoleInfo {
+  const existing = deviceRoleCache.get(d);
+  if (existing) return existing;
+  const transit = new Set<string>();
+  for (const face of ['front', 'rear'] as const) {
+    for (const g of cableGroupsOnFace(d, face)) {
+      if (g.role === 'data' && !g.passThrough && !g.passThroughOf) transit.add(g.id);
+    }
+  }
+  const pass = new Set<string>();
+  let isPassDevice = false;
+  for (const g of d.ports) {
+    if (g.passThrough) isPassDevice = true;
+    if (g.passThrough || g.passThroughOf) pass.add(g.id);
+  }
+  const info: DeviceRoleInfo = {
+    transitGroupIds: transit.size ? transit : EMPTY_STRING_SET,
+    passGroupIds: pass.size ? pass : EMPTY_STRING_SET,
+    isPassDevice,
+  };
+  deviceRoleCache.set(d, info);
+  return info;
+}
+
+interface EndpointSnap {
+  ref: CableEndpoint;
+  placementId: string;
+  portRef: string;
+  connector: number | undefined;
+}
+
+interface PortSettingsSnap {
+  ref: Record<string, PortSetting> | undefined;
+  entries: readonly (readonly [string, PortSetting, string | undefined, string | undefined, string | undefined, string | undefined])[];
+}
+
+interface PlacementSnap {
+  ref: Placement;
+  id: string;
+  deviceId: string;
+  label: string;
+  repeat: number | undefined;
+  breakoutProfileId: string | undefined;
+  mountRef: Mount;
+  mountKind: Mount['kind'];
+  mountPos: number;
+  mountAux: string;
+  portSettings: PortSettingsSnap;
+  groupSettings: PortSettingsSnap;
+}
+
+interface RunSnap {
+  ref: CableRun;
+  id: string;
+  mediaId: string;
+  quantity: number;
+  lengthM: number | undefined;
+  route: CableRun['route'];
+  fromRef: CableEndpoint[];
+  fromSnap: EndpointSnap[];
+  toRef: CableEndpoint[];
+  toSnap: EndpointSnap[];
+}
+
+interface DesignCableLinkTemplate {
+  aSuffix: string;
+  bSuffix: string;
+  mediaId: string;
+  runId: string;
+}
+
+interface DesignPassThroughPair {
+  frontSuffix: string;
+  rearSuffix: string;
+}
+
+function snapEndpoints(eps: readonly CableEndpoint[]): EndpointSnap[] {
+  return eps.map((e) => ({
+    ref: e,
+    placementId: e.placementId,
+    portRef: e.portRef,
+    connector: e.connector,
+  }));
+}
+
+function sameEndpoints(live: readonly CableEndpoint[], ref: readonly CableEndpoint[], snap: readonly EndpointSnap[]): boolean {
+  if (live !== ref || live.length !== snap.length) return false;
+  for (let i = 0; i < live.length; i++) {
+    const e = live[i];
+    const s = snap[i];
+    if (e !== s.ref || e.placementId !== s.placementId || e.portRef !== s.portRef || e.connector !== s.connector) return false;
+  }
+  return true;
+}
+
+function sameOptionalEndpoints(
+  live: readonly CableEndpoint[] | undefined,
+  ref: readonly CableEndpoint[] | undefined,
+  snap: readonly EndpointSnap[] | undefined,
+): boolean {
+  if (live === undefined && ref === undefined) return true;
+  if (!live || !ref || !snap) return false;
+  return sameEndpoints(live, ref, snap);
+}
+
+function snapSettings(map: Record<string, PortSetting> | undefined): PortSettingsSnap {
+  if (!map) return { ref: undefined, entries: [] };
+  const keys = Object.keys(map);
+  if (!keys.length) return { ref: map, entries: [] };
+  return {
+    ref: map,
+    entries: keys.map((k) => {
+      const v = map[k];
+      return [k, v, v.mode, v.reach, v.opticId, v.cableId] as const;
+    }),
+  };
+}
+
+function sameSettings(live: Record<string, PortSetting> | undefined, snap: PortSettingsSnap): boolean {
+  if (live !== snap.ref) return false;
+  if (!live) return true;
+  const keys = Object.keys(live);
+  if (keys.length !== snap.entries.length) return false;
+  for (let i = 0; i < snap.entries.length; i++) {
+    const [k, vRef, mode, reach, opticId, cableId] = snap.entries[i];
+    if (!Object.hasOwn(live, k)) return false;
+    const v = live[k];
+    if (v !== vRef || v.mode !== mode || v.reach !== reach || v.opticId !== opticId || v.cableId !== cableId) return false;
+  }
+  return true;
+}
+
+function snapPlacement(p: Placement): PlacementSnap {
+  const m = p.mount;
+  return {
+    ref: p,
+    id: p.id,
+    deviceId: p.deviceId,
+    label: p.label,
+    repeat: p.repeat,
+    breakoutProfileId: p.breakoutProfileId,
+    mountRef: m,
+    mountKind: m.kind,
+    mountPos: m.kind === 'rack' ? m.position : m.slot,
+    mountAux: m.kind === 'rack' ? m.face : m.elementId,
+    portSettings: snapSettings(p.portSettings),
+    groupSettings: snapSettings(p.groupSettings),
+  };
+}
+
+function samePlacement(p: Placement, s: PlacementSnap): boolean {
+  const m = p.mount;
+  return (
+    p === s.ref &&
+    p.id === s.id &&
+    p.deviceId === s.deviceId &&
+    p.label === s.label &&
+    p.repeat === s.repeat &&
+    p.breakoutProfileId === s.breakoutProfileId &&
+    m === s.mountRef &&
+    m.kind === s.mountKind &&
+    (m.kind === 'rack' ? m.position : m.slot) === s.mountPos &&
+    (m.kind === 'rack' ? m.face : m.elementId) === s.mountAux &&
+    sameSettings(p.portSettings, s.portSettings) &&
+    sameSettings(p.groupSettings, s.groupSettings)
+  );
+}
+
+let nextDesignTraceInfoId = 1;
+
+class DesignTraceInfo {
+  readonly id = nextDesignTraceInfoId++;
+  readonly templateId: string;
+  readonly name: string;
+  readonly hasRack: boolean;
+  readonly placementsRef: Placement[];
+  readonly placementsSnap: PlacementSnap[];
+  readonly cablesRef: CableRun[];
+  readonly cablesSnap: RunSnap[];
+  readonly expanded: readonly PlacementInstance[];
+  readonly byPlacementId: ReadonlyMap<string, PlacementInstance>;
+  readonly mountedById: ReadonlyMap<string, PlacementInstance>;
+
+  private readonly lib: Library;
+  private readonly design: RackDesign;
+  private readonly legsCountCache = new Map<string, number>();
+  private inRackLinksCache?: readonly DesignCableLinkTemplate[];
+  private passPairsCache?: readonly DesignPassThroughPair[];
+  private defaultSideSuffixesCache?: readonly string[];
+
+  constructor(lib: Library, design: RackDesign) {
+    this.lib = lib;
+    this.design = design;
+    this.templateId = design.templateId;
+    this.name = design.name;
+    this.hasRack = Boolean(lib.racks.get(design.templateId));
+    this.placementsRef = design.placements;
+    this.placementsSnap = design.placements.map(snapPlacement);
+    this.cablesRef = design.cables;
+    this.cablesSnap = design.cables.map((c) => ({
+      ref: c,
+      id: c.id,
+      mediaId: c.mediaId,
+      quantity: c.quantity,
+      lengthM: c.lengthM,
+      route: c.route,
+      fromRef: c.from,
+      fromSnap: snapEndpoints(c.from),
+      toRef: c.to,
+      toSnap: snapEndpoints(c.to),
+    }));
+
+    const unmountedSrcIds = this.hasRack
+      ? new Set(design.placements.filter((p) => isUnmountedPlacement(lib, design, p)).map((p) => p.id))
+      : EMPTY_STRING_SET;
+    const expanded = expandPlacements(lib, design);
+    const byId = new Map<string, PlacementInstance>();
+    const mounted = new Map<string, PlacementInstance>();
+    for (const inst of expanded) {
+      byId.set(inst.id, inst);
+      if (!unmountedSrcIds.has(inst.sourcePlacementId)) mounted.set(inst.id, inst);
+    }
+    this.expanded = expanded;
+    this.byPlacementId = byId;
+    this.mountedById = mounted;
+  }
+
+  matches(design: RackDesign): boolean {
+    if (
+      this.templateId !== design.templateId ||
+      this.name !== design.name ||
+      this.placementsRef !== design.placements ||
+      this.placementsSnap.length !== design.placements.length ||
+      this.cablesRef !== design.cables ||
+      this.cablesSnap.length !== design.cables.length
+    ) {
+      return false;
+    }
+    for (let i = 0; i < design.placements.length; i++) {
+      if (!samePlacement(design.placements[i], this.placementsSnap[i])) return false;
+    }
+    for (let i = 0; i < design.cables.length; i++) {
+      const c = design.cables[i];
+      const s = this.cablesSnap[i];
+      if (
+        c !== s.ref ||
+        c.id !== s.id ||
+        c.mediaId !== s.mediaId ||
+        c.quantity !== s.quantity ||
+        c.lengthM !== s.lengthM ||
+        c.route !== s.route ||
+        !sameEndpoints(c.from, s.fromRef, s.fromSnap) ||
+        !sameEndpoints(c.to, s.toRef, s.toSnap)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  portLegsCount(placementId: string, portRef: string): number {
+    if (!portRef) return 0;
+    const ck = `${placementId}#${portRef}`;
+    const cached = this.legsCountCache.get(ck);
+    if (cached !== undefined) return cached;
+    const legs = resolvedPortLegs(this.lib, this.design, placementId, portRef);
+    const n = legs ? Math.max(1, legs.length) : 0;
+    this.legsCountCache.set(ck, n);
+    return n;
+  }
+
+  endpointExists(e: CableEndpoint): boolean {
+    if (!this.mountedById.has(e.placementId)) return false;
+    const n = this.portLegsCount(e.placementId, e.portRef);
+    if (n <= 0) return false;
+    return e.connector === undefined || (e.connector >= 1 && e.connector <= n);
+  }
+
+  endSuffix(e: CableEndpoint): string {
+    const multi = this.portLegsCount(e.placementId, e.portRef) > 1;
+    const c = multi ? e.connector ?? 1 : undefined;
+    return `${e.placementId}#${e.portRef}${c ? `~${c}` : ''}`;
+  }
+
+  getInRackLinks(): readonly DesignCableLinkTemplate[] {
+    if (this.inRackLinksCache) return this.inRackLinksCache;
+    if (!this.design.cables.length) {
+      this.inRackLinksCache = [];
+      return this.inRackLinksCache;
+    }
+    const out: DesignCableLinkTemplate[] = [];
+    const seen = new Set<string>();
+    for (const run of this.design.cables) {
+      if (!isCompatibleCableRun(this.lib, this.design, run)) continue;
+      const m = this.lib.cableMedia.get(run.mediaId);
+      const pairs = cablePairs(run.from.length, run.to.length, !!m && isFiberShuffle(m));
+      for (let k = 0; k < pairs.length; k++) {
+        const [i, j] = pairs[k];
+        const x = run.from[i];
+        const y = run.to[j];
+        if (!x?.portRef || !y?.portRef) continue;
+        if (!this.endpointExists(x) || !this.endpointExists(y)) continue;
+        const aSuffix = this.endSuffix(x);
+        const bSuffix = this.endSuffix(y);
+        if (aSuffix === bSuffix) continue;
+        const dk = canonLinkKey(aSuffix, bSuffix, 'cable');
+        if (seen.has(dk)) continue;
+        seen.add(dk);
+        out.push({ aSuffix, bSuffix, mediaId: run.mediaId, runId: run.id });
+      }
+    }
+    this.inRackLinksCache = out;
+    return out;
+  }
+
+  getPassThroughPairs(): readonly DesignPassThroughPair[] {
+    if (this.passPairsCache) return this.passPairsCache;
+    const out: DesignPassThroughPair[] = [];
+    for (const p of this.expanded) {
+      const d = this.lib.devices.get(p.deviceId);
+      if (!d || !getDeviceRoleInfo(d).isPassDevice) continue;
+      for (const g of d.ports) {
+        if (!g.passThrough) continue;
+        const twin = d.ports.find((x) => x.passThroughOf === g.id);
+        const rearGroupId = twin?.id ?? (g.passThrough.rearId.trim() || `${g.id}-r`);
+        for (let i = 1; i <= g.count; i++) {
+          const frontRef = formatPortRef({ groupId: g.id, index: i });
+          const rearRef = formatPortRef({ groupId: rearGroupId, index: i });
+          const n = Math.max(this.portLegsCount(p.id, frontRef), this.portLegsCount(p.id, rearRef));
+          if (n > 1) {
+            for (let c = 1; c <= n; c++) {
+              out.push({ frontSuffix: `${p.id}#${frontRef}~${c}`, rearSuffix: `${p.id}#${rearRef}~${c}` });
+            }
+          } else {
+            out.push({ frontSuffix: `${p.id}#${frontRef}`, rearSuffix: `${p.id}#${rearRef}` });
+          }
+        }
+      }
+    }
+    this.passPairsCache = out;
+    return out;
+  }
+
+  getDefaultSidePortSuffixes(): readonly string[] {
+    if (this.defaultSideSuffixesCache) return this.defaultSideSuffixesCache;
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const pushSuffix = (s: string) => {
+      if (seen.has(s)) return;
+      seen.add(s);
+      out.push(s);
+    };
+    for (const p of this.expanded) {
+      if (!this.mountedById.has(p.id)) continue;
+      const d = placedDevice(this.lib, this.design, p);
+      if (!d) continue;
+      for (const portRef of devicePorts(d, false)) {
+        const n = this.portLegsCount(p.id, portRef);
+        if (n <= 0) continue;
+        if (n === 1) pushSuffix(`${p.id}#${portRef}`);
+        else for (let c = 1; c <= n; c++) pushSuffix(`${p.id}#${portRef}~${c}`);
+      }
+    }
+    this.defaultSideSuffixesCache = out;
+    return out;
+  }
+}
+
+const designTraceCache = new WeakMap<Library, WeakMap<RackDesign, DesignTraceInfo>>();
+
+function getDesignTraceInfo(lib: Library, design: RackDesign): DesignTraceInfo {
+  let perLib = designTraceCache.get(lib);
+  if (!perLib) {
+    perLib = new WeakMap();
+    designTraceCache.set(lib, perLib);
+  }
+  const cur = perLib.get(design);
+  if (cur && cur.matches(design)) return cur;
+  const next = new DesignTraceInfo(lib, design);
+  perLib.set(design, next);
+  return next;
+}
+
+interface LayoutIndex {
+  readonly gen: number;
+  readonly layoutId: string;
+  readonly assignmentsRef: RackAssignment[];
+  readonly assignmentsLen: number;
+  readonly firstAssignment: RackAssignment | undefined;
+  readonly lastAssignment: RackAssignment | undefined;
+  readonly rowsRef: Row[] | undefined;
+  readonly rowsLen: number;
+  readonly firstRow: Row | undefined;
+  readonly lastRow: Row | undefined;
+  readonly assignmentById: ReadonlyMap<string, RackAssignment>;
+  readonly assignmentOrder: ReadonlyMap<string, number>;
+  readonly rowById: ReadonlyMap<string, Row>;
+}
+
+let nextLayoutIndexGen = 1;
+const layoutIndexCache = new WeakMap<DcLayout, LayoutIndex>();
+
+function getLayoutIndex(layout: DcLayout): LayoutIndex {
+  const asg = layout.assignments;
+  const rows = layout.rows;
+  const cur = layoutIndexCache.get(layout);
+  if (
+    cur &&
+    cur.layoutId === layout.id &&
+    cur.assignmentsRef === asg &&
+    cur.assignmentsLen === asg.length &&
+    cur.firstAssignment === asg[0] &&
+    cur.lastAssignment === asg[asg.length - 1] &&
+    cur.rowsRef === rows &&
+    cur.rowsLen === (rows?.length ?? 0) &&
+    cur.firstRow === rows?.[0] &&
+    cur.lastRow === rows?.[(rows?.length ?? 0) - 1]
+  ) {
+    return cur;
+  }
+  const assignmentById = new Map<string, RackAssignment>();
+  const assignmentOrder = new Map<string, number>();
+  for (let i = 0; i < asg.length; i++) {
+    const a = asg[i];
+    assignmentById.set(a.id, a);
+    assignmentOrder.set(a.id, i);
+  }
+  const rowById = new Map<string, Row>();
+  if (rows) {
+    for (let i = 0; i < rows.length; i++) rowById.set(rows[i].id, rows[i]);
+  }
+  const next: LayoutIndex = {
+    gen: nextLayoutIndexGen++,
+    layoutId: layout.id,
+    assignmentsRef: asg,
+    assignmentsLen: asg.length,
+    firstAssignment: asg[0],
+    lastAssignment: asg[asg.length - 1],
+    rowsRef: rows,
+    rowsLen: rows?.length ?? 0,
+    firstRow: rows?.[0],
+    lastRow: rows?.[(rows?.length ?? 0) - 1],
+    assignmentById,
+    assignmentOrder,
+    rowById,
+  };
+  layoutIndexCache.set(layout, next);
+  return next;
+}
+
+interface CheckedDesignSnap {
+  designId: string;
+  designRef: RackDesign | undefined;
+  infoId: number;
+  crossRackRef: CableEndpoint[] | undefined;
+  crossRackSnap: EndpointSnap[] | undefined;
+}
+
+function captureCheckedDesign(lib: Library, designId: string, d: RackDesign | undefined): CheckedDesignSnap {
+  if (!d) {
+    return { designId, designRef: undefined, infoId: 0, crossRackRef: undefined, crossRackSnap: undefined };
+  }
+  const info = getDesignTraceInfo(lib, d);
+  return {
+    designId,
+    designRef: d,
+    infoId: info.id,
+    crossRackRef: d.crossRack,
+    crossRackSnap: d.crossRack ? snapEndpoints(d.crossRack) : undefined,
+  };
+}
+
+function checkedDesignsMatch(lib: Library, designs: DesignLookup, snaps: readonly CheckedDesignSnap[]): boolean {
+  for (let i = 0; i < snaps.length; i++) {
+    const s = snaps[i];
+    const cur = designs(s.designId);
+    if (cur !== s.designRef) return false;
+    if (cur) {
+      if (getDesignTraceInfo(lib, cur).id !== s.infoId) return false;
+      if (!sameOptionalEndpoints(cur.crossRack, s.crossRackRef, s.crossRackSnap)) return false;
+    }
+  }
+  return true;
+}
+
+interface CrossCableSnap {
+  ref: CrossRackCable;
+  id: string;
+  mediaId: string;
+  fromRef: CrossRackCable['from'];
+  fromAssignIds: readonly string[];
+  fromSnap: EndpointSnap[];
+  toRef: CrossRackCable['to'];
+  toAssignIds: readonly string[];
+  toSnap: EndpointSnap[];
+}
+
+interface IndexedCrossCable {
+  cable: CrossRackCable;
+  order: number;
+}
+
+interface CrossIndex {
+  readonly gen: number;
+  readonly layoutGen: number;
+  readonly crossCablesRef: CrossRackCable[] | undefined;
+  readonly crossCablesSnap: readonly CrossCableSnap[];
+  readonly checkedDesigns: readonly CheckedDesignSnap[];
+  readonly cables: readonly CrossRackCable[];
+  readonly byRack: ReadonlyMap<string, readonly IndexedCrossCable[]>;
+}
+
+const EMPTY_CROSS_BY_RACK: ReadonlyMap<string, readonly IndexedCrossCable[]> = new Map();
+let nextCrossIndexGen = 1;
+const crossIndexCache = new WeakMap<Library, WeakMap<DcLayout, CrossIndex>>();
+
+function sameCrossCables(live: CrossRackCable[] | undefined, ref: CrossRackCable[] | undefined, snap: readonly CrossCableSnap[]): boolean {
+  if (live !== ref) return false;
+  if (!live) return snap.length === 0;
+  if (live.length !== snap.length) return false;
+  for (let i = 0; i < live.length; i++) {
+    const c = live[i];
+    const s = snap[i];
+    if (
+      c !== s.ref ||
+      c.id !== s.id ||
+      c.mediaId !== s.mediaId ||
+      !sameEndpoints(c.from, s.fromRef, s.fromSnap) ||
+      !sameEndpoints(c.to, s.toRef, s.toSnap)
+    ) {
+      return false;
+    }
+    for (let j = 0; j < c.from.length; j++) if (c.from[j].assignmentId !== s.fromAssignIds[j]) return false;
+    for (let j = 0; j < c.to.length; j++) if (c.to[j].assignmentId !== s.toAssignIds[j]) return false;
+  }
+  return true;
+}
+
+function getCrossIndex(lib: Library, designs: DesignLookup, layout: DcLayout, layoutIdx: LayoutIndex): CrossIndex {
+  let perLib = crossIndexCache.get(lib);
+  if (!perLib) {
+    perLib = new WeakMap();
+    crossIndexCache.set(lib, perLib);
+  }
+  const rawCross = layout.crossCables;
+  const cur = perLib.get(layout);
+  if (
+    cur &&
+    cur.layoutGen === layoutIdx.gen &&
+    sameCrossCables(rawCross, cur.crossCablesRef, cur.crossCablesSnap) &&
+    checkedDesignsMatch(lib, designs, cur.checkedDesigns)
+  ) {
+    return cur;
+  }
+
+  if (!rawCross?.length) {
+    const emptyEntry: CrossIndex = {
+      gen: nextCrossIndexGen++,
+      layoutGen: layoutIdx.gen,
+      crossCablesRef: rawCross,
+      crossCablesSnap: [],
+      checkedDesigns: [],
+      cables: [],
+      byRack: EMPTY_CROSS_BY_RACK,
+    };
+    perLib.set(layout, emptyEntry);
+    return emptyEntry;
+  }
+
+  const touchedDesignIds = new Set<string>();
+  for (let i = 0; i < rawCross.length; i++) {
+    const c = rawCross[i];
+    for (let j = 0; j < c.from.length; j++) {
+      const a = layoutIdx.assignmentById.get(c.from[j].assignmentId);
+      if (a) touchedDesignIds.add(a.designId);
+    }
+    for (let j = 0; j < c.to.length; j++) {
+      const a = layoutIdx.assignmentById.get(c.to[j].assignmentId);
+      if (a) touchedDesignIds.add(a.designId);
+    }
+  }
+  const checkedDesigns = [...touchedDesignIds].map((id) => captureCheckedDesign(lib, id, designs(id)));
+  const pruned = pruneCrossCables(designs, layout, lib).crossCables ?? [];
+  const byRack = new Map<string, IndexedCrossCable[]>();
+  for (let i = 0; i < pruned.length; i++) {
+    const c = pruned[i];
+    const ia = c.from[0]?.assignmentId;
+    const ib = c.to[0]?.assignmentId;
+    if (!ia || !ib || ia === ib) continue;
+    const item: IndexedCrossCable = { cable: c, order: i };
+    let la = byRack.get(ia);
+    if (!la) {
+      la = [];
+      byRack.set(ia, la);
+    }
+    la.push(item);
+    let lb = byRack.get(ib);
+    if (!lb) {
+      lb = [];
+      byRack.set(ib, lb);
+    }
+    lb.push(item);
+  }
+  const next: CrossIndex = {
+    gen: nextCrossIndexGen++,
+    layoutGen: layoutIdx.gen,
+    crossCablesRef: rawCross,
+    crossCablesSnap: rawCross.map((c) => ({
+      ref: c,
+      id: c.id,
+      mediaId: c.mediaId,
+      fromRef: c.from,
+      fromAssignIds: c.from.map((e) => e.assignmentId),
+      fromSnap: snapEndpoints(c.from),
+      toRef: c.to,
+      toAssignIds: c.to.map((e) => e.assignmentId),
+      toSnap: snapEndpoints(c.to),
+    })),
+    checkedDesigns,
+    cables: pruned,
+    byRack,
+  };
+  perLib.set(layout, next);
+  return next;
+}
+
+class LayoutTraceContext {
+  readonly lib: Library;
+  readonly designs: DesignLookup;
+  readonly layout: DcLayout;
+  readonly layoutIdx: LayoutIndex;
+  private readonly designById = new Map<string, RackDesign | null>();
+  private readonly infoByDesignId = new Map<string, DesignTraceInfo | null>();
+  private crossIdx?: CrossIndex;
+
+  constructor(lib: Library, designs: DesignLookup, layout: DcLayout) {
+    this.lib = lib;
+    this.designs = designs;
+    this.layout = layout;
+    this.layoutIdx = getLayoutIndex(layout);
+  }
+
+  designOfId(designId: string): RackDesign | undefined {
+    const cached = this.designById.get(designId);
+    if (cached !== undefined) return cached ?? undefined;
+    const d = this.designs(designId);
+    this.designById.set(designId, d ?? null);
+    return d;
+  }
+
+  designInfo(designId: string): DesignTraceInfo | undefined {
+    const cached = this.infoByDesignId.get(designId);
+    if (cached !== undefined) return cached ?? undefined;
+    const d = this.designOfId(designId);
+    const info = d ? getDesignTraceInfo(this.lib, d) : undefined;
+    this.infoByDesignId.set(designId, info ?? null);
+    return info;
+  }
+
+  designInfoForRack(assignmentId: string): DesignTraceInfo | undefined {
+    const a = this.layoutIdx.assignmentById.get(assignmentId);
+    return a ? this.designInfo(a.designId) : undefined;
+  }
+
+  getCross(): CrossIndex {
+    if (!this.crossIdx) {
+      this.crossIdx = getCrossIndex(this.lib, this.designs, this.layout, this.layoutIdx);
+    }
+    return this.crossIdx;
+  }
+
+  snapshotConsultedDesigns(): CheckedDesignSnap[] {
+    const snaps: CheckedDesignSnap[] = [];
+    for (const [designId, d] of this.designById) {
+      snaps.push(captureCheckedDesign(this.lib, designId, d ?? undefined));
+    }
+    return snaps;
+  }
+}
+
+// ------------------------------------------------------------------------------------------------ domain helpers
+
+/**
+ * Number of physical cable connectors on a placed device's port (0 when the placement/device/port does not exist,
+ * 1 for single-connector / empty-cage ports, 2+ for multi-receptacle optics like 2xDR4+ or multi-connector slots).
+ */
+export function portConnectorCount(lib: Library, design: RackDesign, placementId: string, portRef: string): number {
+  return getDesignTraceInfo(lib, design).portLegsCount(placementId, portRef);
+}
+
+/** Normalizes and filters picked side ports against the rack design's current placements and per-port connector legs. */
+export function normalizeTracePicks(
+  lib: Library,
+  design: RackDesign | undefined,
+  ports: readonly TracePortPick[] | undefined,
+): TracePortPick[] {
+  if (!design || !ports?.length) return [];
+  const dInfo = getDesignTraceInfo(lib, design);
+  const out: TracePortPick[] = [];
+  const seen = new Set<string>();
+  const push = (pick: TracePortPick) => {
+    const k = `${pick.placementId}#${pick.portRef}#${pick.connector ?? ''}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(pick);
+  };
+  for (const p of ports) {
+    if (!dInfo.mountedById.has(p.placementId)) continue;
+    const n = dInfo.portLegsCount(p.placementId, p.portRef);
+    if (n <= 0) continue;
+    if (n === 1) {
+      if (p.connector === undefined || p.connector === 1) push({ placementId: p.placementId, portRef: p.portRef });
+    } else if (p.connector === undefined) {
+      for (let c = 1; c <= n; c++) push({ placementId: p.placementId, portRef: p.portRef, connector: c });
+    } else if (p.connector >= 1 && p.connector <= n) {
+      push({ placementId: p.placementId, portRef: p.portRef, connector: p.connector });
+    }
+  }
+  return out;
+}
+
+function sidePortsWithCtx(ctx: LayoutTraceContext, side: TraceSide): string[] {
+  const a = ctx.layoutIdx.assignmentById.get(side.assignmentId);
+  if (!a) return [];
+  const dInfo = ctx.designInfo(a.designId);
+  if (!dInfo) return [];
+  if (!side.ports?.length) {
+    return dInfo.getDefaultSidePortSuffixes().map((s) => `${a.id}#${s}`);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const pushKey = (k: string) => {
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(k);
+  };
+  for (const x of side.ports) {
+    if (!dInfo.mountedById.has(x.placementId)) continue;
+    const n = dInfo.portLegsCount(x.placementId, x.portRef);
+    if (n <= 0) continue;
+    const base = { assignmentId: a.id, placementId: x.placementId, portRef: x.portRef };
+    if (n === 1) {
+      if (x.connector === undefined || x.connector === 1) pushKey(tracePortKey(base));
+    } else if (x.connector !== undefined) {
+      if (x.connector >= 1 && x.connector <= n) pushKey(tracePortKey(base, x.connector));
+    } else {
+      for (let i = 1; i <= n; i++) pushKey(tracePortKey(base, i));
+    }
+  }
+  return out;
+}
+
 /**
  * Ports of a trace side: the picked ports; none picked = every data / mgmt / console port of every device in the
  * rack (power inlets and outlets count only when picked).
  */
 export function sidePorts(lib: Library, designs: DesignLookup, layout: DcLayout, side: TraceSide): string[] {
-  const a = layout.assignments.find((x) => x.id === side.assignmentId);
-  const design = a && designs(a.designId);
-  if (!a || !design) return [];
-  // One key per connector of a multi-connector port (both multi-connector groups and multi-receptacle optics);
-  // skip deleted placements, deleted devices, or out-of-range ports/connectors.
-  const hasRack = Boolean(lib.racks.get(design.templateId));
-  const keys = (placementId: string, portRef: string, connector?: number): string[] => {
-    const pl = findPlacementInstance(lib, design, placementId);
-    if (!pl || (hasRack && isUnmountedPlacementInstance(lib, design, placementId))) return [];
-    const n = portConnectorCount(lib, design, placementId, portRef);
-    if (n <= 0) return [];
-    const base = { assignmentId: a.id, placementId, portRef };
-    if (n === 1) {
-      return connector === undefined || connector === 1 ? [tracePortKey(base)] : [];
-    }
-    if (connector !== undefined) {
-      return connector >= 1 && connector <= n ? [tracePortKey(base, connector)] : [];
-    }
-    return Array.from({ length: n }, (_, i) => tracePortKey(base, i + 1));
-  };
-  if (side.ports?.length) {
-    return [...new Set(side.ports.flatMap((x) => keys(x.placementId, x.portRef, x.connector)))];
-  }
-  const out: string[] = [];
-  for (const p of expandPlacements(lib, design)) {
-    const d = placedDevice(lib, design, p);
-    if (d) for (const portRef of devicePorts(d, false)) out.push(...keys(p.id, portRef));
-  }
-  return [...new Set(out)];
+  return sidePortsWithCtx(new LayoutTraceContext(lib, designs, layout), side);
 }
 
 /**
@@ -192,6 +966,7 @@ export interface RackPortDevice {
  * devices; each face's groups in drawing order. Devices without cable ports (fillers) are left out.
  */
 export function rackPortLayout(lib: Library, design: RackDesign): RackPortDevice[] {
+  const dInfo = getDesignTraceInfo(lib, design);
   const rack = lib.racks.get(design.templateId);
   const top = (p: Placement) => {
     if (p.mount.kind !== 'rack') return -Infinity;
@@ -199,15 +974,142 @@ export function rackPortLayout(lib: Library, design: RackDesign): RackPortDevice
     return p.mount.position + (d && rack ? Math.max(1, unitsIn(d.height, rack.unitSystem)) : 1) - 1;
   };
   const out: RackPortDevice[] = [];
-  for (const p of [...expandPlacements(lib, design)].sort((a, b) => top(b) - top(a))) {
-    if (rack && isUnmountedPlacementInstance(lib, design, p.id)) continue;
+  for (const p of [...dInfo.expanded].sort((a, b) => top(b) - top(a))) {
+    if (!dInfo.mountedById.has(p.id)) continue;
     const device = placedDevice(lib, design, p);
     if (!device) continue;
-    const faces = (['front', 'rear'] as const).map((face) => ({ face, groups: drawOrder(cableGroupsOnFace(device, face)) }))
+    const faces = (['front', 'rear'] as const)
+      .map((face) => ({ face, groups: drawOrder(cableGroupsOnFace(device, face)) }))
       .filter((f) => f.groups.length);
     if (faces.length) out.push({ placement: p, faces });
   }
   return out;
+}
+
+function buildSubgraph(
+  ctx: LayoutTraceContext,
+  soloSides: readonly ReadonlySet<string>[] = [],
+  rackScope?: ReadonlySet<string>,
+): { adj: Adj; links: TraceLink[] } {
+  const adj: Adj = new Map();
+  const links: TraceLink[] = [];
+  const seen = new Set<string>();
+  const add = (link: TraceLink) => {
+    if (link.a === link.b) return;
+    const k = canonLinkKey(link.a, link.b, link.kind);
+    if (seen.has(k)) return;
+    seen.add(k);
+    links.push(link);
+    let la = adj.get(link.a);
+    if (!la) {
+      la = [];
+      adj.set(link.a, la);
+    }
+    la.push({ to: link.b, link });
+    let lb = adj.get(link.b);
+    if (!lb) {
+      lb = [];
+      adj.set(link.b, lb);
+    }
+    lb.push({ to: link.a, link });
+  };
+
+  const racks: RackAssignment[] =
+    rackScope === undefined
+      ? ctx.layout.assignments
+      : [...rackScope]
+          .filter((id) => ctx.layoutIdx.assignmentOrder.has(id))
+          .sort((x, y) => ctx.layoutIdx.assignmentOrder.get(x)! - ctx.layoutIdx.assignmentOrder.get(y)!)
+          .map((id) => ctx.layoutIdx.assignmentById.get(id)!);
+
+  for (let rIdx = 0; rIdx < racks.length; rIdx++) {
+    const a = racks[rIdx];
+    const dInfo = ctx.designInfo(a.designId);
+    if (!dInfo) continue;
+    const inRack = dInfo.getInRackLinks();
+    for (let i = 0; i < inRack.length; i++) {
+      const t = inRack[i];
+      add({
+        kind: 'cable',
+        mediaId: t.mediaId,
+        cable: `${a.id}/${t.runId}`,
+        a: `${a.id}#${t.aSuffix}`,
+        b: `${a.id}#${t.bSuffix}`,
+      });
+    }
+  }
+
+  if (ctx.layout.crossCables?.length) {
+    const cross = ctx.getCross();
+    let crossList: readonly CrossRackCable[];
+    if (rackScope === undefined) {
+      crossList = cross.cables;
+    } else {
+      const byOrder = new Map<number, CrossRackCable>();
+      for (const aid of rackScope) {
+        const incident = cross.byRack.get(aid);
+        if (!incident) continue;
+        for (let i = 0; i < incident.length; i++) {
+          byOrder.set(incident[i].order, incident[i].cable);
+        }
+      }
+      crossList = [...byOrder.entries()].sort((u, v) => u[0] - v[0]).map((u) => u[1]);
+    }
+    for (let cIdx = 0; cIdx < crossList.length; cIdx++) {
+      const c = crossList[cIdx];
+      const ia = c.from[0]?.assignmentId;
+      const ib = c.to[0]?.assignmentId;
+      if (!ia || !ib || ia === ib) continue;
+      const infoA = ctx.designInfoForRack(ia);
+      const infoB = ctx.designInfoForRack(ib);
+      if (!infoA || !infoB) continue;
+      const m = ctx.lib.cableMedia.get(c.mediaId);
+      const pairs = cablePairs(c.from.length, c.to.length, !!m && isFiberShuffle(m));
+      const cableId = `x/${c.id}`;
+      for (let k = 0; k < pairs.length; k++) {
+        const [i, j] = pairs[k];
+        const x = c.from[i];
+        const y = c.to[j];
+        if (!x?.portRef || !y?.portRef) continue;
+        if (!infoA.endpointExists(x) || !infoB.endpointExists(y)) continue;
+        add({
+          kind: 'cross',
+          mediaId: c.mediaId,
+          cable: cableId,
+          a: `${ia}#${infoA.endSuffix(x)}`,
+          b: `${ib}#${infoB.endSuffix(y)}`,
+        });
+      }
+    }
+  }
+
+  const cabled = new Set(adj.keys());
+  const hasSolo = soloSides.length > 0;
+  for (let rIdx = 0; rIdx < racks.length; rIdx++) {
+    const a = racks[rIdx];
+    const dInfo = ctx.designInfo(a.designId);
+    if (!dInfo) continue;
+    // Pass-through groups (from the device model): port i continues as port i of its other face when cabled on both
+    // faces (or when one face was explicitly picked alone and its twin face has a physical cable).
+    const pairs = dInfo.getPassThroughPairs();
+    for (let i = 0; i < pairs.length; i++) {
+      const pa = `${a.id}#${pairs[i].frontSuffix}`;
+      const pb = `${a.id}#${pairs[i].rearSuffix}`;
+      const ca = cabled.has(pa);
+      const cb = cabled.has(pb);
+      if (!ca && !cb) continue;
+      const bothCabled = ca && cb;
+      const soloBridged =
+        !bothCabled &&
+        hasSolo &&
+        ((cb && soloSides.some((s) => s.has(pa) && !s.has(pb))) ||
+          (ca && soloSides.some((s) => s.has(pb) && !s.has(pa))));
+      if (bothCabled || soloBridged) {
+        add({ kind: 'pass', a: pa, b: pb });
+      }
+    }
+  }
+  return { adj, links };
 }
 
 /** Port graph of the whole layout: in-rack cables, cross-rack cables and active pass-through twins. */
@@ -217,109 +1119,7 @@ export function traceGraph(
   layout: DcLayout,
   soloSides: readonly ReadonlySet<string>[] = [],
 ): Adj {
-  const adj: Adj = new Map();
-  const seen = new Set<string>();
-  const add = (link: TraceLink) => {
-    if (link.a === link.b) return;
-    const k = [link.a, link.b].sort().join('|') + link.kind;
-    if (seen.has(k)) return;
-    seen.add(k);
-    for (const [u, v] of [[link.a, link.b], [link.b, link.a]]) {
-      const l = adj.get(u) ?? [];
-      l.push({ to: v, link });
-      adj.set(u, l);
-    }
-  };
-  const designFor = (aid: string): RackDesign | undefined => {
-    const a = layout.assignments.find((x) => x.id === aid);
-    return a ? designs(a.designId) : undefined;
-  };
-  const legsCache = new Map<string, number>();
-  const portLegsCount = (aid: string, placementId: string, portRef: string): number => {
-    const ck = `${aid}#${placementId}#${portRef}`;
-    let n = legsCache.get(ck);
-    if (n === undefined) {
-      const d = designFor(aid);
-      n = d ? portConnectorCount(lib, d, placementId, portRef) : 0;
-      legsCache.set(ck, n);
-    }
-    return n;
-  };
-  const endpointExists = (aid: string, e: CableEndpoint): boolean => {
-    const d = designFor(aid);
-    const p = d ? findPlacementInstance(lib, d, e.placementId) : undefined;
-    if (!d || !p || (lib.racks.get(d.templateId) && isUnmountedPlacementInstance(lib, d, e.placementId))) return false;
-    const n = portLegsCount(aid, e.placementId, e.portRef);
-    if (n <= 0) return false;
-    return e.connector === undefined || (e.connector >= 1 && e.connector <= n);
-  };
-  const endKey = (aid: string, e: CableEndpoint) => {
-    const multi = portLegsCount(aid, e.placementId, e.portRef) > 1;
-    return tracePortKey({ assignmentId: aid, placementId: e.placementId, portRef: e.portRef }, multi ? e.connector ?? 1 : undefined);
-  };
-  const cable = (aid: string, from: CableEndpoint[], to: CableEndpoint[], mediaId: string, kind: TraceLinkKind, bid: string, cableId: string) => {
-    const m = lib.cableMedia.get(mediaId);
-    for (const [i, j] of cablePairs(from.length, to.length, !!m && isFiberShuffle(m))) {
-      const x = from[i];
-      const y = to[j];
-      if (!x?.portRef || !y?.portRef) continue;
-      if (!endpointExists(aid, x) || !endpointExists(bid, y)) continue;
-      add({ kind, mediaId, cable: cableId, a: endKey(aid, x), b: endKey(bid, y) });
-    }
-  };
-  const compatibleRunsByDesign = new Map<RackDesign, readonly CableRun[]>();
-  const compatibleRunsOf = (d: RackDesign): readonly CableRun[] => {
-    let runs = compatibleRunsByDesign.get(d);
-    if (!runs) {
-      runs = d.cables.filter((run) => isCompatibleCableRun(lib, d, run));
-      compatibleRunsByDesign.set(d, runs);
-    }
-    return runs;
-  };
-  for (const a of layout.assignments) {
-    const design: RackDesign | undefined = designs(a.designId);
-    if (!design) continue;
-    for (const run of compatibleRunsOf(design)) cable(a.id, run.from, run.to, run.mediaId, 'cable', a.id, `${a.id}/${run.id}`);
-  }
-  for (const c of pruneCrossCables(designs, layout, lib).crossCables ?? []) {
-    const ia = c.from[0]?.assignmentId;
-    const ib = c.to[0]?.assignmentId;
-    if (ia && ib && ia !== ib) cable(ia, c.from, c.to, c.mediaId, 'cross', ib, `x/${c.id}`);
-  }
-  const cabled = new Set(adj.keys());
-  for (const a of layout.assignments) {
-    const design: RackDesign | undefined = designs(a.designId);
-    if (!design) continue;
-    // Pass-through groups (from the device model): port i continues as port i of its other face when cabled on both
-    // faces (or when one face was explicitly picked alone and its twin face has a physical cable).
-    for (const p of expandPlacements(lib, design)) {
-      const d = lib.devices.get(p.deviceId);
-      for (const g of d?.ports ?? []) {
-        if (!g.passThrough) continue;
-        const twin = d!.ports.find((x) => x.passThroughOf === g.id);
-        const rearGroupId = twin?.id ?? (g.passThrough.rearId.trim() || `${g.id}-r`);
-        // Connector c of port i continues as connector c of port i (multi-connector slots / optics per connector).
-        for (let i = 1; i <= g.count; i++) {
-          const frontRef = formatPortRef({ groupId: g.id, index: i });
-          const rearRef = formatPortRef({ groupId: rearGroupId, index: i });
-          const n = Math.max(portLegsCount(a.id, p.id, frontRef), portLegsCount(a.id, p.id, rearRef));
-          const cs = n > 1 ? Array.from({ length: n }, (_, k) => k + 1) : [undefined];
-          for (const c of cs) {
-            const pa = tracePortKey({ assignmentId: a.id, placementId: p.id, portRef: frontRef }, c);
-            const pb = tracePortKey({ assignmentId: a.id, placementId: p.id, portRef: rearRef }, c);
-            const bothCabled = cabled.has(pa) && cabled.has(pb);
-            const soloBridged =
-              (cabled.has(pb) && soloSides.some((s) => s.has(pa) && !s.has(pb))) ||
-              (cabled.has(pa) && soloSides.some((s) => s.has(pb) && !s.has(pa)));
-            if (bothCabled || soloBridged) {
-              add({ kind: 'pass', a: pa, b: pb });
-            }
-          }
-        }
-      }
-    }
-  }
-  return adj;
+  return buildSubgraph(new LayoutTraceContext(lib, designs, layout), soloSides).adj;
 }
 
 /**
@@ -329,23 +1129,19 @@ export function traceGraph(
  */
 type NodeOf = (portKey: string) => string;
 
-function pinnedDevicesFor(
-  lib: Library,
-  designs: DesignLookup,
-  layout: DcLayout,
-  sides: readonly (TraceSide | undefined)[],
-): Set<string> {
+function pinnedDevicesForCtx(ctx: LayoutTraceContext, sides: readonly (TraceSide | undefined)[]): Set<string> {
   const pinned = new Set<string>();
   for (const side of sides) {
     if (!side?.ports?.length) continue;
-    const a = layout.assignments.find((x) => x.id === side.assignmentId);
-    const design = a && designs(a.designId);
-    if (!a || !design) continue;
-    const pickedKeys = new Set(sidePorts(lib, designs, layout, side));
+    const a = ctx.layoutIdx.assignmentById.get(side.assignmentId);
+    const design = a && ctx.designOfId(a.designId);
+    const dInfo = a && ctx.designInfo(a.designId);
+    if (!a || !design || !dInfo) continue;
+    const pickedKeys = new Set(sidePortsWithCtx(ctx, side));
     const touchedPlacements = new Set(side.ports.map((p) => p.placementId));
     for (const pid of touchedPlacements) {
-      const pl = findPlacementInstance(lib, design, pid);
-      const d = pl && placedDevice(lib, design, pl);
+      const pl = dInfo.byPlacementId.get(pid);
+      const d = pl && placedDevice(ctx.lib, design, pl);
       if (!pl || !d) continue;
       let hasUnpickedDataLeg = false;
       for (const face of ['front', 'rear'] as const) {
@@ -353,13 +1149,19 @@ function pinnedDevicesFor(
           if (g.role !== 'data' || g.passThrough || g.passThroughOf) continue;
           for (let i = 1; i <= g.count; i++) {
             const portRef = formatPortRef({ groupId: g.id, index: i });
-            const n = portConnectorCount(lib, design, pid, portRef);
+            const n = dInfo.portLegsCount(pid, portRef);
             const base = { assignmentId: a.id, placementId: pid, portRef };
-            const keys = n > 1 ? Array.from({ length: n }, (_, k) => tracePortKey(base, k + 1)) : [tracePortKey(base)];
-            if (keys.some((k) => !pickedKeys.has(k))) {
+            if (n > 1) {
+              for (let k = 1; k <= n; k++) {
+                if (!pickedKeys.has(tracePortKey(base, k))) {
+                  hasUnpickedDataLeg = true;
+                  break;
+                }
+              }
+            } else if (!pickedKeys.has(tracePortKey(base))) {
               hasUnpickedDataLeg = true;
-              break;
             }
+            if (hasUnpickedDataLeg) break;
           }
           if (hasUnpickedDataLeg) break;
         }
@@ -371,32 +1173,24 @@ function pinnedDevicesFor(
   return pinned;
 }
 
-function nodeFn(
-  lib: Library,
-  designs: DesignLookup,
-  layout: DcLayout,
-  pinnedDevices: ReadonlySet<string> = new Set(),
-): NodeOf {
+function nodeFnCtx(ctx: LayoutTraceContext, pinnedDevices: ReadonlySet<string> = EMPTY_STRING_SET): NodeOf {
   // assignment#placement -> port group id -> whether traffic crosses the device through it: DATA ports only, unless
   // the user explicitly picked a subset of ports/legs on that device (in which case only the picked legs act as endpoints).
   // Mgmt, console and power ports are reached but never transited; pass-through groups only continue to their own twin port.
-  const transit = new Map<string, Map<string, boolean>>();
-  for (const a of layout.assignments) {
-    const design = designs(a.designId);
-    if (!design) continue;
-    for (const p of expandPlacements(lib, design)) {
-      if (pinnedDevices.has(`${a.id}#${p.id}`)) continue;
-      const d = lib.devices.get(p.deviceId);
-      if (!d) continue;
-      const m = new Map<string, boolean>();
-      for (const g of cableGroupsOnFace(d, 'front').concat(cableGroupsOnFace(d, 'rear'))) m.set(g.id, g.role === 'data' && !g.passThrough && !g.passThroughOf);
-      transit.set(`${a.id}#${p.id}`, m);
-    }
-  }
   return (k) => {
-    const p = parseTracePortKey(k);
-    const d = `${p.assignmentId}#${p.placementId}`;
-    return transit.get(d)?.get(groupOfRef(p.portRef)) ? d : k;
+    const h1 = k.indexOf('#');
+    if (h1 < 0) return k;
+    const h2 = k.indexOf('#', h1 + 1);
+    if (h2 < 0) return k;
+    const dev = k.slice(0, h2);
+    if (pinnedDevices.has(dev)) return k;
+    const aid = k.slice(0, h1);
+    const pid = k.slice(h1 + 1, h2);
+    const dInfo = ctx.designInfoForRack(aid);
+    const pl = dInfo?.byPlacementId.get(pid);
+    const d = pl ? ctx.lib.devices.get(pl.deviceId) : undefined;
+    if (!d) return k;
+    return getDeviceRoleInfo(d).transitGroupIds.has(groupOfRef(k.slice(h2 + 1))) ? dev : k;
   };
 }
 
@@ -407,7 +1201,15 @@ function nodeFn(
  */
 function expand(adj: Adj, start: string[], nodeOf: NodeOf): { ports: Set<string>; links: TraceLink[] } {
   const members = new Map<string, string[]>();
-  for (const k of adj.keys()) { const n = nodeOf(k); members.set(n, [...(members.get(n) ?? []), k]); }
+  for (const k of adj.keys()) {
+    const n = nodeOf(k);
+    let list = members.get(n);
+    if (!list) {
+      list = [];
+      members.set(n, list);
+    }
+    list.push(k);
+  }
   const ports = new Set<string>();
   const nodes = new Set<string>();
   const links = new Set<TraceLink>();
@@ -419,48 +1221,148 @@ function expand(adj: Adj, start: string[], nodeOf: NodeOf): { ports: Set<string>
     const n = nodeOf(k);
     if (nodes.has(n)) return;
     nodes.add(n);
-    for (const m of members.get(n) ?? []) reach(m);
+    const ms = members.get(n);
+    if (ms) for (let i = 0; i < ms.length; i++) reach(ms[i]);
   };
-  for (const k of start) reach(k);
-  while (queue.length) {
-    const u = queue.shift()!;
-    for (const { to, link } of adj.get(u) ?? []) { links.add(link); reach(to); }
+  for (let i = 0; i < start.length; i++) reach(start[i]);
+  for (let qi = 0; qi < queue.length; qi++) {
+    const u = queue[qi];
+    const edges = adj.get(u);
+    if (!edges) continue;
+    for (let i = 0; i < edges.length; i++) {
+      links.add(edges[i].link);
+      reach(edges[i].to);
+    }
   }
   return { ports, links: [...links] };
 }
 
 /**
- * Cost of entering a node: devices TRANSITED count 1; pass-through ports (a fiber housing adds no hop) and the nodes of
- * the two sides themselves count 0, so a path is measured in devices crossed between A and B whichever A / B port
- * (server or housing) it starts and ends on.
- */
-const nodeWeight = (n: string) => (free.has(n) ? 0 : 1);
-let free = new Set<string>();
-
-/**
  * Distance from the nodes of `start` to every node reached, counted in DEVICES crossed (node-weighted, 0-1 breadth
- * first): pass-through ports weigh 0, so SW -> FH -> trunk -> FH -> SW is one hop, as on the drawing.
+ * first): pass-through ports and the nodes of the two sides themselves weigh 0, so SW -> FH -> trunk -> FH -> SW is
+ * one hop, as on the drawing.
  */
-function hops(adj: Adj, start: string[], nodeOf: NodeOf): Map<string, number> {
+function hops(adj: Adj, start: string[], nodeOf: NodeOf, free: ReadonlySet<string>): Map<string, number> {
   const members = new Map<string, string[]>();
-  for (const k of adj.keys()) { const n = nodeOf(k); members.set(n, [...(members.get(n) ?? []), k]); }
+  for (const k of adj.keys()) {
+    const n = nodeOf(k);
+    let list = members.get(n);
+    if (!list) {
+      list = [];
+      members.set(n, list);
+    }
+    list.push(k);
+  }
   const dist = new Map<string, number>();
-  const deque: string[] = [];
-  for (const n of new Set(start.map(nodeOf))) { dist.set(n, nodeWeight(n)); deque.push(n); }
+  const deque = new Deque<string>(start.length + 16);
+  for (const n of new Set(start.map(nodeOf))) {
+    dist.set(n, free.has(n) ? 0 : 1);
+    deque.push(n);
+  }
   while (deque.length) {
     const n = deque.shift()!;
     const dn = dist.get(n)!;
-    for (const k of members.get(n) ?? []) {
-      for (const { to } of adj.get(k) ?? []) {
-        const m = nodeOf(to);
-        const w = nodeWeight(m);
+    const ms = members.get(n);
+    if (!ms) continue;
+    for (let i = 0; i < ms.length; i++) {
+      const edges = adj.get(ms[i]);
+      if (!edges) continue;
+      for (let j = 0; j < edges.length; j++) {
+        const m = nodeOf(edges[j].to);
+        const w = free.has(m) ? 0 : 1;
         if (dn + w >= (dist.get(m) ?? Infinity)) continue;
         dist.set(m, dn + w);
-        if (w === 0) deque.unshift(m); else deque.push(m);
+        if (w === 0) deque.unshift(m);
+        else deque.push(m);
       }
     }
   }
   return dist;
+}
+
+function reachableRacksFrom(ctx: LayoutTraceContext, startRackId: string): Set<string> {
+  const visited = new Set<string>();
+  if (!ctx.layoutIdx.assignmentById.has(startRackId)) return visited;
+  visited.add(startRackId);
+  if (!ctx.layout.crossCables?.length) return visited;
+  const byRack = ctx.getCross().byRack;
+  const queue = [startRackId];
+  for (let qi = 0; qi < queue.length; qi++) {
+    const cur = queue[qi];
+    const incident = byRack.get(cur);
+    if (!incident) continue;
+    for (let i = 0; i < incident.length; i++) {
+      const c = incident[i].cable;
+      const ia = c.from[0]?.assignmentId;
+      const ib = c.to[0]?.assignmentId;
+      if (ia && !visited.has(ia) && ctx.layoutIdx.assignmentById.has(ia)) {
+        visited.add(ia);
+        queue.push(ia);
+      }
+      if (ib && !visited.has(ib) && ctx.layoutIdx.assignmentById.has(ib)) {
+        visited.add(ib);
+        queue.push(ib);
+      }
+    }
+  }
+  return visited;
+}
+
+function traceTopologyWithCtx(
+  ctx: LayoutTraceContext,
+  a: TraceSide,
+  b?: TraceSide,
+): { start: string[]; links: TraceLink[] } {
+  const start = sidePortsWithCtx(ctx, a);
+  if (!start.length) return { start, links: [] };
+  const end = b ? sidePortsWithCtx(ctx, b) : undefined;
+  if (b && (!end || !end.length)) return { start, links: [] };
+
+  const reachable = reachableRacksFrom(ctx, a.assignmentId);
+  if (b && !reachable.has(b.assignmentId)) return { start, links: [] };
+
+  const soloSides: ReadonlySet<string>[] = [];
+  if (a.ports?.length) soloSides.push(new Set(start));
+  if (b?.ports?.length && end) soloSides.push(new Set(end));
+  const { adj, links: subgraphLinks } = buildSubgraph(ctx, soloSides, reachable);
+  const pinned = pinnedDevicesForCtx(ctx, [a, b]);
+  const nodeOf = nodeFnCtx(ctx, pinned);
+  if (!b || !end) return { start, links: expand(adj, start, nodeOf).links };
+
+  const free = new Set<string>();
+  for (let i = 0; i < subgraphLinks.length; i++) {
+    const l = subgraphLinks[i];
+    if (l.kind === 'pass') {
+      free.add(l.a);
+      free.add(l.b);
+    }
+  }
+  for (let i = 0; i < start.length; i++) free.add(nodeOf(start[i]));
+  for (let i = 0; i < end.length; i++) free.add(nodeOf(end[i]));
+
+  const dA = hops(adj, start, nodeOf, free);
+  const dB = hops(adj, end, nodeOf, free);
+  let goal = Infinity;
+  for (const n of new Set(end.map(nodeOf))) {
+    const d = dA.get(n) ?? Infinity;
+    if (d < goal) goal = d;
+  }
+  // A link u-v is on a shortest path when the devices crossed from A up to u plus from v on to B add up to the goal.
+  if (!Number.isFinite(goal)) return { start, links: [] };
+  // Inside each side, everything cabled within it is shown too (a rack side's servers behind its fiber housing):
+  // the path reaches the side's nearest port, the side's own links show how it fans out to the rest.
+  const sideA = new Set(start);
+  const sideB = new Set(end);
+  const seen = new Set<TraceLink>();
+  for (let i = 0; i < subgraphLinks.length; i++) {
+    const l = subgraphLinks[i];
+    const u = nodeOf(l.a);
+    const v = nodeOf(l.b);
+    const on = (x: string, y: string) => (dA.get(x) ?? Infinity) + (dB.get(y) ?? Infinity) === goal;
+    const within = (s: Set<string>) => s.has(l.a) && s.has(l.b);
+    if (on(u, v) || on(v, u) || within(sideA) || within(sideB)) seen.add(l);
+  }
+  return { start, links: [...seen] };
 }
 
 /**
@@ -469,44 +1371,24 @@ function hops(adj: Adj, start: string[], nodeOf: NodeOf): Map<string, number> {
  * SHORTEST paths from A to B, counted in devices crossed (fiber housings / pass-through ports cost nothing): a link is
  * kept when the devices from A up to one end plus from the other end on to B equal the A-to-B distance.
  */
-export function traceTopology(lib: Library, designs: DesignLookup, layout: DcLayout, a: TraceSide, b?: TraceSide): { start: string[]; links: TraceLink[] } {
-  const start = sidePorts(lib, designs, layout, a);
-  const end = b ? sidePorts(lib, designs, layout, b) : undefined;
-  const soloSides: ReadonlySet<string>[] = [];
-  if (a.ports?.length) soloSides.push(new Set(start));
-  if (b?.ports?.length && end) soloSides.push(new Set(end));
-  const adj = traceGraph(lib, designs, layout, soloSides);
-  const pinned = pinnedDevicesFor(lib, designs, layout, [a, b]);
-  const nodeOf = nodeFn(lib, designs, layout, pinned);
-  if (!b || !end) return { start, links: expand(adj, start, nodeOf).links };
-  free = new Set([...[...adj.values()].flat().filter((x) => x.link.kind === 'pass').flatMap((x) => [x.link.a, x.link.b]), ...[...start, ...end].map(nodeOf)]);
-  const dA = hops(adj, start, nodeOf);
-  const dB = hops(adj, end, nodeOf);
-  const goal = Math.min(...[...new Set(end.map(nodeOf))].map((n) => dA.get(n) ?? Infinity));
-  // A link u-v is on a shortest path when the devices crossed from A up to u plus from v on to B add up to the goal.
-  if (!Number.isFinite(goal)) return { start, links: [] };
-  // Inside each side, everything cabled within it is shown too (a rack side's servers behind its fiber housing):
-  // the path reaches the side's nearest port, the side's own links show how it fans out to the rest.
-  const sideA = new Set(start);
-  const sideB = new Set(end);
-  const seen = new Set<TraceLink>();
-  for (const l of [...adj.values()].flat().map((x) => x.link)) {
-    const [u, v] = [nodeOf(l.a), nodeOf(l.b)];
-    const on = (x: string, y: string) => (dA.get(x) ?? Infinity) + (dB.get(y) ?? Infinity) === goal;
-    const within = (s: Set<string>) => s.has(l.a) && s.has(l.b);
-    if (on(u, v) || on(v, u) || within(sideA) || within(sideB)) seen.add(l);
-  }
-  return { start, links: [...seen] };
+export function traceTopology(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  a: TraceSide,
+  b?: TraceSide,
+): { start: string[]; links: TraceLink[] } {
+  return traceTopologyWithCtx(new LayoutTraceContext(lib, designs, layout), a, b);
 }
 
-/** Human-readable label for one side of a trace (`Rack` or `Rack · SW1 · 2p`), using current rack and placement labels. */
-export function traceSideLabel(lib: Library, designs: DesignLookup, layout: DcLayout, side: TraceSide): string {
-  const a = layout.assignments.find((x) => x.id === side.assignmentId);
-  const row = a ? layout.rows?.find((r) => r.id === a.rowId) : undefined;
-  const d = a && designs(a.designId);
-  const validPorts = normalizeTracePicks(lib, d, side.ports);
+function traceSideLabelWithCtx(ctx: LayoutTraceContext, side: TraceSide): string {
+  const a = ctx.layoutIdx.assignmentById.get(side.assignmentId);
+  const row = a ? ctx.layoutIdx.rowById.get(a.rowId) : undefined;
+  const d = a && ctx.designOfId(a.designId);
+  const dInfo = a && ctx.designInfo(a.designId);
+  const validPorts = normalizeTracePicks(ctx.lib, d, side.ports);
   const devs = [...new Set(validPorts.map((x) => x.placementId))].map(
-    (id) => (d ? (findPlacementInstance(lib, d, id)?.label ?? placementInstanceLabel(d, id)) : undefined) ?? id,
+    (id) => (d ? (dInfo?.byPlacementId.get(id)?.label ?? placementInstanceLabel(d, id)) : undefined) ?? id,
   );
   const n = validPorts.length;
   return [
@@ -518,6 +1400,11 @@ export function traceSideLabel(lib: Library, designs: DesignLookup, layout: DcLa
     .join(' · ');
 }
 
+/** Human-readable label for one side of a trace (`Rack` or `Rack · SW1 · 2p`), using current rack and placement labels. */
+export function traceSideLabel(lib: Library, designs: DesignLookup, layout: DcLayout, side: TraceSide): string {
+  return traceSideLabelWithCtx(new LayoutTraceContext(lib, designs, layout), side);
+}
+
 export function defaultTraceName(
   lib: Library,
   designs: DesignLookup,
@@ -525,7 +1412,8 @@ export function defaultTraceName(
   a: TraceSide,
   b?: TraceSide,
 ): string {
-  return `${traceSideLabel(lib, designs, layout, a)} → ${b ? traceSideLabel(lib, designs, layout, b) : 'all'}`;
+  const ctx = new LayoutTraceContext(lib, designs, layout);
+  return `${traceSideLabelWithCtx(ctx, a)} → ${b ? traceSideLabelWithCtx(ctx, b) : 'all'}`;
 }
 
 export function traceDisplayName(
@@ -535,9 +1423,10 @@ export function traceDisplayName(
   trace: Pick<TopoTrace, 'name' | 'customName' | 'a' | 'b'>,
 ): string {
   if (trace.customName) return trace.name;
-  if (!layout.assignments.some((x) => x.id === trace.a.assignmentId)) return trace.name;
-  if (trace.b && !layout.assignments.some((x) => x.id === trace.b!.assignmentId)) return trace.name;
-  return defaultTraceName(lib, designs, layout, trace.a, trace.b);
+  const ctx = new LayoutTraceContext(lib, designs, layout);
+  if (!ctx.layoutIdx.assignmentById.has(trace.a.assignmentId)) return trace.name;
+  if (trace.b && !ctx.layoutIdx.assignmentById.has(trace.b.assignmentId)) return trace.name;
+  return `${traceSideLabelWithCtx(ctx, trace.a)} → ${trace.b ? traceSideLabelWithCtx(ctx, trace.b) : 'all'}`;
 }
 
 function samePicks(a: readonly TracePortPick[] | undefined, b: readonly TracePortPick[] | undefined): boolean {
@@ -574,14 +1463,133 @@ function sameLinks(a: readonly TraceLink[], b: readonly TraceLink[]): boolean {
   return true;
 }
 
-function resolveLiveSide(lib: Library, designs: DesignLookup, layout: DcLayout, side: TraceSide): TraceSide | undefined {
-  const a = layout.assignments.find((x) => x.id === side.assignmentId);
-  const d = a && designs(a.designId);
+function resolveLiveSideWithCtx(ctx: LayoutTraceContext, side: TraceSide): TraceSide | undefined {
+  const a = ctx.layoutIdx.assignmentById.get(side.assignmentId);
+  const d = a && ctx.designOfId(a.designId);
   if (!a || !d) return undefined;
   if (!side.ports?.length) return { assignmentId: a.id };
-  const validPorts = normalizeTracePicks(lib, d, side.ports);
+  const validPorts = normalizeTracePicks(ctx.lib, d, side.ports);
   if (!validPorts.length) return undefined;
   return { assignmentId: a.id, ports: validPorts };
+}
+
+interface ReconcileCacheEntry {
+  layoutGen: number;
+  crossGen: number;
+  traceName: string;
+  traceCustomName: boolean | undefined;
+  startRef: string[];
+  startLen: number;
+  linksRef: TraceLink[];
+  linksLen: number;
+  rackALabel: string;
+  rackBLabel: string;
+  checkedDesigns: readonly CheckedDesignSnap[];
+  result: TopoTrace | undefined;
+}
+
+const reconcileTraceCache = new WeakMap<Library, WeakMap<DcLayout, WeakMap<TopoTrace, ReconcileCacheEntry>>>();
+
+function sideRackLabel(layoutIdx: LayoutIndex, assignmentId: string | undefined): string {
+  if (!assignmentId) return '';
+  const a = layoutIdx.assignmentById.get(assignmentId);
+  if (!a) return '';
+  return displayRackLabel(a, layoutIdx.rowById.get(a.rowId));
+}
+
+function reconcileTraceWithCtx(ctx: LayoutTraceContext, trace: TopoTrace): TopoTrace | undefined {
+  if (trace.layoutId !== ctx.layout.id) return undefined;
+  let perLib = reconcileTraceCache.get(ctx.lib);
+  if (!perLib) {
+    perLib = new WeakMap();
+    reconcileTraceCache.set(ctx.lib, perLib);
+  }
+  let perLayout = perLib.get(ctx.layout);
+  if (!perLayout) {
+    perLayout = new WeakMap();
+    perLib.set(ctx.layout, perLayout);
+  }
+  const crossGen = ctx.getCross().gen;
+  const rackALabel = sideRackLabel(ctx.layoutIdx, trace.a.assignmentId);
+  const rackBLabel = sideRackLabel(ctx.layoutIdx, trace.b?.assignmentId);
+  const cur = perLayout.get(trace);
+  if (
+    cur &&
+    cur.layoutGen === ctx.layoutIdx.gen &&
+    cur.crossGen === crossGen &&
+    cur.traceName === trace.name &&
+    cur.traceCustomName === trace.customName &&
+    cur.startRef === trace.start &&
+    cur.startLen === trace.start.length &&
+    cur.linksRef === trace.links &&
+    cur.linksLen === trace.links.length &&
+    cur.rackALabel === rackALabel &&
+    cur.rackBLabel === rackBLabel &&
+    checkedDesignsMatch(ctx.lib, ctx.designs, cur.checkedDesigns)
+  ) {
+    return cur.result;
+  }
+
+  const compute = (): TopoTrace | undefined => {
+    const nextA = resolveLiveSideWithCtx(ctx, trace.a);
+    if (!nextA) return undefined;
+    let nextB: TraceSide | undefined;
+    if (trace.b) {
+      nextB = resolveLiveSideWithCtx(ctx, trace.b);
+      if (!nextB) return undefined;
+    }
+    const live = traceTopologyWithCtx(ctx, nextA, nextB);
+    if (!live.links.length) return undefined;
+    const nextName = trace.customName
+      ? trace.name
+      : `${traceSideLabelWithCtx(ctx, nextA)} → ${nextB ? traceSideLabelWithCtx(ctx, nextB) : 'all'}`;
+    if (
+      nextName === trace.name &&
+      sameSide(nextA, trace.a) &&
+      sameSide(nextB, trace.b) &&
+      sameStrings(live.start, trace.start) &&
+      sameLinks(live.links, trace.links)
+    ) {
+      return trace;
+    }
+    return {
+      ...trace,
+      name: nextName,
+      a: nextA,
+      ...(nextB ? { b: nextB } : { b: undefined }),
+      start: live.start,
+      links: live.links,
+    };
+  };
+
+  const result = compute();
+  const entry: ReconcileCacheEntry = {
+    layoutGen: ctx.layoutIdx.gen,
+    crossGen,
+    traceName: trace.name,
+    traceCustomName: trace.customName,
+    startRef: trace.start,
+    startLen: trace.start.length,
+    linksRef: trace.links,
+    linksLen: trace.links.length,
+    rackALabel,
+    rackBLabel,
+    checkedDesigns: ctx.snapshotConsultedDesigns(),
+    result,
+  };
+  perLayout.set(trace, entry);
+  if (result && result !== trace) {
+    perLayout.set(result, {
+      ...entry,
+      traceName: result.name,
+      traceCustomName: result.customName,
+      startRef: result.start,
+      startLen: result.start.length,
+      linksRef: result.links,
+      linksLen: result.links.length,
+    });
+  }
+  return result;
 }
 
 /**
@@ -597,33 +1605,7 @@ export function reconcileTrace(
   trace: TopoTrace,
 ): TopoTrace | undefined {
   if (trace.layoutId !== layout.id) return undefined;
-  const nextA = resolveLiveSide(lib, designs, layout, trace.a);
-  if (!nextA) return undefined;
-  let nextB: TraceSide | undefined;
-  if (trace.b) {
-    nextB = resolveLiveSide(lib, designs, layout, trace.b);
-    if (!nextB) return undefined;
-  }
-  const live = traceTopology(lib, designs, layout, nextA, nextB);
-  if (!live.links.length) return undefined;
-  const nextName = trace.customName ? trace.name : defaultTraceName(lib, designs, layout, nextA, nextB);
-  if (
-    nextName === trace.name &&
-    sameSide(nextA, trace.a) &&
-    sameSide(nextB, trace.b) &&
-    sameStrings(live.start, trace.start) &&
-    sameLinks(live.links, trace.links)
-  ) {
-    return trace;
-  }
-  return {
-    ...trace,
-    name: nextName,
-    a: nextA,
-    ...(nextB ? { b: nextB } : { b: undefined }),
-    start: live.start,
-    links: live.links,
-  };
+  return reconcileTraceWithCtx(new LayoutTraceContext(lib, designs, layout), trace);
 }
 
 export function reconcileLayoutTraces(
@@ -632,10 +1614,20 @@ export function reconcileLayoutTraces(
   layout: DcLayout,
   traces: readonly TopoTrace[],
 ): TopoTrace[] {
+  let hasForLayout = false;
+  for (let i = 0; i < traces.length; i++) {
+    if (traces[i].layoutId === layout.id) {
+      hasForLayout = true;
+      break;
+    }
+  }
+  if (!hasForLayout) return [];
+  const ctx = new LayoutTraceContext(lib, designs, layout);
   const out: TopoTrace[] = [];
-  for (const t of traces) {
+  for (let i = 0; i < traces.length; i++) {
+    const t = traces[i];
     if (t.layoutId !== layout.id) continue;
-    const next = reconcileTrace(lib, designs, layout, t);
+    const next = reconcileTraceWithCtx(ctx, t);
     if (next) out.push(next);
   }
   return out;
@@ -694,25 +1686,112 @@ export const TRACE_GEOM = { nodeW: 200, nodeH: 44, colGap: 140, rowGap: 14, rack
 /** Rack blocks with more devices than this start collapsed. */
 export const TRACE_COLLAPSE_OVER = 8;
 
-const deviceKey = (portKey: string) => { const p = parseTracePortKey(portKey); return `${p.assignmentId}#${p.placementId}`; };
+function passGroupLookupCtx(ctx: LayoutTraceContext | undefined): (portKey: string) => boolean {
+  if (!ctx) return () => false;
+  return (portKey: string) => {
+    const h1 = portKey.indexOf('#');
+    if (h1 < 0) return false;
+    const h2 = portKey.indexOf('#', h1 + 1);
+    if (h2 < 0) return false;
+    const aid = portKey.slice(0, h1);
+    const pid = portKey.slice(h1 + 1, h2);
+    const dInfo = ctx.designInfoForRack(aid);
+    const pl = dInfo?.byPlacementId.get(pid);
+    const d = pl ? ctx.lib.devices.get(pl.deviceId) : undefined;
+    return d ? getDeviceRoleInfo(d).passGroupIds.has(groupOfRef(portKey.slice(h2 + 1))) : false;
+  };
+}
 
-function passGroupLookup(lib: Library, designs?: DesignLookup, layout?: DcLayout): (portKey: string) => boolean {
-  if (!designs || !layout) return () => false;
-  const byDev = new Map<string, Set<string>>();
-  for (const a of layout.assignments) {
-    const design = designs(a.designId);
-    if (!design) continue;
-    for (const p of expandPlacements(lib, design)) {
-      const d = lib.devices.get(p.deviceId);
-      if (!d) continue;
-      const groups = new Set(d.ports.filter((g) => g.passThrough || g.passThroughOf).map((g) => g.id));
-      if (groups.size) byDev.set(`${a.id}#${p.id}`, groups);
+function bypassPassThroughWithLookup(
+  lib: Library,
+  links: TraceLink[],
+  isModelPass: (portKey: string) => boolean,
+): TraceLink[] {
+  const pass = new Set<string>();
+  for (const l of links) {
+    if (l.kind === 'pass') {
+      pass.add(l.a);
+      pass.add(l.b);
+      continue;
+    }
+    if (isModelPass(l.a)) pass.add(l.a);
+    if (isModelPass(l.b)) pass.add(l.b);
+  }
+  if (!pass.size) return links;
+  // Union-find over pass-through ports joined by any link between two of them.
+  const parent = new Map<string, string>();
+  const find = (x: string): string => {
+    const p = parent.get(x) ?? x;
+    if (p === x) return x;
+    const r = find(p);
+    parent.set(x, r);
+    return r;
+  };
+  for (const l of links) if (pass.has(l.a) && pass.has(l.b)) parent.set(find(l.a), find(l.b));
+  // Sides of a chain: pass-through ports joined WITHOUT crossing a panel (a cable between two housings, not the
+  // front ↔ rear step). Two ends meet only through a panel — ends on the same side (S1 and S2 on the two legs of one Y
+  // cable into the same housing port) are not linked to each other.
+  const sideParent = new Map<string, string>();
+  const sideOf = (x: string): string => {
+    const p = sideParent.get(x) ?? x;
+    if (p === x) return x;
+    const r = sideOf(p);
+    sideParent.set(x, r);
+    return r;
+  };
+  for (const l of links) if (l.kind !== 'pass' && pass.has(l.a) && pass.has(l.b)) sideParent.set(sideOf(l.a), sideOf(l.b));
+  // Per chain: the outside ports touching it (with the side they touch), the cable types, whether any part is cross-rack.
+  const chains = new Map<string, { ends: Map<string, Set<string>>; media: Set<string>; cross: boolean }>();
+  const chain = (k: string) => {
+    const r = find(k);
+    let c = chains.get(r);
+    if (!c) {
+      c = { ends: new Map(), media: new Set(), cross: false };
+      chains.set(r, c);
+    }
+    return c;
+  };
+  const out: TraceLink[] = [];
+  for (const l of links) {
+    const pa = pass.has(l.a);
+    const pb = pass.has(l.b);
+    if (!pa && !pb) {
+      out.push(l);
+      continue;
+    }
+    const c = chain(pa ? l.a : l.b);
+    if (pa !== pb) {
+      const end = pa ? l.b : l.a;
+      let s = c.ends.get(end);
+      if (!s) {
+        s = new Set();
+        c.ends.set(end, s);
+      }
+      s.add(sideOf(pa ? l.a : l.b));
+    }
+    if (l.mediaId) c.media.add(lib.cableMedia.get(l.mediaId)?.name ?? l.mediaId);
+    if (l.kind === 'cross') c.cross = true;
+  }
+  for (const [r, c] of chains) {
+    const ends = [...c.ends.keys()].sort();
+    const via = [...c.media].sort().join(' + ') || 'pass-through';
+    for (let i = 0; i < ends.length; i++) {
+      for (let j = i + 1; j < ends.length; j++) {
+        // Same side only (no panel between them): not connected through the chain.
+        const si = c.ends.get(ends[i])!;
+        const sj = c.ends.get(ends[j])!;
+        if (si.size === sj.size && [...si].every((s) => sj.has(s))) continue;
+        out.push({
+          a: ends[i],
+          b: ends[j],
+          kind: c.cross ? 'cross' : 'cable',
+          mediaId: `via:${via}`,
+          cable: `chain/${r}/${ends[i]}/${ends[j]}`,
+        });
+      }
     }
   }
-  return (portKey: string) => {
-    const p = parseTracePortKey(portKey);
-    return byDev.get(`${p.assignmentId}#${p.placementId}`)?.has(groupOfRef(p.portRef)) ?? false;
-  };
+  return out;
 }
 
 /**
@@ -727,71 +1806,534 @@ export function bypassPassThrough(
   designs?: DesignLookup,
   layout?: DcLayout,
 ): TraceLink[] {
-  const isModelPass = passGroupLookup(lib, designs, layout);
-  const pass = new Set<string>();
-  for (const l of links) {
-    if (l.kind === 'pass') {
-      pass.add(l.a);
-      pass.add(l.b);
-      continue;
-    }
-    if (isModelPass(l.a)) pass.add(l.a);
-    if (isModelPass(l.b)) pass.add(l.b);
-  }
-  if (!pass.size) return links;
-  // Union-find over pass-through ports joined by any link between two of them.
-  const parent = new Map<string, string>();
-  const find = (x: string): string => { const p = parent.get(x) ?? x; if (p === x) return x; const r = find(p); parent.set(x, r); return r; };
-  for (const l of links) if (pass.has(l.a) && pass.has(l.b)) parent.set(find(l.a), find(l.b));
-  // Sides of a chain: pass-through ports joined WITHOUT crossing a panel (a cable between two housings, not the
-  // front ↔ rear step). Two ends meet only through a panel — ends on the same side (S1 and S2 on the two legs of one Y
-  // cable into the same housing port) are not linked to each other.
-  const sideParent = new Map<string, string>();
-  const sideOf = (x: string): string => { const p = sideParent.get(x) ?? x; if (p === x) return x; const r = sideOf(p); sideParent.set(x, r); return r; };
-  for (const l of links) if (l.kind !== 'pass' && pass.has(l.a) && pass.has(l.b)) sideParent.set(sideOf(l.a), sideOf(l.b));
-  // Per chain: the outside ports touching it (with the side they touch), the cable types, whether any part is cross-rack.
-  const chains = new Map<string, { ends: Map<string, Set<string>>; media: Set<string>; cross: boolean }>();
-  const chain = (k: string) => { const r = find(k); let c = chains.get(r); if (!c) { c = { ends: new Map(), media: new Set(), cross: false }; chains.set(r, c); } return c; };
-  const out: TraceLink[] = [];
-  for (const l of links) {
-    const [pa, pb] = [pass.has(l.a), pass.has(l.b)];
-    if (!pa && !pb) { out.push(l); continue; }
-    const c = chain(pa ? l.a : l.b);
-    if (pa !== pb) {
-      const end = pa ? l.b : l.a;
-      c.ends.set(end, (c.ends.get(end) ?? new Set()).add(sideOf(pa ? l.a : l.b)));
-    }
-    if (l.mediaId) c.media.add(lib.cableMedia.get(l.mediaId)?.name ?? l.mediaId);
-    if (l.kind === 'cross') c.cross = true;
-  }
-  for (const [r, c] of chains) {
-    const ends = [...c.ends.keys()].sort();
-    const via = [...c.media].sort().join(' + ') || 'pass-through';
-    for (let i = 0; i < ends.length; i++) {
-      for (let j = i + 1; j < ends.length; j++) {
-        // Same side only (no panel between them): not connected through the chain.
-        const si = c.ends.get(ends[i])!;
-        const sj = c.ends.get(ends[j])!;
-        if ([...si].every((s) => sj.has(s)) && [...sj].every((s) => si.has(s))) continue;
-        out.push({ a: ends[i], b: ends[j], kind: c.cross ? 'cross' : 'cable', mediaId: `via:${via}`, cable: `chain/${r}/${ends[i]}/${ends[j]}` });
-      }
-    }
-  }
-  return out;
-}
-
-/** Collapse keys (`assignmentId@column`) of the blocks that start collapsed: those with many devices. */
-export function defaultCollapsed(lib: Library, designs: DesignLookup, layout: DcLayout, trace: TopoTrace, hidePass = false): Set<string> {
-  const d = traceDrawing(lib, designs, layout, trace, new Set(), hidePass);
-  // Design groups start collapsed, and so do big racks (seen when a group is opened).
-  return new Set(d.racks.filter((r) => r.racks > 1 || r.devices > TRACE_COLLAPSE_OVER).map((r) => r.key));
+  const ctx = designs && layout ? new LayoutTraceContext(lib, designs, layout) : undefined;
+  return bypassPassThroughWithLookup(lib, links, passGroupLookupCtx(ctx));
 }
 
 /** "7x Console Server, 5x Switch": device count per category, largest first. */
-function summary(nodes: TraceNode[]): string {
-  const n = new Map<string, number>();
-  for (const x of nodes) { const c = x.device?.category ?? 'other'; n.set(c, (n.get(c) ?? 0) + 1); }
-  return [...n].sort((a, b) => b[1] - a[1]).map(([c, k]) => `${k}x ${CATEGORY_TRAITS[c as keyof typeof CATEGORY_TRAITS]?.label ?? c}`).join(', ');
+function summary(nodes: readonly TraceNode[]): string {
+  const n = new Map<DeviceCategory | 'other', number>();
+  for (const x of nodes) {
+    const c = x.device?.category ?? 'other';
+    n.set(c, (n.get(c) ?? 0) + 1);
+  }
+  return [...n]
+    .sort((a, b) => b[1] - a[1])
+    .map(([c, k]) => `${k}x ${c === 'other' ? c : (CATEGORY_TRAITS[c]?.label ?? c)}`)
+    .join(', ');
+}
+
+interface PreparedDevEdge {
+  a: string;
+  b: string;
+  mediaId: string;
+  portSpan: number;
+  cables: ReadonlySet<string>;
+  kinds: readonly TraceLinkKind[];
+}
+
+interface PreparedTraceDrawing {
+  readonly empty: boolean;
+  readonly devNodes: readonly TraceNode[];
+  readonly devEdges: readonly PreparedDevEdge[];
+  readonly designIdByRack: ReadonlyMap<string, string>;
+  readonly designNameById: ReadonlyMap<string, string>;
+  readonly racksPerDesign: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly maxCol: number;
+  readonly defaultCollapsedKeys: readonly string[];
+}
+
+interface PreparedDrawingCacheEntry {
+  layoutGen: number;
+  crossGen: number;
+  startRef: string[];
+  startLen: number;
+  linksRef: TraceLink[];
+  linksLen: number;
+  rackLabelsSnap: readonly (readonly [string, string, string])[];
+  checkedDesigns: readonly CheckedDesignSnap[];
+  prepared: PreparedTraceDrawing;
+}
+
+const preparedDrawingCache = new WeakMap<
+  Library,
+  WeakMap<DcLayout, WeakMap<TopoTrace, Map<boolean, PreparedDrawingCacheEntry>>>
+>();
+
+function rackLabelsMatch(
+  layoutIdx: LayoutIndex,
+  snap: readonly (readonly [string, string, string])[],
+): boolean {
+  for (let i = 0; i < snap.length; i++) {
+    const [aid, label, designId] = snap[i];
+    const a = layoutIdx.assignmentById.get(aid);
+    const curDesignId = a?.designId ?? '';
+    const curLabel = a ? displayRackLabel(a, layoutIdx.rowById.get(a.rowId)) : '';
+    if (curDesignId !== designId || curLabel !== label) return false;
+  }
+  return true;
+}
+
+function getPreparedTraceDrawing(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  trace0: TopoTrace,
+  hidePass: boolean,
+): PreparedTraceDrawing {
+  const ctx = new LayoutTraceContext(lib, designs, layout);
+  const crossGen = ctx.getCross().gen;
+
+  let perLib = preparedDrawingCache.get(lib);
+  if (!perLib) {
+    perLib = new WeakMap();
+    preparedDrawingCache.set(lib, perLib);
+  }
+  let perLayout = perLib.get(layout);
+  if (!perLayout) {
+    perLayout = new WeakMap();
+    perLib.set(layout, perLayout);
+  }
+  let perTrace = perLayout.get(trace0);
+  if (!perTrace) {
+    perTrace = new Map();
+    perLayout.set(trace0, perTrace);
+  }
+  const cur = perTrace.get(hidePass);
+  if (
+    cur &&
+    cur.layoutGen === ctx.layoutIdx.gen &&
+    cur.crossGen === crossGen &&
+    cur.startRef === trace0.start &&
+    cur.startLen === trace0.start.length &&
+    cur.linksRef === trace0.links &&
+    cur.linksLen === trace0.links.length &&
+    rackLabelsMatch(ctx.layoutIdx, cur.rackLabelsSnap) &&
+    checkedDesignsMatch(lib, designs, cur.checkedDesigns)
+  ) {
+    return cur.prepared;
+  }
+
+  const G = TRACE_GEOM;
+  // Drop links in previously saved session traces whose rack assignment, placed device, port, or physical cable was deleted.
+  const validPortKey = (portKey: string): boolean => {
+    const { assignmentId, placementId, portRef, connector } = parseTracePortKey(portKey);
+    const dInfo = ctx.designInfoForRack(assignmentId);
+    if (!dInfo || !dInfo.mountedById.has(placementId)) return false;
+    const n = dInfo.portLegsCount(placementId, portRef);
+    return n > 0 && (connector === undefined || (connector >= 1 && connector <= n));
+  };
+
+  const touchedRacks = new Set<string>();
+  if (ctx.layoutIdx.assignmentById.has(trace0.a.assignmentId)) touchedRacks.add(trace0.a.assignmentId);
+  if (trace0.b && ctx.layoutIdx.assignmentById.has(trace0.b.assignmentId)) touchedRacks.add(trace0.b.assignmentId);
+  for (let i = 0; i < trace0.start.length; i++) {
+    const aid = assignmentIdOfKey(trace0.start[i]);
+    if (ctx.layoutIdx.assignmentById.has(aid)) touchedRacks.add(aid);
+  }
+  for (let i = 0; i < trace0.links.length; i++) {
+    const l = trace0.links[i];
+    const ia = assignmentIdOfKey(l.a);
+    const ib = assignmentIdOfKey(l.b);
+    if (ctx.layoutIdx.assignmentById.has(ia)) touchedRacks.add(ia);
+    if (ctx.layoutIdx.assignmentById.has(ib)) touchedRacks.add(ib);
+  }
+
+  const liveStart = trace0.start.filter(validPortKey);
+  const liveEnd = trace0.b ? sidePortsWithCtx(ctx, trace0.b) : undefined;
+  const soloSides: ReadonlySet<string>[] = [];
+  if (trace0.a.ports?.length) soloSides.push(new Set(sidePortsWithCtx(ctx, trace0.a)));
+  if (trace0.b?.ports?.length && liveEnd) soloSides.push(new Set(liveEnd));
+
+  const liveSub = buildSubgraph(ctx, soloSides, touchedRacks);
+  const liveByKey = new Map<string, TraceLink>();
+  const liveCables = new Set<string>();
+  for (let i = 0; i < liveSub.links.length; i++) {
+    const link = liveSub.links[i];
+    if (link.cable) liveCables.add(link.cable);
+    liveByKey.set(canonLinkKey(link.a, link.b, link.kind), link);
+  }
+
+  const existingLinks: TraceLink[] = [];
+  for (let i = 0; i < trace0.links.length; i++) {
+    const l = trace0.links[i];
+    if (!validPortKey(l.a) || !validPortKey(l.b)) continue;
+    if (l.cable && !liveCables.has(l.cable)) continue;
+    const curLink = liveByKey.get(canonLinkKey(l.a, l.b, l.kind));
+    if (!curLink) continue;
+    existingLinks.push(
+      curLink && l.cable && curLink.cable === l.cable && curLink.mediaId !== l.mediaId
+        ? { ...l, mediaId: curLink.mediaId }
+        : l,
+    );
+  }
+
+  // Filter to links still reachable from `liveStart` (and `sideB` when `start` still reaches `end`) so cut hops drop cleanly.
+  const pinned = pinnedDevicesForCtx(ctx, [trace0.a, trace0.b]);
+  const liveWalkNode = nodeFnCtx(ctx, pinned);
+  const subAdj: Adj = new Map();
+  for (let i = 0; i < existingLinks.length; i++) {
+    const l = existingLinks[i];
+    let la = subAdj.get(l.a);
+    if (!la) {
+      la = [];
+      subAdj.set(l.a, la);
+    }
+    la.push({ to: l.b, link: l });
+    let lb = subAdj.get(l.b);
+    if (!lb) {
+      lb = [];
+      subAdj.set(l.b, lb);
+    }
+    lb.push({ to: l.a, link: l });
+  }
+  const reachedFromStart = expand(subAdj, liveStart, liveWalkNode);
+  const reachedLinks = new Set<TraceLink>(reachedFromStart.links);
+  if (liveEnd) {
+    const reachedNodes = new Set<string>();
+    for (const p of reachedFromStart.ports) reachedNodes.add(liveWalkNode(p));
+    let reachesB = false;
+    for (let i = 0; i < liveEnd.length; i++) {
+      if (reachedNodes.has(liveWalkNode(liveEnd[i]))) {
+        reachesB = true;
+        break;
+      }
+    }
+    if (!reachesB) {
+      reachedLinks.clear();
+    } else {
+      const sideBSet = new Set(liveEnd);
+      for (let i = 0; i < existingLinks.length; i++) {
+        const l = existingLinks[i];
+        if (sideBSet.has(l.a) && sideBSet.has(l.b)) reachedLinks.add(l);
+      }
+    }
+  }
+
+  const liveLinks = existingLinks.filter((l) => reachedLinks.has(l));
+  const isModelPass = passGroupLookupCtx(ctx);
+  const explicitPass = new Set<string>();
+  if (hidePass) {
+    for (let i = 0; i < liveLinks.length; i++) {
+      const l = liveLinks[i];
+      if (l.kind === 'pass') {
+        explicitPass.add(l.a);
+        explicitPass.add(l.b);
+      }
+    }
+  }
+  const isPassPort = (k: string) => explicitPass.has(k) || isModelPass(k);
+  const traceLinks = hidePass ? bypassPassThroughWithLookup(lib, liveLinks, isModelPass) : liveLinks;
+  const traceStart = hidePass ? liveStart.filter((k) => !isPassPort(k)) : liveStart;
+
+  const ports = new Map<string, Set<string>>();
+  const touch = (k: string) => {
+    const d = deviceKey(k);
+    let s = ports.get(d);
+    if (!s) {
+      s = new Set();
+      ports.set(d, s);
+    }
+    s.add(k);
+  };
+  for (let i = 0; i < traceLinks.length; i++) {
+    touch(traceLinks[i].a);
+    touch(traceLinks[i].b);
+  }
+
+  let prepared: PreparedTraceDrawing;
+  if (!ports.size) {
+    prepared = {
+      empty: true,
+      devNodes: [],
+      devEdges: [],
+      designIdByRack: new Map(),
+      designNameById: new Map(),
+      racksPerDesign: new Map(),
+      maxCol: 0,
+      defaultCollapsedKeys: [],
+    };
+  } else {
+    const startDevs = new Set<string>();
+    for (let i = 0; i < traceStart.length; i++) {
+      const dk = deviceKey(traceStart[i]);
+      if (ports.has(dk)) startDevs.add(dk);
+    }
+    const bSide = new Set<string>();
+    if (trace0.b && liveEnd) {
+      for (let i = 0; i < liveEnd.length; i++) {
+        const k = liveEnd[i];
+        if (!(hidePass && isPassPort(k))) bSide.add(deviceKey(k));
+      }
+    }
+
+    // Device-level edges (links inside one device, e.g. pass-through, are not drawn) + device adjacency.
+    const rawDevEdges = new Map<
+      string,
+      { a: string; b: string; mediaId: string; ends: [Set<string>, Set<string>]; cables: Set<string>; kinds: TraceLinkKind[] }
+    >();
+    const devNeighbors = new Map<string, Set<string>>();
+    const addDevNeighbor = (u: string, v: string) => {
+      let s = devNeighbors.get(u);
+      if (!s) {
+        s = new Set();
+        devNeighbors.set(u, s);
+      }
+      s.add(v);
+    };
+    for (let i = 0; i < traceLinks.length; i++) {
+      const l = traceLinks[i];
+      const x = deviceKey(l.a);
+      const y = deviceKey(l.b);
+      if (x === y) continue;
+      addDevNeighbor(x, y);
+      addDevNeighbor(y, x);
+      const a = x <= y ? x : y;
+      const b = x <= y ? y : x;
+      const mediaId = l.mediaId ?? '';
+      const ek = `${a}|${b}|${mediaId}`;
+      let e = rawDevEdges.get(ek);
+      if (!e) {
+        e = { a, b, mediaId, ends: [new Set(), new Set()], cables: new Set(), kinds: [] };
+        rawDevEdges.set(ek, e);
+      }
+      if (x === a) {
+        e.ends[0].add(l.a);
+        e.ends[1].add(l.b);
+      } else {
+        e.ends[0].add(l.b);
+        e.ends[1].add(l.a);
+      }
+      if (l.cable) e.cables.add(l.cable);
+      if (!e.kinds.includes(l.kind)) e.kinds.push(l.kind);
+    }
+
+    // Columns: devices crossed from A, measured on the PORT graph (a housing is many independent ports, not one hub).
+    const walkNode = liveWalkNode;
+    const passPort = new Set<string>();
+    const portAdj = new Map<string, string[]>();
+    for (let i = 0; i < traceLinks.length; i++) {
+      const l = traceLinks[i];
+      if (l.kind === 'pass') {
+        passPort.add(l.a);
+        passPort.add(l.b);
+      }
+      let la = portAdj.get(l.a);
+      if (!la) {
+        la = [];
+        portAdj.set(l.a, la);
+      }
+      la.push(l.b);
+      let lb = portAdj.get(l.b);
+      if (!lb) {
+        lb = [];
+        portAdj.set(l.b, lb);
+      }
+      lb.push(l.a);
+    }
+    const members = new Map<string, string[]>();
+    for (const k of portAdj.keys()) {
+      const n = walkNode(k);
+      let list = members.get(n);
+      if (!list) {
+        list = [];
+        members.set(n, list);
+      }
+      list.push(k);
+    }
+    const startNodes = new Set(traceStart.map(walkNode));
+    const dist = new Map<string, number>();
+    const dq = new Deque<string>(startNodes.size + 16);
+    for (const n of startNodes) {
+      if (members.has(n)) {
+        dist.set(n, 0);
+        dq.push(n);
+      }
+    }
+    while (dq.length) {
+      const n = dq.shift()!;
+      const dn = dist.get(n)!;
+      const ms = members.get(n);
+      if (!ms) continue;
+      for (let i = 0; i < ms.length; i++) {
+        const neighbors = portAdj.get(ms[i]);
+        if (!neighbors) continue;
+        for (let j = 0; j < neighbors.length; j++) {
+          const m = walkNode(neighbors[j]);
+          const wm = passPort.has(m) || startNodes.has(m) ? 0 : 1;
+          const c = dn + wm;
+          if (c >= (dist.get(m) ?? Infinity)) continue;
+          dist.set(m, c);
+          if (wm === 0) dq.unshift(m);
+          else dq.push(m);
+        }
+      }
+    }
+
+    const col = new Map<string, number>();
+    for (const k of ports.keys()) col.set(k, Infinity);
+    for (const [n, c] of dist) {
+      const dk = deviceKey(n);
+      const prev = col.get(dk);
+      if (prev !== undefined && c < prev) col.set(dk, c);
+    }
+
+    // A pass-through device sits with the device it serves in its rack (nearest column), not where its far side lands.
+    for (const k of ports.keys()) {
+      const sep = k.indexOf('#');
+      const aid = k.slice(0, sep);
+      const pid = k.slice(sep + 1);
+      const dInfo = ctx.designInfoForRack(aid);
+      const pl = dInfo?.byPlacementId.get(pid);
+      const dev = pl ? lib.devices.get(pl.deviceId) : undefined;
+      if (!dev || !getDeviceRoleInfo(dev).isPassDevice) continue;
+      let best = Infinity;
+      const peers = devNeighbors.get(k);
+      if (peers) {
+        for (const peer of peers) {
+          if (peer !== k && assignmentIdOfKey(peer) === aid) {
+            const pc = col.get(peer) ?? Infinity;
+            if (pc < best) best = pc;
+          }
+        }
+      }
+      if (Number.isFinite(best)) col.set(k, best);
+    }
+
+    // Devices only reached over an endpoint port (a mgmt switch cabled to servers' BMC ports) sit one column after the
+    // device they hang off.
+    const colQueue: string[] = [];
+    for (const [k, c] of col) {
+      if (Number.isFinite(c)) colQueue.push(k);
+    }
+    for (let qi = 0; qi < colQueue.length; qi++) {
+      const u = colQueue[qi];
+      const cu = col.get(u)!;
+      const peers = devNeighbors.get(u);
+      if (!peers) continue;
+      for (const v of peers) {
+        if (!Number.isFinite(col.get(v))) {
+          col.set(v, cu + 1);
+          colQueue.push(v);
+        }
+      }
+    }
+    for (const [k, c] of col) if (!Number.isFinite(c)) col.set(k, 0);
+
+    const devNodes: TraceNode[] = [];
+    const designIdByRack = new Map<string, string>();
+    const designNameById = new Map<string, string>();
+    let maxCol = 0;
+    for (const [key, set] of ports) {
+      const sep = key.indexOf('#');
+      const assignmentId = key.slice(0, sep);
+      const placementId = key.slice(sep + 1);
+      const a = ctx.layoutIdx.assignmentById.get(assignmentId);
+      const row = a ? ctx.layoutIdx.rowById.get(a.rowId) : undefined;
+      const designId = a?.designId ?? '';
+      designIdByRack.set(assignmentId, designId);
+      const dInfo = designId ? ctx.designInfo(designId) : undefined;
+      if (designId && dInfo && !designNameById.has(designId)) {
+        designNameById.set(designId, dInfo.name);
+      }
+      const p = dInfo?.byPlacementId.get(placementId);
+      const device = p ? lib.devices.get(p.deviceId) : undefined;
+      const column = col.get(key) ?? 0;
+      if (column > maxCol) maxCol = column;
+      devNodes.push({
+        key,
+        assignmentId,
+        placementId,
+        rack: a ? displayRackLabel(a, row) : assignmentId,
+        label: p?.label ?? placementId,
+        sub: device?.name ?? '',
+        device,
+        column,
+        side: startDevs.has(key) ? 'a' : bSide.has(key) ? 'b' : undefined,
+        ports: set.size,
+        x: 0,
+        y: 0,
+        w: G.nodeW,
+        h: G.nodeH,
+      });
+    }
+
+    const racksPerDesign = new Map<string, Set<string>>();
+    const countPerRackCol = new Map<string, number>();
+    for (let i = 0; i < devNodes.length; i++) {
+      const n = devNodes[i];
+      const g = `design:${designIdByRack.get(n.assignmentId) ?? ''}@${n.column}`;
+      let s = racksPerDesign.get(g);
+      if (!s) {
+        s = new Set();
+        racksPerDesign.set(g, s);
+      }
+      s.add(n.assignmentId);
+      const rk = `${n.assignmentId}@${n.column}`;
+      countPerRackCol.set(rk, (countPerRackCol.get(rk) ?? 0) + 1);
+    }
+
+    const defaultCollapsedKeys: string[] = [];
+    for (const [g, s] of racksPerDesign) {
+      if (s.size > 1) defaultCollapsedKeys.push(g);
+    }
+    for (const [rk, cnt] of countPerRackCol) {
+      if (cnt > TRACE_COLLAPSE_OVER) defaultCollapsedKeys.push(rk);
+    }
+
+    const devEdges: PreparedDevEdge[] = [];
+    for (const e of rawDevEdges.values()) {
+      devEdges.push({
+        a: e.a,
+        b: e.b,
+        mediaId: e.mediaId,
+        portSpan: Math.max(e.ends[0].size, e.ends[1].size),
+        cables: e.cables,
+        kinds: e.kinds,
+      });
+    }
+
+    prepared = {
+      empty: false,
+      devNodes,
+      devEdges,
+      designIdByRack,
+      designNameById,
+      racksPerDesign,
+      maxCol,
+      defaultCollapsedKeys,
+    };
+  }
+
+  const rackLabelsSnap: (readonly [string, string, string])[] = [];
+  for (const aid of touchedRacks) {
+    const a = ctx.layoutIdx.assignmentById.get(aid);
+    rackLabelsSnap.push([aid, a ? displayRackLabel(a, ctx.layoutIdx.rowById.get(a.rowId)) : '', a?.designId ?? '']);
+  }
+  perTrace.set(hidePass, {
+    layoutGen: ctx.layoutIdx.gen,
+    crossGen,
+    startRef: trace0.start,
+    startLen: trace0.start.length,
+    linksRef: trace0.links,
+    linksLen: trace0.links.length,
+    rackLabelsSnap,
+    checkedDesigns: ctx.snapshotConsultedDesigns(),
+    prepared,
+  });
+  return prepared;
+}
+
+/** Collapse keys (`assignmentId@column`) of the blocks that start collapsed: those with many devices. */
+export function defaultCollapsed(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  trace: TopoTrace,
+  hidePass = false,
+): Set<string> {
+  // Design groups start collapsed, and so do big racks (seen when a group is opened).
+  return new Set(getPreparedTraceDrawing(lib, designs, layout, trace, hidePass).defaultCollapsedKeys);
 }
 
 /**
@@ -800,259 +2342,200 @@ function summary(nodes: TraceNode[]): string {
  * collapsed block shows one summary box; its devices' edges attach to it (summed), edges inside it are dropped.
  * Same-column edges bracket out to the left on lanes that never overlap; columns widen to fit the lanes.
  */
-export function traceDrawing(lib: Library, designs: DesignLookup, layout: DcLayout, trace0: TopoTrace, collapsed: ReadonlySet<string> = new Set(), hidePass = false): TraceDrawing {
+export function traceDrawing(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  trace0: TopoTrace,
+  collapsed: ReadonlySet<string> = new Set(),
+  hidePass = false,
+): TraceDrawing {
   const G = TRACE_GEOM;
-  // Drop links in previously saved session traces whose rack assignment, placed device, port, or physical cable was deleted.
-  const validPortKey = (portKey: string): boolean => {
-    const { assignmentId, placementId, portRef, connector } = parseTracePortKey(portKey);
-    const a = layout.assignments.find((x) => x.id === assignmentId);
-    const d = a && designs(a.designId);
-    const p = d ? findPlacementInstance(lib, d, placementId) : undefined;
-    if (!d || !p || (lib.racks.get(d.templateId) && isUnmountedPlacementInstance(lib, d, placementId))) return false;
-    const n = portConnectorCount(lib, d, placementId, portRef);
-    return n > 0 && (connector === undefined || (connector >= 1 && connector <= n));
-  };
-  const liveStart = trace0.start.filter(validPortKey);
-  const liveEnd = trace0.b ? sidePorts(lib, designs, layout, trace0.b) : undefined;
-  const soloSides: ReadonlySet<string>[] = [];
-  if (trace0.a.ports?.length) soloSides.push(new Set(sidePorts(lib, designs, layout, trace0.a)));
-  if (trace0.b?.ports?.length && liveEnd) soloSides.push(new Set(liveEnd));
-  const liveAdj = traceGraph(lib, designs, layout, soloSides);
-  const liveByKey = new Map<string, TraceLink>();
-  const liveCables = new Set<string>();
-  for (const edges of liveAdj.values()) {
-    for (const { link } of edges) {
-      if (link.cable) liveCables.add(link.cable);
-      liveByKey.set(`${[link.a, link.b].sort().join('|')}|${link.kind}`, link);
-    }
-  }
-  const existingLinks = trace0.links
-    .filter((l) => {
-      if (!validPortKey(l.a) || !validPortKey(l.b)) return false;
-      if (l.cable && !liveCables.has(l.cable)) return false;
-      return liveByKey.has(`${[l.a, l.b].sort().join('|')}|${l.kind}`);
-    })
-    .map((l) => {
-      const cur = liveByKey.get(`${[l.a, l.b].sort().join('|')}|${l.kind}`);
-      return cur && l.cable && cur.cable === l.cable && cur.mediaId !== l.mediaId ? { ...l, mediaId: cur.mediaId } : l;
-    });
-  // Filter to links still reachable from `liveStart` (and `sideB` when `start` still reaches `end`) so cut hops drop cleanly.
-  const pinned = pinnedDevicesFor(lib, designs, layout, [trace0.a, trace0.b]);
-  const liveWalkNode = nodeFn(lib, designs, layout, pinned);
-  const subAdj: Adj = new Map();
-  for (const l of existingLinks) {
-    for (const [u, v] of [[l.a, l.b], [l.b, l.a]] as const) {
-      const arr = subAdj.get(u) ?? [];
-      arr.push({ to: v, link: l });
-      subAdj.set(u, arr);
-    }
-  }
-  const reachedFromStart = expand(subAdj, liveStart, liveWalkNode);
-  const reachedLinks = new Set<TraceLink>(reachedFromStart.links);
-  if (liveEnd) {
-    const reachedNodes = new Set([...reachedFromStart.ports].map(liveWalkNode));
-    const endNodes = new Set(liveEnd.map(liveWalkNode));
-    const reachesB = [...endNodes].some((n) => reachedNodes.has(n));
-    if (!reachesB) {
-      reachedLinks.clear();
-    } else {
-      const sideBSet = new Set(liveEnd);
-      for (const l of existingLinks) {
-        if (sideBSet.has(l.a) && sideBSet.has(l.b)) reachedLinks.add(l);
-      }
-    }
-  }
-  const liveTrace: TopoTrace = {
-    ...trace0,
-    start: liveStart,
-    links: existingLinks.filter((l) => reachedLinks.has(l)),
-  };
-  // Hiding pass-through devices: their chains become direct links; their ports are not drawn (nor start / end there).
-  const isModelPass = passGroupLookup(lib, designs, layout);
-  const explicitPass = hidePass
-    ? new Set(liveTrace.links.filter((l) => l.kind === 'pass').flatMap((l) => [l.a, l.b]))
-    : new Set<string>();
-  const isPassPort = (k: string) => explicitPass.has(k) || isModelPass(k);
-  const trace = hidePass
-    ? {
-        ...liveTrace,
-        links: bypassPassThrough(lib, liveTrace.links, designs, layout),
-        start: liveTrace.start.filter((k) => !isPassPort(k)),
-      }
-    : liveTrace;
-  const ports = new Map<string, Set<string>>();
-  const touch = (k: string) => { const d = deviceKey(k); const s = ports.get(d) ?? new Set(); s.add(k); ports.set(d, s); };
-  for (const l of trace.links) { touch(l.a); touch(l.b); }
-  if (!ports.size) return { nodes: [], edges: [], racks: [], width: 360, height: G.margin * 2 };
-  const startDevs = new Set(trace.start.map(deviceKey).filter((d) => ports.has(d)));
-  const bSide = trace.b ? new Set(sidePorts(lib, designs, layout, trace.b).filter((k) => !(hidePass && isPassPort(k))).map(deviceKey)) : new Set<string>();
-  // Device-level edges (links inside one device, e.g. pass-through, are not drawn).
-  const devEdges = new Map<string, { a: string; b: string; mediaId: string; ends: [Set<string>, Set<string>]; cables: Set<string>; kinds: TraceLinkKind[] }>();
-  for (const l of trace.links) {
-    const [x, y] = [deviceKey(l.a), deviceKey(l.b)];
-    if (x === y) continue;
-    const [a, b] = [x, y].sort();
-    const mediaId = l.mediaId ?? '';
-    const ek = `${a}|${b}|${mediaId}`;
-    const e = devEdges.get(ek) ?? { a, b, mediaId, ends: [new Set<string>(), new Set<string>()], cables: new Set<string>(), kinds: [] };
-    const [pa, pb] = x === a ? [l.a, l.b] : [l.b, l.a];
-    e.ends[0].add(pa); e.ends[1].add(pb);
-    if (l.cable) e.cables.add(l.cable);
-    if (!e.kinds.includes(l.kind)) e.kinds.push(l.kind);
-    devEdges.set(ek, e);
-  }
-  // Columns: devices crossed from A, measured on the PORT graph (a housing is many independent ports, not one hub —
-  // as a device node it would join unrelated paths at no cost). Pass-through ports cost 0, so cables through fiber
-  // housings add no level; then each pass-through device takes the column of the device it serves in its own rack.
-  const walkNode = nodeFn(lib, designs, layout, pinnedDevicesFor(lib, designs, layout, [trace.a, trace.b]));
-  const passPort = new Set(trace.links.filter((l) => l.kind === 'pass').flatMap((l) => [l.a, l.b]));
-  const portAdj = new Map<string, string[]>();
-  for (const l of trace.links) { portAdj.set(l.a, [...(portAdj.get(l.a) ?? []), l.b]); portAdj.set(l.b, [...(portAdj.get(l.b) ?? []), l.a]); }
-  const members = new Map<string, string[]>();
-  for (const k of portAdj.keys()) { const n = walkNode(k); members.set(n, [...(members.get(n) ?? []), k]); }
-  const startNodes = new Set(trace.start.map(walkNode));
-  const w = (n: string) => (passPort.has(n) || startNodes.has(n) ? 0 : 1);
-  const dist = new Map<string, number>();
-  const dq: string[] = [];
-  for (const n of startNodes) if (members.has(n)) { dist.set(n, 0); dq.push(n); }
-  while (dq.length) {
-    const n = dq.shift()!;
-    for (const k of members.get(n) ?? []) {
-      for (const to of portAdj.get(k) ?? []) {
-        const m = walkNode(to);
-        const c = dist.get(n)! + w(m);
-        if (c >= (dist.get(m) ?? Infinity)) continue;
-        dist.set(m, c);
-        if (w(m) === 0) dq.unshift(m); else dq.push(m);
-      }
-    }
-  }
-  const col = new Map<string, number>();
-  for (const k of ports.keys()) col.set(k, Infinity);
-  for (const [n, c] of dist) { const dk = deviceKey(n.includes('#') && n.split('#').length === 3 ? n : `${n}#x`); col.set(dk, Math.min(col.get(dk) ?? Infinity, c)); }
-  // A pass-through device sits with the device it serves in its rack (nearest column), not where its far side lands.
-  const rackOf = (k: string) => k.split('#')[0];
-  for (const k of ports.keys()) {
-    const [aid, pid] = k.split('#');
-    const a = layout.assignments.find((x) => x.id === aid);
-    const d = a ? designs(a.designId) : undefined;
-    const pl = d ? findPlacementInstance(lib, d, pid) : undefined;
-    if (!hasPassThrough(pl ? lib.devices.get(pl.deviceId) : undefined)) continue;
-    const served = trace.links.flatMap((l) => (deviceKey(l.a) === k ? [l.b] : deviceKey(l.b) === k ? [l.a] : []))
-      .map(deviceKey).filter((d) => d !== k && rackOf(d) === rackOf(k) && Number.isFinite(col.get(d)));
-    if (served.length) col.set(k, Math.min(...served.map((d) => col.get(d)!)));
-  }
-  // Devices only reached over an endpoint port (a mgmt switch cabled to servers' BMC ports) sit one column after the
-  // device they hang off.
-  for (let changed = true; changed;) {
-    changed = false;
-    for (const l of trace.links) {
-      const [x, y] = [deviceKey(l.a), deviceKey(l.b)];
-      for (const [u, v] of [[x, y], [y, x]]) {
-        if (Number.isFinite(col.get(u)) && !Number.isFinite(col.get(v))) { col.set(v, col.get(u)! + 1); changed = true; }
-      }
-    }
-  }
-  for (const [k, c] of col) if (!Number.isFinite(c)) col.set(k, 0);
-  const devNodes: TraceNode[] = [];
-  for (const [key, set] of ports) {
-    const [assignmentId, placementId] = key.split('#');
-    const a = layout.assignments.find((x) => x.id === assignmentId);
-    const row = a ? layout.rows?.find((r) => r.id === a.rowId) : undefined;
-    const design = a && designs(a.designId);
-    const p = design ? findPlacementInstance(lib, design, placementId) : undefined;
-    const device = p ? lib.devices.get(p.deviceId) : undefined;
-    devNodes.push({
-      key, assignmentId, placementId, rack: a ? displayRackLabel(a, row) : assignmentId, label: p?.label ?? placementId, sub: device?.name ?? '',
-      device, column: col.get(key) ?? 0,
-      side: startDevs.has(key) ? 'a' : bSide.has(key) ? 'b' : undefined, ports: set.size, x: 0, y: 0, w: G.nodeW, h: G.nodeH,
-    });
-  }
-  // Blocks (rack per column); merged design groups and collapsed racks are replaced by a summary node.
-  const designOf = (rid: string) => layout.assignments.find((a) => a.id === rid)?.designId ?? '';
-  const racksPerDesign = new Map<string, Set<string>>();
-  for (const n of devNodes) {
-    const g = `design:${designOf(n.assignmentId)}@${n.column}`;
-    racksPerDesign.set(g, (racksPerDesign.get(g) ?? new Set()).add(n.assignmentId));
-  }
+  const prepared = getPreparedTraceDrawing(lib, designs, layout, trace0, hidePass);
+  if (prepared.empty) return { nodes: [], edges: [], racks: [], width: 360, height: G.margin * 2 };
+
+  const devNodes: TraceNode[] = prepared.devNodes.map((n) => ({ ...n, x: 0, y: 0 }));
+  const designOf = (rid: string) => prepared.designIdByRack.get(rid) ?? '';
   const groupOf = (n: TraceNode) => {
     const g = `design:${designOf(n.assignmentId)}@${n.column}`;
-    return racksPerDesign.get(g)!.size > 1 ? g : undefined;
+    return (prepared.racksPerDesign.get(g)?.size ?? 0) > 1 ? g : undefined;
   };
   const rackKey = (n: TraceNode) => `${n.assignmentId}@${n.column}`;
   // A node stands for: its collapsed design group, else its collapsed rack, else itself.
-  const blockKey = (n: TraceNode) => { const g = groupOf(n); return g && collapsed.has(g) ? g : collapsed.has(rackKey(n)) ? rackKey(n) : undefined; };
+  const blockKey = (n: TraceNode) => {
+    const g = groupOf(n);
+    return g && collapsed.has(g) ? g : collapsed.has(rackKey(n)) ? rackKey(n) : undefined;
+  };
+
   const nodeOf = new Map<string, TraceNode>();
   const nodes: TraceNode[] = [];
   const blocks = new Map<string, TraceNode[]>();
-  for (const n of devNodes) {
+  for (let i = 0; i < devNodes.length; i++) {
+    const n = devNodes[i];
     const bk = blockKey(n);
-    if (!bk) { nodes.push(n); nodeOf.set(n.key, n); continue; }
-    blocks.set(bk, [...(blocks.get(bk) ?? []), n]);
+    if (!bk) {
+      nodes.push(n);
+      nodeOf.set(n.key, n);
+      continue;
+    }
+    let list = blocks.get(bk);
+    if (!list) {
+      list = [];
+      blocks.set(bk, list);
+    }
+    list.push(n);
   }
   for (const [bk, devs] of blocks) {
     const f = devs[0];
-    const sides = new Set(devs.map((n) => n.side).filter(Boolean));
-    const nRacks = new Set(devs.map((n) => n.assignmentId)).size;
+    let hasSideA = false;
+    let hasSideB = false;
+    let totalPorts = 0;
+    const rackIds = new Set<string>();
+    for (let i = 0; i < devs.length; i++) {
+      const d = devs[i];
+      if (d.side === 'a') hasSideA = true;
+      else if (d.side === 'b') hasSideB = true;
+      totalPorts += d.ports;
+      rackIds.add(d.assignmentId);
+    }
+    const nRacks = rackIds.size;
     const node: TraceNode = {
-      ...f, key: `sum:${bk}`, placementId: '', label: nRacks > 1 ? `${nRacks} racks · ${devs.length} devices` : `${devs.length} devices`,
-      sub: summary(devs), device: undefined, devices: devs.length,
-      side: sides.has('a') ? 'a' : sides.has('b') ? 'b' : undefined, ports: devs.reduce((n, x) => n + x.ports, 0),
+      ...f,
+      key: `sum:${bk}`,
+      placementId: '',
+      label: nRacks > 1 ? `${nRacks} racks · ${devs.length} devices` : `${devs.length} devices`,
+      sub: summary(devs),
+      device: undefined,
+      devices: devs.length,
+      side: hasSideA ? 'a' : hasSideB ? 'b' : undefined,
+      ports: totalPorts,
     };
     nodes.push(node);
-    for (const n of devs) nodeOf.set(n.key, node);
+    for (let i = 0; i < devs.length; i++) nodeOf.set(devs[i].key, node);
   }
+
   const edgeMap = new Map<string, TraceEdge>();
   const cablesOf = new Map<string, Set<string>>();
-  for (const e of devEdges.values()) {
-    const [x, y] = [nodeOf.get(e.a)!.key, nodeOf.get(e.b)!.key];
+  for (let i = 0; i < prepared.devEdges.length; i++) {
+    const e = prepared.devEdges[i];
+    const x = nodeOf.get(e.a)!.key;
+    const y = nodeOf.get(e.b)!.key;
     if (x === y) continue;
-    const [a, b] = [x, y].sort();
+    const a = x <= y ? x : y;
+    const b = x <= y ? y : x;
     const ek = `${a}|${b}|${e.mediaId}`;
-    const m = lib.cableMedia.get(e.mediaId);
-    const t = edgeMap.get(ek) ?? { a, b, mediaId: e.mediaId, media: m?.name ?? e.mediaId.replace(/^via:/, ''), color: m?.color ?? '#64748b', count: 0, cables: 0, kinds: [], index: 0, of: 1 };
-    t.count += Math.max(e.ends[0].size, e.ends[1].size);
-    const seenCables = cablesOf.get(ek) ?? new Set<string>();
+    let t = edgeMap.get(ek);
+    if (!t) {
+      const m = lib.cableMedia.get(e.mediaId);
+      t = {
+        a,
+        b,
+        mediaId: e.mediaId,
+        media: m?.name ?? e.mediaId.replace(/^via:/, ''),
+        color: m?.color ?? '#64748b',
+        count: 0,
+        cables: 0,
+        kinds: [],
+        index: 0,
+        of: 1,
+      };
+      edgeMap.set(ek, t);
+    }
+    t.count += e.portSpan;
+    let seenCables = cablesOf.get(ek);
+    if (!seenCables) {
+      seenCables = new Set();
+      cablesOf.set(ek, seenCables);
+    }
     for (const c of e.cables) seenCables.add(c);
-    cablesOf.set(ek, seenCables);
     // Links traced before cables were tracked carry no cable id: count their ports instead, never 0.
     t.cables = seenCables.size || t.count;
-    for (const k of e.kinds) if (!t.kinds.includes(k)) t.kinds.push(k);
-    edgeMap.set(ek, t);
+    for (let j = 0; j < e.kinds.length; j++) {
+      const k = e.kinds[j];
+      if (!t.kinds.includes(k)) t.kinds.push(k);
+    }
   }
   // A line with nothing on it is not drawn.
-  const edges = [...edgeMap.values()].filter((e) => e.count > 0 && e.cables > 0).sort((x, y) => x.a.localeCompare(y.a) || x.b.localeCompare(y.b) || x.media.localeCompare(y.media));
+  const edges = [...edgeMap.values()]
+    .filter((e) => e.count > 0 && e.cables > 0)
+    .sort((x, y) => (x.a < y.a ? -1 : x.a > y.a ? 1 : x.b < y.b ? -1 : x.b > y.b ? 1 : x.media.localeCompare(y.media)));
   // Parallel lines of one box pair: numbered for the offset.
   const perPair = new Map<string, TraceEdge[]>();
-  for (const e of edges) perPair.set(`${e.a}|${e.b}`, [...(perPair.get(`${e.a}|${e.b}`) ?? []), e]);
-  for (const list of perPair.values()) list.forEach((e, i) => { e.index = i; e.of = list.length; });
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    const pk = `${e.a}|${e.b}`;
+    let list = perPair.get(pk);
+    if (!list) {
+      list = [];
+      perPair.set(pk, list);
+    }
+    list.push(e);
+  }
+  for (const list of perPair.values()) {
+    for (let i = 0; i < list.length; i++) {
+      list[i].index = i;
+      list[i].of = list.length;
+    }
+  }
+
   // Rows: per column, top-level blocks (design groups / lone racks) by their first rack label; inside a group, racks by
   // label; devices by label.
   const racks: TraceRackBox[] = [];
-  const maxCol = Math.max(0, ...devNodes.map((n) => n.column));
+  const racksByCol: TraceRackBox[][] = Array.from({ length: prepared.maxCol + 1 }, () => []);
+  const devNodesByCol: TraceNode[][] = Array.from({ length: prepared.maxCol + 1 }, () => []);
+  for (let i = 0; i < devNodes.length; i++) devNodesByCol[devNodes[i].column].push(devNodes[i]);
   const byLabel = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
   const W = G.nodeW + 2 * G.rackPad;
   let height = 0;
-  for (let c = 0; c <= maxCol; c++) {
-    const inCol = devNodes.filter((n) => n.column === c);
+  for (let c = 0; c <= prepared.maxCol; c++) {
+    const inCol = devNodesByCol[c];
     const tops = new Map<string, TraceNode[]>();
-    for (const n of inCol) { const t = groupOf(n) ?? rackKey(n); tops.set(t, [...(tops.get(t) ?? []), n]); }
+    for (let i = 0; i < inCol.length; i++) {
+      const n = inCol[i];
+      const t = groupOf(n) ?? rackKey(n);
+      let list = tops.get(t);
+      if (!list) {
+        list = [];
+        tops.set(t, list);
+      }
+      list.push(n);
+    }
     let y = G.margin;
     /** One rack block: header, then its devices or its summary node. */
     const rackBlock = (rk: string, devs: TraceNode[], level: 0 | 1) => {
       const top = y;
       y += G.rackHead;
       const shown = collapsed.has(rk) ? [nodeOf.get(devs[0].key)!] : devs.sort((p, q) => byLabel(p.label, q.label));
-      for (const n of shown) { n.y = y; y += G.nodeH + G.rowGap; }
+      for (let i = 0; i < shown.length; i++) {
+        shown[i].y = y;
+        y += G.nodeH + G.rowGap;
+      }
       y += G.rackPad - G.rowGap;
       // A rack alone names its design ("GPU Compute Rack · Row1-09"); inside a design group the group already does.
-      const dn = designs(designOf(devs[0].assignmentId))?.name;
-      racks.push({ key: rk, assignmentId: devs[0].assignmentId, label: level === 0 && dn ? `${dn} · ${devs[0].rack}` : devs[0].rack, collapsed: collapsed.has(rk), racks: 1, level,
-        devices: devs.length, x: 0, y: top, w: W, h: y - top });
+      const dn = prepared.designNameById.get(designOf(devs[0].assignmentId));
+      const box: TraceRackBox = {
+        key: rk,
+        assignmentId: devs[0].assignmentId,
+        label: level === 0 && dn ? `${dn} · ${devs[0].rack}` : devs[0].rack,
+        collapsed: collapsed.has(rk),
+        racks: 1,
+        level,
+        devices: devs.length,
+        x: 0,
+        y: top,
+        w: W,
+        h: y - top,
+      };
+      racks.push(box);
+      racksByCol[c].push(box);
     };
     for (const [tk, devs] of [...tops].sort((a, b) => byLabel(a[1][0].rack, b[1][0].rack))) {
-      if (!tk.startsWith('design:')) { rackBlock(tk, devs, 0); y += G.rowGap * 2; continue; }
-      const design = designs(tk.slice(7, tk.lastIndexOf('@')));
+      if (!tk.startsWith('design:')) {
+        rackBlock(tk, devs, 0);
+        y += G.rowGap * 2;
+        continue;
+      }
+      const designName = prepared.designNameById.get(tk.slice(7, tk.lastIndexOf('@')));
       const nRacks = new Set(devs.map((n) => n.assignmentId)).size;
       const top = y;
       y += G.rackHead;
@@ -1062,38 +2545,82 @@ export function traceDrawing(lib: Library, designs: DesignLookup, layout: DcLayo
         y += G.nodeH + G.rackPad;
       } else {
         const perRack = new Map<string, TraceNode[]>();
-        for (const n of devs) perRack.set(n.assignmentId, [...(perRack.get(n.assignmentId) ?? []), n]);
-        for (const rd of [...perRack.values()].sort((a, b) => byLabel(a[0].rack, b[0].rack))) { rackBlock(rackKey(rd[0]), rd, 1); y += G.rowGap; }
+        for (let i = 0; i < devs.length; i++) {
+          const n = devs[i];
+          let list = perRack.get(n.assignmentId);
+          if (!list) {
+            list = [];
+            perRack.set(n.assignmentId, list);
+          }
+          list.push(n);
+        }
+        for (const rd of [...perRack.values()].sort((a, b) => byLabel(a[0].rack, b[0].rack))) {
+          rackBlock(rackKey(rd[0]), rd, 1);
+          y += G.rowGap;
+        }
         y += G.groupPad - G.rowGap;
       }
-      racks.push({ key: tk, assignmentId: devs[0].assignmentId, label: `${nRacks}x ${design?.name ?? 'rack'}`, collapsed: collapsed.has(tk), racks: nRacks, level: 0,
-        devices: devs.length, x: 0, y: top, w: W + 2 * G.groupPad, h: y - top });
+      const groupBox: TraceRackBox = {
+        key: tk,
+        assignmentId: devs[0].assignmentId,
+        label: `${nRacks}x ${designName ?? 'rack'}`,
+        collapsed: collapsed.has(tk),
+        racks: nRacks,
+        level: 0,
+        devices: devs.length,
+        x: 0,
+        y: top,
+        w: W + 2 * G.groupPad,
+        h: y - top,
+      };
+      racks.push(groupBox);
+      racksByCol[c].push(groupBox);
       y += G.rowGap * 2;
     }
     height = Math.max(height, y);
   }
+
   // Lanes for same-column edges: shortest first, each on the innermost lane free over its span.
   const byKey = new Map(nodes.map((n) => [n.key, n]));
   const lanesOf = new Map<number, [number, number][][]>();
-  const same = edges.filter((e) => byKey.get(e.a)!.column === byKey.get(e.b)!.column)
-    .map((e) => { const [p, q] = [byKey.get(e.a)!, byKey.get(e.b)!]; return { e, c: p.column, lo: Math.min(p.y, q.y), hi: Math.max(p.y, q.y) }; })
-    .sort((u, v) => (u.hi - u.lo) - (v.hi - v.lo));
-  for (const s of same) {
+  const same = edges
+    .filter((e) => byKey.get(e.a)!.column === byKey.get(e.b)!.column)
+    .map((e) => {
+      const p = byKey.get(e.a)!;
+      const q = byKey.get(e.b)!;
+      return { e, c: p.column, lo: Math.min(p.y, q.y), hi: Math.max(p.y, q.y) };
+    })
+    .sort((u, v) => u.hi - u.lo - (v.hi - v.lo));
+  for (let i = 0; i < same.length; i++) {
+    const s = same[i];
     const lanes = lanesOf.get(s.c) ?? [];
     let k = lanes.findIndex((l) => l.every(([lo, hi]) => s.hi < lo || s.lo > hi));
-    if (k < 0) { k = lanes.length; lanes.push([]); }
+    if (k < 0) {
+      k = lanes.length;
+      lanes.push([]);
+    }
     lanes[k].push([s.lo, s.hi]);
     lanesOf.set(s.c, lanes);
     s.e.lane = k;
   }
+
   // Columns: left bracket room (lanes) + rack block, then the gap to the next column.
+  const nodesByCol: TraceNode[][] = Array.from({ length: prepared.maxCol + 1 }, () => []);
+  for (let i = 0; i < nodes.length; i++) nodesByCol[nodes[i].column].push(nodes[i]);
   let x = G.margin;
-  for (let c = 0; c <= maxCol; c++) {
+  for (let c = 0; c <= prepared.maxCol; c++) {
     x += G.rackPad + 12 + (lanesOf.get(c)?.length ?? 0) * G.lane;
     // Every column reserves the group padding, so devices line up whether or not they sit in a group.
-    for (const r of racks) if (r.key.endsWith(`@${c}`)) r.x = r.racks > 1 ? x : x + G.groupPad;
-    for (const n of nodes) if (n.column === c) n.x = x + G.groupPad + G.rackPad;
-    x += W + 2 * G.groupPad + (c < maxCol ? G.colGap : 0);
+    const colRacks = racksByCol[c];
+    for (let i = 0; i < colRacks.length; i++) {
+      const r = colRacks[i];
+      r.x = r.racks > 1 ? x : x + G.groupPad;
+    }
+    const colNodes = nodesByCol[c];
+    for (let i = 0; i < colNodes.length; i++) {
+      colNodes[i].x = x + G.groupPad + G.rackPad;
+    }
+    x += W + 2 * G.groupPad + (c < prepared.maxCol ? G.colGap : 0);
   }
   return { nodes, edges, racks, width: x + G.margin, height: height + G.margin };
 }
@@ -1103,24 +2630,33 @@ export function traceDrawing(lib: Library, designs: DesignLookup, layout: DcLayo
  * block), and the bounds grown to cover every block. Members are found by geometry in the unmoved drawing.
  */
 export function moveBlocks(d: TraceDrawing, offsets: Readonly<Record<string, { dx: number; dy: number }>>): TraceDrawing {
-  const tops = d.racks.filter((r) => r.level === 0);
+  const movedTops = d.racks.filter(
+    (r) => r.level === 0 && Object.hasOwn(offsets, r.key) && (offsets[r.key].dx !== 0 || offsets[r.key].dy !== 0),
+  );
+  if (!movedTops.length) return d;
   const inside = (b: { x: number; y: number; w: number; h: number }, t: TraceRackBox) =>
     b.x >= t.x - 0.5 && b.y >= t.y - 0.5 && b.x + b.w <= t.x + t.w + 0.5 && b.y + b.h <= t.y + t.h + 0.5;
   const shift = <T extends { x: number; y: number; w: number; h: number }>(b: T): T => {
-    const t = tops.find((x) => inside(b, x));
-    const o = t && offsets[t.key];
+    const t = movedTops.find((x) => inside(b, x));
+    const o = t ? offsets[t.key] : undefined;
     return o ? { ...b, x: b.x + o.dx, y: b.y + o.dy } : b;
   };
   const racks = d.racks.map(shift);
   const nodes = d.nodes.map(shift);
   const G = TRACE_GEOM;
-  const right = Math.max(d.width, ...racks.map((r) => r.x + r.w + G.margin));
-  const bottom = Math.max(d.height, ...racks.map((r) => r.y + r.h + G.margin));
+  let right = d.width;
+  let bottom = d.height;
+  for (let i = 0; i < racks.length; i++) {
+    const r = racks[i];
+    if (r.x + r.w + G.margin > right) right = r.x + r.w + G.margin;
+    if (r.y + r.h + G.margin > bottom) bottom = r.y + r.h + G.margin;
+  }
   return { ...d, racks, nodes, width: right, height: bottom };
 }
 
 /** Top-level block holding a box (a rack block, a group, or a device / summary node), for dragging. */
 export function topBlockOf(d: TraceDrawing, b: { x: number; y: number; w: number; h: number }): TraceRackBox | undefined {
-  return d.racks.filter((r) => r.level === 0)
+  return d.racks
+    .filter((r) => r.level === 0)
     .find((t) => b.x >= t.x - 0.5 && b.y >= t.y - 0.5 && b.x + b.w <= t.x + t.w + 0.5 && b.y + b.h <= t.y + t.h + 0.5);
 }

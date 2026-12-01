@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Library } from '../../domain/library/library';
-import type { DcLayout } from '../../domain/layout/types';
+import type { DcLayout, RackAssignment, Row } from '../../domain/layout/types';
 import { displayRackLabel } from '../../domain/layout/assign';
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { faceRows, formatPortRef, groupCols, portCell, portName } from '../../domain/device/ports';
@@ -47,9 +47,19 @@ export function TracePanel({ lib, designs, layout, selectedRackId, sides, onSide
   const add = useTraces((s) => s.add);
   const traces = useTraces((s) => s.traces);
   const [msg, setMsg] = useState<string>();
-  const selected = layout.assignments.find((a) => a.id === selectedRackId);
+  const { assignmentById, rowById } = useMemo(() => {
+    const byId = new Map<string, RackAssignment>();
+    for (let i = 0; i < layout.assignments.length; i++) byId.set(layout.assignments[i].id, layout.assignments[i]);
+    const rows = new Map<string, Row>();
+    if (layout.rows) {
+      for (let i = 0; i < layout.rows.length; i++) rows.set(layout.rows[i].id, layout.rows[i]);
+    }
+    return { assignmentById: byId, rowById: rows };
+  }, [layout]);
+  const selected = selectedRackId ? assignmentById.get(selectedRackId) : undefined;
+  const selectedLabel = selected ? displayRackLabel(selected, rowById.get(selected.rowId)) : undefined;
   const validSide = (s: TraceSide | undefined): TraceSide | undefined =>
-    s && layout.assignments.some((a) => a.id === s.assignmentId) ? s : undefined;
+    s && assignmentById.has(s.assignmentId) ? s : undefined;
   const sideA = validSide(sides.a);
   const sideB = validSide(sides.b);
   const effectiveSides: TraceSides = { a: sideA, b: sideB };
@@ -70,27 +80,34 @@ export function TracePanel({ lib, designs, layout, selectedRackId, sides, onSide
       }>
         <p className="muted">Select a rack on the plan and set it as A or B side. Pick ports below (press and sweep, or click a device name for all its ports); nothing picked = the whole rack. Without B, everything connected to A is traced.</p>
         <div className="row3 cross-set">
-          <Button disabled={!selected} title={selected ? `Set ${displayRackLabel(selected, layout.rows?.find((r) => r.id === selected.rowId))} as A side` : 'Select a rack on the plan'}
-            onClick={() => selected && set('a', { assignmentId: selected.id })}>{`Set A${selected ? ` = ${displayRackLabel(selected, layout.rows?.find((r) => r.id === selected.rowId))}` : ''}`}</Button>
+          <Button disabled={!selected} title={selectedLabel ? `Set ${selectedLabel} as A side` : 'Select a rack on the plan'}
+            onClick={() => selected && set('a', { assignmentId: selected.id })}>{`Set A${selectedLabel ? ` = ${selectedLabel}` : ''}`}</Button>
           <Button disabled={!sideA && !sideB} title="Swap A and B sides (picked ports swap with them)" onClick={() => onSides({ a: sideB, b: sideA })}>⇄</Button>
-          <Button disabled={!selected} title={selected ? `Set ${displayRackLabel(selected, layout.rows?.find((r) => r.id === selected.rowId))} as B side` : 'Select a rack on the plan'}
-            onClick={() => selected && set('b', { assignmentId: selected.id })}>{`Set B${selected ? ` = ${displayRackLabel(selected, layout.rows?.find((r) => r.id === selected.rowId))}` : ''}`}</Button>
+          <Button disabled={!selected} title={selectedLabel ? `Set ${selectedLabel} as B side` : 'Select a rack on the plan'}
+            onClick={() => selected && set('b', { assignmentId: selected.id })}>{`Set B${selectedLabel ? ` = ${selectedLabel}` : ''}`}</Button>
         </div>
         {/* Result line always laid out, so the side columns below never move. */}
         <p className="muted" style={{ visibility: visibleMsg ? 'visible' : 'hidden', margin: 0 }}>{visibleMsg ?? '-'}</p>
       </Section>
       <div className="cross-sides">
         {(['a', 'b'] as const).map((k) => (
-          <SideColumn key={k} lib={lib} designs={designs} layout={layout} name={k.toUpperCase()} side={effectiveSides[k]}
-            onChange={(v) => set(k, v)} />
+          <SideColumn key={k} lib={lib} designs={designs} layout={layout} assignmentById={assignmentById} rowById={rowById}
+            name={k.toUpperCase()} side={effectiveSides[k]} onChange={(v) => set(k, v)} />
         ))}
       </div>
     </div>
   );
 }
 
-function SideColumn({ lib, designs, layout, name, side, onChange }: {
-  lib: Library; designs: DesignLookup; layout: DcLayout; name: string; side?: TraceSide; onChange(s: TraceSide | undefined): void;
+function SideColumn({ lib, designs, layout, assignmentById, rowById, name, side, onChange }: {
+  lib: Library;
+  designs: DesignLookup;
+  layout: DcLayout;
+  assignmentById: ReadonlyMap<string, RackAssignment>;
+  rowById: ReadonlyMap<string, Row>;
+  name: string;
+  side?: TraceSide;
+  onChange(s: TraceSide | undefined): void;
 }) {
   // Press on a port and sweep over others: they all take the pressed port's new state (pick / unpick).
   const sweep = useRef<boolean | undefined>(undefined);
@@ -100,13 +117,13 @@ function SideColumn({ lib, designs, layout, name, side, onChange }: {
     window.addEventListener('pointercancel', up);
     return () => { window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); };
   }, []);
-  const rack = side && layout.assignments.find((a) => a.id === side.assignmentId);
-  const rackRow = rack ? layout.rows?.find((r) => r.id === rack.rowId) : undefined;
+  const rack = side ? assignmentById.get(side.assignmentId) : undefined;
+  const rackRow = rack ? rowById.get(rack.rowId) : undefined;
   const design = rack && designs(rack.designId);
   const devices = useMemo(() => (design ? rackPortLayout(lib, design) : []), [lib, design]);
   const picked = useMemo(() => normalizeTracePicks(lib, design, side?.ports), [lib, design, side?.ports]);
-  const sel = new Set(picked.map(pickKey));
-  const total = side ? sidePorts(lib, designs, layout, side).length : 0;
+  const sel = useMemo(() => new Set(picked.map(pickKey)), [picked]);
+  const total = useMemo(() => (side ? sidePorts(lib, designs, layout, side).length : 0), [lib, designs, layout, side]);
   // Functional update via the latest side: sweeping fires many marks before a re-render.
   const latest = useRef(side);
   latest.current = side;
@@ -115,7 +132,10 @@ function SideColumn({ lib, designs, layout, name, side, onChange }: {
     if (!s) return;
     const cur = normalizeTracePicks(lib, design, s.ports);
     const have = new Set(cur.map(pickKey));
-    const next = on ? [...cur, ...ps.filter((x) => !have.has(pickKey(x)))] : cur.filter((x) => !ps.some((y) => pickKey(y) === pickKey(x)));
+    const removeKeys = on ? undefined : new Set(ps.map(pickKey));
+    const next = on
+      ? [...cur, ...ps.filter((x) => !have.has(pickKey(x)))]
+      : cur.filter((x) => !removeKeys!.has(pickKey(x)));
     const ns = { ...s, ports: next.length ? next : undefined };
     latest.current = ns;
     onChange(ns);
@@ -214,7 +234,10 @@ export function TraceList({ layoutId, traces: resolved }: { layoutId: string; tr
   const designs = useDesignLookup();
   const layout = useAppStore((s) => s.project.layouts.find((l) => l.id === layoutId));
   const rawTraces = useTraces((s) => s.traces);
-  const traces = resolved ?? (layout ? reconcileLayoutTraces(lib, designs, layout, rawTraces) : rawTraces.filter((t) => t.layoutId === layoutId));
+  const traces = useMemo(
+    () => resolved ?? (layout ? reconcileLayoutTraces(lib, designs, layout, rawTraces) : rawTraces.filter((t) => t.layoutId === layoutId)),
+    [resolved, lib, designs, layout, rawTraces, layoutId],
+  );
   const openId = useTraces((s) => s.openId);
   const open = useTraces((s) => s.open);
   const remove = useTraces((s) => s.remove);

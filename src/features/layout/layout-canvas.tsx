@@ -436,8 +436,8 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
         {!hidden.has('cables') && <MemoCrossTraces lib={lib} designs={designs} layout={layout} plan={plan} highlight={highlightIds}
           onHover={handleTraceHover} />}
         {sideBadges.map(({ id, label }) => {
-          const a = layout.assignments.find((x) => x.id === id);
-          const row = a && layout.rows.find((r) => r.id === a.rowId);
+          const a = assignIndex.byId.get(id);
+          const row = a ? rowById.get(a.rowId) : undefined;
           const rr = a && row && plan.rects.get(row.id);
           if (!a || !row || !rr) return null;
           const t = tileRect(rr, row, a.startTile, tileWidthOf(lib, designs(a.designId)));
