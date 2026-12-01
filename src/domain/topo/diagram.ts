@@ -1,6 +1,21 @@
 import { analyzeGroupPartitions, type GroupPartitionModel } from './partitions';
 import { isSelfInstanceLink, keyVars, type VGroup, type VirtualTopo, type VLink } from './virtual';
-import { drawnValues, numericRangeWithGaps, numericSpanWithGaps, pick, sliceTopo, withGaps, withNumericSpanGaps, type Slice } from './slice';
+import {
+  drawnValues,
+  matchKeyTemplate,
+  numericRangeWithGaps,
+  numericSpanWithGaps,
+  parseKeyTemplate,
+  pick,
+  renderKeyTemplate,
+  sliceTopo,
+  templatesShareSkeleton,
+  withGaps,
+  withNumericRangeGaps,
+  withNumericSpanGaps,
+  type ParsedKeyTemplate,
+  type Slice,
+} from './slice';
 import { portLayout, portUse } from './ports';
 
 /** What the diagram shows. */
@@ -81,7 +96,6 @@ export interface LinkLine { link: number; from: [number, number]; to: [number, n
 export interface RuleAnchor { link: number; x: number; y: number }
 export interface TopoDiagram { width: number; height: number; boxes: GroupBox[]; lines: LinkLine[]; rules: RuleAnchor[] }
 
-const linkKey = (key?: string) => keyVars(key ?? '')[0];
 const fmt = (n: number) => (Number.isInteger(n) ? n.toLocaleString('en-US') : n.toFixed(1));
 const rowW = (xs: { w: number }[], gap: number) => xs.reduce((s, x) => s + x.w, 0) + Math.max(0, xs.length - 1) * gap;
 
@@ -189,16 +203,17 @@ function drawnForLevel(
     if (span) {
       const s = slice.get(g.name)?.get(key);
       if (s?.fromMap) {
+        const subVals = (s.outerKey === outer ? s.byOuter?.get(outerVal!)?.values : undefined) ?? s.values;
         if (span.rangeStart !== undefined && span.rangeEnd !== undefined) {
           const rs = span.rangeStart;
           const re = span.rangeEnd;
-          const inSpan = s.values.filter(
+          const inSpan = subVals.filter(
             (v) => /^\d+$/.test(v) && Number(v) >= rs && Number(v) <= re && String(Number(v)) === v,
           );
           if (inSpan.length) return withNumericSpanGaps(pick(inSpan), rs, re);
         } else if (span.values) {
           const set = new Set(span.values);
-          const inSpan = s.values.filter((v) => set.has(v));
+          const inSpan = subVals.filter((v) => set.has(v));
           if (inSpan.length) return withGaps(pick(inSpan), span.values);
         }
       }
@@ -207,6 +222,16 @@ function drawnForLevel(
       }
       const sv = span.values ?? [];
       return withGaps(pick(sv), sv);
+    }
+  }
+  if (outer !== undefined) {
+    const outerVal = values[outer];
+    const s = outerVal !== undefined ? slice.get(g.name)?.get(key) : undefined;
+    const sub = s?.outerKey === outer ? s.byOuter?.get(outerVal!) : undefined;
+    if (sub && sub.values.length > 0) {
+      return sub.rangeCount !== undefined
+        ? withNumericRangeGaps(sub.values, sub.rangeCount)
+        : withGaps(sub.values, sub.order);
     }
   }
   return drawnValues(slice, g, key);
@@ -317,10 +342,11 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
     up.add(fromLow ? `${l.from.group}\u0000${l.from.ports}` : `${l.to.group}\u0000${l.to.ports}`);
   }
   const slice = sliceTopo(v, nesting);
+  const models = new Map(v.groups.map((group) => [group.name, analyzeGroupPartitions(group)]));
   const boxes: GroupBox[] = v.groups.map((group) => {
     const keys = nesting.get(group.name)!;
     const folded = collapsed.has(group.name);
-    const model = analyzeGroupPartitions(group);
+    const model = models.get(group.name);
     const body = folded ? { label: '', x: 0, y: 0, w: 0, h: 0, sets: [], devices: [], ellipses: [] } : buildLevel(group, keys, undefined, group.count, {}, slice, model);
     const caption = keys.length
       ? keys.map((k) => { const p = group.partitions.find((x) => x.key === k)!; return p.sizes ? k : `${k} ${p.count} x ${p.size}`; }).join(' › ')
@@ -354,7 +380,17 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
     if (off) { b.x = Math.max(4, b.x + off.dx); b.y = Math.max(4, b.y + off.dy); }
   }
   const at = new Map(boxes.map((b) => [b.group.name, b]));
-  const devs = new Map(boxes.map((b) => [b.group.name, groupDevices(b)]));
+  const endCtxByGroup = new Map<string, EndDevicesContext>(
+    boxes.map((b) => [
+      b.group.name,
+      {
+        group: b.group,
+        nesting: b.nesting,
+        model: models.get(b.group.name),
+        devs: groupDevices(b),
+      },
+    ]),
+  );
   const lines: LinkLine[] = [];
   const rules: RuleAnchor[] = [];
   const bottomSelfRules = new Map<string, RuleAnchor[]>();
@@ -367,7 +403,8 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
         const peakY = edgeY + 22;
         lines.push({ link: li, bundle: true, from: [a.x + a.w / 2 - 18, edgeY], to: [a.x + a.w / 2 + 18, edgeY], arcY: edgeY + (peakY - edgeY) / 0.75 });
       } else {
-        for (const [da, db] of devicePairs(l, devs.get(a.group.name)!, devs.get(a.group.name)!, true)) {
+        const selfCtx = endCtxByGroup.get(a.group.name)!;
+        for (const [da, db] of devicePairs(l, selfCtx, selfCtx, true)) {
           const x1 = da.x + da.w / 2;
           const x2 = db.x + db.w / 2;
           const y1 = da.y + da.h;
@@ -395,7 +432,7 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
       // One line for the spec, between box edges (a collapsed group has no devices to end on).
       lines.push({ link: li, bundle: true, from: [a.x + a.w / 2, aBelow ? a.y : a.y + a.h], to: [b.x + b.w / 2, aBelow ? b.y + b.h : b.y] });
     } else {
-      for (const [da, db] of devicePairs(l, devs.get(a.group.name)!, devs.get(b.group.name)!)) {
+      for (const [da, db] of devicePairs(l, endCtxByGroup.get(a.group.name)!, endCtxByGroup.get(b.group.name)!)) {
         lines.push({ link: li, from: [da.x + da.w / 2, aBelow ? da.y : da.y + da.h], to: [db.x + db.w / 2, aBelow ? db.y + db.h : db.y] });
       }
     }
@@ -420,10 +457,112 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
   return { width: right, height: Math.max(M.pad * 2, bottomEdge), boxes, lines, rules };
 }
 
+interface EndDevicesContext {
+  readonly group: VGroup;
+  readonly nesting: readonly string[];
+  readonly model: GroupPartitionModel | undefined;
+  readonly devs: readonly DevBox[];
+}
+
+function resolveDevToken(ctx: EndDevicesContext, d: DevBox, rawVar: string): string | undefined {
+  if (!rawVar.endsWith('.index')) {
+    return Object.hasOwn(d.values, rawVar) ? d.values[rawVar] : undefined;
+  }
+  const partKey = rawVar.slice(0, -6);
+  const { nesting, model } = ctx;
+  if (nesting.length === 0) return undefined;
+  if (!model) {
+    return nesting[nesting.length - 1] === partKey && d.index !== undefined ? String(d.index) : undefined;
+  }
+
+  const targetAp = model.byKey.get(partKey);
+  if (!targetAp) return undefined;
+
+  // Check if a flat-nested inner key in `nesting` refines `partKey` (e.g. `su > rack` flat splits).
+  if (nesting.length === 2 && nesting[0] === partKey && model.flatNestsInside(partKey, nesting[1])) {
+    const innerKey = nesting[1];
+    const outerVal = d.values[partKey];
+    const innerVal = d.values[innerKey];
+    const innerAp = model.byKey.get(innerKey);
+    const span = outerVal !== undefined ? model.nestedInnerValues(partKey, outerVal, innerKey) : undefined;
+    if (span && innerVal !== undefined && innerAp) {
+      const posInInner = (d.index ?? 1) - 1;
+      if (innerAp.kind === 'equal' && span.rangeStart !== undefined) {
+        const rIdx = Number(innerVal) - span.rangeStart;
+        if (Number.isSafeInteger(rIdx) && rIdx >= 0) {
+          return String(rIdx * innerAp.stride + posInInner + 1);
+        }
+      } else if (innerAp.partition.sizes && span.values) {
+        let off = 0;
+        for (const v of span.values) {
+          if (v === innerVal) return String(off + posInInner + 1);
+          off += innerAp.partition.sizes[v] ?? 0;
+        }
+      }
+    }
+  }
+
+  // Find the finest drawn key on `partKey`'s `per` chain (`partKey` itself or a descendant).
+  let finestKey: string | undefined;
+  let finestDepth = -1;
+  for (const k of nesting) {
+    const ap = model.byKey.get(k);
+    if (!ap) continue;
+    if (k === partKey || ap.ancestorKeys.includes(partKey)) {
+      if (ap.scopeKeys.length > finestDepth) {
+        finestDepth = ap.scopeKeys.length;
+        finestKey = k;
+      }
+    }
+  }
+  if (!finestKey) return undefined;
+
+  const finestAp = model.byKey.get(finestKey)!;
+  if (!finestAp.ancestorKeys.every((anc) => Object.hasOwn(d.values, anc))) {
+    return undefined;
+  }
+  // Ensure no other key in `nesting` further subdivides `finestKey`.
+  for (const other of nesting) {
+    if (other === finestKey) continue;
+    const otherAp = model.byKey.get(other);
+    if (otherAp?.ancestorKeys.includes(finestKey) || model.flatNestsInside(finestKey, other)) {
+      return undefined;
+    }
+  }
+
+  let offset = (d.index ?? 1) - 1;
+  let cur = finestAp;
+  while (cur.key !== partKey) {
+    const curVal = d.values[cur.key];
+    if (curVal === undefined || !cur.parentKey) return undefined;
+    if (cur.kind === 'equal') {
+      const valIdx = Number(curVal) - 1;
+      if (!Number.isSafeInteger(valIdx) || valIdx < 0) return undefined;
+      offset += valIdx * cur.stride;
+    } else if (cur.partition.sizes) {
+      let found = false;
+      for (const domVal of cur.domainValues) {
+        if (domVal === curVal) {
+          found = true;
+          break;
+        }
+        offset += cur.partition.sizes[domVal] ?? 0;
+      }
+      if (!found) return undefined;
+    } else {
+      return undefined;
+    }
+    const parentAp = model.byKey.get(cur.parentKey);
+    if (!parentAp) return undefined;
+    cur = parentAp;
+  }
+  return String(offset + 1);
+}
+
 /** Whether a device passes an end's filters: `key.index` by its number in its set, else by its key value. */
-function passes(d: DevBox, filters: Record<string, string>): boolean {
+function passes(ctx: EndDevicesContext, d: DevBox, filters: Record<string, string>): boolean {
   for (const [k, f] of Object.entries(filters)) {
-    const val = k.endsWith('.index') ? (d.index === undefined ? undefined : String(d.index)) : d.values[k];
+    const val = resolveDevToken(ctx, d, k);
     if (val === undefined) continue;
     const ok = f.split(',').some((part) => {
       const r = /^(\d+)-(\d+)$/.exec(part.trim());
@@ -434,26 +573,78 @@ function passes(d: DevBox, filters: Record<string, string>): boolean {
   return true;
 }
 
+interface ResolvedDevTokens {
+  readonly dev: DevBox;
+  readonly tokens: readonly (string | undefined)[];
+  readonly hasAny: boolean;
+  readonly allKnown: boolean;
+  readonly rendered?: string;
+}
+
+function buildDevTokenEntries(
+  ctx: EndDevicesContext,
+  devs: readonly DevBox[],
+  tpl: ParsedKeyTemplate | undefined,
+): ResolvedDevTokens[] {
+  return devs.map((dev) => {
+    if (!tpl) return { dev, tokens: [], hasAny: false, allKnown: false };
+    const tokens = tpl.vars.map((v) => resolveDevToken(ctx, dev, v.raw));
+    const hasAny = tokens.some((t) => t !== undefined);
+    const allKnown = tokens.every((t): t is string => t !== undefined);
+    return {
+      dev,
+      tokens,
+      hasAny,
+      allKnown,
+      ...(allKnown ? { rendered: renderKeyTemplate(tpl, tokens as readonly string[]) } : {}),
+    };
+  });
+}
+
+function matchesTemplateBinding(
+  tpl: ParsedKeyTemplate | undefined,
+  tokens: readonly (string | undefined)[],
+  hasAny: boolean,
+  binding: Readonly<Record<string, string>>,
+): boolean {
+  if (!tpl || !hasAny) return true;
+  for (let i = 0; i < tpl.vars.length; i++) {
+    const tok = tokens[i];
+    if (tok !== undefined && tok !== binding[tpl.vars[i].raw]) return false;
+  }
+  return true;
+}
+
 /**
  * Drawn device pairs of a link spec: a from device pairs with the drawn to devices whose key value it maps to
  * (`map`, else the same value; ends without a drawn key pair with all): all of them for mesh, the next in turn for
  * round-robin.
  */
-function devicePairs(l: VLink, from: DevBox[], to: DevBox[], sameGroup = false): [DevBox, DevBox][] {
-  const ka = linkKey(l.from.key); const kb = linkKey(l.to.key);
-  const peer = (val: string) => (l.map.length ? l.map.find((m) => m.from.includes(val))?.to : val);
-  const froms = from.filter((d) => passes(d, l.from.filters));
-  const tos = to.filter((d) => passes(d, l.to.filters));
+function devicePairs(
+  l: VLink,
+  aCtx: EndDevicesContext,
+  bCtx: EndDevicesContext,
+  sameGroup = false,
+): [DevBox, DevBox][] {
+  const fromTpl = parseKeyTemplate(l.from.key);
+  const toTpl = parseKeyTemplate(l.to.key);
+  const froms = aCtx.devs.filter((d) => passes(aCtx, d, l.from.filters));
+  const tos = bCtx.devs.filter((d) => passes(bCtx, d, l.to.filters));
+  if (!froms.length || !tos.length) return [];
+
+  const fromEntries = buildDevTokenEntries(aCtx, froms, fromTpl);
+  const toEntries = buildDevTokenEntries(bCtx, tos, toTpl);
   const sameInst = sameGroup && isSelfInstanceLink(l);
-  const idxOf = sameGroup ? new Map(to.map((d, i) => [d, i])) : undefined;
+  const idxOf = sameGroup ? new Map(bCtx.devs.map((d, i) => [d, i])) : undefined;
   const out: [DevBox, DevBox][] = [];
-  if (!ka && kb && l.pattern === 'round-robin' && !l.map.length) {
+
+  if (!fromTpl && toTpl && l.pattern === 'round-robin' && !l.map.length) {
     const byTarget = new Map<string, DevBox[]>();
-    for (const y of tos) {
-      const bv = y.values[kb] ?? '';
+    for (const yEntry of toEntries) {
+      const bv = yEntry.hasAny ? yEntry.tokens.map((t) => t ?? '*').join('\u0000') : '';
       const bucket = byTarget.get(bv);
-      if (bucket) bucket.push(y);
-      else byTarget.set(bv, [y]);
+      if (bucket) bucket.push(yEntry.dev);
+      else byTarget.set(bv, [yEntry.dev]);
     }
     for (const ys of byTarget.values()) {
       froms.forEach((x, i) => {
@@ -464,32 +655,129 @@ function devicePairs(l: VLink, from: DevBox[], to: DevBox[], sameGroup = false):
     }
     return out;
   }
+
   const rrAt = new Map<string, number>();
-  for (const x of froms) {
-    const av = ka ? x.values[ka] : undefined;
-    const pv = av === undefined ? undefined : peer(av);
-    if (av !== undefined && pv === undefined) continue;
-    const ys = tos.filter((y) => { const bv = kb ? y.values[kb] : undefined; return pv === undefined || bv === undefined || bv === pv; });
+
+  if (l.map.length > 0) {
+    interface TargetEntry {
+      readonly targetKey: string;
+      readonly toBinding: Record<string, string>;
+      readonly fromBindings: Record<string, string>[];
+      readonly ys: DevBox[];
+    }
+    const targetByKey = new Map<string, TargetEntry>();
+    for (const m of l.map) {
+      const targetKey = toTpl ? m.to : '';
+      let te = targetByKey.get(targetKey);
+      if (!te) {
+        const toBinding = toTpl ? matchKeyTemplate(toTpl, m.to, bCtx.group, bCtx.model) : {};
+        if (!toBinding) continue;
+        const ys = toEntries
+          .filter((ye) => matchesTemplateBinding(toTpl, ye.tokens, ye.hasAny, toBinding))
+          .map((ye) => ye.dev);
+        te = { targetKey, toBinding, fromBindings: [], ys };
+        targetByKey.set(targetKey, te);
+      }
+      for (const fk of m.from) {
+        const fb = fromTpl ? matchKeyTemplate(fromTpl, fk, aCtx.group, aCtx.model) : {};
+        if (fb) te.fromBindings.push(fb);
+      }
+    }
+    const targetEntries = [...targetByKey.values()].filter((te) => te.fromBindings.length > 0);
+    if (!targetEntries.length) return out;
+
+    for (const xe of fromEntries) {
+      const matched =
+        !fromTpl || !xe.hasAny
+          ? targetEntries
+          : targetEntries.filter((te) =>
+              te.fromBindings.some((fb) => matchesTemplateBinding(fromTpl, xe.tokens, true, fb)),
+            );
+      if (!matched.length) continue;
+
+      if (l.pattern === 'mesh') {
+        const ys =
+          matched.length === 1
+            ? matched[0].ys
+            : (() => {
+                const inAny = new Set<DevBox>();
+                for (const te of matched) {
+                  for (const y of te.ys) inAny.add(y);
+                }
+                return tos.filter((y) => inAny.has(y));
+              })();
+        const xi = idxOf?.get(xe.dev) ?? -1;
+        for (const y of ys) {
+          const yi = idxOf?.get(y) ?? -1;
+          if (sameInst && yi <= xi) continue;
+          if (sameGroup && y === xe.dev) continue;
+          out.push([xe.dev, y]);
+        }
+      } else {
+        for (const te of matched) {
+          const { ys, targetKey } = te;
+          if (!ys.length) continue;
+          const at = rrAt.get(targetKey) ?? 0;
+          let y = ys[at % ys.length];
+          if (sameGroup && y === xe.dev && ys.length > 1) y = ys[(at + 1) % ys.length];
+          if (!sameGroup || y !== xe.dev) out.push([xe.dev, y]);
+          rrAt.set(targetKey, at + 1);
+        }
+      }
+    }
+    return out;
+  }
+
+  const sameSkeleton = Boolean(fromTpl && toTpl && templatesShareSkeleton(fromTpl, toTpl));
+  const toPosMap = new Map(tos.map((d, i) => [d, i]));
+
+  const unmappedPairMatches = (xe: ResolvedDevTokens, ye: ResolvedDevTokens): boolean => {
+    if (!fromTpl || !toTpl || !xe.hasAny || !ye.hasAny) return true;
+    if (xe.allKnown && ye.allKnown) return xe.rendered === ye.rendered;
+    if (sameSkeleton) {
+      for (let i = 0; i < fromTpl.vars.length; i++) {
+        const av = xe.tokens[i];
+        const bv = ye.tokens[i];
+        if (av !== undefined && bv !== undefined && av !== bv) return false;
+      }
+      return true;
+    }
+    if (xe.allKnown) {
+      const bFromA = matchKeyTemplate(toTpl, xe.rendered!, bCtx.group, bCtx.model);
+      return bFromA ? matchesTemplateBinding(toTpl, ye.tokens, true, bFromA) : false;
+    }
+    if (ye.allKnown) {
+      const aFromB = matchKeyTemplate(fromTpl, ye.rendered!, aCtx.group, aCtx.model);
+      return aFromB ? matchesTemplateBinding(fromTpl, xe.tokens, true, aFromB) : false;
+    }
+    return true;
+  };
+
+  for (const xe of fromEntries) {
+    const ys: DevBox[] = [];
+    for (const ye of toEntries) {
+      if (unmappedPairMatches(xe, ye)) ys.push(ye.dev);
+    }
     if (!ys.length) continue;
     if (l.pattern === 'mesh') {
-      const xi = idxOf?.get(x) ?? -1;
+      const xi = idxOf?.get(xe.dev) ?? -1;
       for (const y of ys) {
         const yi = idxOf?.get(y) ?? -1;
         if (sameInst && yi <= xi) continue;
-        if (sameGroup && y === x) continue;
-        out.push([x, y]);
+        if (sameGroup && y === xe.dev) continue;
+        out.push([xe.dev, y]);
       }
     } else if (sameInst) {
       if (ys.length > 1) {
-        const pos = ys.indexOf(x);
-        if (pos >= 0) out.push([x, ys[(pos + 1) % ys.length]]);
+        const pos = ys.indexOf(xe.dev);
+        if (pos >= 0) out.push([xe.dev, ys[(pos + 1) % ys.length]]);
       }
     } else {
-      const targetKey = kb ? (pv ?? '') : '';
+      const targetKey = toTpl ? ys.map((y) => toPosMap.get(y)).join(',') : '';
       const at = rrAt.get(targetKey) ?? 0;
       let y = ys[at % ys.length];
-      if (sameGroup && y === x && ys.length > 1) y = ys[(at + 1) % ys.length];
-      if (!sameGroup || y !== x) out.push([x, y]);
+      if (sameGroup && y === xe.dev && ys.length > 1) y = ys[(at + 1) % ys.length];
+      if (!sameGroup || y !== xe.dev) out.push([xe.dev, y]);
       rrAt.set(targetKey, at + 1);
     }
   }
