@@ -41,6 +41,8 @@ export interface IntervalAnalyzedPartition {
   readonly domainValues: readonly string[];
   /** Fast lookup from value string -> interval index when this partition has a single root occurrence per value. */
   readonly singleIntervalByValue?: ReadonlyMap<string, number>;
+  /** True iff every declared value in `domainValues` has the same positive member total across the group. */
+  readonly uniformValueTotal: boolean;
   readonly bucketMax: number;
 }
 
@@ -721,6 +723,7 @@ function buildGroupPartitionModelUncached(group: PartitionGroupInput): GroupPart
         ends,
         values,
         domainValues,
+        uniformValueTotal: true,
         bucketMax,
       };
       analyzed.push(entry);
@@ -736,6 +739,7 @@ function buildGroupPartitionModelUncached(group: PartitionGroupInput): GroupPart
     let sum = 0;
     let positiveCount = 0;
     let maxEntry = 1;
+    let minEntry = Infinity;
     const domainValues: string[] = [];
     for (const [k, v] of rawEntries) {
       if (!k || !Number.isSafeInteger(v) || v < 0) return undefined;
@@ -745,8 +749,10 @@ function buildGroupPartitionModelUncached(group: PartitionGroupInput): GroupPart
         positiveCount++;
         if (v > maxEntry) maxEntry = v;
       }
+      if (v < minEntry) minEntry = v;
     }
     if (sum <= 0 || positiveCount === 0) return undefined;
+    const uniformValueTotal = minEntry === maxEntry;
 
     if (!parent) {
       if (sum !== total) return undefined;
@@ -778,6 +784,7 @@ function buildGroupPartitionModelUncached(group: PartitionGroupInput): GroupPart
         values,
         domainValues,
         singleIntervalByValue,
+        uniformValueTotal,
         bucketMax: maxEntry,
       };
       analyzed.push(entry);
@@ -814,6 +821,7 @@ function buildGroupPartitionModelUncached(group: PartitionGroupInput): GroupPart
         ends,
         values,
         domainValues,
+        uniformValueTotal,
         bucketMax: maxEntry,
       };
       analyzed.push(entry);
@@ -851,6 +859,7 @@ function buildGroupPartitionModelUncached(group: PartitionGroupInput): GroupPart
         ends,
         values,
         domainValues,
+        uniformValueTotal,
         bucketMax: maxEntry,
       };
       analyzed.push(entry);

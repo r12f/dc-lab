@@ -111,7 +111,6 @@ export interface RuleAnchor { link: number; x: number; y: number }
 export interface TopoDiagram { width: number; height: number; boxes: GroupBox[]; lines: LinkLine[]; rules: RuleAnchor[] }
 
 const fmt = (n: number) => (Number.isInteger(n) ? n.toLocaleString('en-US') : n.toFixed(1));
-const fmtPlain = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
 const rowW = (xs: { w: number }[], gap: number) => xs.reduce((s, x) => s + x.w, 0) + Math.max(0, xs.length - 1) * gap;
 
 /** Tier of each group: one above the highest group linking into it (from -> to). */
@@ -318,18 +317,19 @@ function groupCaption(group: VGroup, keys: readonly string[], model: GroupPartit
     .map((k, idx) => {
       const p = group.partitions.find((x) => x.key === k)!;
       if (p.sizes) return k;
-      if (!model || p.count <= 0) return `${k} ${p.count} x ${fmtPlain(p.size)}`;
-      let perSet: number;
+      if (!model || p.count <= 0) {
+        return !p.per && p.count > 0 && Number.isSafeInteger(p.size) && p.size >= 1 ? `${k} ${p.count} x ${p.size}` : k;
+      }
+      let perSet: number | undefined;
       if (idx === 0 || model.flatNestsInside(keys[0], k)) {
         perSet = group.count / p.count;
       } else {
-        const outerP = group.partitions.find((x) => x.key === keys[0]);
-        const outerCount = outerP?.sizes
-          ? Object.values(outerP.sizes).filter((v) => v > 0).length || outerP.count
-          : (outerP?.count ?? 1);
-        perSet = outerCount > 0 ? group.count / (outerCount * p.count) : p.size;
+        const outerAp = model.byKey.get(keys[0]);
+        if (outerAp && (outerAp.kind === 'equal' || outerAp.uniformValueTotal) && outerAp.count > 0) {
+          perSet = group.count / (outerAp.count * p.count);
+        }
       }
-      return `${k} ${p.count} x ${fmtPlain(perSet)}`;
+      return perSet !== undefined && Number.isSafeInteger(perSet) && perSet >= 1 ? `${k} ${p.count} x ${perSet}` : k;
     })
     .join(' › ');
 }
