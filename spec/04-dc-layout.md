@@ -229,12 +229,12 @@ for problems.
   SW → FH → trunk → FH → server is one hop) (A and B devices outlined in the
   accent, labelled `A ·` / `B ·`), devices of one rack inside a rack box
   (titled `<design name> · <rack label>`, e.g. `GPU Compute Rack · Row1-09`; inside a design group just the rack label); one line per cable TYPE per box pair, each
-  type in its own colour (legend under the title) and on its own offset so types never share a line; the badge is
+  type in its own colour (legend under the title; the drawing widens and wraps extra legend rows to fit both the summary heading and every cable-type legend item) and on its own offset so types never share a line; the badge is
   the number of cables, hover shows `N × <cable type> · M ports`. Cross-rack links are solid, in-rack dashed; links within one
   column bracket out to the left, each on its own lane (shortest innermost; the column
   widens to fit them, so no line leaves the drawing). Rack blocks collapse: click the block header (▾ / ▸) to fold it
   into one summary box (`N devices`, `7x Console Server, 5x Switch…`); its links attach to the box (summed), links
-  inside it are dropped. Blocks with more than 8 devices start collapsed. Racks of one design in a column sit in a design
+  inside it are dropped from the drawn lines while the trace summary heading and cable-type legend retain the full trace's device, cable and port totals. Blocks with more than 8 devices start collapsed. Racks of one design in a column sit in a design
   group block one level up (`16x GPU Rack`); folded it shows one summary (`16 racks · 192 devices`), unfolded the
   rack blocks inside it. Groups start folded. **Drag** a top-level block (anywhere on it) to
   move it with everything inside; lines re-route to follow and the drawing grows to fit. Moves are kept per trace

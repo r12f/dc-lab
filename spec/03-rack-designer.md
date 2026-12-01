@@ -178,13 +178,13 @@ devices stay in place but are drawn faded and links touching them are not drawn.
 before the zoom buttons (highlighted while some are hidden). It drops down a checkbox per placed device (fillers
 left out), the count of links drawn, and **All** / **None**; outside click or Escape closes it. Unchecked devices
 are not drawn, and neither is any link with an end on one of them (a link is drawn only when both its devices
-are checked). Drawing only: selection, Assign and cross-rack marks work on the full design. Kept per design for
+are checked). Drawing only: cabled connector shading, `· cabled` hover status, click-to-open run, selection, Assign and cross-rack marks work on the full design. Kept per design for
 the session (not saved).
 
 **Cable filter (Elevation and Cabling)**: a **Cables n/m ▾** dropdown after Devices lists every cable item used in
 the design (the leaf items of Optics / Cables, so a Y-cable or a shuffle can be picked on its own), grouped under
 its type heading (DAC, AEC, AOC, Power, SMF, MMF, Other) in the Optics / Cables order, each with its cable count.
-Runs of an unchecked item are not drawn. Modules (transceivers) are not cables and are not listed. Kept per design
+Runs of an unchecked item are not drawn as cable lines, while ports wired by those runs on visible devices keep their cabled fill, `· cabled` hover status, and click-to-open run behaviour. Modules (transceivers) are not cables and are not listed. Kept per design
 for the session (not saved).
 
 **Views (Elevation and Cabling)**: a **Views n/2 ▾** dropdown (toolbar order: Views, Devices, Cables, then zoom) with Front and Rear (both by default; at least one

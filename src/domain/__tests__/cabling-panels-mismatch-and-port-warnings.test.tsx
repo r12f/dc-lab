@@ -654,7 +654,7 @@ describe('Rack Designer (designer.canvas.viewport) and DC Layout (layout.right.c
       await clickDesignerPort('sw2|qsfp28/1|');
       await clickDesignerPort('sw1|qsfp28/5|');
       expect(designerLabels()[0]).toContain('Cable (2 fit)');
-      expect(designerWarns()).toEqual(['qsfp28/1 is already connected']);
+      expect(designerWarns()).toEqual(['SW2 qsfp28/1 is already connected']);
       expect(designerButtons().find((b) => b.textContent.startsWith('Assign'))!.disabled).toBe(true);
 
       // Clear, mark SW2 ports 5..8 cross-rack, then select SW2 port 5 (cross-rack) + SW1 port 5 -> warns `is a cross-rack port`.
@@ -672,7 +672,7 @@ describe('Rack Designer (designer.canvas.viewport) and DC Layout (layout.right.c
       await clickDesignerPort('sw2|qsfp28/5|');
       await clickDesignerPort('sw1|qsfp28/5|');
       expect(designerLabels()[0]).toContain('Cable (2 fit)');
-      expect(designerWarns()).toEqual(['qsfp28/5 is a cross-rack port']);
+      expect(designerWarns()).toEqual(['SW2 qsfp28/5 is a cross-rack port']);
       expect(designerButtons().find((b) => b.textContent.startsWith('Assign'))!.disabled).toBe(true);
 
       // Physically incompatible ports (`qsfp28/9` + `psu/1`) still show `Cable (0 fit)` / `No cable fits the selection`.

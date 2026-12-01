@@ -2,7 +2,17 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import type { Library } from '../../domain/library/library';
 import type { DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
-import { defaultCollapsed, moveBlocks, topBlockOf, TRACE_GEOM, traceDisplayName, traceDrawing, type TopoTrace, type TraceEdge } from '../../domain/layout/topo-trace';
+import {
+  defaultCollapsed,
+  layoutTraceHeader,
+  moveBlocks,
+  topBlockOf,
+  TRACE_GEOM,
+  traceDisplayName,
+  traceDrawing,
+  type TopoTrace,
+  type TraceEdge,
+} from '../../domain/layout/topo-trace';
 import { useTraces, type BlockOffset } from '../../state/traces';
 import { categoryStyle, LAYOUT_PAINT, paint, RACK_FRAME } from '../../theme/paint';
 
@@ -117,21 +127,20 @@ export function TraceView({ ref, lib, designs, layout, trace, initialCollapsed }
     if (typeof ref === 'function') ref(el);
     else if (ref) (ref as { current: SVGSVGElement | null }).current = el;
   };
-  const mediaName = (id: string) => lib.cableMedia.get(id)?.name ?? id.replace(/^via:/, 'via ');
   const byKey = new Map(d.nodes.map((n) => [n.key, n]));
   const G = TRACE_GEOM;
-  const title = 50;
   // Each cable type in the trace gets its own colour (catalog colours repeat, e.g. two blue copper types) and its own
   // offset, so lines of different types never run on top of each other, even on a shared trunk.
-  const types = [...new Set(d.edges.map((e) => e.mediaId))].sort((x, y) => (mediaName(x) < mediaName(y) ? -1 : 1));
+  const types = d.mediaIds;
   const typeIdx = new Map(types.map((m, i) => [m, i]));
-  const colorOf = (m: string) => LAYOUT_PAINT.traces[typeIdx.get(m)! % LAYOUT_PAINT.traces.length];
+  const colorOf = (m: string) => LAYOUT_PAINT.traces[(typeIdx.get(m) ?? 0) % LAYOUT_PAINT.traces.length];
+  const parStep = Math.min(PAR, 32 / Math.max(1, types.length - 1));
   const lines = d.edges.map((e) => {
     const [p, q] = [byKey.get(e.a)!, byKey.get(e.b)!].sort((m, n) => m.x - n.x || m.y - n.y);
     let pts: { x: number; y: number }[];
     let badge: { x: number; y: number };
     // Parallel lines of one box pair (one per cable type) sit PAR px apart, centred on the box middle.
-    const off = (typeIdx.get(e.mediaId)! - (types.length - 1) / 2) * PAR;
+    const off = ((typeIdx.get(e.mediaId) ?? 0) - (types.length - 1) / 2) * parStep;
     const [py, qy] = [p.y + p.h / 2 + off, q.y + q.h / 2 + off];
     if (q.x < p.x + p.w + 24) {
       // Same column (or blocks dragged over each other): a bracket out to the left on its own lane. Badge on it.
@@ -147,19 +156,19 @@ export function TraceView({ ref, lib, designs, layout, trace, initialCollapsed }
     }
     return { e, pts, badge };
   });
-  const height = d.height + title;
   const heading = traceDisplayName(lib, designs, layout, trace);
+  const header = layoutTraceHeader(lib, d, heading);
   return (
-    <svg ref={setRef} width={d.width} viewBox={`0 ${-title} ${d.width} ${height}`} fontSize={FONT} style={{ display: 'block' }}>
-      <rect x={0} y={-title} width={d.width} height={height} fill={paint.paper} />
-      <text x={G.margin} y={-title + 18} fontSize={14} fontWeight={700} fill={paint.ink}>
-        {`${heading} · ${d.racks.filter((r) => r.level === 0).reduce((n, r) => n + r.devices, 0)} devices · ${d.edges.reduce((n, e) => n + e.cables, 0)} cables · ${d.edges.reduce((n, e) => n + e.count, 0)} ports`}
+    <svg ref={setRef} width={header.svgWidth} viewBox={`0 ${-header.titleHeight} ${header.svgWidth} ${header.svgHeight}`} fontSize={FONT} style={{ display: 'block' }}>
+      <rect x={0} y={-header.titleHeight} width={header.svgWidth} height={header.svgHeight} fill={paint.paper} />
+      <text x={G.margin} y={-header.titleHeight + 18} fontSize={14} fontWeight={700} fill={paint.ink}>
+        {header.summaryText}
       </text>
       {/* Legend: one swatch per cable type, after the title. */}
-      {types.map((m, i) => (
-        <g key={`lg${m}`} transform={`translate(${G.margin + i * 240}, ${-title + 38})`}>
-          <line x1={0} y1={0} x2={22} y2={0} stroke={colorOf(m)} strokeWidth={2.2} />
-          <text x={28} y={4} fontSize={11} fill={paint.ink}>{mediaName(m).length > 34 ? `${mediaName(m).slice(0, 33)}…` : mediaName(m)}<title>{mediaName(m)}</title></text>
+      {header.legend.map((item) => (
+        <g key={`lg${item.mediaId}`} transform={`translate(${item.x}, ${item.y})`}>
+          <line x1={0} y1={0} x2={22} y2={0} stroke={colorOf(item.mediaId)} strokeWidth={2.2} />
+          <text x={28} y={4} fontSize={11} fill={paint.ink}>{item.label}<title>{item.fullLabel}</title></text>
         </g>
       ))}
       {/* Design groups first, the racks inside them on top (SVG has no z-index). */}
