@@ -587,12 +587,15 @@ interface InstanceSlice {
   rackCounts: Map<number, number>;
   /** Exact ordered target bucket/rack per member in this instance (only built when needed for `round-robin`). */
   memberRacks?: number[];
+  /** Exact ordered 0-based group member index per member in this instance (only built for intra-group `round-robin`). */
+  memberIds?: number[];
 }
 
 function groupRunsIntoInstances(
   runs: readonly MemberRun[],
   end: VEnd,
   needOrderedMembers: boolean,
+  needMemberIds = false,
 ): Map<string, InstanceSlice> {
   const filterEntries = Object.entries(end.filters).map(([k, expr]) => ({
     k,
@@ -605,16 +608,23 @@ function groupRunsIntoInstances(
   const hasIndexFilter = filterEntries.some((f) => f.isIndex);
 
   const out = new Map<string, InstanceSlice>();
-  const addCount = (instKey: string, rackIdx: number, count: number) => {
+  const addCount = (instKey: string, rackIdx: number, count: number, memberStart: number) => {
     if (count <= 0 || rackIdx < 0) return;
     let slice = out.get(instKey);
     if (!slice) {
-      slice = { rackCounts: new Map(), ...(needOrderedMembers ? { memberRacks: [] } : {}) };
+      slice = {
+        rackCounts: new Map(),
+        ...(needOrderedMembers ? { memberRacks: [] } : {}),
+        ...(needMemberIds ? { memberIds: [] } : {}),
+      };
       out.set(instKey, slice);
     }
     slice.rackCounts.set(rackIdx, (slice.rackCounts.get(rackIdx) ?? 0) + count);
     if (slice.memberRacks) {
       for (let i = 0; i < count; i++) slice.memberRacks.push(rackIdx);
+    }
+    if (slice.memberIds) {
+      for (let i = 0; i < count; i++) slice.memberIds.push(memberStart + i);
     }
   };
 
@@ -667,7 +677,7 @@ function groupRunsIntoInstances(
 
     if (!hasIndexFilter && !hasIndexInKey) {
       const k = evalKey(run.values, run.startIndices, 0);
-      if (k !== undefined) addCount(k, run.rackIdx, run.count);
+      if (k !== undefined) addCount(k, run.rackIdx, run.count, run.memberStart);
       continue;
     }
 
@@ -683,7 +693,7 @@ function groupRunsIntoInstances(
       }
       if (!ok) continue;
       const k = evalKey(run.values, run.startIndices, offset);
-      if (k !== undefined) addCount(k, run.rackIdx, 1);
+      if (k !== undefined) addCount(k, run.rackIdx, 1, run.memberStart + offset);
     }
   }
 
@@ -747,6 +757,63 @@ function pairInstanceSlices(
   return pairs;
 }
 
+/**
+ * Emits `(fromTarget, toTarget)` bucket/rack pairs across `paired` instance slices with the exact `round-robin`
+ * semantics of `expandVirtualLinks` (`src/domain/topo/expand.ts`):
+ * - Intra-group self-instance rings (`sameInstance`) pair member `i` with `(i + 1) % n` when `n > 1` (and emit `0`
+ *   pairs when `n <= 1`);
+ * - Non-self-instance slices advance a shared `rrCursor` per destination slice `tSlice` across all `from` slices
+ *   targeting `tSlice`, skipping self-pairing (`peer === from` -> `(rrAt + 1) % n`) on intra-group slices with `n > 1`.
+ */
+function forEachRoundRobinTargetPair(
+  paired: readonly [InstanceSlice, InstanceSlice][],
+  sameGroup: boolean,
+  onPair: (fromTarget: number, toTarget: number) => void,
+): void {
+  const rrCursor = new Map<InstanceSlice, number>();
+  for (const [fSlice, tSlice] of paired) {
+    const fMembers = fSlice.memberRacks ?? [];
+    const tMembers = tSlice.memberRacks ?? [];
+    if (!tMembers.length) continue;
+
+    let sameInstance = false;
+    if (sameGroup) {
+      const fIds = fSlice.memberIds;
+      const tIds = tSlice.memberIds;
+      if (fIds && tIds && fIds.length === tIds.length) {
+        sameInstance = true;
+        for (let i = 0; i < fIds.length; i++) {
+          if (fIds[i] !== tIds[i]) {
+            sameInstance = false;
+            break;
+          }
+        }
+      }
+    }
+
+    if (sameInstance) {
+      if (tMembers.length > 1) {
+        for (let i = 0; i < fMembers.length; i++) {
+          onPair(fMembers[i], tMembers[(i + 1) % tMembers.length]);
+        }
+      }
+      continue;
+    }
+
+    const fIds = sameGroup ? fSlice.memberIds : undefined;
+    const tIds = sameGroup ? tSlice.memberIds : undefined;
+    let rrAt = rrCursor.get(tSlice) ?? 0;
+    for (let i = 0; i < fMembers.length; i++, rrAt++) {
+      let peerIdx = rrAt % tMembers.length;
+      if (fIds && tIds && tIds[peerIdx] === fIds[i] && tMembers.length > 1) {
+        peerIdx = (rrAt + 1) % tMembers.length;
+      }
+      onPair(fMembers[i], tMembers[peerIdx]);
+    }
+    rrCursor.set(tSlice, rrAt);
+  }
+}
+
 const POD_CONCENTRATION_THRESHOLD = 0.8;
 
 function blocksAsTargetRuns(blocks: readonly PartBlock[], targetOfBlock: Int32Array): MemberRun[] {
@@ -794,35 +861,32 @@ function findConcentratedPodMapping(
   };
 
   for (const link of links) {
+    if (link.perPair <= 0) continue;
     const gIsFrom = link.from.group === group.name;
     const peerName = gIsFrom ? link.to.group : link.from.group;
     const peerBlocks = blocksByGroup.get(peerName);
     const peerPods = podOfGroupBlocks.get(peerName);
     if (!peerBlocks || !peerPods) continue;
 
-    const uw = unitWeightOfLink.get(link.index) ?? (link.perPair || 1);
+    const uw = unitWeightOfLink.get(link.index) ?? link.perPair;
     const isRR = link.pattern === 'round-robin';
+    const sameGroup = link.from.group === link.to.group;
     const peerRuns = blocksAsTargetRuns(peerBlocks, peerPods);
 
-    const fromInst = groupRunsIntoInstances(gIsFrom ? gRuns : peerRuns, link.from, isRR);
-    const toInst = groupRunsIntoInstances(gIsFrom ? peerRuns : gRuns, link.to, isRR);
+    const fromInst = groupRunsIntoInstances(gIsFrom ? gRuns : peerRuns, link.from, isRR, isRR && sameGroup);
+    const toInst = groupRunsIntoInstances(gIsFrom ? peerRuns : gRuns, link.to, isRR, isRR && sameGroup);
     const paired = pairInstanceSlices(link, fromInst, toInst);
 
-    for (const [fSlice, tSlice] of paired) {
-      if (isRR) {
-        const fMembers = fSlice.memberRacks ?? [];
-        const tMembers = tSlice.memberRacks ?? [];
-        if (!tMembers.length) continue;
-        for (let i = 0; i < fMembers.length; i++) {
-          const fm = fMembers[i];
-          const tm = tMembers[i % tMembers.length];
-          const b = gIsFrom ? fm : tm;
-          const p = gIsFrom ? tm : fm;
-          addBucketPodWeight(b, p, uw);
-        }
-        continue;
-      }
+    if (isRR) {
+      forEachRoundRobinTargetPair(paired, sameGroup, (fm, tm) => {
+        const b = gIsFrom ? fm : tm;
+        const p = gIsFrom ? tm : fm;
+        addBucketPodWeight(b, p, uw);
+      });
+      continue;
+    }
 
+    for (const [fSlice, tSlice] of paired) {
       const gSide = gIsFrom ? fSlice.rackCounts : tSlice.rackCounts;
       const pSide = gIsFrom ? tSlice.rackCounts : fSlice.rackCounts;
       if (gSide.size === 0 || pSide.size === 0) continue;
@@ -1307,29 +1371,28 @@ function buildRackGraph(
   const bicliques: MeshBiclique[] = [];
 
   for (const link of topo.links) {
+    if (link.perPair <= 0) continue;
     const fromRuns = runsByGroup.get(link.from.group);
     const toRuns = runsByGroup.get(link.to.group);
     if (!fromRuns?.length || !toRuns?.length) continue;
 
-    const unitWeight = unitWeightOfLink.get(link.index) ?? (link.perPair || 1);
+    const unitWeight = unitWeightOfLink.get(link.index) ?? link.perPair;
     const isRR = link.pattern === 'round-robin';
-    const selfMesh = !isRR && link.from.group === link.to.group && isSelfInstanceLink(link);
+    const sameGroup = link.from.group === link.to.group;
+    const selfMesh = !isRR && sameGroup && isSelfInstanceLink(link);
 
-    const fromInst = groupRunsIntoInstances(fromRuns, link.from, isRR);
-    const toInst = groupRunsIntoInstances(toRuns, link.to, isRR);
+    const fromInst = groupRunsIntoInstances(fromRuns, link.from, isRR, isRR && sameGroup);
+    const toInst = groupRunsIntoInstances(toRuns, link.to, isRR, isRR && sameGroup);
     const paired = pairInstanceSlices(link, fromInst, toInst);
 
-    for (const [fSlice, tSlice] of paired) {
-      if (isRR) {
-        const fMembers = fSlice.memberRacks ?? [];
-        const tMembers = tSlice.memberRacks ?? [];
-        if (!tMembers.length) continue;
-        for (let i = 0; i < fMembers.length; i++) {
-          collector.add(fMembers[i], tMembers[i % tMembers.length], unitWeight);
-        }
-        continue;
-      }
+    if (isRR) {
+      forEachRoundRobinTargetPair(paired, sameGroup, (ra, rb) => {
+        collector.add(ra, rb, unitWeight);
+      });
+      continue;
+    }
 
+    for (const [fSlice, tSlice] of paired) {
       if (selfMesh) {
         const entries = [...fSlice.rackCounts.entries()];
         for (let i = 0; i < entries.length; i++) {
@@ -3915,7 +3978,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
     unitWeightOfLink.set(l.index, l.perPair || 1);
   }
   for (const row of bom.cableBom) {
-    const linkSpec = topo.links.find((l) => l.name === row.link && l.links === row.links);
+    const linkSpec = topo.links[row.linkIndex] ?? topo.links.find((l) => l.name === row.link && l.links === row.links);
     if (linkSpec && row.links !== undefined && row.links > 0 && row.qty !== undefined && row.qty > 0) {
       unitWeightOfLink.set(linkSpec.index, (linkSpec.perPair || 1) * (row.qty / row.links));
     }

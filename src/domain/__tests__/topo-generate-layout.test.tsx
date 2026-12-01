@@ -12,6 +12,8 @@ import { floorWarnings } from '../layout/floor-plan';
 import { buildDcBom, computeDcMetrics } from '../layout/metrics';
 import type { DesignLookup } from '../layout/tiles';
 import { parseVirtual, TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
+import { estimateTopoBom } from '../topo/bom';
+import { expandTopoConnections } from '../topo/connections';
 import { DEFAULT_OPTIONS, layoutDiagram } from '../topo/diagram';
 import { topoDoc } from '../topo/edit';
 import { useAppStore } from '../../state/store';
@@ -1099,5 +1101,137 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       expect(seq).toEqual(['tor-600', 'srv-600', 'srv-600', 'srv-600', 'srv-600', 'tor-600']);
     }
     expect(commitEnds.synthesis.averageCableLengthM).toBeGreaterThan(commitCenter.synthesis.averageCableLengthM);
+  });
+
+  it('previews exact Cross-rack cables, Avg cable length, and partial-row centering in GenerateLayoutDialog for intra-group rings and multi-slice round-robin', () => {
+    const switchRack = {
+      ...newDesign('switch-rack', 'Switch Rack', 'network-48ru-600', 'SWR'),
+      placements: [newPlacement('sw-1', 'switch-32x800g-osfp', 'SW-1', { kind: 'rack', position: 24, face: 'front' })],
+    };
+    const dualSwitchRack = {
+      ...newDesign('dual-switch-rack', 'Dual Switch Rack', 'network-48ru-600', 'DSW'),
+      placements: [
+        newPlacement('sw-1', 'switch-32x800g-osfp', 'SW-1', { kind: 'rack', position: 20, face: 'front' }),
+        newPlacement('sw-2', 'switch-32x800g-osfp', 'SW-2', { kind: 'rack', position: 24, face: 'front' }),
+      ],
+    };
+    const rackDesigns = [switchRack, dualSwitchRack];
+    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+
+    // 1. `acme-torus-ring`: Topo BOM bills 32 MPO-12 cables across 8 single-switch racks (`16 × 2`);
+    //    `GenerateLayoutDialog` Preview displays `Cross-rack cables = 32`, non-zero `Avg cable length`, and centers `R02-03..04`.
+    const ringYaml = [
+      'topology: acme-torus-ring',
+      'version: 1',
+      'dc:',
+      '  tiles_per_row: 6',
+      'device_set_groups:',
+      '  ring:',
+      '    role: switch',
+      '    count: 8',
+      '    device_type: switch-32x800g-osfp',
+      '    rack_design: switch-rack',
+      '    ports:',
+      '      peer:',
+      '        ports: osfp{1-4}',
+      '        optic: osfp-800g-2xdr4-ihs',
+      'topo:',
+      '  - name: ring-links',
+      '    from: { group: ring, ports: peer }',
+      '    to:   { group: ring, ports: peer }',
+      '    pattern: { type: round-robin, per_pair: 2 }',
+      '    cable: mpo12-smf',
+    ].join('\n');
+
+    const ringVirt = parseVirtual(ringYaml);
+    expect(ringVirt.problems).toEqual([]);
+    const ringBom = estimateTopoBom(lib, ringVirt, {});
+    expect(ringBom.links).toBe(16);
+    expect(ringBom.cableBom[0]?.qty).toBe(32);
+
+    const ringDialogHtml = renderToStaticMarkup(
+      <GenerateLayoutDialog
+        topo={{ id: 'topo-ring', name: 'acme-torus-ring', source: ringYaml }}
+        virtual={ringVirt}
+        lib={lib}
+        rackDesigns={rackDesigns}
+        existingLayouts={[]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    );
+    expect(ringDialogHtml).toContain('<div class="stat-label">Total racks</div><div class="stat-value">8</div>');
+    expect(ringDialogHtml).toContain('<div class="stat-label">Cross-rack cables</div><div class="stat-value">32</div>');
+    expect(ringDialogHtml).not.toContain('<div class="stat-label">Avg cable length</div><div class="stat-value">0.0 m</div>');
+
+    const ringCommit = buildGeneratedLayoutCommit({
+      topo: { name: 'acme-torus-ring', source: ringYaml },
+      virtual: ringVirt,
+      lib,
+      rackDesigns,
+      existingLayouts: [],
+      layoutName: 'acme-torus-ring',
+    });
+    expect(
+      ringCommit.layout.assignments
+        .filter((a) => a.rowId === 'row-2')
+        .sort((a, b) => a.startTile - b.startTile)
+        .map((a) => a.label),
+    ).toEqual(['R02-03', 'R02-04']);
+
+    // 2. `acme-plane-rr`: `expandTopoConnections` pairs `t1-k <-> t2-k` (`k = 1..4`) inside 4 co-located `Dual Switch Rack`s;
+    //    `GenerateLayoutDialog` Preview displays `Cross-rack cables = 0` and `Avg cable length = 0.0 m`.
+    const planeRrYaml = [
+      'topology: acme-plane-rr',
+      'version: 1',
+      'device_set_groups:',
+      '  t1:',
+      '    role: leaf',
+      '    count: 4',
+      '    device_type: switch-32x800g-osfp',
+      '    rack_design: dual-switch-rack',
+      '    partitions:',
+      '      - { key: plane, count: 2 }',
+      '    ports:',
+      '      up: osfp{1-2}',
+      '  t2:',
+      '    role: spine',
+      '    count: 4',
+      '    device_type: switch-32x800g-osfp',
+      '    rack_design: dual-switch-rack',
+      '    ports:',
+      '      down: osfp{1-2}',
+      'topo:',
+      '  - name: t1-t2',
+      '    from: { group: t1, key: "${plane}", ports: up }',
+      '    to:   { group: t2, ports: down }',
+      '    pattern: { type: round-robin, per_pair: 1 }',
+      '    cable: dac-800g',
+    ].join('\n');
+
+    const planeRrVirt = parseVirtual(planeRrYaml);
+    expect(planeRrVirt.problems).toEqual([]);
+    const conns = expandTopoConnections(lib, planeRrVirt);
+    expect(conns.map((c) => `${c.fromDeviceId}<->${c.toDeviceId}`)).toEqual([
+      't1-1<->t2-1',
+      't1-2<->t2-2',
+      't1-3<->t2-3',
+      't1-4<->t2-4',
+    ]);
+
+    const planeRrDialogHtml = renderToStaticMarkup(
+      <GenerateLayoutDialog
+        topo={{ id: 'topo-plane-rr', name: 'acme-plane-rr', source: planeRrYaml }}
+        virtual={planeRrVirt}
+        lib={lib}
+        rackDesigns={rackDesigns}
+        existingLayouts={[]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    );
+    expect(planeRrDialogHtml).toContain('<div class="stat-label">Total racks</div><div class="stat-value">4</div>');
+    expect(planeRrDialogHtml).toContain('<div class="stat-label">Cross-rack cables</div><div class="stat-value">0</div>');
+    expect(planeRrDialogHtml).toContain('<div class="stat-label">Avg cable length</div><div class="stat-value">0.0 m</div>');
   });
 });
