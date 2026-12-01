@@ -51,8 +51,22 @@ export const M = {
   grid: { cell: 7, head: 24, left: 12 },
 } as const;
 
-/** A drawn device: label, and the key values that place it (`index`: its number inside its innermost set). */
-export interface DevBox { label: string; title: string; x: number; y: number; w: number; h: number; values: Record<string, string>; index?: number }
+/** A drawn device: label, and the partition key values and 1-based `<key>.index` positions that place it. */
+export interface DevBox {
+  label: string;
+  title: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  values: Record<string, string>;
+  /** 1-based `<key>.index` within each partition key's set. */
+  indices?: Record<string, number>;
+  /** 0-based member index in `0 .. group.count - 1` when resolved. */
+  memberIdx?: number;
+  /** Position inside its innermost drawn set (`1..size` on multi-device sets, `1` on 1-device sets). */
+  index?: number;
+}
 /** A drawn set (or the group body): nested sets or a row of devices, with ellipses for skipped values. */
 export interface SetBox { label: string; x: number; y: number; w: number; h: number; sets: SetBox[]; devices: DevBox[]; ellipses: { x: number; y: number }[] }
 export interface PortCell {
@@ -251,8 +265,22 @@ function buildLevel(
   model: GroupPartitionModel | undefined,
 ): SetBox {
   const box: SetBox = { label: '', x: 0, y: 0, w: 0, h: 0, sets: [], devices: [], ellipses: [] };
-  const dev = (label: string, title: string, vals: Record<string, string>, index?: number): DevBox =>
-    ({ label, title, x: 0, y: 0, w: M.dev.w, h: M.dev.h, values: vals, index });
+  const dev = (label: string, title: string, subsetValues: Record<string, string>, ordInSubset: number): DevBox => {
+    const memberIdx = model ? model.nthMatchingMember(subsetValues, ordInSubset) : ordInSubset - 1;
+    const coord = model && memberIdx !== undefined ? model.coordAt(memberIdx) : undefined;
+    return {
+      label,
+      title,
+      x: 0,
+      y: 0,
+      w: M.dev.w,
+      h: M.dev.h,
+      values: coord ? coord.partitionValues : subsetValues,
+      indices: coord ? coord.partitionIndices : {},
+      ...(memberIdx !== undefined && memberIdx >= 0 && memberIdx < g.count ? { memberIdx } : {}),
+      index: ordInSubset,
+    };
+  };
   const [key, ...rest] = keys;
   if (!key) {
     const n = Math.max(0, Math.round(size));
@@ -272,7 +300,7 @@ function buildLevel(
         ap.domainValues.every((val) => Math.round(subSize(val)) === 1))
     : true;
   if (!rest.length && allSingleDevice) {
-    const items = drawn.map((val) => (val === null ? null : dev(val, `${key} ${val}`, { ...values, [key]: val })));
+    const items = drawn.map((val) => (val === null ? null : dev(val, `${key} ${val}`, { ...values, [key]: val }, 1)));
     box.devices = items.filter((x): x is DevBox => !!x);
     placeRow(box, items);
     return box;
@@ -469,106 +497,37 @@ function resolveDevToken(ctx: EndDevicesContext, d: DevBox, rawVar: string): str
     return Object.hasOwn(d.values, rawVar) ? d.values[rawVar] : undefined;
   }
   const partKey = rawVar.slice(0, -6);
+  if (d.indices !== undefined && Object.hasOwn(d.indices, partKey)) {
+    return String(d.indices[partKey]);
+  }
   const { nesting, model } = ctx;
-  if (nesting.length === 0) return undefined;
-  if (!model) {
-    return nesting[nesting.length - 1] === partKey && d.index !== undefined ? String(d.index) : undefined;
+  if (!model && nesting.length > 0 && nesting[nesting.length - 1] === partKey && d.index !== undefined) {
+    return String(d.index);
   }
-
-  const targetAp = model.byKey.get(partKey);
-  if (!targetAp) return undefined;
-
-  // Check if a flat-nested inner key in `nesting` refines `partKey` (e.g. `su > rack` flat splits).
-  if (nesting.length === 2 && nesting[0] === partKey && model.flatNestsInside(partKey, nesting[1])) {
-    const innerKey = nesting[1];
-    const outerVal = d.values[partKey];
-    const innerVal = d.values[innerKey];
-    const innerAp = model.byKey.get(innerKey);
-    const span = outerVal !== undefined ? model.nestedInnerValues(partKey, outerVal, innerKey) : undefined;
-    if (span && innerVal !== undefined && innerAp) {
-      const posInInner = (d.index ?? 1) - 1;
-      if (innerAp.kind === 'equal' && span.rangeStart !== undefined) {
-        const rIdx = Number(innerVal) - span.rangeStart;
-        if (Number.isSafeInteger(rIdx) && rIdx >= 0) {
-          return String(rIdx * innerAp.stride + posInInner + 1);
-        }
-      } else if (innerAp.partition.sizes && span.values) {
-        let off = 0;
-        for (const v of span.values) {
-          if (v === innerVal) return String(off + posInInner + 1);
-          off += innerAp.partition.sizes[v] ?? 0;
-        }
-      }
-    }
-  }
-
-  // Find the finest drawn key on `partKey`'s `per` chain (`partKey` itself or a descendant).
-  let finestKey: string | undefined;
-  let finestDepth = -1;
-  for (const k of nesting) {
-    const ap = model.byKey.get(k);
-    if (!ap) continue;
-    if (k === partKey || ap.ancestorKeys.includes(partKey)) {
-      if (ap.scopeKeys.length > finestDepth) {
-        finestDepth = ap.scopeKeys.length;
-        finestKey = k;
-      }
-    }
-  }
-  if (!finestKey) return undefined;
-
-  const finestAp = model.byKey.get(finestKey)!;
-  if (!finestAp.ancestorKeys.every((anc) => Object.hasOwn(d.values, anc))) {
-    return undefined;
-  }
-  // Ensure no other key in `nesting` further subdivides `finestKey`.
-  for (const other of nesting) {
-    if (other === finestKey) continue;
-    const otherAp = model.byKey.get(other);
-    if (otherAp?.ancestorKeys.includes(finestKey) || model.flatNestsInside(finestKey, other)) {
-      return undefined;
-    }
-  }
-
-  let offset = (d.index ?? 1) - 1;
-  let cur = finestAp;
-  while (cur.key !== partKey) {
-    const curVal = d.values[cur.key];
-    if (curVal === undefined || !cur.parentKey) return undefined;
-    if (cur.kind === 'equal') {
-      const valIdx = Number(curVal) - 1;
-      if (!Number.isSafeInteger(valIdx) || valIdx < 0) return undefined;
-      offset += valIdx * cur.stride;
-    } else if (cur.partition.sizes) {
-      let found = false;
-      for (const domVal of cur.domainValues) {
-        if (domVal === curVal) {
-          found = true;
-          break;
-        }
-        offset += cur.partition.sizes[domVal] ?? 0;
-      }
-      if (!found) return undefined;
-    } else {
-      return undefined;
-    }
-    const parentAp = model.byKey.get(cur.parentKey);
-    if (!parentAp) return undefined;
-    cur = parentAp;
-  }
-  return String(offset + 1);
+  return undefined;
 }
 
-/** Whether a device passes an end's filters: `key.index` by its number in its set, else by its key value. */
+function matchesFilterExpr(val: string, expr: string): boolean {
+  return expr.split(',').some((rawPart) => {
+    const part = rawPart.trim();
+    if (!part) return false;
+    const r = /^(\d+)-(\d+)$/.exec(part);
+    if (r) {
+      return /^\d+$/.test(val) && Number(val) >= Number(r[1]) && Number(val) <= Number(r[2]);
+    }
+    return part === val;
+  });
+}
+
+/** Whether a device passes an end's filters: `<key>.index` by its 1-based position in `<key>`, else by its `<key>` value. */
 function passes(ctx: EndDevicesContext, d: DevBox, filters: Record<string, string>): boolean {
   for (const [k, f] of Object.entries(filters)) {
     const val = resolveDevToken(ctx, d, k);
-    if (val === undefined) continue;
-    const ok = f.split(',').some((part) => {
-      const r = /^(\d+)-(\d+)$/.exec(part.trim());
-      return r ? Number(val) >= Number(r[1]) && Number(val) <= Number(r[2]) : part.trim() === val;
-    });
-    if (!ok) return false;
+    if (val === undefined) {
+      if (!ctx.model) continue;
+      return false;
+    }
+    if (!matchesFilterExpr(val, f)) return false;
   }
   return true;
 }
@@ -616,8 +575,8 @@ function matchesTemplateBinding(
 }
 
 /**
- * Drawn device pairs of a link spec: a from device pairs with the drawn to devices whose key value it maps to
- * (`map`, else the same value; ends without a drawn key pair with all): all of them for mesh, the next in turn for
+ * Drawn device pairs of a link spec: a from device pairs with the drawn to devices whose evaluated key value it maps
+ * to (`map`, else equal key; unkeyed ends form a single instance): all of them for mesh, the next in turn for
  * round-robin.
  */
 function devicePairs(
@@ -626,6 +585,7 @@ function devicePairs(
   bCtx: EndDevicesContext,
   sameGroup = false,
 ): [DevBox, DevBox][] {
+  if (l.perPair <= 0) return [];
   const fromTpl = parseKeyTemplate(l.from.key);
   const toTpl = parseKeyTemplate(l.to.key);
   const froms = aCtx.devs.filter((d) => passes(aCtx, d, l.from.filters));
@@ -641,7 +601,11 @@ function devicePairs(
   if (!fromTpl && toTpl && l.pattern === 'round-robin' && !l.map.length) {
     const byTarget = new Map<string, DevBox[]>();
     for (const yEntry of toEntries) {
-      const bv = yEntry.hasAny ? yEntry.tokens.map((t) => t ?? '*').join('\u0000') : '';
+      const bv = yEntry.allKnown
+        ? yEntry.rendered!
+        : yEntry.hasAny
+          ? yEntry.tokens.map((t) => t ?? '*').join('\u0000')
+          : '';
       const bucket = byTarget.get(bv);
       if (bucket) bucket.push(yEntry.dev);
       else byTarget.set(bv, [yEntry.dev]);
@@ -673,7 +637,9 @@ function devicePairs(
         const toBinding = toTpl ? matchKeyTemplate(toTpl, m.to, bCtx.group, bCtx.model) : {};
         if (!toBinding) continue;
         const ys = toEntries
-          .filter((ye) => matchesTemplateBinding(toTpl, ye.tokens, ye.hasAny, toBinding))
+          .filter((ye) =>
+            ye.allKnown && toTpl ? ye.rendered === m.to : matchesTemplateBinding(toTpl, ye.tokens, ye.hasAny, toBinding),
+          )
           .map((ye) => ye.dev);
         te = { targetKey, toBinding, fromBindings: [], ys };
         targetByKey.set(targetKey, te);

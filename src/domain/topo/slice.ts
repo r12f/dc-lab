@@ -700,6 +700,31 @@ function enumerateTemplateStringsBounded(
   return out;
 }
 
+function slicePartitionAgainstIndex(
+  peerGroup: VGroup,
+  peerKey: string,
+  indexModel: GroupPartitionModel | undefined,
+  indexPartKey: string,
+): KeySlice | undefined {
+  const ap = indexModel?.byKey.get(indexPartKey);
+  if (!ap || ap.bucketMax <= 0) return undefined;
+  const maxIdx = ap.bucketMax;
+  const pb = peerGroup.partitions.find((x) => x.key === peerKey);
+  if (!pb) return undefined;
+  if (!pb.sizes) {
+    if (pb.count <= maxIdx) return undefined;
+    return slicePeerFromCandidates(peerGroup, peerKey, pickNumericRange(maxIdx));
+  }
+  const order = Object.keys(pb.sizes);
+  const valid = order.filter((v) => {
+    if (!/^\d+$/.test(v)) return false;
+    const n = Number(v);
+    return Number.isSafeInteger(n) && n >= 1 && n <= maxIdx && String(n) === v;
+  });
+  if (!valid.length || valid.length === order.length) return undefined;
+  return { values: pick(valid), order };
+}
+
 /**
  * Slice of a topology for the drawn nesting of each group.
  * - A mapped link: the first, second and last of its to values; for each, the first, second and last from values
@@ -783,13 +808,10 @@ export function sliceTopo(v: VirtualTopo, nesting: Map<string, string[]>): Slice
           if (va.isIndex && !vb.isIndex) {
             const kb = vb.partKey;
             if (!b.has(kb) && drawn(gb.name, kb) && !flatOuterKeyForInner(gb, nesting.get(gb.name), kb)) {
-              const bucketMaxA = getModel(ga)?.byKey.get(va.partKey)?.bucketMax;
-              if (bucketMaxA && bucketMaxA > 0) {
-                const s = slicePeerFromCandidates(gb, kb, pickNumericRange(bucketMaxA));
-                if (s) {
-                  b.set(kb, s);
-                  changed = true;
-                }
+              const s = slicePartitionAgainstIndex(gb, kb, getModel(ga), va.partKey);
+              if (s) {
+                b.set(kb, s);
+                changed = true;
               }
             }
             continue;
@@ -797,13 +819,10 @@ export function sliceTopo(v: VirtualTopo, nesting: Map<string, string[]>): Slice
           if (!va.isIndex && vb.isIndex) {
             const ka = va.partKey;
             if (!a.has(ka) && drawn(ga.name, ka) && !flatOuterKeyForInner(ga, nesting.get(ga.name), ka)) {
-              const bucketMaxB = getModel(gb)?.byKey.get(vb.partKey)?.bucketMax;
-              if (bucketMaxB && bucketMaxB > 0) {
-                const s = slicePeerFromCandidates(ga, ka, pickNumericRange(bucketMaxB));
-                if (s) {
-                  a.set(ka, s);
-                  changed = true;
-                }
+              const s = slicePartitionAgainstIndex(ga, ka, getModel(gb), vb.partKey);
+              if (s) {
+                a.set(ka, s);
+                changed = true;
               }
             }
             continue;
