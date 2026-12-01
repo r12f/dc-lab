@@ -1,4 +1,5 @@
 import { parseYaml, YamlError, type YamlValue } from './yaml';
+import { planLinkInstanceSlices } from './expand';
 import { analyzeGroupPartitions, expandSizesMap, validateGroupPartitions } from './partitions';
 import type { DiagramView } from './diagram';
 import type { TopoBomSettings } from './bom';
@@ -83,6 +84,9 @@ export interface VLink {
   /** Ports one from / to device uses for this spec. */
   fromPorts?: number;
   toPorts?: number;
+  /** True when every member of `from` / `to` uses `fromPorts` / `toPorts` on this spec; false when an upper bound (`≤`). */
+  fromPortsExact?: boolean;
+  toPortsExact?: boolean;
 }
 export interface DcSpec {
   id?: string;
@@ -455,18 +459,25 @@ export function parseVirtual(source: string): VirtualTopo {
       index, name, from, to, pattern: type === 'round-robin' ? 'round-robin' : 'mesh', perPair, map,
       ...(cable ? { cable } : {}),
     };
-    Object.assign(link, linkCount(link, byName));
     links.push(link);
   }
   for (const l of links) {
     const ga = byName.get(l.from.group); const gb = byName.get(l.to.group);
-    const a = ga && instances(ga, l.from); const b = gb && instances(gb, l.to);
-    if (!ga || !gb || !a || !b) continue;
-    l.fromPorts = devicePorts(l, 'from', a, b);
-    l.fromSize = a.size;
-    l.toPorts = devicePorts(l, 'to', a, b);
-    l.toSize = b.size;
-    l.fanIn = pairingShape(l, a, b).fanIn;
+    if (!ga || !gb) continue;
+    const sizing = evaluateLinkSizing(l, ga, gb, byName);
+    if (!sizing) continue;
+    l.pairs = sizing.pairs;
+    l.links = sizing.links;
+    l.fromSize = sizing.fromSize;
+    l.toSize = sizing.toSize;
+    l.fanIn = sizing.fanIn;
+    l.fromPorts = sizing.fromPorts;
+    l.toPorts = sizing.toPorts;
+    l.fromPortsExact = sizing.fromPortsExact;
+    l.toPortsExact = sizing.toPortsExact;
+    if (sizing.sharedIntraPoolPorts !== undefined) {
+      sharedIntraPortsCache.set(l, sizing.sharedIntraPoolPorts);
+    }
     for (const d of linkPoolDemands(l, byName)) {
       const g = byName.get(d.group);
       if (!g || !(d.pool in g.pools)) continue;
@@ -479,11 +490,13 @@ export function parseVirtual(source: string): VirtualTopo {
   // Cumulative pool check across multiple links sharing the same (group, pool).
   for (const g of groups) {
     for (const [pool, have] of Object.entries(g.pools)) {
-      const uses = links.flatMap((l) => linkPoolDemands(l, byName).filter((d) => d.group === g.name && d.pool === pool));
+      const uses = links.flatMap((l) =>
+        linkPoolDemands(l, byName).filter((d) => d.group === g.name && d.pool === pool),
+      );
       const distinctLinkIndices = new Set(uses.map((u) => u.linkIndex));
       if (distinctLinkIndices.size < 2) continue;
       if (uses.some((u) => u.ports > have)) continue;
-      const need = maxPoolNeed(g, uses);
+      const need = maxPoolNeed(g, uses, byName);
       if (need > have) {
         const seenIdx = new Set<number>();
         const linkLabels: string[] = [];
@@ -675,61 +688,147 @@ function instances(g: VGroup, e: VEnd): Inst | undefined {
   return { n: byKey.size, size: totalMatched / byKey.size, max, byKey };
 }
 
-interface PairingShape {
-  pairs: number;
-  fanIn: number;
-  fanOut: number;
+const MAX_MEMBER_SCAN_DEVICES = 262_144;
+
+function totalMatchedDevices(inst: Inst): number {
+  if (inst.byKey) {
+    let sum = 0;
+    for (const cnt of inst.byKey.values()) sum += cnt;
+    return sum;
+  }
+  return Math.round(inst.n * inst.size);
 }
 
-function pairingShape(l: VLink, a: Inst, b: Inst): PairingShape {
-  if (l.map.length > 0) {
-    const byTo = new Map<string, number>();
-    const byFrom = new Map<string, number>();
-    let pairs = 0;
-    for (const m of l.map) {
-      const toKey = l.to.key ? m.to : '';
-      byTo.set(toKey, (byTo.get(toKey) ?? 0) + m.from.length);
-      for (const fk of m.from) {
-        const fromKey = l.from.key ? fk : '';
-        byFrom.set(fromKey, (byFrom.get(fromKey) ?? 0) + 1);
-        pairs++;
-      }
+function countMatchingUniformKeys(specA: UniformKeySpec, specB: UniformKeySpec): number {
+  if (
+    specA.literals.length === specB.literals.length &&
+    specA.literals.every((lit, i) => lit === specB.literals[i])
+  ) {
+    let pairs = 1;
+    for (let i = 0; i < specA.counts.length; i++) {
+      pairs *= Math.min(specA.counts[i], specB.counts[i]);
     }
-    return {
-      pairs,
-      fanIn: Math.max(1, ...byTo.values()),
-      fanOut: Math.max(1, ...byFrom.values()),
-    };
+    return pairs;
   }
-  if (l.from.key && l.to.key) {
-    const specA = a.keySpec;
-    const specB = b.keySpec;
-    if (specA && specB) {
-      if (
-        specA.literals.length === specB.literals.length &&
-        specA.literals.every((lit, i) => lit === specB.literals[i])
-      ) {
-        let pairs = 1;
-        for (let i = 0; i < specA.counts.length; i++) {
-          pairs *= Math.min(specA.counts[i], specB.counts[i]);
+  const pA = specA.literals[0];
+  const pB = specB.literals[0];
+  if (!pA.startsWith(pB) && !pB.startsWith(pA)) return 0;
+  const sA = specA.literals[specA.literals.length - 1];
+  const sB = specB.literals[specB.literals.length - 1];
+  if (!sA.endsWith(sB) && !sB.endsWith(sA)) return 0;
+
+  const totalA = specA.counts.reduce((acc, c) => acc * c, 1);
+  const totalB = specB.counts.reduce((acc, c) => acc * c, 1);
+  const [iterSpec, testSpec, iterTotal] =
+    totalA <= totalB ? [specA, specB, totalA] : [specB, specA, totalB];
+  if (iterTotal <= 0) return 0;
+  if (iterTotal > MAX_MEMBER_SCAN_DEVICES) return Math.min(totalA, totalB);
+
+  let matches = 0;
+  const parts: string[] = new Array(iterSpec.counts.length * 2 + 1);
+  for (let i = 0; i < iterSpec.literals.length; i++) {
+    parts[i * 2] = iterSpec.literals[i];
+  }
+  const walk = (depth: number): void => {
+    if (depth === iterSpec.counts.length) {
+      if (hasUniformKey(testSpec, parts.join(''))) matches++;
+      return;
+    }
+    const limit = iterSpec.counts[depth];
+    const slot = depth * 2 + 1;
+    for (let v = 1; v <= limit; v++) {
+      parts[slot] = String(v);
+      walk(depth + 1);
+    }
+  };
+  walk(0);
+  return matches;
+}
+
+interface MeasuredMemberPorts {
+  readonly pairs: number;
+  readonly links: number;
+  readonly fromCounts: Int32Array;
+  readonly toCounts: Int32Array;
+}
+
+function measureLinkMemberPorts(
+  groups: ReadonlyMap<string, VGroup>,
+  link: VLink,
+): MeasuredMemberPorts | undefined {
+  const ga = groups.get(link.from.group);
+  const gb = groups.get(link.to.group);
+  if (!ga || !gb) return undefined;
+  const fromCounts = new Int32Array(Math.max(0, ga.count));
+  const toCounts = new Int32Array(Math.max(0, gb.count));
+  if (link.perPair <= 0 || ga.count <= 0 || gb.count <= 0) {
+    return { pairs: 0, links: 0, fromCounts, toCounts };
+  }
+  const slices = planLinkInstanceSlices(groups, link);
+  if (!slices.length) {
+    return { pairs: 0, links: 0, fromCounts, toCounts };
+  }
+  const sameGroup = ga.name === gb.name;
+  const perPair = link.perPair;
+  let links = 0;
+  const rrCursor = new Map<Int32Array, number>();
+
+  for (const { fromDevs, toDevs, sameInstance } of slices) {
+    if (!fromDevs.length || !toDevs.length) continue;
+    if (link.pattern === 'mesh') {
+      if (sameInstance) {
+        for (let i = 0; i < fromDevs.length; i++) {
+          const fm = fromDevs[i];
+          for (let j = 0; j < toDevs.length; j++) {
+            const tm = toDevs[j];
+            if (tm <= fm) continue;
+            fromCounts[fm] += perPair;
+            toCounts[tm] += perPair;
+            links += perPair;
+          }
         }
-        return { pairs, fanIn: 1, fanOut: 1 };
+      } else if (!sameGroup) {
+        const fAdd = toDevs.length * perPair;
+        const tAdd = fromDevs.length * perPair;
+        for (let i = 0; i < fromDevs.length; i++) fromCounts[fromDevs[i]] += fAdd;
+        for (let j = 0; j < toDevs.length; j++) toCounts[toDevs[j]] += tAdd;
+        links += fromDevs.length * fAdd;
+      } else {
+        for (let i = 0; i < fromDevs.length; i++) {
+          const fm = fromDevs[i];
+          for (let j = 0; j < toDevs.length; j++) {
+            const tm = toDevs[j];
+            if (tm === fm) continue;
+            fromCounts[fm] += perPair;
+            toCounts[tm] += perPair;
+            links += perPair;
+          }
+        }
       }
-    }
-    if (a.byKey || b.byKey) {
-      const iterMap = a.byKey && (!b.byKey || a.byKey.size <= b.byKey.size) ? a.byKey : b.byKey!;
-      const otherInst = iterMap === a.byKey ? b : a;
-      let pairs = 0;
-      for (const [k, cnt] of iterMap) {
-        if (cnt > 0 && resolveInstanceSize(otherInst, true, k) > 0) pairs++;
+    } else if (sameInstance) {
+      if (toDevs.length > 1) {
+        for (let i = 0; i < fromDevs.length; i++) {
+          fromCounts[fromDevs[i]] += perPair;
+          toCounts[toDevs[(i + 1) % toDevs.length]] += perPair;
+          links += perPair;
+        }
       }
-      return { pairs, fanIn: 1, fanOut: 1 };
+    } else {
+      let rrAt = rrCursor.get(toDevs) ?? 0;
+      for (let i = 0; i < fromDevs.length; i++, rrAt++) {
+        let peer = toDevs[rrAt % toDevs.length];
+        if (sameGroup && peer === fromDevs[i] && toDevs.length > 1) {
+          peer = toDevs[(rrAt + 1) % toDevs.length];
+        }
+        fromCounts[fromDevs[i]] += perPair;
+        toCounts[peer] += perPair;
+        links += perPair;
+      }
+      rrCursor.set(toDevs, rrAt);
     }
-    return { pairs: Math.min(a.n, b.n), fanIn: 1, fanOut: 1 };
   }
-  if (l.from.key && !l.to.key) return { pairs: a.n, fanIn: a.n, fanOut: 1 };
-  if (!l.from.key && l.to.key) return { pairs: b.n, fanIn: 1, fanOut: b.n };
-  return { pairs: 1, fanIn: 1, fanOut: 1 };
+
+  return { pairs: slices.length, links, fromCounts, toCounts };
 }
 
 function sameFilters(a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>): boolean {
@@ -805,41 +904,157 @@ export interface PoolDemand {
   pool: string;
   ports: number;
   filters: Record<string, string>;
+  /** True when every member of `group` uses `ports` from `pool` on this link. */
+  exact?: boolean;
+  /** Source `VLink` reference, enabling exact multi-link per-member cumulative summation. */
+  link?: VLink;
 }
 
+const sharedIntraPortsCache = new WeakMap<VLink, number>();
+
 /** Per-(group, pool) port demands of a link spec, accounting for undirected intra-group meshes and single-pool rings. */
-export function linkPoolDemands(l: VLink, groups?: ReadonlyMap<string, VGroup>): PoolDemand[] {
+export function linkPoolDemands(
+  l: VLink,
+  groups?: ReadonlyMap<string, VGroup>,
+): PoolDemand[] {
   const out: PoolDemand[] = [];
   if (l.fromPorts === undefined || l.toPorts === undefined) return out;
   if (l.from.group === l.to.group && l.from.ports === l.to.ports) {
-    if (isSelfInstanceLink(l) && l.pattern === 'mesh') {
-      return [{ linkIndex: l.index, linkName: l.name, group: l.from.group, pool: l.from.ports, ports: l.fromPorts, filters: l.from.filters }];
-    }
     const g = groups?.get(l.from.group);
-    if (g && disjointSameGroupEnds(g, l)) {
-      return [
-        { linkIndex: l.index, linkName: l.name, group: l.from.group, pool: l.from.ports, ports: l.fromPorts, filters: l.from.filters },
-        { linkIndex: l.index, linkName: l.name, group: l.to.group, pool: l.to.ports, ports: l.toPorts, filters: l.to.filters },
-      ];
+    let ports = sharedIntraPortsCache.get(l);
+    if (ports === undefined) {
+      if (isSelfInstanceLink(l) && l.pattern === 'mesh') {
+        ports = l.fromPorts;
+      } else if (g && disjointSameGroupEnds(g, l)) {
+        ports = Math.max(l.fromPorts, l.toPorts);
+      } else if (groups && g && g.count > 0 && g.count <= MAX_MEMBER_SCAN_DEVICES) {
+        const measured = measureLinkMemberPorts(groups, l);
+        if (measured) {
+          let maxCombined = 0;
+          for (let m = 0; m < g.count; m++) {
+            const c = measured.fromCounts[m] + measured.toCounts[m];
+            if (c > maxCombined) maxCombined = c;
+          }
+          ports = maxCombined;
+          sharedIntraPortsCache.set(l, ports);
+        }
+      }
+      ports ??= l.fromPorts + l.toPorts;
     }
+    const exact =
+      g !== undefined && l.links !== undefined
+        ? g.count <= 0 || 2 * l.links === g.count * ports
+        : undefined;
     return [{
       linkIndex: l.index,
       linkName: l.name,
       group: l.from.group,
       pool: l.from.ports,
-      ports: l.fromPorts + l.toPorts,
+      ports,
       filters: sameFilters(l.from.filters, l.to.filters) ? l.from.filters : {},
+      ...(exact !== undefined ? { exact } : {}),
+      link: l,
     }];
   }
   return [
-    { linkIndex: l.index, linkName: l.name, group: l.from.group, pool: l.from.ports, ports: l.fromPorts, filters: l.from.filters },
-    { linkIndex: l.index, linkName: l.name, group: l.to.group, pool: l.to.ports, ports: l.toPorts, filters: l.to.filters },
+    {
+      linkIndex: l.index,
+      linkName: l.name,
+      group: l.from.group,
+      pool: l.from.ports,
+      ports: l.fromPorts,
+      filters: l.from.filters,
+      ...(l.fromPortsExact !== undefined ? { exact: l.fromPortsExact } : {}),
+      link: l,
+    },
+    {
+      linkIndex: l.index,
+      linkName: l.name,
+      group: l.to.group,
+      pool: l.to.ports,
+      ports: l.toPorts,
+      filters: l.to.filters,
+      ...(l.toPortsExact !== undefined ? { exact: l.toPortsExact } : {}),
+      link: l,
+    },
   ];
 }
 
-/** Worst-case cumulative ports needed on a single member of `g` across `uses` (respecting disjoint `filters`). */
-export function maxPoolNeed(g: VGroup, uses: readonly PoolDemand[]): number {
+function addLinkMemberPoolDemand(
+  groups: ReadonlyMap<string, VGroup>,
+  l: VLink,
+  groupName: string,
+  pool: string,
+  memberTotals: Int32Array,
+): boolean {
+  const matchFrom = l.from.group === groupName && l.from.ports === pool;
+  const matchTo = l.to.group === groupName && l.to.ports === pool;
+  if (!matchFrom && !matchTo) return true;
+
+  if (matchFrom && !matchTo && l.fromPortsExact && l.fromPorts !== undefined) {
+    const add = Math.round(l.fromPorts);
+    if (add !== 0) {
+      for (let m = 0; m < memberTotals.length; m++) memberTotals[m] += add;
+    }
+    return true;
+  }
+  if (matchTo && !matchFrom && l.toPortsExact && l.toPorts !== undefined) {
+    const add = Math.round(l.toPorts);
+    if (add !== 0) {
+      for (let m = 0; m < memberTotals.length; m++) memberTotals[m] += add;
+    }
+    return true;
+  }
+
+  const measured = measureLinkMemberPorts(groups, l);
+  if (!measured) return false;
+  if (matchFrom) {
+    for (let m = 0; m < memberTotals.length; m++) memberTotals[m] += measured.fromCounts[m];
+  }
+  if (matchTo) {
+    for (let m = 0; m < memberTotals.length; m++) memberTotals[m] += measured.toCounts[m];
+  }
+  return true;
+}
+
+/** Worst-case cumulative ports needed on a single member of `g` across `uses` (respecting uneven sets, `map`, and `filters`). */
+export function maxPoolNeed(
+  g: VGroup,
+  uses: readonly PoolDemand[],
+  groups?: ReadonlyMap<string, VGroup>,
+): number {
   if (!uses.length) return 0;
+  if (uses.length === 1) return uses[0].ports;
+  if (uses.every((u) => u.exact === true)) {
+    return uses.reduce((s, u) => s + u.ports, 0);
+  }
+  if (
+    groups &&
+    g.count > 0 &&
+    g.count <= MAX_MEMBER_SCAN_DEVICES &&
+    uses.every((u) => u.link !== undefined)
+  ) {
+    const pool = uses[0].pool;
+    const memberTotals = new Int32Array(g.count);
+    const seenLinkIdx = new Set<number>();
+    let ok = true;
+    for (const u of uses) {
+      const l = u.link!;
+      if (seenLinkIdx.has(l.index)) continue;
+      seenLinkIdx.add(l.index);
+      if (!addLinkMemberPoolDemand(groups, l, g.name, pool, memberTotals)) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      let best = 0;
+      for (let m = 0; m < memberTotals.length; m++) {
+        if (memberTotals[m] > best) best = memberTotals[m];
+      }
+      return best;
+    }
+  }
   const fKeys = [...new Set(uses.flatMap((u) => Object.keys(u.filters)))];
   if (!fKeys.length) return uses.reduce((s, u) => s + u.ports, 0);
   const domains: { key: string; reps: string[] }[] = [];
@@ -880,22 +1095,6 @@ export function maxPoolNeed(g: VGroup, uses: readonly PoolDemand[]): number {
   return best;
 }
 
-/** Ports one device of a side needs: its peers times per_pair. */
-function devicePorts(l: VLink, side: 'from' | 'to', a: Inst, b: Inst): number {
-  const { pairs, fanIn, fanOut } = pairingShape(l, a, b);
-  if (pairs <= 0 || a.size <= 0 || b.size <= 0) return 0;
-  if (isSelfInstanceLink(l)) {
-    if (l.pattern === 'mesh') return Math.ceil(Math.max(0, a.max - 1)) * l.perPair;
-    return a.max > 1 ? l.perPair : 0;
-  }
-  // An unkeyed end without a map pairs with every instance of the keyed end (`n * size` total filtered peers);
-  // otherwise an uneven split's largest set (`max`) bounds per-device ports.
-  const toPeersOfFrom = !l.from.key && l.to.key && !l.map.length ? b.n * b.size : b.max * fanOut;
-  const fromPeersOfTo = l.from.key && !l.to.key && !l.map.length ? a.n * a.size : a.max * fanIn;
-  if (l.pattern === 'mesh') return Math.ceil(side === 'from' ? toPeersOfFrom : fromPeersOfTo) * l.perPair;
-  return (side === 'from' ? fanOut : Math.ceil(fromPeersOfTo / b.size)) * l.perPair;
-}
-
 function pairLinkCount(l: VLink, szA: number, szB: number, sameInst: boolean): number {
   if (szA <= 0 || szB <= 0) return 0;
   if (l.pattern === 'mesh') {
@@ -904,41 +1103,354 @@ function pairLinkCount(l: VLink, szA: number, szB: number, sameInst: boolean): n
   return (sameInst ? (szA > 1 ? szA : 0) : szA) * l.perPair;
 }
 
-function linkCount(l: VLink, groups: Map<string, VGroup>): Pick<VLink, 'links' | 'pairs'> {
-  const ga = groups.get(l.from.group); const gb = groups.get(l.to.group);
-  if (!ga || !gb) return {};
-  const a = instances(ga, l.from); const b = instances(gb, l.to);
-  if (!a || !b) return {};
-  const { pairs } = pairingShape(l, a, b);
-  const same = isSelfInstanceLink(l);
+interface LinkSizing {
+  readonly pairs: number;
+  readonly links: number;
+  readonly fanIn: number;
+  readonly fromSize: number;
+  readonly toSize: number;
+  readonly fromPorts: number;
+  readonly toPorts: number;
+  readonly fromPortsExact: boolean;
+  readonly toPortsExact: boolean;
+  readonly sharedIntraPoolPorts?: number;
+}
 
-  // Exact summation across paired instances when `map` or non-uniform `byKey` buckets are present.
+function mapDisplayFanIn(l: VLink): number {
+  const byTo = new Map<string, number>();
+  for (const m of l.map) {
+    const toKey = l.to.key ? m.to : '';
+    byTo.set(toKey, (byTo.get(toKey) ?? 0) + m.from.length);
+  }
+  return Math.max(1, ...byTo.values());
+}
+
+/**
+ * Evaluates exact `links`, `pairs`, `fanIn`, and per-device `fromPorts` / `toPorts` across concrete paired instances
+ * (aligned 1:1 with `expandVirtualLinks` across uneven `sizes`, `map` fan-in/fan-out, and `filters`, while staying O(1)
+ * on uniform equal-sized partition chains).
+ */
+function evaluateLinkSizing(
+  l: VLink,
+  ga: VGroup,
+  gb: VGroup,
+  groups: ReadonlyMap<string, VGroup>,
+): LinkSizing | undefined {
+  const a = instances(ga, l.from);
+  const b = instances(gb, l.to);
+  if (!a || !b) return undefined;
+
+  const fromSize = a.size;
+  const toSize = b.size;
+  const perPair = l.perPair;
+
+  // 1. Intra-group self-instance link (`mesh` or `round-robin` peer ring within each instance).
+  if (isSelfInstanceLink(l)) {
+    const samePool = l.from.ports === l.to.ports;
+    if (a.n <= 0 || a.size <= 0 || perPair <= 0) {
+      return {
+        pairs: 0,
+        links: 0,
+        fanIn: 1,
+        fromSize,
+        toSize,
+        fromPorts: 0,
+        toPorts: 0,
+        fromPortsExact: true,
+        toPortsExact: true,
+        ...(samePool ? { sharedIntraPoolPorts: 0 } : {}),
+      };
+    }
+    let links = 0;
+    if (a.byKey) {
+      for (const sz of a.byKey.values()) {
+        if (sz > 0) links += pairLinkCount(l, sz, sz, true);
+      }
+    } else {
+      links = a.n * pairLinkCount(l, a.size, a.size, true);
+    }
+    links = Math.round(links);
+    const fromPorts =
+      l.pattern === 'mesh'
+        ? Math.ceil(Math.max(0, a.max - 1)) * perPair
+        : (a.max > 1 ? 1 : 0) * perPair;
+    const toPorts = fromPorts;
+    const sharedIntraPoolPorts = samePool
+      ? l.pattern === 'mesh'
+        ? fromPorts
+        : fromPorts + toPorts
+      : undefined;
+    const sharedExact =
+      sharedIntraPoolPorts !== undefined &&
+      (ga.count <= 0 || 2 * links === ga.count * sharedIntraPoolPorts);
+    return {
+      pairs: a.n,
+      links,
+      fanIn: 1,
+      fromSize,
+      toSize,
+      fromPorts,
+      toPorts,
+      fromPortsExact: samePool ? sharedExact : ga.count <= 0 || links === ga.count * fromPorts,
+      toPortsExact: samePool ? sharedExact : gb.count <= 0 || links === gb.count * toPorts,
+      ...(sharedIntraPoolPorts !== undefined ? { sharedIntraPoolPorts } : {}),
+    };
+  }
+
+  // 2. Non-self intra-group link (e.g. mapped cross-plane or asymmetric filters on `ga === gb`):
+  //    exact per-member scan handles self-collision avoidance (`tm !== fm`) and shared-pool overlap.
+  if (ga.name === gb.name && ga.count > 0 && ga.count <= MAX_MEMBER_SCAN_DEVICES) {
+    const measured = measureLinkMemberPorts(groups, l);
+    if (measured) {
+      let fromPorts = 0;
+      let toPorts = 0;
+      let sharedMax = 0;
+      const samePool = l.from.ports === l.to.ports;
+      for (let m = 0; m < ga.count; m++) {
+        const fc = measured.fromCounts[m];
+        const tc = measured.toCounts[m];
+        if (fc > fromPorts) fromPorts = fc;
+        if (tc > toPorts) toPorts = tc;
+        if (samePool && fc + tc > sharedMax) sharedMax = fc + tc;
+      }
+      const links = measured.links;
+      const fanIn = l.map.length > 0 ? mapDisplayFanIn(l) : l.from.key && !l.to.key ? a.n : 1;
+      return {
+        pairs: measured.pairs,
+        links,
+        fanIn,
+        fromSize,
+        toSize,
+        fromPorts,
+        toPorts,
+        fromPortsExact: ga.count <= 0 || links === ga.count * fromPorts,
+        toPortsExact: gb.count <= 0 || links === gb.count * toPorts,
+        ...(samePool ? { sharedIntraPoolPorts: sharedMax } : {}),
+      };
+    }
+  }
+
+  // 3. Explicit `map`: evaluate each paired `(fromKey, toKey)` against actual instance sizes.
   if (l.map.length > 0) {
+    const byFromPorts = new Map<string, number>();
+    const fromPeersByTo = new Map<string, number>();
+    const matchedFanInByTo = new Map<string, number>();
+    let pairs = 0;
     let links = 0;
     for (const m of l.map) {
-      const szB = resolveInstanceSize(b, Boolean(l.to.key), l.to.key ? m.to : '');
+      const toKey = l.to.key ? m.to : '';
+      const szB = resolveInstanceSize(b, Boolean(l.to.key), toKey);
       if (szB <= 0) continue;
       for (const fk of m.from) {
-        const szA = resolveInstanceSize(a, Boolean(l.from.key), l.from.key ? fk : '');
-        if (szA > 0) links += pairLinkCount(l, szA, szB, false);
+        const fromKey = l.from.key ? fk : '';
+        const szA = resolveInstanceSize(a, Boolean(l.from.key), fromKey);
+        if (szA <= 0) continue;
+        pairs++;
+        matchedFanInByTo.set(toKey, (matchedFanInByTo.get(toKey) ?? 0) + 1);
+        const addFrom = (l.pattern === 'mesh' ? szB : 1) * perPair;
+        byFromPorts.set(fromKey, (byFromPorts.get(fromKey) ?? 0) + addFrom);
+        fromPeersByTo.set(toKey, (fromPeersByTo.get(toKey) ?? 0) + szA);
+        links += (l.pattern === 'mesh' ? szA * szB : szA) * perPair;
       }
     }
-    return { pairs, links: Math.round(links) };
-  }
-
-  if ((a.byKey || b.byKey) && l.from.key && l.to.key) {
-    const iterMap = a.byKey && (!b.byKey || a.byKey.size <= b.byKey.size) ? a.byKey : b.byKey!;
-    let links = 0;
-    for (const [k] of iterMap) {
-      const szA = resolveInstanceSize(a, true, k);
-      const szB = same ? szA : resolveInstanceSize(b, true, k);
-      if (szA > 0 && szB > 0) links += pairLinkCount(l, szA, szB, same);
+    let fromPorts = 0;
+    for (const p of byFromPorts.values()) {
+      if (p > fromPorts) fromPorts = p;
     }
-    return { pairs, links: Math.round(links) };
+    let toPorts = 0;
+    for (const [toKey, totalFrom] of fromPeersByTo) {
+      const szB = resolveInstanceSize(b, Boolean(l.to.key), toKey);
+      const p = (l.pattern === 'mesh' ? totalFrom : Math.ceil(totalFrom / szB)) * perPair;
+      if (p > toPorts) toPorts = p;
+    }
+    const fanIn = matchedFanInByTo.size > 0
+      ? Math.max(1, ...matchedFanInByTo.values())
+      : mapDisplayFanIn(l);
+    links = Math.round(links);
+    const samePoolIntra = ga.name === gb.name && l.from.ports === l.to.ports
+      ? (disjointSameGroupEnds(ga, l) ? Math.max(fromPorts, toPorts) : fromPorts + toPorts)
+      : undefined;
+    return {
+      pairs,
+      links,
+      fanIn,
+      fromSize,
+      toSize,
+      fromPorts,
+      toPorts,
+      fromPortsExact: ga.count <= 0 || links === ga.count * fromPorts,
+      toPortsExact: gb.count <= 0 || links === gb.count * toPorts,
+      ...(samePoolIntra !== undefined ? { sharedIntraPoolPorts: samePoolIntra } : {}),
+    };
   }
 
-  const per = l.pattern === 'mesh'
-    ? (same ? (a.size * Math.max(0, a.size - 1)) / 2 : a.size * b.size)
-    : (same ? (a.size > 1 ? a.size : 0) : a.size);
-  return { pairs, links: Math.round(pairs * per * l.perPair) };
+  // 4. Keyed `from` <-> Keyed `to` (equal instance keys).
+  if (l.from.key && l.to.key) {
+    let pairs = 0;
+    let links = 0;
+    let fromPorts = 0;
+    let toPorts = 0;
+
+    if (a.keySpec && b.keySpec) {
+      pairs = countMatchingUniformKeys(a.keySpec, b.keySpec);
+      if (pairs > 0 && a.size > 0 && b.size > 0) {
+        links = pairs * (l.pattern === 'mesh' ? a.size * b.size : a.size) * perPair;
+        fromPorts = (l.pattern === 'mesh' ? b.size : 1) * perPair;
+        toPorts = (l.pattern === 'mesh' ? a.size : Math.ceil(a.size / b.size)) * perPair;
+      }
+    } else if (a.byKey || b.byKey) {
+      const iterMap = a.byKey && (!b.byKey || a.byKey.size <= b.byKey.size) ? a.byKey : b.byKey!;
+      for (const [k] of iterMap) {
+        const szA = resolveInstanceSize(a, true, k);
+        const szB = resolveInstanceSize(b, true, k);
+        if (szA <= 0 || szB <= 0) continue;
+        pairs++;
+        links += (l.pattern === 'mesh' ? szA * szB : szA) * perPair;
+        const fp = (l.pattern === 'mesh' ? szB : 1) * perPair;
+        const tp = (l.pattern === 'mesh' ? szA : Math.ceil(szA / szB)) * perPair;
+        if (fp > fromPorts) fromPorts = fp;
+        if (tp > toPorts) toPorts = tp;
+      }
+    } else {
+      pairs = Math.min(a.n, b.n);
+      if (pairs > 0 && a.size > 0 && b.size > 0) {
+        links = pairs * (l.pattern === 'mesh' ? a.size * b.size : a.size) * perPair;
+        fromPorts = (l.pattern === 'mesh' ? b.size : 1) * perPair;
+        toPorts = (l.pattern === 'mesh' ? a.size : Math.ceil(a.size / b.size)) * perPair;
+      }
+    }
+
+    links = Math.round(links);
+    const samePoolIntra = ga.name === gb.name && l.from.ports === l.to.ports
+      ? (disjointSameGroupEnds(ga, l) ? Math.max(fromPorts, toPorts) : fromPorts + toPorts)
+      : undefined;
+    return {
+      pairs,
+      links,
+      fanIn: 1,
+      fromSize,
+      toSize,
+      fromPorts,
+      toPorts,
+      fromPortsExact: ga.count <= 0 || links === ga.count * fromPorts,
+      toPortsExact: gb.count <= 0 || links === gb.count * toPorts,
+      ...(samePoolIntra !== undefined ? { sharedIntraPoolPorts: samePoolIntra } : {}),
+    };
+  }
+
+  // 5. Keyed `from` -> Unkeyed `to` (all matched `from` instances share the single `to` pool).
+  if (l.from.key && !l.to.key) {
+    const totalFrom = totalMatchedDevices(a);
+    const szB = resolveInstanceSize(b, false, '');
+    const fanIn = a.n;
+    if (a.n <= 0 || totalFrom <= 0 || szB <= 0) {
+      return {
+        pairs: 0,
+        links: 0,
+        fanIn,
+        fromSize,
+        toSize,
+        fromPorts: 0,
+        toPorts: 0,
+        fromPortsExact: true,
+        toPortsExact: true,
+      };
+    }
+    const pairs = a.n;
+    const links = Math.round((l.pattern === 'mesh' ? totalFrom * szB : totalFrom) * perPair);
+    const fromPorts = (l.pattern === 'mesh' ? szB : 1) * perPair;
+    const toPorts = (l.pattern === 'mesh' ? totalFrom : Math.ceil(totalFrom / szB)) * perPair;
+    return {
+      pairs,
+      links,
+      fanIn,
+      fromSize,
+      toSize,
+      fromPorts,
+      toPorts,
+      fromPortsExact: ga.count <= 0 || links === ga.count * fromPorts,
+      toPortsExact: gb.count <= 0 || links === gb.count * toPorts,
+    };
+  }
+
+  // 6. Unkeyed `from` -> Keyed `to` (`mesh` merges all `to` instances; `round-robin` visits each `to` instance).
+  if (!l.from.key && l.to.key) {
+    const szA = resolveInstanceSize(a, false, '');
+    const totalTo = totalMatchedDevices(b);
+    if (szA <= 0 || b.n <= 0 || totalTo <= 0) {
+      return {
+        pairs: 0,
+        links: 0,
+        fanIn: 1,
+        fromSize,
+        toSize,
+        fromPorts: 0,
+        toPorts: 0,
+        fromPortsExact: true,
+        toPortsExact: true,
+      };
+    }
+    const pairs = b.n;
+    let links: number;
+    let fromPorts: number;
+    let toPorts: number;
+    if (l.pattern === 'mesh') {
+      links = Math.round(szA * totalTo * perPair);
+      fromPorts = totalTo * perPair;
+      toPorts = szA * perPair;
+    } else {
+      links = Math.round(b.n * szA * perPair);
+      fromPorts = b.n * perPair;
+      let minSzB = b.size;
+      if (b.byKey) {
+        minSzB = Infinity;
+        for (const cnt of b.byKey.values()) {
+          if (cnt > 0 && cnt < minSzB) minSzB = cnt;
+        }
+      }
+      toPorts = Math.ceil(szA / minSzB) * perPair;
+    }
+    return {
+      pairs,
+      links,
+      fanIn: 1,
+      fromSize,
+      toSize,
+      fromPorts,
+      toPorts,
+      fromPortsExact: ga.count <= 0 || links === ga.count * fromPorts,
+      toPortsExact: gb.count <= 0 || links === gb.count * toPorts,
+    };
+  }
+
+  // 7. Unkeyed `from` <-> Unkeyed `to`.
+  const szA = resolveInstanceSize(a, false, '');
+  const szB = resolveInstanceSize(b, false, '');
+  if (szA <= 0 || szB <= 0) {
+    return {
+      pairs: 0,
+      links: 0,
+      fanIn: 1,
+      fromSize,
+      toSize,
+      fromPorts: 0,
+      toPorts: 0,
+      fromPortsExact: true,
+      toPortsExact: true,
+    };
+  }
+  const links = Math.round((l.pattern === 'mesh' ? szA * szB : szA) * perPair);
+  const fromPorts = (l.pattern === 'mesh' ? szB : 1) * perPair;
+  const toPorts = (l.pattern === 'mesh' ? szA : Math.ceil(szA / szB)) * perPair;
+  return {
+    pairs: 1,
+    links,
+    fanIn: 1,
+    fromSize,
+    toSize,
+    fromPorts,
+    toPorts,
+    fromPortsExact: ga.count <= 0 || links === ga.count * fromPorts,
+    toPortsExact: gb.count <= 0 || links === gb.count * toPorts,
+  };
 }

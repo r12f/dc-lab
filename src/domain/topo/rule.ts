@@ -23,9 +23,12 @@ export function ruleText(l: VLink): [string, string] {
   if (l.fromPorts !== undefined && l.toPorts !== undefined) {
     if (l.from.group === l.to.group && l.from.ports === l.to.ports && isSelfInstanceLink(l)) {
       const perDev = l.pattern === 'mesh' ? l.fromPorts : l.fromPorts + l.toPorts;
-      ports = ` · each ${l.from.group} ${fmt(perDev)} ${l.from.ports}`;
+      const exact = l.fromPortsExact !== false && l.toPortsExact !== false;
+      ports = ` · each ${l.from.group} ${exact ? '' : '≤ '}${fmt(perDev)} ${l.from.ports}`;
     } else {
-      ports = ` · each ${l.from.group} ${fmt(l.fromPorts)} ${l.from.ports} · each ${l.to.group} ${fmt(l.toPorts)} ${l.to.ports}`;
+      const fBound = l.fromPortsExact === false ? '≤ ' : '';
+      const tBound = l.toPortsExact === false ? '≤ ' : '';
+      ports = ` · each ${l.from.group} ${fBound}${fmt(l.fromPorts)} ${l.from.ports} · each ${l.to.group} ${tBound}${fmt(l.toPorts)} ${l.to.ports}`;
     }
   }
   return [`${l.name} · ${fmt(l.links)} links`, `${pairing} · ${shape}${l.perPair > 1 ? ` x${l.perPair}` : ''}${ports}`];

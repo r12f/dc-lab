@@ -20,7 +20,7 @@ import {
   type GroupHardware,
 } from './hardware';
 import { portUse } from './ports';
-import { portNumber, type VGroup, type VLink, type VirtualTopo } from './virtual';
+import { linkPoolDemands, maxPoolNeed, portNumber, type VGroup, type VLink, type VirtualTopo } from './virtual';
 import { parseYaml, type YamlValue } from './yaml';
 
 /**
@@ -372,12 +372,20 @@ function cageKey(
 }
 
 /** Pools of a group in pool order: the ports one device uses, the cages they sit in, the optic in them. */
-function estimateGroup(lib: Library, v: VirtualTopo, g: VGroup, hw: GroupHardware): GroupEstimate {
+function estimateGroup(
+  lib: Library,
+  v: VirtualTopo,
+  g: VGroup,
+  hw: GroupHardware,
+  byName: ReadonlyMap<string, VGroup>,
+): GroupEstimate {
   const use = portUse(g, v);
   const validDevice = hw.device && isTopoGroupDevice(hw.device) ? hw.device : undefined;
   const data = validDevice ? dataPorts(validDevice) : undefined;
   const poolInputs = Object.entries(g.poolNames).map(([pool, names]) => {
     const used = names.filter((p) => use.owner.has(p));
+    const uses = v.links.flatMap((l) => linkPoolDemands(l, byName).filter((d) => d.group === g.name && d.pool === pool));
+    const need = Math.round(maxPoolNeed(g, uses, byName));
     const portsResolve = canResolvePoolPorts(lib, g, pool, hw);
     const validOptic = portsResolve ? resolveEffectivePoolOptic(lib, g, pool, hw) : undefined;
     const usedCages: string[] = [];
@@ -390,7 +398,7 @@ function estimateGroup(lib: Library, v: VirtualTopo, g: VGroup, hw: GroupHardwar
         usedCages.push(c);
       }
     }
-    return { pool, used, usedCages, validOptic };
+    return { pool, used, need, usedCages, validOptic };
   });
 
   // Shared cages belong to the first pool with a valid effective transceiver (explicit or inherited from a shared cage)
@@ -403,7 +411,7 @@ function estimateGroup(lib: Library, v: VirtualTopo, g: VGroup, hw: GroupHardwar
   }
 
   const counted = new Set<string>();
-  const pools = poolInputs.map(({ pool, used, usedCages, validOptic }): PoolEstimate => {
+  const pools = poolInputs.map(({ pool, used, need, usedCages, validOptic }): PoolEstimate => {
     let cages = 0;
     for (const c of usedCages) {
       if (counted.has(c)) continue;
@@ -417,7 +425,7 @@ function estimateGroup(lib: Library, v: VirtualTopo, g: VGroup, hw: GroupHardwar
       ports: used.length,
       ...(speeds.length === 1 ? { speedGbps: speeds[0] } : {}),
       cages,
-      exact: poolExact(v, g, pool, used.length),
+      exact: used.length === need && poolExact(v, g, pool, used.length),
       optics: validOptic && cages ? [{ opticId: validOptic.id, perDevice: cages, total: cages * g.count }] : [],
     };
   });
@@ -560,7 +568,8 @@ export function estimateTopoBom(
   s: TopoBomSettings,
   hw: ReadonlyMap<string, GroupHardware> = topoHardware(lib, v),
 ): TopoBom {
-  const groups = v.groups.map((g) => estimateGroup(lib, v, g, hw.get(g.name)!));
+  const byName = new Map(v.groups.map((g) => [g.name, g]));
+  const groups = v.groups.map((g) => estimateGroup(lib, v, g, hw.get(g.name)!, byName));
   const cables = estimateCables(lib, v, hw);
   const cableBom = buildCableBom(lib, v, hw, cables, s);
   const lines: BomLine[] = [];
