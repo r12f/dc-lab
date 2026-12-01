@@ -2575,4 +2575,543 @@ describe('synthesizeDcLayoutFromTopo', () => {
     expect(zoneRrRes.cableStats.crossRackCables).toBe(zoneRrMeasured.crossLinks);
     expect(zoneRrRes.averageCableLengthM).toBeCloseTo(zoneRrMeasured.avgLengthM, 6);
   });
+
+  it('synthesizes flat splits and single-parent per chains with co-located management switches in nvl72-800g-compute-rack at 2-SU and full 512-SU scale (< 200 ms)', () => {
+    const designs: DesignLookup = (id) => railProject.rackDesigns.find((d) => d.id === id);
+
+    const buildReproYaml = (opts: {
+      name: string;
+      suCount: number;
+      chained: boolean;
+      t1Count: number;
+      dcHeader: string;
+    }) => {
+      const serverCount = opts.suCount * 252;
+      const t0Count = opts.suCount * 32;
+      const mgmtCount = opts.suCount * 28;
+      const rackSpec = opts.chained
+        ? '{ key: rack, count: 14, per: su }'
+        : `{ key: rack, count: ${opts.suCount * 14} }`;
+      const rackKey = opts.chained ? '"${su}-${rack}"' : '"${rack}"';
+      return [
+        `topology: ${opts.name}`,
+        'version: 1',
+        opts.dcHeader,
+        'device_set_groups:',
+        '  server:',
+        '    role: server',
+        `    count: ${serverCount}`,
+        '    device_type: gpu-tray-1ru-lc-4x800g',
+        '    partitions:',
+        `      - { key: su, count: ${opts.suCount} }`,
+        `      - ${rackSpec}`,
+        '    ports:',
+        '      nic: { ports: be{1-4}{a-h}, optic: osfp-800g-2xdr4 }',
+        '      bmc: bmc/{1-2}',
+        '  t0:',
+        '    role: tor',
+        `    count: ${t0Count}`,
+        '    device_type: switch-64x800g-osfp',
+        '    partitions:',
+        `      - { key: su, count: ${opts.suCount} }`,
+        '      - { key: plane, count: 32, per: su }',
+        '    ports:',
+        '      down: { ports: osfp{1-32}{a-h}, optic: osfp-800g-2xdr4-ihs }',
+        '      up:   { ports: osfp{33-64}{a-h}, optic: osfp-800g-2xdr4-ihs }',
+        '  t1:',
+        '    role: leaf',
+        `    count: ${opts.t1Count}`,
+        '    device_type: switch-64x800g-osfp',
+        '    partitions: [ { key: plane, count: 32 } ]',
+        '    ports: { down: { ports: osfp{1-64}{a-h}, optic: osfp-800g-2xdr4-ihs } }',
+        '  mgmt:',
+        '    role: mgmt',
+        `    count: ${mgmtCount}`,
+        '    device_type: switch-48x1g-4x100g-mgmt-dc',
+        '    partitions:',
+        `      - { key: su, count: ${opts.suCount} }`,
+        `      - ${rackSpec}`,
+        '    ports: { p: copper/{1-48} }',
+        'topo:',
+        '  - { name: server-t0, from: { group: server, key: "${su}", ports: nic }, to: { group: t0, key: "${su}", ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-4x4-shuffle-smf }',
+        '  - { name: t0-t1, from: { group: t0, key: "${plane}", ports: up }, to: { group: t1, key: "${plane}", ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-4x4-shuffle-smf }',
+        `  - { name: mgmt-server, from: { group: mgmt, key: ${rackKey}, ports: p }, to: { group: server, key: ${rackKey}, ports: bmc }, pattern: { type: mesh, per_pair: 1 }, cable: cat6a }`,
+      ].join('\n');
+    };
+
+    const verifyCoLocatedComputeRacks = (
+      res: ReturnType<typeof synthesizeDcLayoutFromTopo>,
+      evalRes: ReturnType<typeof evaluatePhysicalTopoMapping>,
+      expectedComputeRacks: number,
+      chained: boolean,
+    ) => {
+      const computeAssigns = res.layout.assignments.filter((a) => a.designId === 'nvl72-800g-compute-rack');
+      expect(computeAssigns).toHaveLength(expectedComputeRacks);
+
+      const servers = evalRes.byGroup.get('server')!;
+      const mgmts = evalRes.byGroup.get('mgmt')!;
+      expect(servers).toHaveLength(expectedComputeRacks * 18);
+      expect(mgmts).toHaveLength(expectedComputeRacks * 2);
+
+      const srvByAssign = new Map<string, typeof servers>();
+      for (const s of servers) {
+        let arr = srvByAssign.get(s.device.assignmentId);
+        if (!arr) {
+          arr = [];
+          srvByAssign.set(s.device.assignmentId, arr);
+        }
+        arr.push(s);
+      }
+      const mgmtByAssign = new Map<string, typeof mgmts>();
+      for (const m of mgmts) {
+        let arr = mgmtByAssign.get(m.device.assignmentId);
+        if (!arr) {
+          arr = [];
+          mgmtByAssign.set(m.device.assignmentId, arr);
+        }
+        arr.push(m);
+      }
+
+      expect(srvByAssign.size).toBe(expectedComputeRacks);
+      expect(mgmtByAssign.size).toBe(expectedComputeRacks);
+
+      let rackOrd = 0;
+      for (const a of computeAssigns) {
+        const rackServers = srvByAssign.get(a.id);
+        const rackMgmts = mgmtByAssign.get(a.id);
+        expect(rackServers).toBeDefined();
+        expect(rackMgmts).toBeDefined();
+        expect(rackServers!).toHaveLength(18);
+        expect(rackMgmts!).toHaveLength(2);
+        expect(rackMgmts!.map((m) => m.device.u)).toEqual([48, 47]);
+
+        const expectedSu = String(Math.floor(rackOrd / 14) + 1);
+        const expectedRack = chained ? String((rackOrd % 14) + 1) : String(rackOrd + 1);
+        for (const s of rackServers!) {
+          expect(s.keys.su).toBe(expectedSu);
+          expect(s.keys.rack).toBe(expectedRack);
+          expect(s.device.labels.server_rack).toBe(expectedRack);
+        }
+        for (const m of rackMgmts!) {
+          expect(m.keys.su).toBe(expectedSu);
+          expect(m.keys.rack).toBe(expectedRack);
+          expect(m.device.labels.mgmt_rack).toBe(expectedRack);
+        }
+        rackOrd += 1;
+      }
+    };
+
+    // 1. 2-SU scaled replica (504 servers, 64 T0, 64 T1, 56 mgmt across 28 compute racks):
+    //    verify full `expandVirtualLinks` link-by-link parity and YAML write-back round-trip on both flat & chained forms.
+    for (const chained of [false, true]) {
+      const yaml2Su = buildReproYaml({
+        name: chained ? 'repro-2su-chained' : 'repro-2su-flat',
+        suCount: 2,
+        chained,
+        t1Count: 64,
+        dcHeader: 'dc: { id: dc1, tiles_per_row: 40, row_power_kw: 1800 }',
+      });
+      const topo2Su = parseVirtual(yaml2Su);
+      expect(topo2Su.problems).toEqual([]);
+
+      const res2Su = synthesizeDcLayoutFromTopo({
+        topo: topo2Su,
+        rackDesigns: railProject.rackDesigns,
+        lib: railLib,
+      });
+      expect(res2Su.warnings).toEqual([]);
+      expect(floorWarnings(res2Su.layout)).toEqual([]);
+      expect(computeDcMetrics(railLib, designs, res2Su.layout).warnings).toEqual([]);
+
+      const written2Su = setPhysicalTopoSections(yaml2Su, {
+        deviceLabels: res2Su.deviceLabels,
+        mapping: res2Su.mapping,
+      });
+      expect(parseVirtual(written2Su).problems).toEqual([]);
+
+      const eval2Su = evaluatePhysicalTopoMapping(
+        railLib,
+        designs,
+        res2Su.layout,
+        topo2Su,
+        res2Su.deviceLabels,
+        res2Su.mapping,
+      );
+      expect(eval2Su.problems).toEqual([]);
+      expect(eval2Su.byGroup.get('server')).toHaveLength(504);
+      expect(eval2Su.byGroup.get('t0')).toHaveLength(64);
+      expect(eval2Su.byGroup.get('t1')).toHaveLength(64);
+      expect(eval2Su.byGroup.get('mgmt')).toHaveLength(56);
+      verifyCoLocatedComputeRacks(res2Su, eval2Su, 28, chained);
+
+      // Verify every expanded `mgmt-server` link (28 racks * 2 mgmt * 18 servers = 1,008 links) is strictly in-rack.
+      const expanded2Su = expandVirtualLinks(topo2Su.groups, topo2Su.links);
+      const mgmtLinkSpec = topo2Su.links.find((l) => l.name === 'mgmt-server')!;
+      const mgmtPairs = expanded2Su.get(mgmtLinkSpec)!;
+      expect(mgmtPairs).toHaveLength(1008);
+      const srvAssignIds = eval2Su.byGroup.get('server')!.map((m) => m.device.assignmentId);
+      const mgmtAssignIds = eval2Su.byGroup.get('mgmt')!.map((m) => m.device.assignmentId);
+      for (const pair of mgmtPairs) {
+        expect(mgmtAssignIds[pair.fromMemberIdx]).toBe(srvAssignIds[pair.toMemberIdx]);
+      }
+      expect(res2Su.cableStats.inRackCables).toBe(1008);
+    }
+
+    // 2. Full 512-SU reproduction topology (`129,024` server + `16,384` t0 + `8,192` t1 + `14,336` mgmt = `167,936` devices)
+    //    on BOTH flat (`rack: 7168`, `key: "${rack}"`) and chained (`rack: 14, per: su`, `key: "${su}-${rack}"`) forms.
+    type CpuSnap = { user: number; system: number };
+    const threadCpu = (globalThis as { process?: { threadCpuUsage?: (prev?: CpuSnap) => CpuSnap } }).process
+      ?.threadCpuUsage;
+    const cpuNowMs = (fn: () => void): { cpuMs: number; wallMs: number } => {
+      const c0 = typeof threadCpu === 'function' ? threadCpu() : undefined;
+      const w0 = performance.now();
+      fn();
+      const wallMs = performance.now() - w0;
+      const cDiff = c0 && typeof threadCpu === 'function' ? threadCpu(c0) : undefined;
+      return { cpuMs: cDiff ? (cDiff.user + cDiff.system) / 1000 : wallMs, wallMs };
+    };
+    const refBuf = new Int32Array(524_288);
+    for (let i = 0; i < refBuf.length; i++) refBuf[i] = (i * 2654435761) | 0;
+    const measureRefCpuMs = (): number =>
+      cpuNowMs(() => {
+        let acc = 1;
+        for (let i = 0; i < 1_000_000; i++) {
+          acc = (Math.imul(acc, 1664525) + refBuf[(acc ^ (i * 17)) & 524_287] + 1013904223) | 0;
+        }
+        if (acc === 42) expect(acc).toBe(42);
+      }).cpuMs;
+    measureRefCpuMs();
+
+    for (const chained of [false, true]) {
+      const base512 = buildReproYaml({
+        name: chained ? 'repro-512su-chained' : 'repro-512su-flat',
+        suCount: 512,
+        chained,
+        t1Count: 8192,
+        dcHeader: 'dc: { id: dc1, row_blocks: 6, rows_per_block: 94, tiles_per_row: 40, row_power_kw: 1800 }',
+      });
+
+      // Warm up V8 JIT on a fresh VirtualTopo before collecting 5 cold WeakMap-miss samples.
+      synthesizeDcLayoutFromTopo({
+        topo: parseVirtual(base512.replace('topology: repro-512su', 'topology: repro-512su-warmup')),
+        rackDesigns: railProject.rackDesigns,
+        lib: railLib,
+      });
+
+      const normSamplesMs: number[] = [];
+      const wallSamplesMs: number[] = [];
+      let topo512 = parseVirtual(base512);
+      expect(topo512.problems).toEqual([]);
+      let res512!: ReturnType<typeof synthesizeDcLayoutFromTopo>;
+
+      for (let s = 0; s < 5; s++) {
+        topo512 = parseVirtual(base512.replace('topology: repro-512su', `topology: repro-512su-sample-${s}`));
+        const refBefore = measureRefCpuMs();
+        const timed = cpuNowMs(() => {
+          res512 = synthesizeDcLayoutFromTopo({
+            topo: topo512,
+            rackDesigns: railProject.rackDesigns,
+            lib: railLib,
+          });
+        });
+        const refAfter = measureRefCpuMs();
+        const throttle = Math.max(1, ((refBefore + refAfter) * 0.5) / 8.0);
+        normSamplesMs.push(timed.cpuMs / throttle);
+        wallSamplesMs.push(timed.wallMs);
+      }
+
+      const sortedNorm = [...normSamplesMs].sort((a, b) => a - b);
+      const sortedWall = [...wallSamplesMs].sort((a, b) => a - b);
+      expect(sortedNorm[Math.floor(sortedNorm.length / 2)]).toBeLessThan(200);
+      expect(sortedWall[Math.floor(sortedWall.length / 2)]).toBeLessThan(750);
+
+      const written512 = setPhysicalTopoSections(base512, {
+        deviceLabels: res512.deviceLabels,
+        mapping: res512.mapping,
+      });
+      expect(parseVirtual(written512).problems).toEqual([]);
+
+      expect(res512.warnings).toEqual([]);
+      expect(res512.layout.rows).toHaveLength(564);
+      expect(floorWarnings(res512.layout)).toEqual([]);
+
+      expect(
+        res512.groupPlans.map((p) => ({
+          group: p.group,
+          designId: p.designId,
+          sharedDesign: p.sharedDesign,
+          coLocatedGroups: p.coLocatedGroups,
+          slotsPerRack: p.slotsPerRack,
+          rackCount: p.rackCount,
+          spareSlots: p.spareSlots,
+        })),
+      ).toEqual([
+        {
+          group: 'server',
+          designId: 'nvl72-800g-compute-rack',
+          sharedDesign: true,
+          coLocatedGroups: ['server', 'mgmt'],
+          slotsPerRack: 18,
+          rackCount: 7168,
+          spareSlots: 0,
+        },
+        {
+          group: 't0',
+          designId: 't0-leaf-rack-8x64x800g',
+          sharedDesign: false,
+          coLocatedGroups: ['t0'],
+          slotsPerRack: 8,
+          rackCount: 2048,
+          spareSlots: 0,
+        },
+        {
+          group: 't1',
+          designId: 't1-spine-rack-8x64x800g',
+          sharedDesign: false,
+          coLocatedGroups: ['t1'],
+          slotsPerRack: 8,
+          rackCount: 1024,
+          spareSlots: 0,
+        },
+        {
+          group: 'mgmt',
+          designId: 'nvl72-800g-compute-rack',
+          sharedDesign: true,
+          coLocatedGroups: ['server', 'mgmt'],
+          slotsPerRack: 2,
+          rackCount: 7168,
+          spareSlots: 0,
+        },
+      ]);
+
+      // All 258,048 `mgmt-server` Cat6A cables (`7,168 * 2 * 18`) are co-located in-rack;
+      // cross-rack cables equal `server-t0` (`258,048`) + `t0-t1` (`262,144`) = `520,192`.
+      expect(res512.cableStats.inRackCables).toBe(258_048);
+      expect(res512.cableStats.crossRackCables).toBe(520_192);
+
+      // Sample rows across all 6 blocks (pod rows + central T1 core rows + partial T1 row) and also verify full DC metrics.
+      const sampledRowIds = new Set<string>([
+        'row-1',
+        'row-94',
+        'row-189',
+        'row-256',
+        'row-282',
+        'row-283',
+        'row-376',
+        'row-471',
+        'row-564',
+      ]);
+      const sampledLayout: DcLayout = {
+        ...res512.layout,
+        rows: res512.layout.rows.filter((r) => sampledRowIds.has(r.id)),
+        assignments: res512.layout.assignments.filter((a) => sampledRowIds.has(a.rowId)),
+      };
+      expect(computeDcMetrics(railLib, designs, sampledLayout).warnings).toEqual([]);
+      expect(computeDcMetrics(railLib, designs, res512.layout).warnings).toEqual([]);
+
+      const eval512 = evaluatePhysicalTopoMapping(
+        railLib,
+        designs,
+        res512.layout,
+        topo512,
+        res512.deviceLabels,
+        res512.mapping,
+      );
+      expect(eval512.problems).toEqual([]);
+      expect(eval512.byGroup.get('server')).toHaveLength(129_024);
+      expect(eval512.byGroup.get('t0')).toHaveLength(16_384);
+      expect(eval512.byGroup.get('t1')).toHaveLength(8_192);
+      expect(eval512.byGroup.get('mgmt')).toHaveLength(14_336);
+      verifyCoLocatedComputeRacks(res512, eval512, 7168, chained);
+    }
+
+    // 3. Partition-tree edge cases:
+    //    - Reversed flat declaration order (`rack` before `su`) + reversed link direction (`server -> mgmt`) + rack-only `mgmt`;
+    //    - Unpartitioned co-located `mgmt` (`partitions: []`) sharing podded compute racks;
+    //    - Range-keyed uneven `sizes` flat split (`"1-3": 36, "4": 18` + `rack: 7`) + 3-level `per` chain (`region -> su -> plane`).
+    const reversedFlatYaml = [
+      'topology: reversed-flat-order',
+      'version: 1',
+      'dc: { id: dc1, tiles_per_row: 40, row_power_kw: 1800 }',
+      'device_set_groups:',
+      '  mgmt:',
+      '    role: mgmt',
+      '    count: 56',
+      '    device_type: switch-48x1g-4x100g-mgmt-dc',
+      '    partitions:',
+      '      - { key: rack, count: 28 }',
+      '    ports: { p: copper/{1-48} }',
+      '  server:',
+      '    role: server',
+      '    count: 504',
+      '    device_type: gpu-tray-1ru-lc-4x800g',
+      '    partitions:',
+      '      - { key: rack, count: 28 }',
+      '      - { key: su, count: 2 }',
+      '    ports:',
+      '      nic: { ports: be{1-4}{a-h}, optic: osfp-800g-2xdr4 }',
+      '      bmc: bmc/{1-2}',
+      '  t0:',
+      '    role: tor',
+      '    count: 64',
+      '    device_type: switch-64x800g-osfp',
+      '    partitions:',
+      '      - { key: su, count: 2 }',
+      '      - { key: plane, count: 32, per: su }',
+      '    ports:',
+      '      down: { ports: osfp{1-32}{a-h}, optic: osfp-800g-2xdr4-ihs }',
+      'topo:',
+      '  - { name: server-t0, from: { group: server, key: "${su}", ports: nic }, to: { group: t0, key: "${su}", ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-4x4-shuffle-smf }',
+      '  - { name: server-mgmt, from: { group: server, key: "${rack}", ports: bmc }, to: { group: mgmt, key: "${rack}", ports: p }, pattern: { type: mesh, per_pair: 1 }, cable: cat6a }',
+    ].join('\n');
+
+    const revTopo = parseVirtual(reversedFlatYaml);
+    expect(revTopo.problems).toEqual([]);
+    const revRes = synthesizeDcLayoutFromTopo({
+      topo: revTopo,
+      rackDesigns: railProject.rackDesigns,
+      lib: railLib,
+    });
+    expect(revRes.warnings).toEqual([]);
+    expect(revRes.layout.rows).toHaveLength(2);
+    expect(revRes.cableStats.inRackCables).toBe(1008);
+    expect(floorWarnings(revRes.layout)).toEqual([]);
+    expect(computeDcMetrics(railLib, designs, revRes.layout).warnings).toEqual([]);
+    const revEval = evaluatePhysicalTopoMapping(
+      railLib,
+      designs,
+      revRes.layout,
+      revTopo,
+      revRes.deviceLabels,
+      revRes.mapping,
+    );
+    expect(revEval.problems).toEqual([]);
+    expect(revEval.byGroup.get('mgmt')).toHaveLength(56);
+    expect(revEval.byGroup.get('server')).toHaveLength(504);
+    expect(revEval.byGroup.get('t0')).toHaveLength(64);
+
+    // Unpartitioned co-located `mgmt` (`count: 56`, no partitions) in podded `nvl72-800g-compute-rack`.
+    const unpartMgmtYaml = [
+      'topology: unpartitioned-colocated-mgmt',
+      'version: 1',
+      'dc: { id: dc1, tiles_per_row: 40, row_power_kw: 1800 }',
+      'device_set_groups:',
+      '  server:',
+      '    role: server',
+      '    count: 504',
+      '    device_type: gpu-tray-1ru-lc-4x800g',
+      '    partitions:',
+      '      - { key: su, count: 2 }',
+      '    ports:',
+      '      nic: { ports: be{1-4}{a-h}, optic: osfp-800g-2xdr4 }',
+      '      bmc: bmc/1',
+      '  t0:',
+      '    role: tor',
+      '    count: 64',
+      '    device_type: switch-64x800g-osfp',
+      '    partitions:',
+      '      - { key: su, count: 2 }',
+      '      - { key: plane, count: 32, per: su }',
+      '    ports:',
+      '      down: { ports: osfp{1-32}{a-h}, optic: osfp-800g-2xdr4-ihs }',
+      '  mgmt:',
+      '    role: oob',
+      '    count: 56',
+      '    device_type: switch-48x1g-4x100g-mgmt-dc',
+      '    ports: { p: copper/{1-9} }',
+      'topo:',
+      '  - { name: server-t0, from: { group: server, key: "${su}", ports: nic }, to: { group: t0, key: "${su}", ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-4x4-shuffle-smf }',
+      '  - { name: server-mgmt, from: { group: server, ports: bmc }, to: { group: mgmt, ports: p }, pattern: { type: round-robin, per_pair: 1 }, cable: cat6a }',
+    ].join('\n');
+    const unpartTopo = parseVirtual(unpartMgmtYaml);
+    expect(unpartTopo.problems).toEqual([]);
+    const unpartRes = synthesizeDcLayoutFromTopo({
+      topo: unpartTopo,
+      rackDesigns: railProject.rackDesigns,
+      lib: railLib,
+    });
+    expect(unpartRes.warnings).toEqual([]);
+    expect(unpartRes.layout.rows).toHaveLength(2);
+    const unpartEval = evaluatePhysicalTopoMapping(
+      railLib,
+      designs,
+      unpartRes.layout,
+      unpartTopo,
+      unpartRes.deviceLabels,
+      unpartRes.mapping,
+    );
+    expect(unpartEval.problems).toEqual([]);
+    expect(unpartEval.byGroup.get('mgmt')).toHaveLength(56);
+
+    // Range-keyed uneven `sizes` flat split + 3-level `per` chain (`region -> su -> plane`).
+    const rangeAnd3ChainYaml = [
+      'topology: range-sizes-and-3chain',
+      'version: 1',
+      'dc: { id: dc1, tiles_per_row: 20, row_power_kw: 1800 }',
+      'device_set_groups:',
+      '  server:',
+      '    role: server',
+      '    count: 126',
+      '    device_type: gpu-tray-1ru-lc-4x800g',
+      '    partitions:',
+      '      - { key: su, sizes: { "1-3": 36, "4": 18 } }',
+      '      - { key: rack, count: 7 }',
+      '    ports:',
+      '      nic: { ports: be{1-4}, optic: osfp-800g-2xdr4 }',
+      '      bmc: bmc/{1-2}',
+      '  t0:',
+      '    role: tor',
+      '    count: 16',
+      '    device_type: switch-64x800g-osfp',
+      '    partitions:',
+      '      - { key: region, count: 2 }',
+      '      - { key: su, count: 2, per: region }',
+      '      - { key: plane, count: 4, per: su }',
+      '    ports:',
+      '      down: { ports: osfp{1-36}, optic: osfp-800g-2xdr4-ihs }',
+      '  mgmt:',
+      '    role: mgmt',
+      '    count: 14',
+      '    device_type: switch-48x1g-4x100g-mgmt-dc',
+      '    partitions:',
+      '      - { key: su, sizes: { "1-3": 4, "4": 2 } }',
+      '      - { key: rack, count: 7 }',
+      '    ports: { p: copper/{1-48} }',
+      'topo:',
+      '  - name: server-t0',
+      '    from: { group: server, key: "${su}", ports: nic }',
+      '    to:   { group: t0, key: "${region}-${su}", ports: down }',
+      '    map:',
+      '      - { from: "1", to: "1-1" }',
+      '      - { from: "2", to: "1-2" }',
+      '      - { from: "3", to: "2-1" }',
+      '      - { from: "4", to: "2-2" }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+      '    cable: mpo12-smf',
+      '  - { name: mgmt-server, from: { group: mgmt, key: "${rack}", ports: p }, to: { group: server, key: "${rack}", ports: bmc }, pattern: { type: mesh, per_pair: 1 }, cable: cat6a }',
+    ].join('\n');
+
+    const r3Topo = parseVirtual(rangeAnd3ChainYaml);
+    expect(r3Topo.problems).toEqual([]);
+    const r3Res = synthesizeDcLayoutFromTopo({
+      topo: r3Topo,
+      rackDesigns: railProject.rackDesigns,
+      lib: railLib,
+    });
+    expect(floorWarnings(r3Res.layout)).toEqual([]);
+    expect(computeDcMetrics(railLib, designs, r3Res.layout).warnings).toEqual([]);
+    expect(r3Res.cableStats.inRackCables).toBe(252);
+    const r3Eval = evaluatePhysicalTopoMapping(
+      railLib,
+      designs,
+      r3Res.layout,
+      r3Topo,
+      r3Res.deviceLabels,
+      r3Res.mapping,
+    );
+    expect(r3Eval.problems).toEqual([]);
+    expect(r3Eval.byGroup.get('server')).toHaveLength(126);
+    expect(r3Eval.byGroup.get('t0')).toHaveLength(16);
+    expect(r3Eval.byGroup.get('mgmt')).toHaveLength(14);
+  }, 20_000);
 });

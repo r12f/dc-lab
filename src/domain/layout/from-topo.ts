@@ -19,7 +19,12 @@ const FLOOR_TILE_MM = +IMPORTED_FLOOR_TILE_MM;
 import { rackRole } from '../rack/types';
 import { estimateTopoBom } from '../topo/bom';
 import { isItRackDesign, topoHardware } from '../topo/hardware';
-import { analyzeGroupPartitions, ancestorKeysOfPartition } from '../topo/partitions';
+import {
+  analyzeGroupPartitions,
+  ancestorKeysOfPartition,
+  type AnalyzedPartition,
+  type GroupPartitionModel,
+} from '../topo/partitions';
 import { isSelfInstanceLink, keyVars, type VEnd, type VGroup, type VirtualTopo, type VLink } from '../topo/virtual';
 import { rackLabel } from './assign';
 import { computeFloorPlan, type FloorPlan } from './floor-plan';
@@ -176,6 +181,8 @@ function roleSynonyms(role: string): string[] {
   if (r === 'tor') return ['tor', 't0'];
   if (r === 'leaf') return ['leaf'];
   if (r === 'spine') return ['spine'];
+  if (r === 'core') return ['core', 'spine'];
+  if (r === 'mgmt' || r === 'oob') return ['mgmt', 'oob', 'management'];
   if (r === 'server') return ['server', 'compute', 'gpu', 'srv', 'node'];
   return [r];
 }
@@ -540,6 +547,14 @@ function groupRunsIntoInstances(
     end.key && vars.length === 1 && !hasIndexInKey && end.key === `\${${vars[0]}}`
       ? vars[0]
       : undefined;
+  const keyLiterals = end.key && singleSimpleVar === undefined ? end.key.split(/\$\{[\w.-]+\}/) : undefined;
+  const keyVarSpecs =
+    end.key && singleSimpleVar === undefined
+      ? vars.map((v) => ({
+          isIndex: v.endsWith('.index'),
+          base: v.endsWith('.index') ? v.slice(0, -6) : v,
+        }))
+      : undefined;
 
   const evalKey = (
     values: Readonly<Record<string, string>>,
@@ -548,26 +563,28 @@ function groupRunsIntoInstances(
   ): string | undefined => {
     if (!end.key) return '';
     if (singleSimpleVar !== undefined) return values[singleSimpleVar];
-    if (!vars.length) return undefined;
-    let missing = false;
-    const rendered = end.key.replace(/\$\{([\w.-]+)\}/g, (_m, varName: string) => {
-      if (varName.endsWith('.index')) {
-        const base = varName.slice(0, -6);
-        const startIdx = indices[base];
-        if (startIdx === undefined) {
-          missing = true;
-          return '';
-        }
-        return String(startIdx + offset);
+    if (!keyVarSpecs || !keyLiterals || keyVarSpecs.length === 0) return undefined;
+    if (keyVarSpecs.length === 2 && !hasIndexInKey) {
+      const v0 = values[keyVarSpecs[0].base];
+      const v1 = values[keyVarSpecs[1].base];
+      if (v0 === undefined || v1 === undefined) return undefined;
+      return `${keyLiterals[0]}${v0}${keyLiterals[1]}${v1}${keyLiterals[2]}`;
+    }
+    let outStr = keyLiterals[0];
+    for (let i = 0; i < keyVarSpecs.length; i++) {
+      const spec = keyVarSpecs[i];
+      if (spec.isIndex) {
+        const startIdx = indices[spec.base];
+        if (startIdx === undefined) return undefined;
+        outStr += String(startIdx + offset);
+      } else {
+        const val = values[spec.base];
+        if (val === undefined) return undefined;
+        outStr += val;
       }
-      const val = values[varName];
-      if (val === undefined) {
-        missing = true;
-        return '';
-      }
-      return val;
-    });
-    return missing ? undefined : rendered;
+      outStr += keyLiterals[i + 1];
+    }
+    return outStr;
   };
 
   for (const run of runs) {
@@ -861,22 +878,137 @@ function findConcentratedPodMapping(
   return activeBuckets > 0 ? bestPodOfBucket : undefined;
 }
 
-function groupBlocksByPartitionKey(
+function groupBlocksByScopeKeys(
   blocks: readonly PartBlock[],
-  partKey: string,
+  scopeKeys: readonly string[],
 ): { bucketOfBlock: Int32Array; bucketCount: number } {
   const valToBucket = new Map<string, number>();
   const bucketOfBlock = new Int32Array(blocks.length);
+  if (scopeKeys.length <= 1) {
+    const partKey = scopeKeys[0] ?? '';
+    for (let i = 0; i < blocks.length; i++) {
+      const val = blocks[i].values[partKey] ?? '';
+      let b = valToBucket.get(val);
+      if (b === undefined) {
+        b = valToBucket.size;
+        valToBucket.set(val, b);
+      }
+      bucketOfBlock[i] = b;
+    }
+    return { bucketOfBlock, bucketCount: valToBucket.size };
+  }
   for (let i = 0; i < blocks.length; i++) {
-    const val = blocks[i].values[partKey] ?? '';
-    let b = valToBucket.get(val);
+    const vals = blocks[i].values;
+    let key = vals[scopeKeys[0]] ?? '';
+    for (let k = 1; k < scopeKeys.length; k++) {
+      key += `\u0000${vals[scopeKeys[k]] ?? ''}`;
+    }
+    let b = valToBucket.get(key);
     if (b === undefined) {
       b = valToBucket.size;
-      valToBucket.set(val, b);
+      valToBucket.set(key, b);
     }
     bucketOfBlock[i] = b;
   }
   return { bucketOfBlock, bucketCount: valToBucket.size };
+}
+
+function orderedCandidatePartitions(model: GroupPartitionModel | undefined, group: VGroup): readonly { scopeKeys: readonly string[] }[] {
+  if (!model) {
+    return group.partitions.map((p) => ({ scopeKeys: [...ancestorKeysOfPartition(group.partitions, p.key), p.key] }));
+  }
+  return [...model.partitions].sort(
+    (a, b) =>
+      a.scopeKeys.length - b.scopeKeys.length ||
+      b.bucketMax - a.bucketMax ||
+      a.count - b.count ||
+      a.index - b.index,
+  );
+}
+
+function selectOuterPodScopeKeys(
+  group: VGroup,
+  model: GroupPartitionModel | undefined,
+  bundleOfGroup: ReadonlyMap<string, DesignBundle>,
+  topo: VirtualTopo,
+): { scopeKeys: readonly string[]; bucketMax: number } {
+  if (!model || model.partitions.length === 0) {
+    const firstKey = group.partitions[0]?.key ?? '';
+    return { scopeKeys: [firstKey], bucketMax: group.count };
+  }
+  const roots = model.partitions.filter((p) => !p.parentKey);
+  if (roots.length <= 1) {
+    const r0 = roots[0] ?? model.partitions[0];
+    return { scopeKeys: r0.scopeKeys, bucketMax: r0.bucketMax };
+  }
+  const myBundle = bundleOfGroup.get(group.name);
+  const interBundleRootKeys = new Set<string>();
+  for (const l of topo.links) {
+    if (l.from.group === l.to.group) continue;
+    const gIsFrom = l.from.group === group.name;
+    const gIsTo = l.to.group === group.name;
+    if (!gIsFrom && !gIsTo) continue;
+    const peerName = gIsFrom ? l.to.group : l.from.group;
+    if (bundleOfGroup.get(peerName) === myBundle) continue;
+    const end = gIsFrom ? l.from : l.to;
+    if (!end.key) continue;
+    for (const v of keyVars(end.key)) {
+      const base = v.endsWith('.index') ? v.slice(0, -6) : v;
+      interBundleRootKeys.add(base);
+    }
+  }
+  const candidates = roots.some((r) => interBundleRootKeys.has(r.key))
+    ? roots.filter((r) => interBundleRootKeys.has(r.key))
+    : roots;
+  const chosen: AnalyzedPartition = [...candidates].sort(
+    (a, b) => b.bucketMax - a.bucketMax || a.count - b.count || a.index - b.index,
+  )[0];
+  return { scopeKeys: chosen.scopeKeys, bucketMax: chosen.bucketMax };
+}
+
+function alignBlocksToPartnerPodRacks(
+  blocks: readonly PartBlock[],
+  totalCount: number,
+  mySlotsPerRack: number,
+  partnerBlocks: readonly PartBlock[],
+  partnerPods: Int32Array,
+  partnerFirstPodId: number,
+  partnerBucketCount: number,
+  partnerSlotsPerRack: number,
+): Int32Array | undefined {
+  if (
+    mySlotsPerRack <= 0 ||
+    partnerSlotsPerRack <= 0 ||
+    partnerBucketCount <= 0 ||
+    blocks.length === 0
+  ) {
+    return undefined;
+  }
+  const partnerMembersPerPod = new Int32Array(partnerBucketCount);
+  for (let i = 0; i < partnerBlocks.length; i++) {
+    const relPod = partnerPods[i] - partnerFirstPodId;
+    if (relPod < 0 || relPod >= partnerBucketCount) return undefined;
+    partnerMembersPerPod[relPod] += partnerBlocks[i].count;
+  }
+  const out = new Int32Array(blocks.length);
+  let blkIdx = 0;
+  for (let p = 0; p < partnerBucketCount; p++) {
+    const racksInPod = Math.ceil(partnerMembersPerPod[p] / partnerSlotsPerRack);
+    const cap = racksInPod * mySlotsPerRack;
+    let acc = 0;
+    while (blkIdx < blocks.length && acc + blocks[blkIdx].count <= cap) {
+      acc += blocks[blkIdx].count;
+      out[blkIdx] = partnerFirstPodId + p;
+      blkIdx += 1;
+    }
+    const isLastPod = p === partnerBucketCount - 1;
+    if (!isLastPod && acc !== cap) return undefined;
+    if (isLastPod && (acc === 0 || acc > cap)) return undefined;
+  }
+  if (blkIdx !== blocks.length) return undefined;
+  let verifySum = 0;
+  for (let i = 0; i < blocks.length; i++) verifySum += blocks[i].count;
+  return verifySum === totalCount ? out : undefined;
 }
 
 /**
@@ -892,21 +1024,55 @@ function resolvePodMembership(
 ): { podOfGroupBlocks: Map<string, Int32Array>; podCount: number } {
   const podOfGroupBlocks = new Map<string, Int32Array>();
   const bundleOfGroup = new Map<string, DesignBundle>();
+  const slotsPerRackOfGroup = new Map<string, number>();
   for (const b of bundles) {
-    for (const sl of b.groups) bundleOfGroup.set(sl.group.name, b);
+    for (const sl of b.groups) {
+      bundleOfGroup.set(sl.group.name, b);
+      slotsPerRackOfGroup.set(sl.group.name, sl.uPositions.length);
+    }
   }
 
   const mappedGroups = topo.groups.filter((g) => g.count > 0 && blocksByGroup.has(g.name));
+  const modelByGroup = new Map<string, GroupPartitionModel | undefined>();
   for (const g of mappedGroups) {
     podOfGroupBlocks.set(g.name, new Int32Array(blocksByGroup.get(g.name)!.length).fill(-1));
+    modelByGroup.set(g.name, analyzeGroupPartitions(g));
   }
 
-  // 1. Seed pods from `tier === 0` partitioned groups.
+  // 1. Seed pods from `tier === 0` partitioned groups (multi-rack / inter-bundle groups seed ahead of rack-local companions).
   const baseGroups = mappedGroups.filter((g) => (tiers.get(g.name) ?? 0) === 0);
-  const partBaseGroups = baseGroups.filter((g) => g.partitions.length > 0);
-  if (partBaseGroups.length === 0) {
+  const rawPartBaseGroups = baseGroups.filter((g) => g.partitions.length > 0);
+  if (rawPartBaseGroups.length === 0) {
     return { podOfGroupBlocks, podCount: 0 };
   }
+
+  const outerSpecByBaseGroup = new Map<string, { scopeKeys: readonly string[]; bucketMax: number }>();
+  const hasInterBundleLink = new Set<string>();
+  for (const l of topo.links) {
+    if (l.from.group === l.to.group) continue;
+    const bf = bundleOfGroup.get(l.from.group);
+    const bt = bundleOfGroup.get(l.to.group);
+    if (bf && bt && bf !== bt) {
+      hasInterBundleLink.add(l.from.group);
+      hasInterBundleLink.add(l.to.group);
+    }
+  }
+  for (const g of rawPartBaseGroups) {
+    outerSpecByBaseGroup.set(
+      g.name,
+      selectOuterPodScopeKeys(g, modelByGroup.get(g.name), bundleOfGroup, topo),
+    );
+  }
+  const baseDeclIdx = new Map(rawPartBaseGroups.map((g, i) => [g.name, i]));
+  const partBaseGroups = [...rawPartBaseGroups].sort((a, b) => {
+    const aInter = hasInterBundleLink.has(a.name) ? 1 : 0;
+    const bInter = hasInterBundleLink.has(b.name) ? 1 : 0;
+    if (aInter !== bInter) return bInter - aInter;
+    const aMultiRack = (outerSpecByBaseGroup.get(a.name)?.bucketMax ?? 0) > (slotsPerRackOfGroup.get(a.name) ?? 1) ? 1 : 0;
+    const bMultiRack = (outerSpecByBaseGroup.get(b.name)?.bucketMax ?? 0) > (slotsPerRackOfGroup.get(b.name) ?? 1) ? 1 : 0;
+    if (aMultiRack !== bMultiRack) return bMultiRack - aMultiRack;
+    return (baseDeclIdx.get(a.name) ?? 0) - (baseDeclIdx.get(b.name) ?? 0);
+  });
 
   let podCount = 0;
   const baseGroupOuterBuckets = new Map<string, { bucketOfBlock: Int32Array; bucketCount: number; firstPodId: number }>();
@@ -914,46 +1080,92 @@ function resolvePodMembership(
   for (let idx = 0; idx < partBaseGroups.length; idx++) {
     const g = partBaseGroups[idx];
     const blocks = blocksByGroup.get(g.name)!;
-    const { bucketOfBlock, bucketCount } = groupBlocksByPartitionKey(blocks, g.partitions[0].key);
+    const outerSpec = outerSpecByBaseGroup.get(g.name)!;
+    const { bucketOfBlock, bucketCount } = groupBlocksByScopeKeys(blocks, outerSpec.scopeKeys);
     const pods = podOfGroupBlocks.get(g.name)!;
 
     if (idx > 0) {
-      // Check co-located same-bundle base group sharing identical outer partition arity, or direct tier-0 link concentration.
-      const myBundle = bundleOfGroup.get(g.name);
-      const coPartner = partBaseGroups
-        .slice(0, idx)
-        .find((prev) => bundleOfGroup.get(prev.name) === myBundle && baseGroupOuterBuckets.get(prev.name)?.bucketCount === bucketCount);
-      if (coPartner) {
-        const partnerFirst = baseGroupOuterBuckets.get(coPartner.name)!.firstPodId;
-        for (let b = 0; b < blocks.length; b++) pods[b] = partnerFirst + bucketOfBlock[b];
-        baseGroupOuterBuckets.set(g.name, { bucketOfBlock, bucketCount, firstPodId: partnerFirst });
-        continue;
-      }
-
-      const prevNames = new Set(partBaseGroups.slice(0, idx).map((p) => p.name));
+      const prevGroups = partBaseGroups.slice(0, idx);
+      const prevNames = new Set(prevGroups.map((p) => p.name));
       const sameTierLinks = topo.links.filter(
         (l) =>
           (l.from.group === g.name && prevNames.has(l.to.group)) ||
           (l.to.group === g.name && prevNames.has(l.from.group)),
       );
-      if (podCount >= 2 && sameTierLinks.length > 0) {
-        const mapped = findConcentratedPodMapping(
-          g,
-          blocks,
-          bucketOfBlock,
-          bucketCount,
-          sameTierLinks,
-          unitWeightOfLink,
-          blocksByGroup,
-          podOfGroupBlocks,
+      const hasExplicitMap = sameTierLinks.some((l) => l.map.length > 0);
+
+      // Check co-located same-bundle base group sharing identical outer partition arity, or direct tier-0 link concentration.
+      const myBundle = bundleOfGroup.get(g.name);
+      if (!hasExplicitMap) {
+        const coPartner = prevGroups.find(
+          (prev) => bundleOfGroup.get(prev.name) === myBundle && baseGroupOuterBuckets.get(prev.name)?.bucketCount === bucketCount,
         );
-        if (mapped) {
-          for (let b = 0; b < blocks.length; b++) {
-            const p = mapped[bucketOfBlock[b]];
-            pods[b] = p >= 0 ? p : podCount++;
-          }
-          baseGroupOuterBuckets.set(g.name, { bucketOfBlock, bucketCount, firstPodId: pods[0] ?? 0 });
+        if (coPartner) {
+          const partnerFirst = baseGroupOuterBuckets.get(coPartner.name)!.firstPodId;
+          for (let b = 0; b < blocks.length; b++) pods[b] = partnerFirst + bucketOfBlock[b];
+          baseGroupOuterBuckets.set(g.name, { bucketOfBlock, bucketCount, firstPodId: partnerFirst });
           continue;
+        }
+      }
+
+      if (
+        sameTierLinks.length > 0 &&
+        (podCount >= 2 || sameTierLinks.some((l) => Boolean(l.from.key && l.to.key)))
+      ) {
+        const candidates = orderedCandidatePartitions(modelByGroup.get(g.name), g);
+        let assignedViaLinks = false;
+        for (const cand of candidates) {
+          const candBuckets = groupBlocksByScopeKeys(blocks, cand.scopeKeys);
+          const mapped = findConcentratedPodMapping(
+            g,
+            blocks,
+            candBuckets.bucketOfBlock,
+            candBuckets.bucketCount,
+            sameTierLinks,
+            unitWeightOfLink,
+            blocksByGroup,
+            podOfGroupBlocks,
+          );
+          if (mapped) {
+            for (let b = 0; b < blocks.length; b++) {
+              const p = mapped[candBuckets.bucketOfBlock[b]];
+              pods[b] = p >= 0 ? p : podCount++;
+            }
+            baseGroupOuterBuckets.set(g.name, {
+              bucketOfBlock: candBuckets.bucketOfBlock,
+              bucketCount: candBuckets.bucketCount,
+              firstPodId: pods[0] ?? 0,
+            });
+            assignedViaLinks = true;
+            break;
+          }
+        }
+        if (assignedViaLinks) continue;
+      }
+
+      if (!hasExplicitMap && myBundle && myBundle.groups.length > 1) {
+        const coRackPartner = prevGroups.find((prev) => bundleOfGroup.get(prev.name) === myBundle);
+        if (coRackPartner) {
+          const partnerInfo = baseGroupOuterBuckets.get(coRackPartner.name)!;
+          const aligned = alignBlocksToPartnerPodRacks(
+            blocks,
+            g.count,
+            slotsPerRackOfGroup.get(g.name) ?? 0,
+            blocksByGroup.get(coRackPartner.name)!,
+            podOfGroupBlocks.get(coRackPartner.name)!,
+            partnerInfo.firstPodId,
+            partnerInfo.bucketCount,
+            slotsPerRackOfGroup.get(coRackPartner.name) ?? 0,
+          );
+          if (aligned) {
+            pods.set(aligned);
+            baseGroupOuterBuckets.set(g.name, {
+              bucketOfBlock: aligned,
+              bucketCount: partnerInfo.bucketCount,
+              firstPodId: partnerInfo.firstPodId,
+            });
+            continue;
+          }
         }
       }
     }
@@ -1017,7 +1229,8 @@ function resolvePodMembership(
         // Check co-location with a lower-tier pod group of matching outer partition count even without explicit links.
         const myBundle = bundleOfGroup.get(g.name);
         if (myBundle && myBundle.groups.length > 1 && g.partitions.length > 0) {
-          const { bucketOfBlock, bucketCount } = groupBlocksByPartitionKey(blocks, g.partitions[0].key);
+          const outerSpec = selectOuterPodScopeKeys(g, modelByGroup.get(g.name), bundleOfGroup, topo);
+          const { bucketOfBlock, bucketCount } = groupBlocksByScopeKeys(blocks, outerSpec.scopeKeys);
           const coLow = myBundle.groups.find(
             (sl) => sl.tier < t && baseGroupOuterBuckets.get(sl.group.name)?.bucketCount === bucketCount,
           );
@@ -1043,8 +1256,9 @@ function resolvePodMembership(
       }
 
       if (g.partitions.length > 0) {
-        for (let d = 0; d < g.partitions.length; d++) {
-          const { bucketOfBlock, bucketCount } = groupBlocksByPartitionKey(blocks, g.partitions[d].key);
+        const candidates = orderedCandidatePartitions(modelByGroup.get(g.name), g);
+        for (let d = 0; d < candidates.length; d++) {
+          const { bucketOfBlock, bucketCount } = groupBlocksByScopeKeys(blocks, candidates[d].scopeKeys);
 
           // First check overall downward concentration across all lower-tier pod groups combined.
           let matched = findConcentratedPodMapping(
@@ -1346,6 +1560,23 @@ function buildRackGraph(
           bicliques.push({ racksA, multA, racksB, multB, unitWeight });
           continue;
         }
+      }
+
+      if (fLen === 1 && tLen === 1) {
+        let ra = 0;
+        let ca = 0;
+        let rb = 0;
+        let cb = 0;
+        for (const [r, c] of fSlice.rackCounts) {
+          ra = r;
+          ca = c;
+        }
+        for (const [r, c] of tSlice.rackCounts) {
+          rb = r;
+          cb = c;
+        }
+        collector.add(ra, rb, ca * cb * unitWeight);
+        continue;
       }
 
       const tRacks = new Int32Array(tLen);
@@ -2820,9 +3051,20 @@ interface ParsedRackLabel {
 }
 
 function parseStandardRackLabel(label: string): ParsedRackLabel | undefined {
-  const m = /^(R\d+)-(\d+)$/.exec(label);
-  if (!m) return undefined;
-  return { rowName: m[1], tileNum: Number(m[2]), padWidth: m[2].length };
+  if (label.length < 4 || label.charCodeAt(0) !== 82) return undefined;
+  const dash = label.indexOf('-', 2);
+  if (dash < 2 || dash >= label.length - 1) return undefined;
+  for (let i = 1; i < dash; i++) {
+    const c = label.charCodeAt(i);
+    if (c < 48 || c > 57) return undefined;
+  }
+  let tileNum = 0;
+  for (let i = dash + 1; i < label.length; i++) {
+    const c = label.charCodeAt(i);
+    if (c < 48 || c > 57) return undefined;
+    tileNum = tileNum * 10 + (c - 48);
+  }
+  return { rowName: label.slice(0, dash), tileNum, padWidth: label.length - dash - 1 };
 }
 
 interface SlotRunSpec {
@@ -2835,13 +3077,25 @@ function compressSlotRunsToMatch(
   runs: readonly SlotRunSpec[],
   rowDirByRowName: ReadonlyMap<string, 'asc' | 'desc'>,
 ): LabelMatchClause | LabelMatchClause[] {
-  if (!runs.length) return { location: '__none__' };
+  const nRuns = runs.length;
+  if (nRuns === 0) return { location: '__none__' };
+  if (nRuns === 1) {
+    const only = runs[0];
+    if (only.uPatterns.length === 0) return { location: only.location };
+    if (only.uPatterns.length === 1) return { location: only.location, u: only.uPatterns[0] };
+    return only.uPatterns.map((uPat) => ({ location: only.location, u: uPat }));
+  }
 
   const clauses: LabelMatchClause[] = [];
+  let allLocationOnly = true;
+  let sharedSingleU: string | null = null;
   let i = 0;
-  while (i < runs.length) {
+  while (i < nRuns) {
     const cur = runs[i];
-    if (cur.uPatterns.length > 0) {
+    const uLen = cur.uPatterns.length;
+    if (uLen > 1) {
+      allLocationOnly = false;
+      sharedSingleU = '';
       for (const uPat of cur.uPatterns) {
         clauses.push({ location: cur.location, u: uPat });
       }
@@ -2849,14 +3103,28 @@ function compressSlotRunsToMatch(
       continue;
     }
 
+    const singleU = uLen === 1 ? cur.uPatterns[0] : undefined;
+    if (singleU !== undefined) {
+      allLocationOnly = false;
+      if (sharedSingleU === null) sharedSingleU = singleU;
+      else if (sharedSingleU !== singleU) sharedSingleU = '';
+    } else {
+      sharedSingleU = '';
+    }
+
     const parsed = parseStandardRackLabel(cur.location);
     const dir = parsed && rowDirByRowName.get(parsed.rowName);
     const wantStep = dir === 'desc' ? -1 : 1;
     let endIdx = i;
+    let prevP = parsed;
     if (parsed && dir) {
-      while (endIdx + 1 < runs.length && runs[endIdx + 1].uPatterns.length === 0) {
-        const prevP = parseStandardRackLabel(runs[endIdx].location);
-        const nextP = parseStandardRackLabel(runs[endIdx + 1].location);
+      while (endIdx + 1 < nRuns) {
+        const nextRun = runs[endIdx + 1];
+        const nextULen = nextRun.uPatterns.length;
+        if (singleU === undefined ? nextULen !== 0 : nextULen !== 1 || nextRun.uPatterns[0] !== singleU) {
+          break;
+        }
+        const nextP = parseStandardRackLabel(nextRun.location);
         if (
           !prevP ||
           !nextP ||
@@ -2866,27 +3134,37 @@ function compressSlotRunsToMatch(
         ) {
           break;
         }
+        prevP = nextP;
         endIdx += 1;
       }
     }
 
-    if (endIdx > i && parsed) {
-      const endP = parseStandardRackLabel(runs[endIdx].location)!;
-      const lo = Math.min(parsed.tileNum, endP.tileNum);
-      const hi = Math.max(parsed.tileNum, endP.tileNum);
+    let locPat: string;
+    if (endIdx > i && parsed && prevP) {
+      const lo = parsed.tileNum < prevP.tileNum ? parsed.tileNum : prevP.tileNum;
+      const hi = parsed.tileNum > prevP.tileNum ? parsed.tileNum : prevP.tileNum;
       const loStr = String(lo).padStart(parsed.padWidth, '0');
       const hiStr = String(hi).padStart(parsed.padWidth, '0');
-      clauses.push({ location: `${parsed.rowName}-{${loStr}-${hiStr}}` });
+      locPat = `${parsed.rowName}-{${loStr}-${hiStr}}`;
       i = endIdx + 1;
     } else {
-      clauses.push({ location: cur.location });
+      locPat = cur.location;
       i += 1;
+    }
+
+    if (singleU !== undefined) {
+      clauses.push({ location: locPat, u: singleU });
+    } else {
+      clauses.push({ location: locPat });
     }
   }
 
-  if (clauses.every((c) => Object.keys(c).length === 1 && typeof c.location === 'string')) {
-    const locs = clauses.map((c) => c.location as string);
-    return { location: locs.length === 1 ? locs[0] : locs };
+  if (allLocationOnly) {
+    if (clauses.length === 1) return clauses[0];
+    return { location: clauses.map((c) => c.location as string) };
+  }
+  if (sharedSingleU && clauses.length > 1) {
+    return { location: clauses.map((c) => c.location as string), u: sharedSingleU };
   }
   return clauses.length === 1 ? clauses[0] : clauses;
 }
@@ -3023,27 +3301,44 @@ function synthesizeLabelsAndMapping(
     }
 
     const p0 = group.partitions[0];
+    const groupModel = analyzeGroupPartitions(group);
     const outerPreferredName = (countOuterKeyUsers.get(p0.key) ?? 0) === 1
       ? p0.key
       : `${group.name}_${p0.key}`;
     const outerLabelName = pickUniqueLabelName(outerPreferredName);
 
     const buildLabelValuesForKey = (partKey: string): SynthesizedDeviceLabelValue[] => {
-      const byVal = new Map<string, SlotRunSpec[]>();
-      for (const run of runs) {
+      const byVal = new Map<string, { rackIdx: number; offset: number; count: number }[]>();
+      for (let rIdx = 0; rIdx < runs.length; rIdx++) {
+        const run = runs[rIdx];
         const val = run.values[partKey] ?? '1';
-        const sr = buildSlotRun(run.rackIdx, run.localSlotOffset, run.count);
         let list = byVal.get(val);
         if (!list) {
-          list = [];
+          list = [{ rackIdx: run.rackIdx, offset: run.localSlotOffset, count: run.count }];
           byVal.set(val, list);
+          continue;
         }
-        list.push(sr);
+        const prev = list[list.length - 1];
+        if (prev.rackIdx === run.rackIdx && prev.offset + prev.count === run.localSlotOffset) {
+          prev.count += run.count;
+        } else {
+          list.push({ rackIdx: run.rackIdx, offset: run.localSlotOffset, count: run.count });
+        }
       }
-      return [...byVal.entries()].map(([value, srList]) => ({
-        value,
-        match: compressSlotRunsToMatch(srList, rowDirByRowName),
-      }));
+      const out: SynthesizedDeviceLabelValue[] = new Array(byVal.size);
+      let vIdx = 0;
+      for (const [value, rawList] of byVal) {
+        const srList: SlotRunSpec[] = new Array(rawList.length);
+        for (let i = 0; i < rawList.length; i++) {
+          const item = rawList[i];
+          srList[i] = buildSlotRun(item.rackIdx, item.offset, item.count);
+        }
+        out[vIdx++] = {
+          value,
+          match: compressSlotRunsToMatch(srList, rowDirByRowName),
+        };
+      }
+      return out;
     };
 
     deviceLabels.push({
@@ -3061,17 +3356,23 @@ function synthesizeLabelsAndMapping(
 
     for (let pi = 1; pi < group.partitions.length; pi++) {
       const part = group.partitions[pi];
+      const analyzedPart = groupModel?.byKey.get(part.key);
       let matchedParentKey: string | undefined;
-      for (let pj = pi - 1; pj >= 0; pj--) {
-        const candParent = group.partitions[pj].key;
-        const exactSetIndex = runs.every((run) => {
-          const startIdx = run.startIndices[candParent];
-          if (startIdx === undefined) return false;
-          return run.count === 1 && run.values[part.key] === String(startIdx);
-        });
-        if (exactSetIndex) {
-          matchedParentKey = candParent;
-          break;
+      if (!analyzedPart || analyzedPart.bucketMax === 1) {
+        for (let pj = pi - 1; pj >= 0; pj--) {
+          const candParent = group.partitions[pj].key;
+          const exactSetIndex =
+            analyzedPart?.kind === 'equal'
+              ? analyzedPart.stride === 1 && analyzedPart.parentKey === candParent
+              : runs.every((run) => {
+                  const startIdx = run.startIndices[candParent];
+                  if (startIdx === undefined) return false;
+                  return run.count === 1 && run.values[part.key] === String(startIdx);
+                });
+          if (exactSetIndex) {
+            matchedParentKey = candParent;
+            break;
+          }
         }
       }
 
@@ -3135,7 +3436,29 @@ export interface PhysicalMappingEvaluation {
   problems: string[];
 }
 
+const EMPTY_CAPTURES: Record<string, string> = {};
+
 function compileSpecPattern(pattern: string): (input: string) => Record<string, string> | undefined {
+  if (/^\d+$/.test(pattern)) {
+    return (input: string) => (input === pattern ? EMPTY_CAPTURES : undefined);
+  }
+  const pureRange = /^\{(\d+)-(\d+)\}$/.exec(pattern);
+  if (pureRange) {
+    const padLen = pureRange[1].startsWith('0') && pureRange[1].length > 1 ? pureRange[1].length : 0;
+    const lo = Number(pureRange[1]);
+    const hi = Number(pureRange[2]);
+    return (input: string) => {
+      if (input.length === 0 || (padLen > 0 && input.length !== padLen)) return undefined;
+      let n = 0;
+      for (let i = 0; i < input.length; i++) {
+        const c = input.charCodeAt(i);
+        if (c < 48 || c > 57) return undefined;
+        n = n * 10 + (c - 48);
+      }
+      return n >= lo && n <= hi ? EMPTY_CAPTURES : undefined;
+    };
+  }
+
   let regexSrc = '^';
   const rangeChecks: { groupName: string; lo: number; hi: number; padLen: number }[] = [];
   let rangeIdx = 0;
@@ -3219,8 +3542,25 @@ function compileSpecPattern(pattern: string): (input: string) => Record<string, 
 function roleMatchesPhysicalDevice(groupRole: string, dev: EvaluatedPhysicalDevice): boolean {
   if (dev.role === groupRole) return true;
   const r = groupRole.toLowerCase();
-  if ((r === 'tor' || r === 'leaf' || r === 'spine' || r === 'switch') && dev.category === 'switch') return true;
-  if ((r === 'server' || r === 'compute' || r === 'gpu') && dev.category === 'server') return true;
+  if (r === 'device') return true;
+  if (
+    (r === 'tor' ||
+      r === 'leaf' ||
+      r === 'spine' ||
+      r === 'core' ||
+      r === 'aggr' ||
+      r === 'border' ||
+      r === 'mgmt' ||
+      r === 'oob' ||
+      r === 'switch') &&
+    dev.category === 'switch'
+  ) {
+    return true;
+  }
+  if ((r === 'mgmt' || r === 'oob' || r === 'console') && dev.category === 'console-server') return true;
+  if ((r === 'server' || r === 'compute' || r === 'gpu' || r === 'srv' || r === 'node') && dev.category === 'server') {
+    return true;
+  }
   return dev.category === r;
 }
 
@@ -3412,6 +3752,55 @@ export function evaluatePhysicalTopoMapping(
           continue;
         }
 
+        const locationAndUOnly =
+          clauseKeys.length === 2 &&
+          clause.location !== undefined &&
+          typeof clause.u === 'string' &&
+          !hasTemplateVar;
+
+        if (locationAndUOnly && typeof locSpec === 'string') {
+          const uMatcher = getMatcher(clause.u as string);
+          const exactLocs = expandExactLocationPattern(locSpec);
+          const matchedLocs = exactLocs ?? allLocations.filter((loc) => !!getMatcher(locSpec)(loc));
+          const entryOrder = Array.isArray(vDef.match) ? cIdx : 0;
+          for (const loc of matchedLocs) {
+            const bucket = devicesByLocation.get(loc);
+            if (!bucket) continue;
+            for (const dev of bucket) {
+              if (Object.hasOwn(dev.labels, labelDef.name)) continue;
+              if (!uMatcher(String(dev.u))) continue;
+              dev.labels[labelDef.name] = vDef.value;
+              dev.labelValueOrder[labelDef.name] = vIdx;
+              dev.labelEntryOrder[labelDef.name] = entryOrder;
+              labeledHere.push(dev);
+            }
+          }
+          continue;
+        }
+
+        if (locationAndUOnly && Array.isArray(locSpec)) {
+          const uMatcher = getMatcher(clause.u as string);
+          for (let pIdx = 0; pIdx < locSpec.length; pIdx++) {
+            const pat = locSpec[pIdx];
+            const exactLocs = expandExactLocationPattern(pat);
+            const matchedLocs = exactLocs ?? allLocations.filter((loc) => !!getMatcher(pat)(loc));
+            const entryOrder = Array.isArray(vDef.match) ? cIdx : pIdx;
+            for (const loc of matchedLocs) {
+              const bucket = devicesByLocation.get(loc);
+              if (!bucket) continue;
+              for (const dev of bucket) {
+                if (Object.hasOwn(dev.labels, labelDef.name)) continue;
+                if (!uMatcher(String(dev.u))) continue;
+                dev.labels[labelDef.name] = vDef.value;
+                dev.labelValueOrder[labelDef.name] = vIdx;
+                dev.labelEntryOrder[labelDef.name] = entryOrder;
+                labeledHere.push(dev);
+              }
+            }
+          }
+          continue;
+        }
+
         let candidateDevs: EvaluatedPhysicalDevice[] | undefined;
         if (typeof locSpec === 'string') {
           const exactLocs = expandExactLocationPattern(locSpec);
@@ -3476,8 +3865,11 @@ export function evaluatePhysicalTopoMapping(
         ? (devicesWithLabel.get(selectKeys[0]) ?? [])
         : devices;
       for (const dev of seedPool) {
-        if (!roleMatchesPhysicalDevice(vGroup.role, dev)) continue;
-        if (vGroup.deviceType && dev.deviceId !== vGroup.deviceType && dev.role !== vGroup.role) continue;
+        if (vGroup.deviceType) {
+          if (dev.deviceId !== vGroup.deviceType) continue;
+        } else if (!roleMatchesPhysicalDevice(vGroup.role, dev)) {
+          continue;
+        }
         let allHold = true;
         for (const [lbl, pat] of Object.entries(batch.select)) {
           const val = dev.labels[lbl];
@@ -3558,6 +3950,7 @@ export function evaluatePhysicalTopoMapping(
     }
 
     for (const p of vGroup.partitions) {
+      const ancestors = ancestorKeysOfPartition(vGroup.partitions, p.key);
       const valCounts = new Map<string, number>();
       for (const m of evaluatedMembers) {
         const kv = m.keys[p.key];
@@ -3569,7 +3962,7 @@ export function evaluatePhysicalTopoMapping(
       }
       if (p.sizes) {
         let outerCount = 1;
-        for (const ancKey of ancestorKeysOfPartition(vGroup.partitions, p.key)) {
+        for (const ancKey of ancestors) {
           const anc = vGroup.partitions.find((x) => x.key === ancKey);
           if (anc) outerCount *= anc.count;
         }
@@ -3587,6 +3980,48 @@ export function evaluatePhysicalTopoMapping(
         for (const [val, cnt] of valCounts) {
           if (cnt !== expectedPerVal) {
             problems.push(`Group "${vGroup.name}" partition "${p.key}"[${val}]: expected ${expectedPerVal}, got ${cnt}`);
+          }
+        }
+      }
+
+      if (ancestors.length > 0 && evaluatedMembers.length === vGroup.count) {
+        const byScope = new Map<string, { total: number; counts: Map<string, number> }>();
+        for (const m of evaluatedMembers) {
+          const kv = m.keys[p.key];
+          if (kv === undefined || kv === '') continue;
+          const scope = ancestors.map((ak) => m.keys[ak] ?? '').join('\u0000');
+          let entry = byScope.get(scope);
+          if (!entry) {
+            entry = { total: 0, counts: new Map() };
+            byScope.set(scope, entry);
+          }
+          entry.total += 1;
+          entry.counts.set(kv, (entry.counts.get(kv) ?? 0) + 1);
+        }
+        for (const [scope, entry] of byScope) {
+          const scopeLabel = scope.split('\u0000').join('/');
+          if (p.sizes) {
+            for (const [val, rawSz] of Object.entries(p.sizes)) {
+              const actualSz = entry.counts.get(val) ?? 0;
+              if (actualSz !== rawSz) {
+                problems.push(
+                  `Group "${vGroup.name}" partition "${p.key}"[${val}] in ${scopeLabel}: expected ${rawSz}, got ${actualSz}`,
+                );
+              }
+            }
+          } else if (entry.counts.size !== p.count) {
+            problems.push(
+              `Group "${vGroup.name}" partition "${p.key}" in ${scopeLabel}: expected ${p.count} sets, got ${entry.counts.size}`,
+            );
+          } else {
+            const expectedSub = entry.total / p.count;
+            for (const [val, cnt] of entry.counts) {
+              if (cnt !== expectedSub) {
+                problems.push(
+                  `Group "${vGroup.name}" partition "${p.key}"[${val}] in ${scopeLabel}: expected ${expectedSub}, got ${cnt}`,
+                );
+              }
+            }
           }
         }
       }
@@ -3879,6 +4314,97 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
     }
   }
 
+  // Compute fabric tiers across bundles so rack-local intra-bundle companions (such as co-located OOB/mgmt switches
+  // linking only to peers inside the same RackDesign) inherit their host bundle's tier without shifting inter-rack tiers.
+  const fabricTiers = (() => {
+    if (bundles.length <= 1) return tiers;
+    const hasInterBundleLink = new Set<string>();
+    const intraBundlePeers = new Map<string, string[]>();
+    for (const l of topo.links) {
+      if (l.from.group === l.to.group) continue;
+      if (!mappedGroupSet.has(l.from.group) || !mappedGroupSet.has(l.to.group)) continue;
+      const bf = bundleOfGroup.get(l.from.group);
+      const bt = bundleOfGroup.get(l.to.group);
+      if (!bf || !bt) continue;
+      if (bf !== bt) {
+        hasInterBundleLink.add(l.from.group);
+        hasInterBundleLink.add(l.to.group);
+      } else {
+        let pf = intraBundlePeers.get(l.from.group);
+        if (!pf) {
+          pf = [];
+          intraBundlePeers.set(l.from.group, pf);
+        }
+        if (!pf.includes(l.to.group)) pf.push(l.to.group);
+        let pt = intraBundlePeers.get(l.to.group);
+        if (!pt) {
+          pt = [];
+          intraBundlePeers.set(l.to.group, pt);
+        }
+        if (!pt.includes(l.from.group)) pt.push(l.from.group);
+      }
+    }
+
+    const rackLocalCompanions = new Set<string>();
+    for (const b of bundles) {
+      if (b.groups.length <= 1) continue;
+      if (!b.groups.some((sl) => hasInterBundleLink.has(sl.group.name))) continue;
+      for (const sl of b.groups) {
+        const gName = sl.group.name;
+        if (!hasInterBundleLink.has(gName) && (intraBundlePeers.get(gName)?.length ?? 0) > 0) {
+          rackLocalCompanions.add(gName);
+        }
+      }
+    }
+    if (rackLocalCompanions.size === 0) return tiers;
+
+    const ft = new Map<string, number>();
+    for (const g of topo.groups) {
+      if (mappedGroupSet.has(g.name) && !rackLocalCompanions.has(g.name)) ft.set(g.name, 0);
+    }
+    for (let pass = 0; pass < ft.size; pass++) {
+      let changed = false;
+      for (const l of topo.links) {
+        if (l.from.group === l.to.group) continue;
+        const tf = ft.get(l.from.group);
+        const tt = ft.get(l.to.group);
+        if (tf === undefined || tt === undefined) continue;
+        if (tt < tf + 1) {
+          ft.set(l.to.group, tf + 1);
+          changed = true;
+        }
+      }
+      if (!changed) break;
+    }
+
+    for (let pass = 0; pass < rackLocalCompanions.size; pass++) {
+      let resolvedAny = false;
+      for (const comp of rackLocalCompanions) {
+        if (ft.has(comp)) continue;
+        const peers = intraBundlePeers.get(comp) ?? [];
+        let minPeerTier = Infinity;
+        for (const p of peers) {
+          const pt = ft.get(p);
+          if (pt !== undefined && pt < minPeerTier) minPeerTier = pt;
+        }
+        if (Number.isFinite(minPeerTier)) {
+          ft.set(comp, minPeerTier);
+          resolvedAny = true;
+        }
+      }
+      if (!resolvedAny) break;
+    }
+    for (const comp of rackLocalCompanions) {
+      if (!ft.has(comp)) ft.set(comp, 0);
+    }
+    for (const b of bundles) {
+      for (const sl of b.groups) {
+        sl.tier = ft.get(sl.group.name) ?? 0;
+      }
+    }
+    return ft;
+  })();
+
   // 3. Build partition blocks, compute link cable weights, resolve bottom-up pod membership, and instantiate LogicalRacks.
   const blocksByGroup = new Map<string, PartBlock[]>();
   for (const b of bundles) {
@@ -3904,7 +4430,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
   const { podOfGroupBlocks, podCount } = resolvePodMembership(
     topo,
     bundles,
-    tiers,
+    fabricTiers,
     blocksByGroup,
     unitWeightOfLink,
   );
@@ -3934,26 +4460,30 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
     const powerMaxW = bundle.powerMaxW;
     const bundleGroups = bundle.groups.map((sl) => sl.group);
 
-    const allSlicesPodded =
+    const isSlicePodded = (sl: ResolvedGroupSlotSlice): boolean => {
+      const pods = podOfGroupBlocks.get(sl.group.name);
+      return Boolean(pods && pods.length > 0 && pods.every((p) => p >= 0));
+    };
+    const poddedSlices = activeSlices.filter(isSlicePodded);
+    const unpoddedCoSlices = activeSlices.filter((sl) => !isSlicePodded(sl));
+    const usePodPacking =
       podCount > 0 &&
-      activeSlices.every((sl) => {
-        const pods = podOfGroupBlocks.get(sl.group.name);
-        return Boolean(pods && pods.length > 0 && pods.every((p) => p >= 0));
-      });
+      poddedSlices.length > 0 &&
+      unpoddedCoSlices.every((sl) => sl.group.partitions.length === 0);
 
     for (const sl of activeSlices) runsByGroup.set(sl.group.name, []);
 
-    if (allSlicesPodded) {
+    if (usePodPacking) {
       const podIdSet = new Set<number>();
-      for (const sl of activeSlices) {
+      for (const sl of poddedSlices) {
         const pods = podOfGroupBlocks.get(sl.group.name)!;
         for (let i = 0; i < pods.length; i++) podIdSet.add(pods[i]);
       }
       const orderedPods = [...podIdSet].sort((a, b) => a - b);
 
-      // Pre-bucket each slice's `PartBlock`s by `podId` in a single O(blocks) pass.
+      // Pre-bucket each podded slice's `PartBlock`s by `podId` in a single O(blocks) pass.
       const blocksOfSliceByPod = new Map<string, Map<number, PartBlock[]>>();
-      for (const sl of activeSlices) {
+      for (const sl of poddedSlices) {
         const blocks = blocksByGroup.get(sl.group.name)!;
         const pods = podOfGroupBlocks.get(sl.group.name)!;
         const byPod = new Map<number, PartBlock[]>();
@@ -3969,15 +4499,38 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
         blocksOfSliceByPod.set(sl.group.name, byPod);
       }
 
+      const unpoddedCursor = new Map<string, number>();
+      for (const sl of unpoddedCoSlices) unpoddedCursor.set(sl.group.name, 0);
+
       let bundleTotalRacks = 0;
-      for (const p of orderedPods) {
+      for (let pOrdIdx = 0; pOrdIdx < orderedPods.length; pOrdIdx++) {
+        const p = orderedPods[pOrdIdx];
+        const isLastPod = pOrdIdx === orderedPods.length - 1;
         const firstRackIdx = logicalRacks.length;
         let podRacksNeeded = 0;
-        for (const sl of activeSlices) {
+        for (const sl of poddedSlices) {
           const pBlocks = blocksOfSliceByPod.get(sl.group.name)?.get(p) ?? [];
           if (!pBlocks.length) continue;
           const { runs, racksUsed } = packBlocksIntoRuns(pBlocks, firstRackIdx, sl.uPositions.length);
           runsByGroup.get(sl.group.name)!.push(...runs);
+          if (racksUsed > podRacksNeeded) podRacksNeeded = racksUsed;
+        }
+        for (const sl of unpoddedCoSlices) {
+          const placed = unpoddedCursor.get(sl.group.name) ?? 0;
+          const remTotal = sl.group.count - placed;
+          if (remTotal <= 0) continue;
+          const takeTotal = isLastPod ? remTotal : Math.min(remTotal, podRacksNeeded * sl.uPositions.length);
+          if (takeTotal <= 0) continue;
+          const chunkBlock: PartBlock = {
+            blockIdx: 0,
+            memberStart: placed,
+            count: takeTotal,
+            values: {},
+            startIndices: {},
+          };
+          const { runs, racksUsed } = packBlocksIntoRuns([chunkBlock], firstRackIdx, sl.uPositions.length);
+          runsByGroup.get(sl.group.name)!.push(...runs);
+          unpoddedCursor.set(sl.group.name, placed + takeTotal);
           if (racksUsed > podRacksNeeded) podRacksNeeded = racksUsed;
         }
         if (podRacksNeeded === 0) continue;
