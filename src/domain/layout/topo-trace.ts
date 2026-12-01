@@ -1,6 +1,6 @@
 import type { Library } from '../library/library';
 import type { CableEndpoint, CableRun, Mount, Placement, RackDesign } from '../design/types';
-import { isCompatibleCableRun } from '../design/cabling';
+import { compatibleCableAssemblies } from '../design/cabling';
 import { resolvedPortLegs } from '../design/cross-rack';
 import { cableGroupsOnFace, drawOrder, formatPortRef } from '../device/ports';
 import type { DeviceCategory, DeviceDefinition, PortGroup, PortSetting } from '../device/types';
@@ -357,6 +357,8 @@ class DesignTraceInfo {
   readonly placementsSnap: PlacementSnap[];
   readonly cablesRef: CableRun[];
   readonly cablesSnap: RunSnap[];
+  readonly crossRackRef: CableEndpoint[] | undefined;
+  readonly crossRackSnap: EndpointSnap[] | undefined;
   readonly expanded: readonly PlacementInstance[];
   readonly byPlacementId: ReadonlyMap<string, PlacementInstance>;
   readonly mountedById: ReadonlyMap<string, PlacementInstance>;
@@ -389,6 +391,8 @@ class DesignTraceInfo {
       toRef: c.to,
       toSnap: snapEndpoints(c.to),
     }));
+    this.crossRackRef = design.crossRack;
+    this.crossRackSnap = design.crossRack ? snapEndpoints(design.crossRack) : undefined;
 
     const unmountedSrcIds = this.hasRack
       ? new Set(design.placements.filter((p) => isUnmountedPlacement(lib, design, p)).map((p) => p.id))
@@ -412,7 +416,8 @@ class DesignTraceInfo {
       this.placementsRef !== design.placements ||
       this.placementsSnap.length !== design.placements.length ||
       this.cablesRef !== design.cables ||
-      this.cablesSnap.length !== design.cables.length
+      this.cablesSnap.length !== design.cables.length ||
+      !sameOptionalEndpoints(design.crossRack, this.crossRackRef, this.crossRackSnap)
     ) {
       return false;
     }
@@ -470,14 +475,15 @@ class DesignTraceInfo {
     }
     const out: DesignCableLinkTemplate[] = [];
     const seen = new Set<string>();
-    for (const run of this.design.cables) {
-      if (!isCompatibleCableRun(this.lib, this.design, run)) continue;
-      const m = this.lib.cableMedia.get(run.mediaId);
-      const pairs = cablePairs(run.from.length, run.to.length, !!m && isFiberShuffle(m));
+    const assemblies = compatibleCableAssemblies(this.lib, this.design);
+    for (let aIdx = 0; aIdx < assemblies.length; aIdx++) {
+      const asm = assemblies[aIdx];
+      const m = this.lib.cableMedia.get(asm.mediaId);
+      const pairs = cablePairs(asm.from.length, asm.to.length, !!m && isFiberShuffle(m));
       for (let k = 0; k < pairs.length; k++) {
         const [i, j] = pairs[k];
-        const x = run.from[i];
-        const y = run.to[j];
+        const x = asm.from[i];
+        const y = asm.to[j];
         if (!x?.portRef || !y?.portRef) continue;
         if (!this.endpointExists(x) || !this.endpointExists(y)) continue;
         const aSuffix = this.endSuffix(x);
@@ -486,7 +492,7 @@ class DesignTraceInfo {
         const dk = canonLinkKey(aSuffix, bSuffix, 'cable');
         if (seen.has(dk)) continue;
         seen.add(dk);
-        out.push({ aSuffix, bSuffix, mediaId: run.mediaId, runId: run.id });
+        out.push({ aSuffix, bSuffix, mediaId: asm.mediaId, runId: asm.id });
       }
     }
     this.inRackLinksCache = out;
@@ -1947,25 +1953,66 @@ function getPreparedTraceDrawing(
 
   const liveSub = buildSubgraph(ctx, soloSides, touchedRacks);
   const liveByKey = new Map<string, TraceLink>();
-  const liveCables = new Set<string>();
+  const liveLinksByCable = new Map<string, TraceLink[]>();
   for (let i = 0; i < liveSub.links.length; i++) {
     const link = liveSub.links[i];
-    if (link.cable) liveCables.add(link.cable);
+    if (link.cable) {
+      let list = liveLinksByCable.get(link.cable);
+      if (!list) {
+        list = [];
+        liveLinksByCable.set(link.cable, list);
+      }
+      list.push(link);
+    }
     liveByKey.set(canonLinkKey(link.a, link.b, link.kind), link);
   }
 
   const existingLinks: TraceLink[] = [];
+  const existingSeen = new Set<string>();
+  const pushExisting = (link: TraceLink) => {
+    const k = canonLinkKey(link.a, link.b, link.kind);
+    if (existingSeen.has(k)) return;
+    existingSeen.add(k);
+    existingLinks.push(link);
+  };
+  let shiftedInRackCable = false;
   for (let i = 0; i < trace0.links.length; i++) {
     const l = trace0.links[i];
-    if (!validPortKey(l.a) || !validPortKey(l.b)) continue;
-    if (l.cable && !liveCables.has(l.cable)) continue;
-    const curLink = liveByKey.get(canonLinkKey(l.a, l.b, l.kind));
-    if (!curLink) continue;
-    existingLinks.push(
-      curLink && l.cable && curLink.cable === l.cable && curLink.mediaId !== l.mediaId
-        ? { ...l, mediaId: curLink.mediaId }
-        : l,
-    );
+    if (l.cable && !liveLinksByCable.has(l.cable)) continue;
+    if (validPortKey(l.a) && validPortKey(l.b)) {
+      const curLink = liveByKey.get(canonLinkKey(l.a, l.b, l.kind));
+      if (curLink) {
+        pushExisting(
+          l.cable && curLink.cable === l.cable && curLink.mediaId !== l.mediaId
+            ? { ...l, mediaId: curLink.mediaId }
+            : l,
+        );
+        continue;
+      }
+    }
+    if (l.kind === 'cable' && l.cable) {
+      const shifted = liveLinksByCable.get(l.cable);
+      if (shifted) {
+        shiftedInRackCable = true;
+        for (let j = 0; j < shifted.length; j++) pushExisting(shifted[j]);
+      }
+    }
+  }
+  if (shiftedInRackCable && trace0.links.some((l) => l.kind === 'pass')) {
+    const cabledEndpoints = new Set<string>();
+    for (let i = 0; i < existingLinks.length; i++) {
+      const l = existingLinks[i];
+      if (l.kind !== 'pass') {
+        cabledEndpoints.add(l.a);
+        cabledEndpoints.add(l.b);
+      }
+    }
+    for (let i = 0; i < liveSub.links.length; i++) {
+      const l = liveSub.links[i];
+      if (l.kind === 'pass' && (cabledEndpoints.has(l.a) || cabledEndpoints.has(l.b))) {
+        pushExisting(l);
+      }
+    }
   }
 
   // Filter to links still reachable from `liveStart` (and `sideB` when `start` still reaches `end`) so cut hops drop cleanly.
