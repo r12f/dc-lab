@@ -13,7 +13,7 @@ import {
 } from '../../domain/topo/bom';
 import { streamTopoConnectionsCsv } from '../../domain/topo/connections';
 import { setLinkField } from '../../domain/topo/edit';
-import { isPoolOpticValid, topoHardware, type GroupHardware } from '../../domain/topo/hardware';
+import { isPoolOpticValid, resolveEffectivePoolOptic, topoHardware, type GroupHardware } from '../../domain/topo/hardware';
 import { parseYaml } from '../../domain/topo/yaml';
 import { lineTotalW } from '../../domain/bom/types';
 import { formatGbps, formatPower } from '../../domain/units';
@@ -256,12 +256,19 @@ export const TopoBomPane = memo(function TopoBomPane({
     bom.cableBom.reduce((w, r) => w + r.totalW, 0);
   const upperBound = bom.groups.some((g) => g.pools.some((p) => p.ports && !p.exact));
   const opticName = (id: string) => lib.optics.get(id)?.name ?? `${id} (unknown)`;
-  const poolOpticLabel = (g: VirtualTopo['groups'][number], pool: string) => {
-    const id = g.poolOptics[pool];
-    if (!id) return 'not set';
-    const o = lib.optics.get(id);
-    if (!o) return `${id} (unknown)`;
-    return isPoolOpticValid(lib, g, pool, resolvedHw.get(g.name)) ? o.name : `${o.name} (incompatible)`;
+  const poolOpticInfo = (g: VirtualTopo['groups'][number], pool: string): { label: string; muted: boolean } => {
+    const ghw = resolvedHw.get(g.name);
+    const explicitId = g.poolOptics[pool];
+    if (!explicitId) {
+      const inherited = resolveEffectivePoolOptic(lib, g, pool, ghw);
+      return inherited ? { label: inherited.name, muted: false } : { label: 'not set', muted: true };
+    }
+    const o = lib.optics.get(explicitId);
+    if (!o) return { label: `${explicitId} (unknown)`, muted: false };
+    return {
+      label: isPoolOpticValid(lib, g, pool, ghw) ? o.name : `${o.name} (incompatible)`,
+      muted: false,
+    };
   };
 
   const pickCtxRef = useRef({ topo, settings, onChange });
@@ -352,16 +359,19 @@ export const TopoBomPane = memo(function TopoBomPane({
                           <td rowSpan={rows.length} className={profileName ? undefined : 'muted'}>{profileName ?? (device && Object.keys(g.poolNames).length ? 'none fits' : '')}</td>
                         </>
                       )}
-                      {row?.kind === 'pool' ? (
-                        <>
-                          <td>{row.p.pool}</td>
-                          <td className="num">{row.p.speedGbps ? formatGbps(row.p.speedGbps) : ''}</td>
-                          <td className="num">{bound(row.p, row.p.ports)}</td>
-                          <td className="num">{bound(row.p, row.p.cages)}</td>
-                          <td className={g.poolOptics[row.p.pool] ? undefined : 'muted'}>{poolOpticLabel(g, row.p.pool)}</td>
-                          <td className="num">{row.p.optics.length ? row.p.optics.map((o) => `${row.p.exact ? '' : '≤ '}${fmt(o.total)}`).join(', ') : ''}</td>
-                        </>
-                      ) : row?.kind === 'laser' ? (
+                      {row?.kind === 'pool' ? (() => {
+                        const optic = poolOpticInfo(g, row.p.pool);
+                        return (
+                          <>
+                            <td>{row.p.pool}</td>
+                            <td className="num">{row.p.speedGbps ? formatGbps(row.p.speedGbps) : ''}</td>
+                            <td className="num">{bound(row.p, row.p.ports)}</td>
+                            <td className="num">{bound(row.p, row.p.cages)}</td>
+                            <td className={optic.muted ? 'muted' : undefined}>{optic.label}</td>
+                            <td className="num">{row.p.optics.length ? row.p.optics.map((o) => `${row.p.exact ? '' : '≤ '}${fmt(o.total)}`).join(', ') : ''}</td>
+                          </>
+                        );
+                      })() : row?.kind === 'laser' ? (
                         <>
                           <td>{row.groupId}</td>
                           <td className="num" />

@@ -84,7 +84,7 @@ describe('Topo Builder shared-cage breakout pools', () => {
   };
   const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), variants: [dr4Sku, fr4Sku] });
 
-  it('counts shared-cage transceivers on a later pool when an earlier pool has no optic or an incompatible optic', () => {
+  it('counts inherited shared-cage transceivers on an earlier pool and preserves them on a later pool when an earlier pool is incompatible or partially un-opted', () => {
     const stripedPodUnsetDown = `topology: acme-pod
 version: 1
 device_set_groups:
@@ -135,24 +135,24 @@ topo:
         pool: 'down',
         ports: 4,
         speedGbps: 400,
-        cages: 0,
+        cages: 4,
         exact: true,
-        optics: [],
+        optics: [{ opticId: 'osfp-800g-2xdr4-ihs', perDevice: 4, total: 8 }],
       },
       {
         pool: 'up',
         ports: 4,
         speedGbps: 400,
-        cages: 4,
+        cages: 0,
         exact: true,
-        optics: [{ opticId: 'osfp-800g-2xdr4-ihs', perDevice: 4, total: 8 }],
+        optics: [],
       },
     ]);
 
     expect(bom.lines.map((l) => [l.key, l.qty, l.notes[0]])).toEqual([
       ['device:switch-32x400g-qsfpdd', 9, 'server 8 + spine 1'],
       ['device:switch-64x800g-osfp', 2, 't0 2'],
-      ['optic:osfp-800g-2xdr4-ihs', 8, 't0 up 2 × 4'],
+      ['optic:osfp-800g-2xdr4-ihs', 8, 't0 down 2 × 4'],
       ['optic:qsfpdd-400g-dr4', 8, 'spine down 1 × 8'],
     ]);
 
@@ -165,7 +165,7 @@ topo:
     expect(bomWithSku.lines.find((l) => l.key === 'optic:osfp-800g-2xdr4-ihs')).toMatchObject({
       qty: 8,
       unitW: 16,
-      notes: ['t0 up 2 × 4'],
+      notes: ['t0 down 2 × 4'],
     });
 
     const bomPaneHtml = renderToStaticMarkup(
@@ -181,7 +181,8 @@ topo:
     );
     expect(bomPaneHtml).toContain('<div class="stat-label">Optics</div><div class="stat-value">16</div>');
     expect(bomPaneHtml).toContain('<div class="stat-label">Cables</div><div class="stat-value">8</div>');
-    expect(bomPaneHtml).toContain('800G OSFP 2xDR4+ IHS');
+    expect(bomPaneHtml).toContain('<td>down</td><td class="num">400G</td><td class="num">4</td><td class="num">4</td><td>800G OSFP 2xDR4+ IHS</td><td class="num">8</td>');
+    expect(bomPaneHtml).toContain('<td>up</td><td class="num">400G</td><td class="num">4</td><td class="num">0</td><td>800G OSFP 2xDR4+ IHS</td><td class="num"></td>');
 
     const downloads: { filename: string; text: string }[] = [];
     const actionsTree = TopoBomActions({
@@ -199,7 +200,7 @@ topo:
       'Item,Category,Vendor / Model (PN),Qty,Derivation,Power/pcs,Total W',
       '32x400G QSFP-DD Switch,Switch,Generic 32x400G QSFP-DD Switch,9,server 8 + spine 1,0,0',
       '64x800G OSFP Switch (2PSU),Switch,Generic 64x800G OSFP Switch (2PSU),2,t0 2,1600,3200',
-      '800G OSFP 2xDR4+ IHS,Optic,Generic 800G OSFP 2xDR4+ IHS,8,t0 up 2 × 4,0,0',
+      '800G OSFP 2xDR4+ IHS,Optic,Generic 800G OSFP 2xDR4+ IHS,8,t0 down 2 × 4,0,0',
       '400G QSFP-DD DR4,Optic,Generic 400G QSFP-DD DR4,8,spine down 1 × 8,0,0',
       'server-t0 (no cable),Cable,,8,server-t0 8,0,0',
       '"MPO-12F to MPO-12F SMF patch (12F, Type B)",Cable,"Generic MPO-12F to MPO-12F SMF patch (12F, Type B)",8,t0-spine 8,0,0',
@@ -665,7 +666,7 @@ topo:
       ['device:switch-32x400g-qsfpdd', 9, 'server 8 + spine 1'],
       ['device:switch-64x800g-osfp', 2, 't0 2'],
       ['optic:qsfpdd-400g-dr4', 16, 'server nic 8 × 1 + spine down 1 × 8'],
-      ['optic:osfp-800g-2xdr4-ihs', 8, 't0 up 2 × 4'],
+      ['optic:osfp-800g-2xdr4-ihs', 8, 't0 down 2 × 4'],
     ]);
     expect(bomCabled.cableBom.map((r) => [r.link, r.toOpticId, r.cableId, r.perCable, r.qty])).toEqual([
       ['server-t0', 'osfp-800g-2xdr4-ihs', 'mpo12-smf', 1, 8],
@@ -685,13 +686,14 @@ topo:
     );
     expect(cabledBomPaneHtml).toContain('<div class="stat-label">Optics</div><div class="stat-value">24</div>');
     expect(cabledBomPaneHtml).toContain('<div class="stat-label">Cables</div><div class="stat-value">16</div>');
+    expect(cabledBomPaneHtml).not.toContain('not set');
 
     expect(unifiedTopoBomToCsv(lib, bomCabled).split('\n')).toEqual([
       'Item,Category,Vendor / Model (PN),Qty,Derivation,Power/pcs,Total W',
       '32x400G QSFP-DD Switch,Switch,Generic 32x400G QSFP-DD Switch,9,server 8 + spine 1,0,0',
       '64x800G OSFP Switch (2PSU),Switch,Generic 64x800G OSFP Switch (2PSU),2,t0 2,1600,3200',
       '400G QSFP-DD DR4,Optic,Generic 400G QSFP-DD DR4,16,server nic 8 × 1 + spine down 1 × 8,0,0',
-      '800G OSFP 2xDR4+ IHS,Optic,Generic 800G OSFP 2xDR4+ IHS,8,t0 up 2 × 4,0,0',
+      '800G OSFP 2xDR4+ IHS,Optic,Generic 800G OSFP 2xDR4+ IHS,8,t0 down 2 × 4,0,0',
       '"MPO-12F to MPO-12F SMF patch (12F, Type B)",Cable,"Generic MPO-12F to MPO-12F SMF patch (12F, Type B)",16,server-t0 8 + t0-spine 8,0,0',
     ]);
 
@@ -776,5 +778,215 @@ topo:
     const bomBadMode = estimateTopoBom(lib, vBadMode, {}, hwBadMode);
     expect(bomBadMode.lines.find((l) => l.key === 'optic:osfp-800g-2xdr4-ihs')?.qty).toBe(8);
     expect(bomBadMode.cableBom[1].qty).toBe(8);
+  });
+
+  it('bills all occupied shared-cage transceivers and displays inherited pool optics when an un-opted sibling breakout pool uses more cages than the opted pool', () => {
+    const oversubPodYaml = `topology: acme-oversub-pod
+version: 1
+
+device_set_groups:
+  server:
+    role: server
+    count: 8
+    device_type: switch-32x400g-qsfpdd
+    ports:
+      nic:
+        ports: p{1-2}
+        optic: qsfpdd-400g-dr4
+  t0:
+    role: tor
+    count: 2
+    device_type: switch-64x800g-osfp
+    ports:
+      down: etp{1-4}a
+      up:
+        ports: etp{1-4}b
+        optic: osfp-800g-2xdr4-ihs
+  spine:
+    role: spine
+    count: 2
+    device_type: switch-32x400g-qsfpdd
+    ports:
+      down:
+        ports: p{1-2}
+        optic: qsfpdd-400g-dr4
+
+topo:
+  - name: server-t0
+    from: { group: server, ports: nic }
+    to:   { group: t0,     ports: down }
+    pattern: { type: round-robin, per_pair: 1 }
+    cable: mpo12-smf
+  - name: t0-spine
+    from: { group: t0,    ports: up }
+    to:   { group: spine, ports: down }
+    pattern: { type: mesh, per_pair: 1 }
+    cable: mpo12-smf
+`;
+
+    const v = parseVirtual(oversubPodYaml);
+    expect(v.problems).toEqual([]);
+    const hw = topoHardware(lib, v);
+    expect(hardwareProblems(lib, v, hw)).toEqual([]);
+
+    const settings = { items: { 'osfp-800g-2xdr4-ihs': 'sku-2xdr4-16w' } };
+    const bom = estimateTopoBom(lib, v, settings, hw);
+    const t0Est = bom.groups.find((g) => g.group.name === 't0')!;
+    expect(t0Est.pools).toEqual([
+      {
+        pool: 'down',
+        ports: 4,
+        speedGbps: 400,
+        cages: 4,
+        exact: true,
+        optics: [{ opticId: 'osfp-800g-2xdr4-ihs', perDevice: 4, total: 8 }],
+      },
+      {
+        pool: 'up',
+        ports: 2,
+        speedGbps: 400,
+        cages: 0,
+        exact: true,
+        optics: [],
+      },
+    ]);
+
+    expect(bom.lines.map((l) => [l.key, l.qty, l.unitW, l.notes[0]])).toEqual([
+      ['device:switch-32x400g-qsfpdd', 10, 0, 'server 8 + spine 2'],
+      ['device:switch-64x800g-osfp', 2, 1600, 't0 2'],
+      ['optic:qsfpdd-400g-dr4', 12, 0, 'server nic 8 × 1 + spine down 2 × 2'],
+      ['optic:osfp-800g-2xdr4-ihs', 8, 16, 't0 down 2 × 4'],
+    ]);
+
+    const bomPaneHtml = renderToStaticMarkup(
+      <TopoBomPane
+        lib={lib}
+        topo={v}
+        hardware={hw}
+        source={oversubPodYaml}
+        settings={settings}
+        filename="acme-oversub-pod"
+        onChange={() => {}}
+      />,
+    );
+    expect(bomPaneHtml).toContain('<div class="stat-label">Devices</div><div class="stat-value">12</div>');
+    expect(bomPaneHtml).toContain('<div class="stat-label">Links</div><div class="stat-value">12</div>');
+    expect(bomPaneHtml).toContain('<div class="stat-label">Optics</div><div class="stat-value">20</div>');
+    expect(bomPaneHtml).toContain('<div class="stat-label">Cables</div><div class="stat-value">12</div>');
+    // 2 switches × 1,600 W + 8 OSFP transceivers × 16 W = 3,328 W (3.33 kW)
+    expect(bomPaneHtml).toContain('<div class="stat-label">Typical power</div><div class="stat-value">3.33 kW</div>');
+    expect(bomPaneHtml).not.toContain('not set');
+    expect(bomPaneHtml).toContain('<td>down</td><td class="num">400G</td><td class="num">4</td><td class="num">4</td><td>800G OSFP 2xDR4+ IHS</td><td class="num">8</td>');
+    expect(bomPaneHtml).toContain('<td>up</td><td class="num">400G</td><td class="num">2</td><td class="num">0</td><td>800G OSFP 2xDR4+ IHS</td><td class="num"></td>');
+    expect(bomPaneHtml).toContain('<td class="num">8</td><td>t0 down 2 × 4</td><td class="num">16 W</td><td class="num">128 W</td>');
+
+    expect(unifiedTopoBomToCsv(lib, bom).split('\n')).toEqual([
+      'Item,Category,Vendor / Model (PN),Qty,Derivation,Power/pcs,Total W',
+      '32x400G QSFP-DD Switch,Switch,Generic 32x400G QSFP-DD Switch,10,server 8 + spine 2,0,0',
+      '64x800G OSFP Switch (2PSU),Switch,Generic 64x800G OSFP Switch (2PSU),2,t0 2,1600,3200',
+      '400G QSFP-DD DR4,Optic,Generic 400G QSFP-DD DR4,12,server nic 8 × 1 + spine down 2 × 2,0,0',
+      '800G OSFP 2xDR4+ IHS,Optic,Acme SKU-2XDR4,8,t0 down 2 × 4,16,128',
+      '"MPO-12F to MPO-12F SMF patch (12F, Type B)",Cable,"Generic MPO-12F to MPO-12F SMF patch (12F, Type B)",12,server-t0 8 + t0-spine 4,0,0',
+    ]);
+
+    // Reversing pool declaration order (`up` declared before `down`) still deduplicates shared cages `osfp/1..2` on `up`,
+    // counts `down`'s extra shared cages `osfp/3..4`, and bills all 8 transceivers across `t0`:
+    const upFirstYaml = oversubPodYaml.replace(
+      `    ports:\n      down: etp{1-4}a\n      up:\n        ports: etp{1-4}b\n        optic: osfp-800g-2xdr4-ihs`,
+      `    ports:\n      up:\n        ports: etp{1-4}b\n        optic: osfp-800g-2xdr4-ihs\n      down: etp{1-4}a`,
+    );
+    const vUpFirst = parseVirtual(upFirstYaml);
+    const hwUpFirst = topoHardware(lib, vUpFirst);
+    expect(hardwareProblems(lib, vUpFirst, hwUpFirst)).toEqual([]);
+    const bomUpFirst = estimateTopoBom(lib, vUpFirst, settings, hwUpFirst);
+    expect(bomUpFirst.groups.find((g) => g.group.name === 't0')!.pools).toEqual([
+      {
+        pool: 'up',
+        ports: 2,
+        speedGbps: 400,
+        cages: 2,
+        exact: true,
+        optics: [{ opticId: 'osfp-800g-2xdr4-ihs', perDevice: 2, total: 4 }],
+      },
+      {
+        pool: 'down',
+        ports: 4,
+        speedGbps: 400,
+        cages: 2,
+        exact: true,
+        optics: [{ opticId: 'osfp-800g-2xdr4-ihs', perDevice: 2, total: 4 }],
+      },
+    ]);
+    expect(bomUpFirst.lines.find((l) => l.key === 'optic:osfp-800g-2xdr4-ihs')).toMatchObject({
+      qty: 8,
+      unitW: 16,
+      notes: ['t0 up 2 × 2 + t0 down 2 × 2'],
+    });
+    const upFirstHtml = renderToStaticMarkup(
+      <TopoBomPane
+        lib={lib}
+        topo={vUpFirst}
+        hardware={hwUpFirst}
+        source={upFirstYaml}
+        settings={settings}
+        filename="acme-oversub-pod"
+        onChange={() => {}}
+      />,
+    );
+    expect(upFirstHtml).not.toContain('not set');
+    expect(upFirstHtml).toContain('<div class="stat-label">Optics</div><div class="stat-value">20</div>');
+
+    // Upper-bound (`≤`) port fill on `t0 down` (16 server-t0 links against 4-port `down` pools) still reports all 4 cages
+    // (`≤ 4`, never `≤ 2`) and bills all 8 shared OSFP transceivers (`OPTICS = 28` total):
+    const meshDownYaml = setLinkField(oversubPodYaml, 0, ['pattern', 'type'], 'mesh');
+    const vMeshDown = parseVirtual(meshDownYaml);
+    const hwMeshDown = topoHardware(lib, vMeshDown);
+    const bomMeshDown = estimateTopoBom(lib, vMeshDown, {}, hwMeshDown);
+    expect(bomMeshDown.groups.find((g) => g.group.name === 't0')!.pools).toEqual([
+      {
+        pool: 'down',
+        ports: 4,
+        speedGbps: 400,
+        cages: 4,
+        exact: false,
+        optics: [{ opticId: 'osfp-800g-2xdr4-ihs', perDevice: 4, total: 8 }],
+      },
+      {
+        pool: 'up',
+        ports: 2,
+        speedGbps: 400,
+        cages: 0,
+        exact: true,
+        optics: [],
+      },
+    ]);
+    const meshDownHtml = renderToStaticMarkup(
+      <TopoBomPane
+        lib={lib}
+        topo={vMeshDown}
+        hardware={hwMeshDown}
+        source={meshDownYaml}
+        settings={{}}
+        filename="acme-oversub-pod"
+        onChange={() => {}}
+      />,
+    );
+    expect(meshDownHtml).toContain('<div class="stat-label">Optics</div><div class="stat-value">28</div>');
+    expect(meshDownHtml).not.toContain('not set');
+    expect(meshDownHtml).toContain('<td>down</td><td class="num">400G</td><td class="num">≤ 4</td><td class="num">≤ 4</td><td>800G OSFP 2xDR4+ IHS</td><td class="num">≤ 8</td>');
+
+    // Even when the explicit-optic sibling pool (`up`) has 0 active links, `down` still inherits and bills all 8 transceivers:
+    const downOnlyYaml = oversubPodYaml.replace(
+      `  - name: t0-spine\n    from: { group: t0,    ports: up }\n    to:   { group: spine, ports: down }\n    pattern: { type: mesh, per_pair: 1 }\n    cable: mpo12-smf\n`,
+      '',
+    );
+    const vDownOnly = parseVirtual(downOnlyYaml);
+    const hwDownOnly = topoHardware(lib, vDownOnly);
+    expect(hardwareProblems(lib, vDownOnly, hwDownOnly)).toEqual([]);
+    const bomDownOnly = estimateTopoBom(lib, vDownOnly, {}, hwDownOnly);
+    expect(bomDownOnly.lines.find((l) => l.key === 'optic:osfp-800g-2xdr4-ihs')).toMatchObject({
+      qty: 8,
+      notes: ['t0 down 2 × 4'],
+    });
   });
 });

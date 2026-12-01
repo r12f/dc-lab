@@ -16,7 +16,6 @@ import {
   planLinkCables,
   poolSpeeds,
   resolveEffectivePoolOptic,
-  resolveValidPoolOptic,
   topoHardware,
   type GroupHardware,
 } from './hardware';
@@ -210,7 +209,7 @@ export interface PoolEstimate {
   ports: number;
   /** Speed of the pool's ports on the device type (one speed). */
   speedGbps?: number;
-  /** Device ports (cages) those ports sit in (`etp3a`, `etp3b`: one); shared cages belong to the first pool with a valid optic (or first using pool when none has one). */
+  /** Device ports (cages) those ports sit in (`etp3a`, `etp3b`: one); shared cages belong to the first pool with a valid effective optic (or first using pool when none has one). */
   cages: number;
   /** Every device of the group uses exactly `ports`; false = an upper bound (uneven sets, filtered ends). */
   exact: boolean;
@@ -380,7 +379,7 @@ function estimateGroup(lib: Library, v: VirtualTopo, g: VGroup, hw: GroupHardwar
   const poolInputs = Object.entries(g.poolNames).map(([pool, names]) => {
     const used = names.filter((p) => use.owner.has(p));
     const portsResolve = canResolvePoolPorts(lib, g, pool, hw);
-    const validOptic = portsResolve ? resolveValidPoolOptic(lib, g, pool, hw) : undefined;
+    const validOptic = portsResolve ? resolveEffectivePoolOptic(lib, g, pool, hw) : undefined;
     const usedCages: string[] = [];
     if (portsResolve) {
       const seenInPool = new Set<string>();
@@ -394,9 +393,9 @@ function estimateGroup(lib: Library, v: VirtualTopo, g: VGroup, hw: GroupHardwar
     return { pool, used, usedCages, validOptic };
   });
 
-  // Shared cages belong to the first pool with a valid transceiver so an earlier pool with no valid optic
-  // (`not set` or incompatible) never drops a shared cage's transceiver; when no sharing pool has a valid optic,
-  // the cage still counts once on the first pool using it.
+  // Shared cages belong to the first pool with a valid effective transceiver (explicit or inherited from a shared cage)
+  // so an earlier pool with no valid optic (`not set` or incompatible) never drops a shared cage's transceiver; when no
+  // sharing pool has a valid optic, the cage still counts once on the first pool using it.
   const cagesWithValidOptic = new Set<string>();
   for (const { usedCages, validOptic } of poolInputs) {
     if (!validOptic) continue;
