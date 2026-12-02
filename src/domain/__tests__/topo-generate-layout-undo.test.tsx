@@ -538,7 +538,8 @@ describe('DC Layout Undo / Redo after Topo Builder Generate Layout and Replace L
       expect(useAppStore.getState().project.layouts[0]!.assignments).toHaveLength(40);
       expect(useAppStore.getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual(['C01', 'C02']);
       const generatedYaml = useAppStore.getState().project.topologies[0]!.source;
-      expect(generatedYaml).toContain('colos: 2');
+      expect(generatedYaml).toContain('colo_power_kw: 35');
+      expect(generatedYaml).not.toContain('colos:');
       expect(generatedYaml).toContain('device_labels:');
       expect(generatedYaml).toContain('mapping:');
       expect(container.textContent).toContain('40 racks');

@@ -259,7 +259,7 @@ for problems.
   out devices with pass-through groups (fiber housings, patch panels): each chain through them becomes ONE direct link
   between the ports at its ends (e.g. switch ↔ switch), typed `via <cables of the chain>`, solid when any part is
   cross-rack. Only ends on opposite sides of a panel are linked: the two servers on the legs of one Y cable into the
-  same housing port are not linked to each other. **Export SVG** exports the shown trace.
+  same housing port are not linked to each other. **Export SVG** exports the shown trace. While a trace drawing is open on the canvas (hiding the floor plan), floor-plan edit actions and shortcuts (**+ Colo** / **+ Add ▾**, **Duplicate** / Ctrl+D, **Delete** / Del, **Undo** / Ctrl+Z) and floor-plan layer / 90° rotation controls (**View**, **⟲ / ⟳ 90°**) are hidden and inactive until returning to the plan.
 
 ## Generating a DC Layout from Topo Builder
 
