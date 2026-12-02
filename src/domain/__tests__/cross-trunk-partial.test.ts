@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { planCrossCables } from '../layout/cross-cables';
-import { cablePairs, traceTopology } from '../layout/topo-trace';
+import { cableConnectorPairs, traceTopology } from '../layout/topo-trace';
 import { Library } from '../library/library';
 import { BUILTIN_CATALOG_FOR_TESTS, SHIPPED_CATALOG } from './catalog-fixture';
 import { emptyProject } from '../project/types';
+import { newCable } from '../optics/factory';
+import type { CableMedia } from '../optics/types';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { toggleCrossRack } from '../design/cross-rack';
@@ -128,8 +130,10 @@ describe('cross-rack trunk on fewer connectors than its legs', () => {
       ],
     };
     expect(traceTopology(lib, lookup, legacyUnbalanced, { assignmentId: 'rA' }).links).toHaveLength(2);
-    expect(cablePairs(3, 2, false, 20, 20)).toEqual([[0, 0], [1, 1]]);
-    expect(cablePairs(3, 2, false)).toEqual([[0, 0], [1, 1]]);
+    expect(cableConnectorPairs(lib.cableMedia.get('mpo8-160f-trunk-smf'), 3, 2, 'a')).toEqual([
+      [0, 0],
+      [1, 1],
+    ]);
 
     // 2. Shuffle cables (2x2, 4x2, 4x4): 2 on A vs 1 on B is rejected on all shuffles; 2 vs 2 on 4x4 shuffle is rejected.
     const swEnd = (assignmentId: string, port: number, leg: 1 | 2): CrossRackEnd => ({
@@ -198,5 +202,73 @@ describe('cross-rack trunk on fewer connectors than its legs', () => {
     expect(planCrossCables(lib, designs, layout, mpoEnds(16), mmcEnds(9), 'mmc16-mpo8-160f-trunk-smf').error).toBe(
       '16 connector(s) on A but 9 on B (2:1 cable)',
     );
+
+    // 5. Straight 4x MPO-12F -> 6x MPO-8F conversion trunk: rejects non-proportional partial counts (3:3, 2:2) while
+    // accepting proportional 2:3 partial trunks (forward and reversed) and tracing only the 4 connected fiber-overlap pairs.
+    const convTrunk: CableMedia = {
+      ...newCable('mpo12-4x-to-mpo8-6x-smf'),
+      name: '4x MPO-12F to 6x MPO-8F SMF trunk (48F, Type B)',
+      type: 'fiber-sm',
+      fiberCount: 48,
+      mapping: 'straight',
+      polarity: 'B',
+      ends: {
+        a: { count: 4, connector: 'MPO-12', gender: 'female', fibers: 12 },
+        b: { count: 6, connector: 'MPO-8', gender: 'female', fibers: 8 },
+      },
+    };
+    const convLib = new Library(SHIPPED_CATALOG, { ...emptyProject(), cableMedia: [convTrunk] });
+    const mpo12Rack: RackDesign = {
+      ...newDesign('d-m12', 'MPO-12 Switch Rack', 'network-42ru-600', 'M12'),
+      placements: [
+        {
+          ...newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 20, face: 'front' }),
+          groupSettings: { osfp: { opticId: 'osfp-800g-dr4-ihs' } },
+        },
+      ],
+      crossRack: [1, 2, 3, 4].map((i) => ({ placementId: 'sw1', portRef: `osfp/${i}`, connector: 1 })),
+    };
+    const mpo8Rack: RackDesign = {
+      ...newDesign('d-m8', 'MPO-8 Housing Rack', 'network-42ru-600', 'M8'),
+      placements: [newPlacement('pp1', 'fiber-housing-2ru-96xmpo8', 'PP1', { kind: 'rack', position: 40, face: 'front' })],
+      crossRack: [1, 2, 3, 4, 5, 6].map((i) => ({ placementId: 'pp1', portRef: `fc1/${i}`, connector: 1 })),
+    };
+    const convLookup = (id: string) => (id === mpo12Rack.id ? mpo12Rack : id === mpo8Rack.id ? mpo8Rack : undefined);
+    const convLayout: DcLayout = {
+      ...newLayout('dc-conv', 'Conv DC'),
+      assignments: [
+        { id: 'cA', rowId: 'r', startTile: 0, designId: mpo12Rack.id, label: 'C01-Row1-01' },
+        { id: 'cB', rowId: 'r', startTile: 1, designId: mpo8Rack.id, label: 'C01-Row2-01' },
+      ],
+    };
+    const m12Ends = (n: number): CrossRackEnd[] =>
+      Array.from({ length: n }, (_, i) => ({ assignmentId: 'cA', placementId: 'sw1', portRef: `osfp/${i + 1}`, connector: 1 }));
+    const m8Ends = (n: number): CrossRackEnd[] =>
+      Array.from({ length: n }, (_, i) => ({ assignmentId: 'cB', placementId: 'pp1', portRef: `fc1/${i + 1}`, connector: 1 }));
+
+    expect(planCrossCables(convLib, convLookup, convLayout, m12Ends(3), m8Ends(3), convTrunk.id).error).toBe(
+      '3 connector(s) on A but 3 on B (2:3 cable)',
+    );
+    expect(planCrossCables(convLib, convLookup, convLayout, m12Ends(2), m8Ends(2), convTrunk.id).error).toBe(
+      '2 connector(s) on A but 2 on B (2:3 cable)',
+    );
+    const partialConvFwd = planCrossCables(convLib, convLookup, convLayout, m12Ends(2), m8Ends(3), convTrunk.id);
+    expect(partialConvFwd.error).toBeUndefined();
+    expect(partialConvFwd.cables).toHaveLength(1);
+    const partialConvRev = planCrossCables(convLib, convLookup, convLayout, m8Ends(3), m12Ends(2), convTrunk.id);
+    expect(partialConvRev.error).toBeUndefined();
+    expect(partialConvRev.cables).toHaveLength(1);
+
+    const wiredPartialConv: DcLayout = {
+      ...convLayout,
+      crossCables: [{ id: 'xc-conv-2x3', ...partialConvFwd.cables[0]! }],
+    };
+    const convTraced = traceTopology(convLib, convLookup, wiredPartialConv, { assignmentId: 'cA' });
+    expect(convTraced.links.map((l) => [l.a.split('#')[2], l.b.split('#')[2]])).toEqual([
+      ['osfp/1', 'fc1/1'],
+      ['osfp/1', 'fc1/2'],
+      ['osfp/2', 'fc1/2'],
+      ['osfp/2', 'fc1/3'],
+    ]);
   });
 });

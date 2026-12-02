@@ -1,6 +1,6 @@
 import type { Library } from '../library/library';
 import type { CableEndpoint, CableRun, Mount, Placement, RackDesign } from '../design/types';
-import { cableRunEndOrientation, compatibleCableAssemblies } from '../design/cabling';
+import { compatibleCableAssemblies } from '../design/cabling';
 import { resolvedPortLegs } from '../design/cross-rack';
 import { cableGroupsOnFace, drawOrder, formatPortRef } from '../device/ports';
 import type { DeviceCategory, DeviceDefinition, PortGroup, PortSetting } from '../device/types';
@@ -16,8 +16,10 @@ import {
 import { placedDevice } from '../design/sizing';
 import { unitsIn } from '../units';
 import { CATEGORY_TRAITS } from '../device/categories';
-import { isFiberShuffle } from '../optics/cable-types';
+import { cableConnectorPairs, cablePairs } from '../optics/fiber-map';
 import { crossCableEndOrientation, pruneCrossCables } from './cross-cables';
+
+export { cableConnectorPairs, cablePairs };
 
 /** A port of a device in a rack of the layout. */
 export interface TracePort { assignmentId: string; placementId: string; portRef: string; connector?: number }
@@ -476,19 +478,10 @@ class DesignTraceInfo {
     const out: DesignCableLinkTemplate[] = [];
     const seen = new Set<string>();
     const assemblies = compatibleCableAssemblies(this.lib, this.design);
-    const runById = new Map(this.design.cables.map((r) => [r.id, r]));
     for (let aIdx = 0; aIdx < assemblies.length; aIdx++) {
       const asm = assemblies[aIdx];
       const m = this.lib.cableMedia.get(asm.mediaId);
-      const run = m && m.ends.a.count !== m.ends.b.count ? runById.get(asm.runId) : undefined;
-      const orient = run ? cableRunEndOrientation(this.lib, this.design, run) : undefined;
-      const pairs = cablePairs(
-        asm.from.length,
-        asm.to.length,
-        !!m && isFiberShuffle(m),
-        m ? m.ends[orient?.fromSide ?? 'a'].count : undefined,
-        m ? m.ends[orient?.toSide ?? 'b'].count : undefined,
-      );
+      const pairs = cableConnectorPairs(m, asm.from.length, asm.to.length, asm.fromSide ?? 'a');
       for (let k = 0; k < pairs.length; k++) {
         const [i, j] = pairs[k];
         const x = asm.from[i];
@@ -732,6 +725,7 @@ interface CrossCableSnap {
 interface IndexedCrossCable {
   cable: CrossRackCable;
   order: number;
+  fromSide: 'a' | 'b';
 }
 
 interface CrossIndex {
@@ -740,7 +734,7 @@ interface CrossIndex {
   readonly crossCablesRef: CrossRackCable[] | undefined;
   readonly crossCablesSnap: readonly CrossCableSnap[];
   readonly checkedDesigns: readonly CheckedDesignSnap[];
-  readonly cables: readonly CrossRackCable[];
+  readonly items: readonly IndexedCrossCable[];
   readonly byRack: ReadonlyMap<string, readonly IndexedCrossCable[]>;
 }
 
@@ -794,7 +788,7 @@ function getCrossIndex(lib: Library, designs: DesignLookup, layout: DcLayout, la
       crossCablesRef: rawCross,
       crossCablesSnap: [],
       checkedDesigns: [],
-      cables: [],
+      items: [],
       byRack: EMPTY_CROSS_BY_RACK,
     };
     perLib.set(layout, emptyEntry);
@@ -815,13 +809,16 @@ function getCrossIndex(lib: Library, designs: DesignLookup, layout: DcLayout, la
   }
   const checkedDesigns = [...touchedDesignIds].map((id) => captureCheckedDesign(lib, id, designs(id)));
   const pruned = pruneCrossCables(designs, layout, lib).crossCables ?? [];
+  const items: IndexedCrossCable[] = [];
   const byRack = new Map<string, IndexedCrossCable[]>();
   for (let i = 0; i < pruned.length; i++) {
     const c = pruned[i];
     const ia = c.from[0]?.assignmentId;
     const ib = c.to[0]?.assignmentId;
     if (!ia || !ib || ia === ib) continue;
-    const item: IndexedCrossCable = { cable: c, order: i };
+    const fromSide = crossCableEndOrientation(lib, designs, layout, c, layoutIdx.assignmentById).fromSide;
+    const item: IndexedCrossCable = { cable: c, order: i, fromSide };
+    items.push(item);
     let la = byRack.get(ia);
     if (!la) {
       la = [];
@@ -851,7 +848,7 @@ function getCrossIndex(lib: Library, designs: DesignLookup, layout: DcLayout, la
       toSnap: snapEndpoints(c.to),
     })),
     checkedDesigns,
-    cables: pruned,
+    items,
     byRack,
   };
   perLib.set(layout, next);
@@ -992,44 +989,6 @@ export function sidePorts(lib: Library, designs: DesignLookup, layout: DcLayout,
   return sidePortsWithCtx(new LayoutTraceContext(lib, designs, layout), side);
 }
 
-/**
- * Fiber pairs of a cable between its A connectors (n) and B connectors (m): one to one when n = m, each connector
- * of the smaller end to its share of the larger end when one count divides the other (10x MMC-16 to 20x MPO-8:
- * MMC i -> MPO 2i-1, 2i; using the cable's physical end counts `endA` / `endB` when supplied so spare trunk legs stay
- * unpaired rather than meshing all-to-all), and every A connector to every B connector on shuffles.
- */
-export function cablePairs(
-  n: number,
-  m: number,
-  shuffle = false,
-  endA?: number,
-  endB?: number,
-): [number, number][] {
-  const out: [number, number][] = [];
-  if (n <= 0 || m <= 0) return out;
-  if (shuffle) {
-    for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) out.push([i, j]);
-    return out;
-  }
-  if (endA && endB && endA > 0 && endB > 0) {
-    const iLim = Math.min(n, endA);
-    for (let i = 0; i < iLim; i++) {
-      const jStart = Math.floor((i * endB) / endA);
-      const jEnd = Math.min(m, Math.floor(((i + 1) * endB + endA - 1) / endA));
-      for (let j = jStart; j < jEnd; j++) out.push([i, j]);
-    }
-    return out;
-  }
-  if (n % m === 0 || m % n === 0) {
-    const r = Math.max(n, m) / Math.min(n, m);
-    for (let i = 0; i < Math.max(n, m); i++) out.push(n >= m ? [i, Math.floor(i / r)] : [Math.floor(i / r), i]);
-    return out;
-  }
-  const lim = Math.min(n, m);
-  for (let i = 0; i < lim; i++) out.push([i, i]);
-  return out;
-}
-
 type Adj = Map<string, { to: string; link: TraceLink }[]>;
 
 export interface RackPortDevice {
@@ -1117,22 +1076,22 @@ function buildSubgraph(
 
   if (ctx.layout.crossCables?.length) {
     const cross = ctx.getCross();
-    let crossList: readonly CrossRackCable[];
+    let crossList: readonly IndexedCrossCable[];
     if (rackScope === undefined) {
-      crossList = cross.cables;
+      crossList = cross.items;
     } else {
-      const byOrder = new Map<number, CrossRackCable>();
+      const byOrder = new Map<number, IndexedCrossCable>();
       for (const aid of rackScope) {
         const incident = cross.byRack.get(aid);
         if (!incident) continue;
         for (let i = 0; i < incident.length; i++) {
-          byOrder.set(incident[i].order, incident[i].cable);
+          byOrder.set(incident[i].order, incident[i]);
         }
       }
       crossList = [...byOrder.entries()].sort((u, v) => u[0] - v[0]).map((u) => u[1]);
     }
     for (let cIdx = 0; cIdx < crossList.length; cIdx++) {
-      const c = crossList[cIdx];
+      const { cable: c, fromSide } = crossList[cIdx];
       const ia = c.from[0]?.assignmentId;
       const ib = c.to[0]?.assignmentId;
       if (!ia || !ib || ia === ib) continue;
@@ -1140,17 +1099,7 @@ function buildSubgraph(
       const infoB = ctx.designInfoForRack(ib);
       if (!infoA || !infoB) continue;
       const m = ctx.lib.cableMedia.get(c.mediaId);
-      const orient =
-        m && m.ends.a.count !== m.ends.b.count
-          ? crossCableEndOrientation(ctx.lib, ctx.designs, ctx.layout, c, ctx.layoutIdx.assignmentById)
-          : undefined;
-      const pairs = cablePairs(
-        c.from.length,
-        c.to.length,
-        !!m && isFiberShuffle(m),
-        m ? m.ends[orient?.fromSide ?? 'a'].count : undefined,
-        m ? m.ends[orient?.toSide ?? 'b'].count : undefined,
-      );
+      const pairs = cableConnectorPairs(m, c.from.length, c.to.length, fromSide);
       const cableId = `x/${c.id}`;
       for (let k = 0; k < pairs.length; k++) {
         const [i, j] = pairs[k];
