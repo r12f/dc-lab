@@ -1,15 +1,30 @@
 import { useMemo } from 'react';
 import type { Library } from '../../domain/library/library';
-import type { Aisle, CableTray, DcLayout, Door, Facility, FacilityKind, Rect, Row, Wall } from '../../domain/layout/types';
+import {
+  coloOfElement,
+  coloOfRow,
+  findColo,
+  updateColo,
+  type Aisle,
+  type CableTray,
+  type Colo,
+  type DcLayout,
+  type Door,
+  type Facility,
+  type FacilityKind,
+  type Rect,
+  type Row,
+  type Wall,
+} from '../../domain/layout/types';
 import { addDoor, clampDoor } from '../../domain/layout/doors';
 import { rotateBy } from '../../domain/layout/view-rotation';
 import { addAisleAfter, addFacilityNear, addFloatingTray, addRowAfter, addTrayOver, type InsertAnchor } from '../../domain/layout/insert';
 import { assignmentProblem, type DesignLookup } from '../../domain/layout/tiles';
 import { assignTiles as assignTilesTo, duplicateRacks as duplicateRacksIn, uniqueRackLabel, type AssignResult, type TileRef } from '../../domain/layout/assign';
-import { clampFloatingTrayY, clampToRoom, resizeRoom, snap } from '../../domain/layout/geometry';
+import { clampFloatingTrayY, clampToRoom, resizeColoRoom, snap } from '../../domain/layout/geometry';
 import { reorderTo } from '../../domain/layout/floor-plan';
 import { duplicateElements, type DuplicableKind } from '../../domain/layout/duplicate';
-import { changeDesigns, moveAssignments, relabelAssignment, updateRows } from '../../domain/layout/move';
+import { changeDesigns, moveAssignments, relabelAssignment, renameColo as renameColoIn, updateRows } from '../../domain/layout/move';
 import { normalizeFacilityForKind } from '../../domain/layout/facility-load';
 import { removeAssignments, removeLayoutElements, type LayoutListName } from '../../domain/layout/remove';
 import { uniqueId } from '../../domain/ids';
@@ -18,10 +33,17 @@ import { useAppStore } from '../../state/store';
 type ListName = LayoutListName;
 type Element = Row | Aisle | CableTray | Facility | Door;
 
-/** Commands on one DC layout. */
-export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcLayout | undefined) {
+/** Commands on one DC layout (and its active colo). */
+export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcLayout | undefined, coloId?: string) {
   const update = useAppStore((s) => s.update);
   const mutate = (fn: (l: DcLayout) => DcLayout) => layout && update('layouts', layout.id, fn);
+  const activeColoId = layout ? findColo(layout, coloId)?.id : undefined;
+
+  const mutateActiveColo = (fn: (c: Colo) => Colo) =>
+    mutate((l) => {
+      const target = findColo(l, activeColoId);
+      return target ? updateColo(l, target.id, fn) : l;
+    });
 
   /** Applies a pure "add" to the layout and returns the new element's id (selected afterwards). */
   const add = (fn: (l: DcLayout) => { layout: DcLayout; id?: string }): string | undefined => {
@@ -30,20 +52,27 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
     mutate(() => r.layout);
     return r.id;
   };
-  // New rows/aisles go right after the anchor (the selection) in the sequence, else at the east end.
-  const addRow = (anchor: InsertAnchor = {}) => add((l) => addRowAfter(l, anchor.after));
-  const addAisle = (anchor: InsertAnchor = {}) => add((l) => addAisleAfter(l, anchor.after));
+  // New rows/aisles go right after the anchor (the selection) in the active colo's sequence, else at the east end.
+  const addRow = (anchor: InsertAnchor = {}) => add((l) => addRowAfter(l, anchor.after, activeColoId));
+  const addAisle = (anchor: InsertAnchor = {}) => add((l) => addAisleAfter(l, anchor.after, false, activeColoId));
   /** Cross aisle after the selection: everything after it forms the next row block (south). */
-  const addCrossAisle = (anchor: InsertAnchor = {}) => add((l) => addAisleAfter(l, anchor.after, true));
-  const addTray = (anchor: InsertAnchor = {}) => add((l) => addTrayOver(l, anchor.overId));
+  const addCrossAisle = (anchor: InsertAnchor = {}) => add((l) => addAisleAfter(l, anchor.after, true, activeColoId));
+  const addTray = (anchor: InsertAnchor = {}) => add((l) => addTrayOver(l, anchor.overId, activeColoId));
   /** Floating tray across the selected rows (default: the first row block), at the selection's position. */
-  const addFloating = (anchor: InsertAnchor = {}) => add((l) => addFloatingTray(l, anchor.rows, anchor.y));
-  const addFacility = (kind: FacilityKind, anchor: InsertAnchor = {}) => add((l) => addFacilityNear(l, kind, anchor.facilityId));
-  const addDoorTo = (anchor: InsertAnchor = {}) => add((l) => addDoor(l, anchor.doorId));
+  const addFloating = (anchor: InsertAnchor = {}) => add((l) => addFloatingTray(l, anchor.rows, anchor.y, activeColoId));
+  const addFacility = (kind: FacilityKind, anchor: InsertAnchor = {}) =>
+    add((l) => addFacilityNear(l, kind, anchor.facilityId, activeColoId));
+  const addDoorTo = (anchor: InsertAnchor = {}) => add((l) => addDoor(l, anchor.doorId, activeColoId));
   /** Moves a door to a wall position (kept on the wall). */
-  const moveDoor = (id: string, wall: Wall, offsetMm: number) => mutate((l) => ({
-    ...l, doors: l.doors.map((d) => (d.id === id ? clampDoor(l, { ...d, wall, offsetMm }) : d)),
-  }));
+  const moveDoor = (id: string, wall: Wall, offsetMm: number) =>
+    mutate((l) => {
+      const owner = coloOfElement(l, id) ?? findColo(l, activeColoId);
+      if (!owner) return l;
+      return updateColo(l, owner.id, (c) => ({
+        ...c,
+        doors: c.doors.map((d) => (d.id === id ? clampDoor(c, { ...d, wall, offsetMm }) : d)),
+      }));
+    });
 
   function updateElement<T extends Element>(list: ListName, id: string, patch: Partial<T>) {
     updateElements<T>(list, [id], patch);
@@ -54,21 +83,29 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
       if (list === 'rows') {
         return updateRows(l, ids, patch as Partial<Row>);
       }
-      return {
-        ...l,
-        [list]: (l[list] as Element[]).map((e) => {
-          if (!ids.includes(e.id)) return e;
-          const merged = { ...e, ...patch };
-          if (list === 'facilities') {
-            const norm = normalizeFacilityForKind(lib, merged as Facility);
-            return { ...norm, ...clampToRoom(l, norm.x, norm.y, norm.widthMm, norm.depthMm) };
-          }
-          if (list === 'doors') {
-            return clampDoor(l, merged as Door);
-          }
-          return merged;
-        }),
-      };
+      const idSet = new Set(ids);
+      let changed = false;
+      const colos = l.colos.map((c) => {
+        const items = c[list] as Element[];
+        if (!items.some((e) => idSet.has(e.id))) return c;
+        changed = true;
+        return {
+          ...c,
+          [list]: items.map((e) => {
+            if (!idSet.has(e.id)) return e;
+            const merged = { ...e, ...patch };
+            if (list === 'facilities') {
+              const norm = normalizeFacilityForKind(lib, merged as Facility);
+              return { ...norm, ...clampToRoom(c, norm.x, norm.y, norm.widthMm, norm.depthMm) };
+            }
+            if (list === 'doors') {
+              return clampDoor(c, merged as Door);
+            }
+            return merged;
+          }),
+        };
+      });
+      return changed ? { ...l, colos } : l;
     });
   }
   /** Copies elements; returns the copies' ids (selected afterwards). */
@@ -83,37 +120,70 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
     mutate((l) => removeLayoutElements(l, list, ids));
   /** Rows a PDU feeds / hot aisles a cooling unit serves. */
   const setFacilityLinks = (id: string, patch: Pick<Facility, 'rowIds'> | Pick<Facility, 'aisleIds'>) =>
-    mutate((l) => ({ ...l, facilities: l.facilities.map((f) => (f.id === id ? { ...f, ...patch } : f)) }));
+    mutate((l) => {
+      const owner = coloOfElement(l, id) ?? findColo(l, activeColoId);
+      if (!owner) return l;
+      return updateColo(l, owner.id, (c) => ({
+        ...c,
+        facilities: c.facilities.map((f) => (f.id === id ? { ...f, ...patch } : f)),
+      }));
+    });
 
   /** Re-orders a row/aisle so its band centre lands nearest `centerX` (in the row block under `centerY`). */
-  const reorder = (id: string, centerX: number, centerY?: number) => mutate((l) => ({ ...l, sequence: reorderTo(l, id, centerX, centerY) }));
-  const setSequence = (sequence: string[]) => mutate((l) => ({ ...l, sequence }));
+  const reorder = (id: string, centerX: number, centerY?: number) =>
+    mutate((l) => {
+      const owner = coloOfElement(l, id) ?? findColo(l, activeColoId);
+      if (!owner) return l;
+      return updateColo(l, owner.id, (c) => ({ ...c, sequence: reorderTo(c, id, centerX, centerY) }));
+    });
+  const setSequence = (sequence: string[]) => mutateActiveColo((c) => ({ ...c, sequence }));
   /** Moves a floating tray north–south: north edge at `y`, snapped to 100 mm and kept in the room. */
-  const moveFloatingTray = (id: string, y: number) => mutate((l) => ({
-    ...l, trays: l.trays.map((t) => (t.id === id ? { ...t, y: clampFloatingTrayY(l, y, t.widthMm) } : t)),
-  }));
+  const moveFloatingTray = (id: string, y: number) =>
+    mutate((l) => {
+      const owner = coloOfElement(l, id) ?? findColo(l, activeColoId);
+      if (!owner) return l;
+      return updateColo(l, owner.id, (c) => ({
+        ...c,
+        trays: c.trays.map((t) => (t.id === id ? { ...t, y: clampFloatingTrayY(c, y, t.widthMm) } : t)),
+      }));
+    });
   /** Moves an aisle tray over another aisle (centred there). */
-  const moveTray = (id: string, overId: string) => mutate((l) => ({
-    ...l, trays: l.trays.map((t) => (t.id === id ? { ...t, overId, offsetMm: t.overId === overId ? t.offsetMm : undefined } : t)),
-  }));
+  const moveTray = (id: string, overId: string) =>
+    mutate((l) => {
+      const owner = coloOfElement(l, id) ?? findColo(l, activeColoId);
+      if (!owner) return l;
+      return updateColo(l, owner.id, (c) => ({
+        ...c,
+        trays: c.trays.map((t) => (t.id === id ? { ...t, overId, offsetMm: t.overId === overId ? t.offsetMm : undefined } : t)),
+      }));
+    });
   /** Moves a facility so its top-left is at (x, y), snapped and kept inside the room. */
-  const moveFacility = (id: string, x: number, y: number) => mutate((l) => ({
-    ...l,
-    facilities: l.facilities.map((f) => (f.id === id ? { ...f, ...clampToRoom(l, snap(x), snap(y), f.widthMm, f.depthMm) } : f)),
-  }));
+  const moveFacility = (id: string, x: number, y: number) =>
+    mutate((l) => {
+      const owner = coloOfElement(l, id) ?? findColo(l, activeColoId);
+      if (!owner) return l;
+      return updateColo(l, owner.id, (c) => ({
+        ...c,
+        facilities: c.facilities.map((f) =>
+          f.id === id ? { ...f, ...clampToRoom(c, snap(x), snap(y), f.widthMm, f.depthMm) } : f,
+        ),
+      }));
+    });
 
   /** Assigns a design to a tile; returns an error message on failure. */
   const assign = (rowId: string, startTile: number, designId: string): string | undefined => {
-    const row = layout?.rows.find((r) => r.id === rowId);
-    if (!layout || !row) return 'Unknown row';
+    const owner = layout && coloOfRow(layout, rowId);
+    const row = owner?.rows.find((r) => r.id === rowId);
+    if (!layout || !owner || !row) return 'Unknown row';
     const problem = assignmentProblem(lib, designs, layout, row, startTile, designId);
     if (problem) return problem;
     mutate((l) => {
       const id = uniqueId('r', l.assignments.map((a) => a.id));
-      const liveRow = l.rows.find((r) => r.id === rowId) ?? row;
+      const liveColo = coloOfRow(l, rowId) ?? owner;
+      const liveRow = liveColo.rows.find((r) => r.id === rowId) ?? row;
       const usedLabels = new Set(l.assignments.map((a) => a.label.trim()).filter(Boolean));
       // Numbered by the tile the rack starts in (a 1.5-tile rack at 1.5 is "-02"), deduplicated against floor labels.
-      const label = uniqueRackLabel(usedLabels, liveRow.name, startTile);
+      const label = uniqueRackLabel(usedLabels, liveRow.name, startTile, liveColo.name);
       return { ...l, assignments: [...l.assignments, { id, rowId, startTile, designId, label }] };
     });
     return undefined;
@@ -169,16 +239,30 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
   });
   /** Replaces the layout's cross-rack cables. */
   const setCrossCables = (crossCables: DcLayout['crossCables']) => mutate((l) => ({ ...l, crossCables }));
-  const setRoom = (room: DcLayout['room']) => mutate((l) => resizeRoom(l, room));
-  const setWhitespace = (whitespace: Rect) => mutate((l) => ({ ...l, whitespace }));
+  const setRoom = (room: Colo['room']) => mutateActiveColo((c) => resizeColoRoom(c, room));
+  const setWhitespace = (whitespace: Rect) => mutateActiveColo((c) => ({ ...c, whitespace }));
   const rename = (name: string) => mutate((l) => ({ ...l, name }));
+  const renameColo = (name: string) =>
+    mutate((l) => {
+      const target = findColo(l, activeColoId);
+      return target ? renameColoIn(l, target.id, name) : l;
+    });
+  const setColoPowerBudget = (powerBudgetKw: number | undefined) =>
+    mutateActiveColo((c) => {
+      if (powerBudgetKw === undefined) {
+        const { powerBudgetKw: _dropped, ...rest } = c;
+        void _dropped;
+        return rest;
+      }
+      return { ...c, powerBudgetKw };
+    });
   /** Turns the view 90° clockwise (+90) or counter-clockwise (-90); the plan data is unchanged. */
   const rotateView = (step: 90 | -90) => mutate((l) => ({ ...l, viewRotation: rotateBy(l.viewRotation, step) }));
 
   return useMemo(() => ({
     addRow, addAisle, addCrossAisle, addTray, addFloating, moveFloatingTray, addFacility, updateElement, updateElements, duplicate, removeElement, removeElements, reorder, setSequence, moveTray, moveFacility,
-    assign, assignTiles, duplicateRacks, unassign, unassignAll, moveRacks, changeDesign, relabel, setServes, setRoom, setWhitespace, rename, setFacilityLinks, rotateView, addDoor: addDoorTo, moveDoor, setCrossCables, pickBomItem, setSiAdjustable,
-  }), [lib, designs, layout, update]);
+    assign, assignTiles, duplicateRacks, unassign, unassignAll, moveRacks, changeDesign, relabel, setServes, setRoom, setWhitespace, rename, renameColo, setColoPowerBudget, setFacilityLinks, rotateView, addDoor: addDoorTo, moveDoor, setCrossCables, pickBomItem, setSiAdjustable,
+  }), [lib, designs, layout, activeColoId, update]);
 }
 
 export type LayoutEditor = ReturnType<typeof useLayoutEditor>;

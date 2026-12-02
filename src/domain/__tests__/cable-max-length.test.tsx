@@ -10,7 +10,7 @@ import { cableIssues } from '../design/connectors';
 import { toggleCrossRack } from '../design/cross-rack';
 import { designIssues } from '../design/issues';
 import type { CableRun, RackDesign } from '../design/types';
-import { newLayout } from '../layout/factory';
+import { newLayout, withColo } from '../layout/factory';
 import { addRowAfter } from '../layout/insert';
 import { crossCableWarnings, crossTraces, estimateRackPairLengthM, planCrossCables } from '../layout/cross-cables';
 import { computeDcMetrics } from '../layout/metrics';
@@ -92,8 +92,9 @@ describe('Cable maxLengthM enforcement in Rack Designer and DC Layout', () => {
     const baseRow = addRowAfter(newLayout('dc-1', 'Hall 1'));
     const rowId = baseRow.id!;
     const layoutWith20Tiles: DcLayout = {
-      ...baseRow.layout,
-      rows: baseRow.layout.rows.map((r) => (r.id === rowId ? { ...r, tileCount: 20 } : r)),
+      ...withColo(baseRow.layout, {
+        rows: baseRow.layout.colos[0]!.rows.map((r) => (r.id === rowId ? { ...r, tileCount: 20 } : r)),
+      }),
       assignments: [
         { id: 'r2', rowId, startTile: 1, designId: 'net-42', label: 'Row1-02' },
         { id: 'r16', rowId, startTile: 15, designId: 'net-42', label: 'Row1-16' },
@@ -223,10 +224,11 @@ describe('Cable maxLengthM enforcement in Rack Designer and DC Layout', () => {
     const baseRow = addRowAfter(newLayout('dc-sr', 'Pod Hall'));
     const rowId = baseRow.id!;
     const wideHall: DcLayout = {
-      ...baseRow.layout,
-      room: { widthMm: 20000, depthMm: 80000 },
-      whitespace: { x: 2000, y: 2000, widthMm: 16000, depthMm: 75000 },
-      rows: baseRow.layout.rows.map((r) => (r.id === rowId ? { ...r, tileCount: 110 } : r)),
+      ...withColo(baseRow.layout, {
+        room: { widthMm: 20000, depthMm: 80000 },
+        whitespace: { x: 2000, y: 2000, widthMm: 16000, depthMm: 75000 },
+        rows: baseRow.layout.colos[0]!.rows.map((r) => (r.id === rowId ? { ...r, tileCount: 110 } : r)),
+      }),
       assignments: [
         { id: 'r1', rowId, startTile: 0, designId: 'sr-rack', label: 'Row1-01' },
         { id: 'r2', rowId, startTile: 100, designId: 'sr-rack', label: 'Row1-101' },

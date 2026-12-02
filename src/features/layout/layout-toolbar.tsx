@@ -7,6 +7,7 @@ import { canAddFloatingTray, canAddTray, insertAnchor } from '../../domain/layou
 
 interface Props {
   layout: DcLayout;
+  coloId?: string;
   editor: LayoutEditor;
   selection?: LayoutSelection;
   onSelect(sel: LayoutSelection | undefined): void;
@@ -20,16 +21,16 @@ interface AddMenuItem {
 }
 
 /** Canvas title-bar edit actions: "+ Add ▾" (rows, aisles, trays, facilities, doors), duplicate, delete. */
-export function LayoutToolbar({ layout, editor, selection, onSelect }: Props) {
+export function LayoutToolbar({ layout, coloId, editor, selection, onSelect }: Props) {
   const elements = isElementSelection(selection) ? selection : undefined;
   const racks = selection?.kind === 'assignment' ? selection.ids : undefined;
   const n = elements?.ids.length ?? racks?.length ?? 0;
   // New elements go after the selection; the new element becomes the selection, so repeated adds chain.
-  const anchor = insertAnchor(layout, selection);
+  const anchor = insertAnchor(layout, selection, coloId);
   const added = (kind: ElementKind, id: string | undefined) => { if (id) onSelect({ kind, ids: [id] }); };
   const list = elements && ({ row: 'rows', aisle: 'aisles', tray: 'trays', facility: 'facilities', door: 'doors' } as const)[elements.kind];
-  const hasAisle = canAddTray(layout);
-  const hasBand = canAddFloatingTray(layout);
+  const hasAisle = canAddTray(layout, coloId);
+  const hasBand = canAddFloatingTray(layout, coloId);
   const items: AddMenuItem[] = [
     { label: 'Row', hint: 'after the selected row / aisle, else at the east end', run: () => added('row', editor.addRow(anchor)) },
     { label: 'Aisle', hint: 'after the selected row / aisle, else at the east end', run: () => added('aisle', editor.addAisle(anchor)) },

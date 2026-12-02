@@ -1,14 +1,40 @@
-import type { Aisle, CableTray, DcLayout, Facility, FacilityKind, Row } from './types';
-import { LAYOUT_SCHEMA } from './types';
+import type { Aisle, CableTray, Colo, DcLayout, Facility, FacilityKind, Row } from './types';
+import { findColo, LAYOUT_SCHEMA, updateColo } from './types';
 
-/** 20 x 16 m hall with a 14 x 12 m rack area in the middle; facilities go around it. */
-export function newLayout(id: string, name: string): DcLayout {
+/** 20 x 16 m room with a 14 x 12 m rack area in the middle; facilities go around it. */
+export function newColo(id = 'colo-1', name = 'C01', x = 0, y = 0): Colo {
   return {
-    schema: LAYOUT_SCHEMA, id, name,
+    id,
+    name,
+    x,
+    y,
     room: { widthMm: 20000, depthMm: 16000 },
     whitespace: { x: 3000, y: 2000, widthMm: 14000, depthMm: 12000 },
-    facilities: [], rows: [], aisles: [], sequence: [], trays: [], assignments: [], doors: [],
+    facilities: [],
+    rows: [],
+    aisles: [],
+    sequence: [],
+    trays: [],
+    doors: [],
   };
+}
+
+/** One-colo DC with a 20 x 16 m hall (`C01` at `0, 0`). */
+export function newLayout(id: string, name: string): DcLayout {
+  return {
+    schema: LAYOUT_SCHEMA,
+    id,
+    name,
+    colos: [newColo()],
+    assignments: [],
+  };
+}
+
+/** Patch a colo (default: first colo) in `layout`, creating `C01` if none exists. */
+export function withColo(layout: DcLayout, patch: Partial<Colo>, coloId?: string): DcLayout {
+  const target = findColo(layout, coloId);
+  if (!target) return { ...layout, colos: [{ ...newColo(), ...patch }] };
+  return updateColo(layout, target.id, (c) => ({ ...c, ...patch }));
 }
 
 /** A vertical row of 20 x 600 mm tiles, 1200 mm deep. */

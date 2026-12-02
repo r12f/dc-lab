@@ -1,4 +1,5 @@
-import type { Aisle, CableTray, DcLayout, Facility, FacilityKind, Rect } from '../../domain/layout/types';
+import { coloOfBand, findColo, isDcLayout, type Aisle, type CableTray, type Colo, type DcLayout, type Facility, type FacilityKind, type Rect } from '../../domain/layout/types';
+import { newColo } from '../../domain/layout/factory';
 import type { LayoutEditor } from './use-layout-editor';
 import type { Library } from '../../domain/library/library';
 import { FACILITY_ITEM_CATEGORIES, facilityCapacityKw } from '../../domain/layout/facility-load';
@@ -37,30 +38,32 @@ export function AisleForm({ aisles, editor }: { aisles: Aisle[]; editor: LayoutE
 }
 
 /** Name of a band: "Row 3", "cold aisle 2", "cross aisle 1". */
-export function bandName(layout: DcLayout, id: string): string {
-  const row = layout.rows.find((r) => r.id === id);
+export function bandName(src: Colo | DcLayout, id: string): string {
+  const c = isDcLayout(src) ? (coloOfBand(src, id) ?? findColo(src) ?? newColo()) : src;
+  const row = c.rows.find((r) => r.id === id);
   if (row) return row.name;
-  const a = layout.aisles.find((x) => x.id === id);
+  const a = c.aisles.find((x) => x.id === id);
   if (!a) return id;
-  const same = layout.sequence.filter((x) => layout.aisles.some((y) => y.id === x && !!y.cross === !!a.cross));
+  const same = c.sequence.filter((x) => c.aisles.some((y) => y.id === x && !!y.cross === !!a.cross));
   return `${a.cross ? 'cross' : a.kind} aisle ${same.indexOf(id) + 1}`;
 }
 
-export function TrayForm({ trays, layout, editor }: { trays: CableTray[]; layout: DcLayout; editor: LayoutEditor }) {
+export function TrayForm({ trays, colo: coloProp, layout, editor }: { trays: CableTray[]; colo?: Colo; layout?: DcLayout; editor: LayoutEditor }) {
+  const colo = coloProp ?? (layout && findColo(layout)) ?? newColo();
   const set = (patch: Partial<CableTray>) => editor.updateElements<CableTray>('trays', ids(trays), patch);
   const floating = trays.every((t) => t.floating);
   if (floating) {
     const one = trays.length === 1 ? trays[0] : undefined;
     // Bands of the sequence, cross aisles left out (a floating tray spans rows / aisles of row blocks).
-    const bands = layout.sequence.filter((id) => !layout.aisles.find((a) => a.id === id)?.cross)
-      .map((id) => ({ value: id, label: bandName(layout, id) }));
+    const bands = colo.sequence.filter((id) => !colo.aisles.find((a) => a.id === id)?.cross)
+      .map((id) => ({ value: id, label: bandName(colo, id) }));
     return (
       <>
         <div className="row3">
           <BatchSelect<CableTray['kind']> label="Floating tray" value={common(trays, 'kind')}
             options={[{ value: 'data', label: 'Data' }, { value: 'power', label: 'Power' }]} onChange={(kind) => set({ kind })} />
           <BatchNumber label="Width mm" value={common(trays, 'widthMm')} min={50} onChange={(widthMm) => set({ widthMm })} />
-          {one && <BatchNumber label="Y mm (north edge)" value={one.y} min={0} max={Math.max(0, layout.room.depthMm - one.widthMm)} onChange={(y) => editor.moveFloatingTray(one.id, y)} />}
+          {one && <BatchNumber label="Y mm (north edge)" value={one.y} min={0} max={Math.max(0, colo.room.depthMm - one.widthMm)} onChange={(y) => editor.moveFloatingTray(one.id, y)} />}
         </div>
         {one && (
           <div className="row2">
@@ -86,7 +89,7 @@ export function TrayForm({ trays, layout, editor }: { trays: CableTray[]; layout
       </div>
       {trays.length === 1 && (
         <BatchSelect label="Runs along" value={trays[0].overId}
-          options={layout.sequence.filter((id) => layout.aisles.some((a) => a.id === id)).map((id) => ({ value: id, label: bandName(layout, id) }))}
+          options={colo.sequence.filter((id) => colo.aisles.some((a) => a.id === id)).map((id) => ({ value: id, label: bandName(colo, id) }))}
           onChange={(overId) => editor.moveTray(trays[0].id, overId)} />
       )}
       <p className="muted">Runs along an aisle or cross aisle. Drag it onto another one.</p>
@@ -98,7 +101,14 @@ const facilityKinds: { value: FacilityKind; label: string }[] = [
   { value: 'pdu', label: 'PDU / power' }, { value: 'cooling', label: 'Cooling (CRAH/CDU)' }, { value: 'other', label: 'Other' },
 ];
 
-export function FacilityForm({ lib, facilities, layout, editor }: { lib: Library; facilities: Facility[]; layout?: DcLayout; editor: LayoutEditor }) {
+export function FacilityForm({ lib, facilities, colo: coloProp, layout, editor }: {
+  lib: Library;
+  facilities: Facility[];
+  colo?: Colo;
+  layout?: DcLayout;
+  editor: LayoutEditor;
+}) {
+  const colo = coloProp ?? (layout && findColo(layout));
   const set = (patch: Partial<Facility>) => editor.updateElements<Facility>('facilities', ids(facilities), patch);
   const one = facilities.length === 1 ? facilities[0] : undefined;
   const kind = common(facilities, 'kind');
@@ -109,8 +119,8 @@ export function FacilityForm({ lib, facilities, layout, editor }: { lib: Library
   const itemMax = one ? facilityCapacityKw(lib, { ...one, capacityKw: undefined }) : undefined;
   const capacityMixed = isMixed(facilities, 'capacityKw');
   const sharedCapacity = common(facilities, 'capacityKw');
-  const maxX = layout && one ? Math.max(0, layout.room.widthMm - one.widthMm) : undefined;
-  const maxY = layout && one ? Math.max(0, layout.room.depthMm - one.depthMm) : undefined;
+  const maxX = colo && one ? Math.max(0, colo.room.widthMm - one.widthMm) : undefined;
+  const maxY = colo && one ? Math.max(0, colo.room.depthMm - one.depthMm) : undefined;
   return (
     <>
       <div className="row2">

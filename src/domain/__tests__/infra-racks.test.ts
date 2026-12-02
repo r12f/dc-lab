@@ -7,6 +7,7 @@ import { newPlacement } from '../design/placement';
 import { computeRackMetrics } from '../design/metrics';
 import { infraGroups, infraWarnings, servedRacks } from '../layout/infra';
 import type { RackDesign } from '../design/types';
+import { newLayout, withColo } from '../layout/factory';
 import type { DcLayout, RackAssignment, Row } from '../layout/types';
 import type { DeviceDefinition } from '../device/types';
 
@@ -30,7 +31,7 @@ const designs = (id: string) => all.find((d) => d.id === id);
 const row: Row = { id: 'r1', name: 'Row 1', tileCount: 12, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 1000, frontFacing: 'east' };
 const at = (id: string, designId: string, startTile: number, extra: Partial<RackAssignment> = {}): RackAssignment =>
   ({ id, rowId: 'r1', startTile, designId, label: id, ...extra });
-const layoutWith = (assignments: RackAssignment[]) => ({ rows: [row], assignments } as unknown as DcLayout);
+const layoutWith = (assignments: RackAssignment[]): DcLayout => ({ ...withColo(newLayout('l', 'L'), { rows: [row], sequence: ['r1'] }), assignments });
 
 describe('power / CDU racks', () => {
   it('rack designs: power rack holds a power shelf, CDU rack one full-height CDU (frame weight 0)', () => {

@@ -10,7 +10,7 @@ import { applicableCables, planCable } from '../design/cable-assign';
 import { designIssues } from '../design/issues';
 import { buildRackBom } from '../bom/rack-bom';
 import { buildRackBomTree, treeLines } from '../bom/rack-bom-tree';
-import { newLayout } from '../layout/factory';
+import { newLayout, withColo } from '../layout/factory';
 import { applicableCrossCables, planCrossCables } from '../layout/cross-cables';
 import { buildDcBom } from '../layout/metrics';
 
@@ -197,9 +197,10 @@ describe('Breakout DACs and backward-compatible cage DAC/AEC/AOC connections', (
 
     const designs = (id: string) => (id === rackSw.id ? rackSw : id === rackSrv.id ? rackSrv : undefined);
     const layout = {
-      ...newLayout('dc1', 'Hall 1'),
-      rows: [{ id: 'r1', name: 'Row 1', tileCount: 8, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 200, frontFacing: 'east' as const }],
-      sequence: ['r1'],
+      ...withColo(newLayout('dc1', 'Hall 1'), {
+        rows: [{ id: 'r1', name: 'Row 1', tileCount: 8, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 200, frontFacing: 'east' as const }],
+        sequence: ['r1'],
+      }),
       assignments: [
         { id: 'a-sw', rowId: 'r1', startTile: 0, designId: rackSw.id, label: 'Row1-01' },
         { id: 'a-srv', rowId: 'r1', startTile: 1, designId: rackSrv.id, label: 'Row1-02' },

@@ -3,6 +3,7 @@ import { useAppStore } from '../../state/store';
 import { useLibrary } from '../../state/use-library';
 import { useDesignLookup } from '../../state/use-designs';
 import { newLayout } from '../../domain/layout/factory';
+import { findColo } from '../../domain/layout/types';
 import { slugify, uniqueId } from '../../domain/ids';
 import { ModuleLayout } from '../../ui/module-layout';
 import { Sidebar } from '../../ui/sidebar';
@@ -25,6 +26,20 @@ import { TraceView } from './trace-view';
 import { useTraces } from '../../state/traces';
 import { Segmented } from '../../ui/segmented';
 import { Button } from '../../ui/button';
+
+const COLO_ITEM_PREFIX = 'colo\u0000';
+
+export function encodeColoSidebarId(layoutId: string, coloId: string): string {
+  return `${COLO_ITEM_PREFIX}${layoutId}\u0000${coloId}`;
+}
+
+export function parseColoSidebarId(id: string): { layoutId: string; coloId: string } | undefined {
+  if (!id.startsWith(COLO_ITEM_PREFIX)) return undefined;
+  const rest = id.slice(COLO_ITEM_PREFIX.length);
+  const sep = rest.indexOf('\u0000');
+  if (sep <= 0 || sep >= rest.length - 1) return undefined;
+  return { layoutId: rest.slice(0, sep), coloId: rest.slice(sep + 1) };
+}
 
 export function LayoutModule() {
   const lib = useLibrary();
@@ -49,9 +64,12 @@ export function LayoutModule() {
   const setHidePass = useTraces((s) => s.setHidePass);
   const [hiddenView, setHiddenView] = useState<Set<string>>(new Set());
   const [picked, setPicked] = useState<string>();
+  const [coloByLayout, setColoByLayout] = useState<Record<string, string>>({});
+  const [coloSubSelected, setColoSubSelected] = useState(false);
   const rackDesigns = useAppStore((s) => s.project.rackDesigns);
 
   const layout = layouts.find((l) => l.id === selectedId);
+  const activeColo = layout ? findColo(layout, coloByLayout[layout.id]) : undefined;
   const layoutGen = layout && Object.hasOwn(layoutEpochs, layout.id) ? layoutEpochs[layout.id] : 0;
   const layoutSessionKey = layout ? `${projectEpoch}:${layout.id}:${layoutGen}` : `${projectEpoch}:`;
 
@@ -63,43 +81,71 @@ export function LayoutModule() {
   }>({ key: layoutSessionKey, traceSides: {}, sides: {} });
   const active = scoped.key === layoutSessionKey ? scoped : { key: layoutSessionKey, traceSides: {}, sides: {} };
   const validRackIds = useMemo(() => (layout ? new Set(layout.assignments.map((a) => a.id)) : undefined), [layout]);
+  const activeColoRowById = useMemo(
+    () => (activeColo ? new Map(activeColo.rows.map((r) => [r.id, r])) : undefined),
+    [activeColo],
+  );
+  const activeColoRackIds = useMemo(() => {
+    if (!layout || !activeColoRowById) return undefined;
+    const ids = new Set<string>();
+    for (const a of layout.assignments) {
+      if (activeColoRowById.has(a.rowId)) ids.add(a.id);
+    }
+    return ids;
+  }, [layout, activeColoRowById]);
+
   const sidebarItems = useMemo(
     () =>
-      layouts.map((l) => ({
-        id: l.id,
-        name: l.name,
-        path: [] as string[],
-        badge: `${l.assignments.length} racks`,
-        keywords: [...l.rows.map((r) => r.name), ...l.assignments.map((a) => a.label)].join(' '),
-      })),
+      layouts.map((l) => {
+        const countByRow = new Map<string, number>();
+        for (const a of l.assignments) countByRow.set(a.rowId, (countByRow.get(a.rowId) ?? 0) + 1);
+        return {
+          id: l.id,
+          name: l.name,
+          path: [] as string[],
+          badge: `${l.assignments.length} racks`,
+          keywords: [
+            ...l.colos.flatMap((c) => [c.name, ...c.rows.map((r) => r.name)]),
+            ...l.assignments.map((a) => a.label),
+          ].join(' '),
+          children: l.colos.map((c) => {
+            const coloRacks = c.rows.reduce((n, r) => n + (countByRow.get(r.id) ?? 0), 0);
+            return {
+              id: encodeColoSidebarId(l.id, c.id),
+              name: c.name,
+              path: [] as string[],
+              badge: `${coloRacks} racks`,
+            };
+          }),
+        };
+      }),
     [layouts],
   );
   const activePicked = picked && rackDesigns.some((d) => d.id === picked) ? picked : undefined;
   const sel: LayoutSelection | undefined = (() => {
     const raw = active.sel;
-    if (!layout || !raw) return undefined;
+    if (!layout || !activeColo || !raw) return undefined;
     if (raw.kind === 'assignment') {
-      const ids = raw.ids.filter((id) => validRackIds!.has(id));
+      const ids = raw.ids.filter((id) => activeColoRackIds?.has(id));
       return ids.length ? { kind: 'assignment', ids } : undefined;
     }
     if (raw.kind === 'tile') {
-      const rowById = new Map(layout.rows.map((r) => [r.id, r]));
       const tiles = raw.tiles.filter((t) => {
-        const r = rowById.get(t.rowId);
+        const r = activeColoRowById?.get(t.rowId);
         return !!r && t.tile >= 0 && t.tile < r.tileCount;
       });
       return tiles.length ? { kind: 'tile', tiles } : undefined;
     }
     const validIds = new Set(
       (raw.kind === 'row'
-        ? layout.rows
+        ? activeColo.rows
         : raw.kind === 'aisle'
-          ? layout.aisles
+          ? activeColo.aisles
           : raw.kind === 'tray'
-            ? layout.trays
+            ? activeColo.trays
             : raw.kind === 'facility'
-              ? layout.facilities
-              : layout.doors
+              ? activeColo.facilities
+              : activeColo.doors
       ).map((x) => x.id),
     );
     const ids = raw.ids.filter((id) => validIds.has(id));
@@ -138,12 +184,13 @@ export function LayoutModule() {
     [cabling, tracing, sides.a, sides.b, traceSides.a?.assignmentId, traceSides.b?.assignmentId],
   );
   const shownTrace = tracing ? layoutTraces.find((t) => t.id === traceId) : undefined;
-  const editor = useLayoutEditor(lib, designs, layout);
-  useLayoutShortcuts(editor, sel, setSel, !!layout);
+  const editor = useLayoutEditor(lib, designs, layout, activeColo?.id);
+  useLayoutShortcuts(editor, sel, setSel, !!layout && !!activeColo);
 
   const create = () => {
     const l = newLayout(uniqueId(slugify('dc layout'), layouts.map((x) => x.id)), 'New DC layout');
     upsert('layouts', l);
+    setColoSubSelected(false);
     select('layout', l.id);
     openTrace(undefined);
   };
@@ -161,9 +208,38 @@ export function LayoutModule() {
     if (!src) return;
     const copy = { ...structuredClone(src), id: uniqueId(`${src.id}-copy`, layouts.map((x) => x.id)), name: `${src.name} (copy)` };
     upsert('layouts', copy);
+    setColoSubSelected(false);
     select('layout', copy.id);
     openTrace(undefined);
   };
+
+  const handleSidebarSelect = (id: string) => {
+    const parsedColo = parseColoSidebarId(id);
+    if (parsedColo) {
+      if (parsedColo.layoutId !== selectedId) select('layout', parsedColo.layoutId);
+      const prevColoId = activeColo?.id;
+      setColoByLayout((prev) => ({ ...prev, [parsedColo.layoutId]: parsedColo.coloId }));
+      setColoSubSelected(true);
+      if (parsedColo.layoutId === selectedId && prevColoId !== parsedColo.coloId) {
+        setSel(undefined);
+      }
+      openTrace(undefined);
+      return;
+    }
+    setColoSubSelected(false);
+    select('layout', id);
+    openTrace(undefined);
+  };
+
+  const activeColoSidebarId = layout && activeColo ? encodeColoSidebarId(layout.id, activeColo.id) : undefined;
+  const sidebarSelectedId = coloSubSelected && activeColoSidebarId ? activeColoSidebarId : selectedId;
+  const canvasTitle = !layout
+    ? ''
+    : shownTrace
+      ? `${layout.name} — ${shownTrace.name}`
+      : layout.colos.length > 1 && activeColo
+        ? `${layout.name} › ${activeColo.name}`
+        : layout.name;
 
   return (
     <ModuleLayout
@@ -172,22 +248,33 @@ export function LayoutModule() {
           title="DC layouts"
           items={sidebarItems}
           filterable
-          selectedId={selectedId}
-          onSelect={(id) => { select('layout', id); openTrace(undefined); }}
+          defaultExpandItems
+          selectedId={sidebarSelectedId}
+          activeSubId={activeColoSidebarId}
+          onSelect={handleSidebarSelect}
           onNew={create}
           onDuplicate={duplicate}
-          onDelete={(id) => { remove('layouts', id); if (selectedId === id) select('layout', undefined); }}
+          canDuplicate={(id) => !parseColoSidebarId(id)}
+          cannotDuplicateReason="Select a DC layout to duplicate"
+          onDelete={(id) => {
+            if (parseColoSidebarId(id)) return;
+            remove('layouts', id);
+            setColoSubSelected(false);
+            if (selectedId === id) select('layout', undefined);
+          }}
+          canDelete={(id) => !parseColoSidebarId(id)}
+          cannotDeleteReason="Select a DC layout to delete"
           emptyText="Create a DC layout."
           lower={layout && tracing ? <TraceList layoutId={layout.id} traces={layoutTraces} /> : layout && <RackPalette lib={lib} designs={rackDesigns} picked={activePicked} onPick={setPicked}
             freeTiles={freeTiles} onAssign={(id) => assignTo(selTiles, id)} />}
         />
       }
       canvas={
-        layout ? (
-          <CanvasFrame title={shownTrace ? `${layout.name} — ${shownTrace.name}` : layout.name}
-            exportName={shownTrace ? `${layout.id}-${shownTrace.id}` : layout.id}
-            fitKey={`${layout.id}:${layout.room.widthMm}x${layout.room.depthMm}:${layout.viewRotation ?? 0}:${shownTrace?.id ?? ''}`}
-            toolbar={<LayoutToolbar layout={layout} editor={editor} selection={sel} onSelect={setSel} />}
+        layout && activeColo ? (
+          <CanvasFrame title={canvasTitle}
+            exportName={shownTrace ? `${layout.id}-${shownTrace.id}` : layout.colos.length > 1 ? `${layout.id}-${activeColo.id}` : layout.id}
+            fitKey={`${layout.id}:${activeColo.id}:${activeColo.room.widthMm}x${activeColo.room.depthMm}:${layout.viewRotation ?? 0}:${shownTrace?.id ?? ''}`}
+            toolbar={<LayoutToolbar layout={layout} coloId={activeColo.id} editor={editor} selection={sel} onSelect={setSel} />}
             viewControls={<>
               {shownTrace && (
                 <Button variant={hidePass ? 'primary' : 'default'} aria-pressed={hidePass}
@@ -207,7 +294,7 @@ export function LayoutModule() {
                 title="Show or hide trays, floating trays, row labels and cable traces (drawing only; cables keep following hidden trays)" />
               <LayoutViewControls editor={editor} />
             </>}>
-            {(ref) => shownTrace ? <TraceView ref={ref} lib={lib} designs={designs} layout={layout} trace={shownTrace} /> : <LayoutCanvas ref={ref} lib={lib} designs={designs} layout={layout} editor={editor} selection={sel} onSelect={setSel}
+            {(ref) => shownTrace ? <TraceView ref={ref} lib={lib} designs={designs} layout={layout} trace={shownTrace} /> : <LayoutCanvas ref={ref} lib={lib} designs={designs} layout={layout} coloId={activeColo.id} editor={editor} selection={sel} onSelect={setSel}
               onDropRack={(designId, tile) => { const r = assignTo([tile], designId); if (r.error) alert(r.lines.join('\n')); }}
               crossSides={crossSides}
               hidden={hiddenView as ReadonlySet<LayoutViewItem>} />}
@@ -216,7 +303,7 @@ export function LayoutModule() {
           <EmptyCanvas text="Select or create a DC layout." />
         )
       }
-      inspector={layout && (tracing
+      inspector={layout && activeColo && (tracing
         ? <TracePanel key={layoutSessionKey} lib={lib} designs={designs} layout={layout}
             selectedRackId={sel?.kind === 'assignment' && sel.ids.length === 1 ? sel.ids[0] : undefined}
             sides={traceSides} onSides={setTraceSides} />
@@ -224,7 +311,7 @@ export function LayoutModule() {
         ? <CrossCablingPanel key={layoutSessionKey} lib={lib} designs={designs} layout={layout}
             selectedRackId={sel?.kind === 'assignment' && sel.ids.length === 1 ? sel.ids[0] : undefined}
             sides={sides} onSides={setSides} onChange={editor.setCrossCables} />
-        : <LayoutInspector key={layoutSessionKey} lib={lib} designs={designs} layout={layout} editor={editor}
+        : <LayoutInspector key={layoutSessionKey} lib={lib} designs={designs} layout={layout} coloId={activeColo.id} editor={editor}
             selection={sel} onSelect={setSel} />)}
     />
   );

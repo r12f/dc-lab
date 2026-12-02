@@ -7,7 +7,7 @@ import * as facilityLoadMod from '../layout/facility-load';
 import { facilityCapacityKw } from '../layout/facility-load';
 import { buildDcBom, buildDcBomGroups, computeDcMetrics } from '../layout/metrics';
 import { bomToCsv } from '../bom/csv';
-import { newFacility, newLayout } from '../layout/factory';
+import { newFacility, newLayout, withColo } from '../layout/factory';
 import type { DcLayout, Facility } from '../layout/types';
 import { ElementPanel } from '../../features/layout/element-panel';
 import { FacilityLinksForm } from '../../features/layout/feeds-form';
@@ -42,6 +42,8 @@ const noopLayoutEditor: LayoutEditor = {
   setRoom: () => {},
   setWhitespace: () => {},
   rename: () => {},
+  renameColo: () => {},
+  setColoPowerBudget: () => {},
   setFacilityLinks: () => {},
   rotateView: () => {},
   addDoor: () => undefined,
@@ -58,13 +60,12 @@ describe('DC Layout facility Kind transitions, item/link cleanup, and Other insp
   const designs = () => undefined;
 
   function makeTestLayout(facility: Facility): DcLayout {
-    return {
-      ...newLayout('dc-1', 'New DC layout'),
+    return withColo(newLayout('dc-1', 'New DC layout'), {
       rows: [{ id: 'r1', name: 'Row 1', tileCount: 6, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 100, frontFacing: 'east' }],
       aisles: [{ id: 'h1', kind: 'hot', widthMm: 1200 }],
       sequence: ['h1', 'r1'],
       facilities: [facility],
-    };
+    });
   }
 
   it('normalizes facility deviceId, rowIds, and aisleIds when switching between cooling, pdu, and other', () => {
@@ -121,10 +122,9 @@ describe('DC Layout facility Kind transitions, item/link cleanup, and Other insp
       deviceId: floorPdu.id,
     };
 
-    const layout: DcLayout = {
-      ...makeTestLayout(cduInPdu),
+    const layout: DcLayout = withColo(makeTestLayout(cduInPdu), {
       facilities: [cduInPdu, cduInOther, pduInCooling],
-    };
+    });
 
     expect(facilityCapacityKw(lib, cduInPdu)).toBeUndefined();
     expect(facilityCapacityKw(lib, cduInOther)).toBeUndefined();

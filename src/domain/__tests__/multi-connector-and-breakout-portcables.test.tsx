@@ -15,7 +15,7 @@ import { buildRackBom } from '../bom/rack-bom';
 import { buildRackBomTree, treeLines } from '../bom/rack-bom-tree';
 import { bomToCsv, bomTreeToCsv } from '../bom/csv';
 import { lineTotalW } from '../bom/types';
-import { newLayout } from '../layout/factory';
+import { newColo, newLayout, withColo } from '../layout/factory';
 import { addRowAfter } from '../layout/insert';
 import { assignTiles } from '../layout/assign';
 import { planCrossCables } from '../layout/cross-cables';
@@ -216,10 +216,9 @@ describe('Multi-connector and breakout port-attached fiber/copper cable BOMs acr
 
     const designs = (id: string) => (id === tgRack.id ? tgRack : id === swHalfRack.id ? swHalfRack : undefined);
     const r = addRowAfter(newLayout('hall-x', 'Optical Hall'));
-    let layout: DcLayout = {
-      ...r.layout,
-      rows: r.layout.rows.map((row) => ({ ...row, tileCount: 3 })),
-    };
+    let layout: DcLayout = withColo(r.layout, {
+      rows: r.layout.colos[0]!.rows.map((row) => ({ ...row, tileCount: 3 })),
+    });
     layout = assignTiles(lib, designs, layout, [{ rowId: r.id, tile: 0 }], tgRack.id).layout;
     layout = assignTiles(
       lib,
@@ -259,6 +258,50 @@ describe('Multi-connector and breakout port-attached fiber/copper cable BOMs acr
     const wiredGroups = buildDcBomGroups(lib, designs, wiredLayout);
     expect(wiredGroups.inRack.find((l) => l.key === 'portcable:mpo12-4xlc-smf-breakout')?.qty).toBe(7);
     expect(wiredGroups.dc.crossRack).toMatchObject([{ itemTypeId: 'mpo12-4xlc-smf-breakout', qty: 2 }]);
+
+    // 3. Multi-colo DC Layout (`dc-lab/layout@2`): TG Rack in C01 and two SW Half Racks in C02 pair across colos
+    //    and deduct cross-colo breakout cables on their matched side before rounding.
+    const baseMulti = newLayout('multi-colo-por', 'Multi-Colo Optical DC');
+    const twoColo: DcLayout = { ...baseMulti, colos: [...baseMulti.colos, newColo('colo-2', 'C02', 25000, 0)] };
+    const rc1 = addRowAfter(twoColo, undefined, 'colo-1');
+    const rc2 = addRowAfter(rc1.layout, undefined, 'colo-2');
+    let multiLayout = assignTiles(lib, designs, rc2.layout, [{ rowId: rc1.id, tile: 0 }], tgRack.id).layout;
+    multiLayout = assignTiles(
+      lib,
+      designs,
+      multiLayout,
+      [
+        { rowId: rc2.id, tile: 0 },
+        { rowId: rc2.id, tile: 1 },
+      ],
+      swHalfRack.id,
+    ).layout;
+
+    const [mcTg, mcSw1] = multiLayout.assignments;
+    expect(buildDcBom(lib, designs, multiLayout).find((l) => l.key === 'portcable:mpo12-4xlc-smf-breakout')?.qty).toBe(9);
+
+    const plannedCrossColo = planCrossCables(
+      lib,
+      designs,
+      multiLayout,
+      Array.from({ length: 8 }, (_, i) => ({ assignmentId: mcSw1!.id, placementId: 'sw1', portRef: `qsfpdd/${i + 1}` })),
+      [
+        { assignmentId: mcTg!.id, placementId: 'tg1', portRef: 'osfp/1' },
+        { assignmentId: mcTg!.id, placementId: 'tg1', portRef: 'osfp/2' },
+      ],
+      'mpo12-4xlc-smf-breakout',
+    );
+    expect(plannedCrossColo.error).toBeUndefined();
+    expect(plannedCrossColo.cables).toHaveLength(2);
+
+    const wiredMultiLayout: DcLayout = {
+      ...multiLayout,
+      crossCables: plannedCrossColo.cables.map((c, idx) => ({ id: `xcc-${idx + 1}`, ...c })),
+    };
+    expect(computeDcMetrics(lib, designs, wiredMultiLayout).warnings).toEqual([]);
+    const wiredMultiGroups = buildDcBomGroups(lib, designs, wiredMultiLayout);
+    expect(wiredMultiGroups.inRack.find((l) => l.key === 'portcable:mpo12-4xlc-smf-breakout')?.qty).toBe(7);
+    expect(wiredMultiGroups.dc.crossRack).toMatchObject([{ itemTypeId: 'mpo12-4xlc-smf-breakout', qty: 2 }]);
   });
 
   it('divides and pairs trunks, shuffles, Y-cables, multimode breakouts, and copper octal cables across fiber-sm, fiber-mm, and other media', () => {

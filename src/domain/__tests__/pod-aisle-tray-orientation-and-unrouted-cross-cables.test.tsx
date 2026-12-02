@@ -7,7 +7,7 @@ import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { toggleCrossRack } from '../design/cross-rack';
 import type { RackDesign } from '../design/types';
-import { newLayout } from '../layout/factory';
+import { newLayout, withColo } from '../layout/factory';
 import { addAisleAfter, addRowAfter, addTrayOver } from '../layout/insert';
 import { assignTiles } from '../layout/assign';
 import { computeFloorPlan, floorWarnings, trayRect, trayRunsEastWest } from '../layout/floor-plan';
@@ -67,11 +67,10 @@ function buildPodHall(coldAisleWidthMm: number, tileCount = 3): {
   const design = buildSwitchRack();
   const designs = (id: string) => (id === design.id ? design : undefined);
 
-  let l: DcLayout = {
-    ...newLayout('pod-hall', 'Pod Hall'),
+  let l: DcLayout = withColo(newLayout('pod-hall', 'Pod Hall'), {
     room: { widthMm: 10000, depthMm: 10000 },
     whitespace: { x: 3000, y: 2000, widthMm: 6000, depthMm: 6000 },
-  };
+  });
   const r1 = addRowAfter(l);
   l = r1.layout;
   const a1 = addAisleAfter(l, r1.id, false);
@@ -87,11 +86,10 @@ function buildPodHall(coldAisleWidthMm: number, tileCount = 3): {
   const r3 = addRowAfter(l, x1.id);
   l = r3.layout;
 
-  l = {
-    ...l,
-    rows: l.rows.map((r) => ({ ...r, tileCount })),
-    aisles: l.aisles.map((a) => (a.id === a1.id ? { ...a, widthMm: coldAisleWidthMm } : a)),
-  };
+  l = withColo(l, {
+    rows: l.colos[0]!.rows.map((r) => ({ ...r, tileCount })),
+    aisles: l.colos[0]!.aisles.map((a) => (a.id === a1.id ? { ...a, widthMm: coldAisleWidthMm } : a)),
+  });
 
   l = assignTiles(
     lib,
@@ -139,9 +137,9 @@ describe('Pod aisle overhead tray orientation and unrouted cross-rack cable hand
     const narrow = buildPodHall(1200, 3);
     const narrowPlan = computeFloorPlan(narrow.layout);
     expect(floorWarnings(narrow.layout)).toEqual([]);
-    expect(trayRunsEastWest(narrowPlan, narrow.layout.trays[0]!)).toBe(false);
-    expect(trayRunsEastWest(narrowPlan, narrow.layout.trays[1]!)).toBe(true);
-    expect(trayRect(narrowPlan, narrow.layout.trays[0]!)).toEqual({
+    expect(trayRunsEastWest(narrowPlan, narrow.layout.colos[0]!.trays[0]!)).toBe(false);
+    expect(trayRunsEastWest(narrowPlan, narrow.layout.colos[0]!.trays[1]!)).toBe(true);
+    expect(trayRect(narrowPlan, narrow.layout.colos[0]!.trays[0]!)).toEqual({
       x: 4500,
       y: 2000,
       widthMm: 600,
@@ -161,8 +159,8 @@ describe('Pod aisle overhead tray orientation and unrouted cross-rack cable hand
     const wide = buildPodHall(2400, 3);
     const widePlan = computeFloorPlan(wide.layout);
     expect(floorWarnings(wide.layout)).toEqual([]);
-    expect(trayRunsEastWest(widePlan, wide.layout.trays[0]!)).toBe(false);
-    expect(trayRect(widePlan, wide.layout.trays[0]!)).toEqual({
+    expect(trayRunsEastWest(widePlan, wide.layout.colos[0]!.trays[0]!)).toBe(false);
+    expect(trayRect(widePlan, wide.layout.colos[0]!.trays[0]!)).toEqual({
       x: 5100,
       y: 2000,
       widthMm: 600,
@@ -205,8 +203,8 @@ describe('Pod aisle overhead tray orientation and unrouted cross-rack cable hand
     //    Pod 1's tray still runs north–south and intersects the Cross aisle tray:
     const singleTile = buildPodHall(2400, 1);
     const singleTilePlan = computeFloorPlan(singleTile.layout);
-    expect(trayRunsEastWest(singleTilePlan, singleTile.layout.trays[0]!)).toBe(false);
-    expect(trayRect(singleTilePlan, singleTile.layout.trays[0]!)).toEqual({
+    expect(trayRunsEastWest(singleTilePlan, singleTile.layout.colos[0]!.trays[0]!)).toBe(false);
+    expect(trayRect(singleTilePlan, singleTile.layout.colos[0]!.trays[0]!)).toEqual({
       x: 5100,
       y: 2000,
       widthMm: 600,
@@ -217,12 +215,11 @@ describe('Pod aisle overhead tray orientation and unrouted cross-rack cable hand
     expect(singleTileTraces[0]!.points.some((p) => p.x === 5400 && p.y === 3500)).toBe(true);
 
     // 4. Conversely, a Cross aisle tray in a narrow rack area (`ws.widthMm = 1200 < cross.widthMm = 1800`) still runs east–west:
-    const narrowWsLayout: DcLayout = {
-      ...narrow.layout,
-      whitespace: { ...narrow.layout.whitespace, widthMm: 1200 },
-    };
+    const narrowWsLayout: DcLayout = withColo(narrow.layout, {
+      whitespace: { ...narrow.layout.colos[0]!.whitespace, widthMm: 1200 },
+    });
     const narrowWsPlan = computeFloorPlan(narrowWsLayout);
-    const crossTray = narrowWsLayout.trays.find((t) => t.id === narrow.crossTrayId)!;
+    const crossTray = narrowWsLayout.colos[0]!.trays.find((t) => t.id === narrow.crossTrayId)!;
     expect(trayRunsEastWest(narrowWsPlan, crossTray)).toBe(true);
     expect(trayRect(narrowWsPlan, crossTray)).toMatchObject({ widthMm: 1200, depthMm: 600 });
   });
@@ -245,10 +242,9 @@ describe('Pod aisle overhead tray orientation and unrouted cross-rack cable hand
     ]);
 
     // Remove the Cross aisle tray so Pod 1's Cold aisle tray has no connected path to Row 3 in Block 1:
-    const disconnectedLayout: DcLayout = {
-      ...base.layout,
-      trays: base.layout.trays.filter((t) => t.id !== base.crossTrayId),
-    };
+    const disconnectedLayout: DcLayout = withColo(base.layout, {
+      trays: base.layout.colos[0]!.trays.filter((t) => t.id !== base.crossTrayId),
+    });
     const discPlan = computeFloorPlan(disconnectedLayout);
 
     expect(
@@ -274,7 +270,7 @@ describe('Pod aisle overhead tray orientation and unrouted cross-rack cable hand
     });
     expect(bomToCsv(discBom)).toContain('800G OSFP AOC 11 m,Cable,Generic 800G OSFP AOC,1,');
 
-    const expectedWarn = 'Row2-01 ↔ Row3-01: no connected data tray route (1 cable, 11 m direct fallback)';
+    const expectedWarn = 'C01-Row2-01 ↔ C01-Row3-01: no connected data tray route (1 cable, 11 m direct fallback)';
     expect(crossCableWarnings(lib, base.designs, disconnectedLayout, discPlan)).toEqual([expectedWarn]);
     expect(computeDcMetrics(lib, base.designs, disconnectedLayout).warnings).toContain(expectedWarn);
 
@@ -319,8 +315,7 @@ describe('Pod aisle overhead tray orientation and unrouted cross-rack cable hand
 
     // Same-row cross-rack cables without trays remain unflagged:
     const sameRowLayout: DcLayout = {
-      ...disconnectedLayout,
-      trays: [],
+      ...withColo(disconnectedLayout, { trays: [] }),
       assignments: [
         disconnectedLayout.assignments.find((a) => a.id === base.row2RackId)!,
         {

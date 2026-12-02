@@ -1,19 +1,31 @@
 # DC Layout (L12)
 
-A layout (`schema: "dc-lab/layout@1"`) is a room floor plan, top view. x grows east (right), y grows
-south (down), units are millimetres.
+A layout (`schema: "dc-lab/layout@2"`) models a whole data center (`DC › colo › row › rack`) made of **colos** (rooms) placed on one DC plan, top view. x grows east (right), y grows south (down), units are millimetres. Legacy `dc-lab/layout@1` single-room files migrate automatically on load into a single-colo layout (`id: "colo-1"`, `name: "C01"`, `x: 0`, `y: 0`, no power budget) with every id, rack label, cross-rack cable and BOM pick preserved; saving writes `dc-lab/layout@2`.
 
 ## Model
 
-- `room`: `{ widthMm, depthMm }` — the whole hall.
-- `whitespace`: rectangle `x, y, widthMm, depthMm` inside the room — the **rack area**. Rows and aisles
+### DC-level (`DcLayout`)
+
+- `id`, `name`: identity and display name of the data center.
+- `colos[]`: ordered list of **colos** (`Colo`) in the data center.
+- `viewRotation`: `0 | 90 | 180 | 270` — display rotation, clockwise (optional, default 0).
+- `assignments[]`: `rowId`, `startTile` (0-based, from the north end), `designId`, `label`; power / CDU racks
+  optionally `serves[]` — ids of the IT racks they serve.
+- `crossCables[]?`, `bomItems?`, `bomSiAdjustable?`: DC-wide cross-rack cables (within or across colos) and DC BOM vendor picks / SI-may-adjust flags.
+
+### Colo-level (`Colo`)
+
+- `id`, `name`: identity and display name of the colo (e.g. `C01`, `C02`).
+- `x`, `y`: coordinates (mm) placing the colo's room north-west corner on the DC plan. A rack's position on the DC plan equals `(colo.x + inRoomX, colo.y + inRoomY)`.
+- `powerBudgetKw?`: optional IT power limit (kW) for the colo; unset = no limit.
+- `room`: `{ widthMm, depthMm }` — the colo's hall dimensions.
+- `whitespace`: rectangle `x, y, widthMm, depthMm` inside the colo's room — the **rack area**. Rows and aisles
   are laid out only inside it.
 - `facilities[]`: support equipment around the rack area — `kind` (`pdu` | `cooling` | `other`), `name`,
   rectangle `x, y, widthMm, depthMm`, optional `capacityKw`. Placed freely in the room (typically along
   the walls, outside the rack area).
-- `viewRotation`: `0 | 90 | 180 | 270` — display rotation, clockwise (optional, default 0).
 - `doors[]`: `{ id, name, wall (north|south|east|west), offsetMm, widthMm, kind (entry|exit) }` — doors in the
-  room walls; offset from the west end (north/south walls) or north end (east/west walls).
+  colo's room walls; offset from the west end (north/south walls) or north end (east/west walls).
 - Facilities also carry `deviceId?` (DC PDU / cooling item), `capacityKw?` (max power; empty = the item's),
   `rowIds?` (PDU: rows it feeds) and `aisleIds?` (cooling: hot aisles it serves). Old `feeds[]` load as the
   PDU's `rowIds` (their kW is dropped: loads are computed).
@@ -23,7 +35,7 @@ south (down), units are millimetres.
 - `aisles[]`: `kind` (hot/cold), `widthMm`, `cross?`. No stored position. A lengthwise aisle spans its row
   block's depth. A **cross aisle** (`cross: true`) runs east–west across the whole rack area between two **row
   blocks** (rows of rows); its `widthMm` is north–south.
-- `sequence`: ids of rows and aisles from west to east; a cross aisle in it ends one row block and starts the next
+- `sequence`: ids of rows and aisles from west to east inside the colo; a cross aisle in it ends one row block and starts the next
   (south of it).
 - `trays[]`: overhead cable trays, `kind` (data/power), `widthMm`, drawn on top of everything; two sorts:
   - **aisle tray** — `overId`, `offsetMm?`: runs along an aisle or cross aisle, its full length (north–south along a lengthwise pod aisle regardless of aisle width vs row depth; east–west along a cross aisle), centred on it and
@@ -31,38 +43,36 @@ south (down), units are millimetres.
   - **floating tray** — `floating: true`, `fromId`, `toId`, `y`: runs **across the rows** (east–west, perpendicular
     to them, over the rack tops) from band `fromId` to band `toId` (rows / aisles, both included; may span row blocks)
     with its north edge at `y` mm; `widthMm` is its north–south width.
-- `assignments[]`: `rowId`, `startTile` (0-based, from the north end), `designId`, `label`; power / CDU racks
-  optionally `serves[]` — ids of the IT racks they serve.
 
 ## Arrangement (derived, never stored)
 
-- Cross aisles split the sequence into **row blocks**, stacked from the rack area's north edge southwards. Inside
+- Each colo computes its own floor plan independently inside its `room` and `whitespace`; a rack's coordinates on the overall DC plan are `colo.x + roomRect.x`, `colo.y + roomRect.y`.
+- Cross aisles split a colo's sequence into **row blocks**, stacked from the rack area's north edge southwards. Inside
   a block, rows and aisles are packed edge to edge from the west edge in `sequence` order; a row's band is
   `tileDepthMm` wide, an aisle's `widthMm`. A row is `tileCount × tileWidthMm` long; a block is as deep as its
   longest row (the last block reaches down to the rack area's south edge, or its longest row) and its aisles span
   that depth. A cross aisle spans the rack area's width; the next block starts right below it. Row labels take no
   floor space: a block's row headers are drawn over the cross aisle north of it.
 - A cross aisle is never a row's rear (hot) aisle for cooling loads; the hot-aisle lists leave cross aisles out.
-- New rows and aisles are appended at the east end of the sequence, so adding row, aisle, row… builds a
-  hot/cold aisle sequence. A new tray goes over the selected aisle, else the first aisle.
-- Warnings: the rack area extending outside the room; a row block wider than the rack area; a row longer than the rack
+- New rows and aisles are appended at the east end of the active colo's sequence, so adding row, aisle, row… builds a
+  hot/cold aisle sequence. A new tray goes over the selected aisle, else the first aisle in that colo.
+- Warnings (evaluated per colo; prefixed with `<colo name>:` when a DC has multiple colos): the rack area extending outside the room; a row block wider than the rack area; a row longer than the rack
   area (one block) or blocks and cross aisles deeper than it; a facility overlapping the rack area or extending outside
   the room; a door extending outside its wall; a tray over nothing or a floating tray extending outside the room.
-  Resizing the room re-clamps wall-mounted doors, floor facilities, and floating trays to the room bounds.
+  Resizing a colo's room re-clamps wall-mounted doors, floor facilities, and floating trays to that room's bounds.
 
 ## Rules
 
+- Row, aisle, tray, facility, and door `id`s are unique across the entire DC.
+- Row names are non-empty and unique **within each colo** (two colos may both have a `R01`), while rack labels are non-empty and unique **across the entire DC**.
+- New racks receive a colo-prefixed automatic label (`rackLabel(coloName, rowName, startTile)`, e.g. `C01-R001-17`); migrated `layout@1` layouts keep their existing unprefixed labels (`R001-17`). Automatic rack label generation (`assign`, `assignTiles`, `duplicateRacks`, `moveAssignments`, row-rename propagation in `updateRows`, and colo-rename propagation in `renameColo`) avoids colliding with existing DC floor labels, inspector edits reject blank or duplicate per-colo `Row name` / DC-wide `Rack label` values, and imported layouts with blank or duplicate row names / rack labels surface floorplan and `DC totals` warnings while falling back to non-empty display labels.
 - An assignment occupies its template's computed footprint width in tiles (see Racks) starting at `startTile`. Widths can be fractional
   (e.g. a 1.5-tile template), so `startTile` can be fractional too: assigning on a tile partly filled by a previous rack
   starts the new rack where that one ends (two 1.5-tile racks fill 3 tiles exactly). Racks may not overlap.
   "Tiles used" sums the widths (e.g. `4.5/12 tiles`).
 - It must stay inside the row and must not overlap another assignment.
-- Row names and rack labels are non-empty and unique across the layout: automatic rack label generation (`assign`,
-  `assignTiles`, `duplicateRacks`, `moveAssignments`, and row-rename propagation in `updateRows`) avoids colliding with
-  existing floor labels, inspector edits reject blank or duplicate `Row name` / `Rack label` values, and imported
-  layouts with blank or duplicate row names / rack labels surface floorplan and `DC totals` warnings while falling back
-  to non-empty display labels.
 - Row power = sum of assigned designs' typical power; warn when above `powerBudgetKw`.
+- Colo IT power = sum of typical power across the colo's rows (racks + cross-cable plug deltas; room-level floor facilities are included in DC-wide totals); warn when above `colo.powerBudgetKw` (if set).
 - **Power / CDU racks** (designs on a `power` or `cdu` rack template) take tiles like any rack. Each serves IT
   racks: by default the **adjacent IT racks in its row** — walking out both ways over touching racks, past
   infrastructure racks of the other kind, stopping at a gap or at another rack of the same kind; or an explicit
@@ -77,11 +87,12 @@ south (down), units are millimetres.
 
 - Per rack: label and typical power drawn on the canvas; full summary in a hover tooltip, shown after ~0.6 s of hovering, placed beside the rack (right when there is room, else left, else below / above), never over it and never taking clicks, so the rack and its neighbours stay clickable.
 - Per row: tiles used, power vs. budget — drawn on the canvas above each row and in the inspector.
-- DC totals: racks, typical/max power, weight; DC BOM = sum of rack BOMs.
+- Per colo: racks, tiles used / total, IT power used vs. `powerBudgetKw` (when set; warns when exceeded).
+- DC totals: racks, typical/max power, weight summed across all colos; DC BOM = sum of rack BOMs, floor facility items, and cross-rack cables across all colos.
 
 ## UI
 
-- Sidebar: layouts with a text filter (name, row names, rack labels); New, Duplicate, Delete.
+- Sidebar (`layout.left.tree`): tree of DC layouts with each DC's colos nested underneath (`DC › C01, C02…`, each showing its rack count) and a text filter (DC name, colo names, row names, rack labels); New, Duplicate, Delete act on DC layouts. Selecting a colo opens the floor-plan editor on that colo; Cabling and Tracing A/B picks persist across colo switches inside the same DC so cables and traces can join racks in different colos.
 - Canvas:
   - room, rack area (dashed outline), facilities (PDU amber, cooling cyan, other grey), aisles (blue
     cold / red hot), vertical rows of tiles with a front-side marker, assigned racks, trays on top
@@ -186,10 +197,11 @@ cross — to the tray point nearest the other rack, then to it (shortest such pa
 no connected data tray route. Hover shows the pair, cable count and fiber count (cable `fiberCount`, else connected fiber count across A and B ends). In
 cabling mode the A / B racks get an ink outline and an ink badge with the letter in paper colour (readable on the accent rack fill), and their pair's trace drawn strong. Removing a rack, deleting its rack design, changing its rack design, deleting a placed device, unmarking a cross-rack connector, or editing an optic / cable so a cross-rack cable's endpoints no longer fit its connectors or `A` / `B` connector counts in either orientation drops invalidated rack assignments and cross-rack cables so surviving peer connectors become free again and neither floor-plan traces, DC BOM, nor topo tracing reference deleted or over-capacity endpoints; reverse-oriented asymmetric cross-rack cables apply each matched cable end's active plug power to its respective rack side. The trace hover target covers only the tray part (not the legs into the racks), and cabling mode shows no rack tooltip, so racks stay clickable.
 
-**BOM**: the DC BOM is a tree in two groups: **In-rack items** — everything the racks hold, summed over the layout, items as picked per rack design in the Rack Designer (read-only here; port-attached `portcable:*` lines aggregate raw unwired plug counts across racks for all cable media types — dividing by the matched cable end's connector count and pairing `A`-side and `B`-side ends on asymmetric cables — and deduct cross-rack-wired ports on their matched side before `Math.ceil` rounding so `DC BOM` quantities and `Total W` match `DC totals` and row power) — and **DC items**, whose items are picked here: **Facility Items** (every facility with an item — floor PDU, cooling unit…; one line per item type, key = item type id, notes list the facilities) and **Cross-rack cables**. It adds every cross-rack cable (`cross-rack` note), one line per cable type and length. Length per
-rack pair = up out of each rack into the trays (rack height at both ends) + the trace's tray route on the plan + 1 m
-slack, rounded up to 0.5 m (cross-rack cables exceeding a cable's `maxLengthM` or an endpoint transceiver / pigtail / CPO / NPO engine's `reachM` surface a warning in **DC totals** and **Cross-rack cabling** and draw their trace in alert colour). Each line's Vendor / Model (PN) is a picker like the Rack Designer BOM: the item picked
-per cable type and length (`layout.bomItems`, key `<cable id>@<length m>`), else Generic; each DC item line (`Facility Items` and `Cross-rack cables`) also has an **SI may adjust** checkbox persisted in `layout.bomSiAdjustable`.
+**BOM**: the DC BOM is a tree in two groups: **In-rack items** — everything the racks hold, summed over all colos in the layout, items as picked per rack design in the Rack Designer (read-only here; port-attached `portcable:*` lines aggregate raw unwired plug counts across racks for all cable media types — dividing by the matched cable end's connector count and pairing `A`-side and `B`-side ends on asymmetric cables — and deduct cross-rack-wired ports on their matched side before `Math.ceil` rounding so `DC BOM` quantities and `Total W` match `DC totals` and row power) — and **DC items**, whose items are picked here: **Facility Items** (every facility with an item across all colos — floor PDU, cooling unit…; one line per item type, key = item type id, notes list the facilities) and **Cross-rack cables**. It adds every cross-rack cable (`cross-rack` note), one line per cable type and length:
+- **Same-colo rack pair**: length = up out of each rack into the trays (rack height at both ends) + the trace's tray route on the colo's floor plan + 1 m slack, rounded up to 0.5 m.
+- **Cross-colo rack pair** (racks in different colos): length = rack height at both ends + Manhattan distance (`|Δx| + |Δy|`) between the two racks' centres on the DC plan (`colo.x + inRoomCenterX`, `colo.y + inRoomCenterY`) + 1 m slack, rounded up to 0.5 m (cross-colo cables do not require tray routing and are not drawn on an individual colo's floor plan).
+- **Length / reach checks**: both same-colo and cross-colo cables exceeding a cable's `maxLengthM` or an endpoint transceiver / pigtail / CPO / NPO engine's `reachM` surface a warning in **DC totals** and **Cross-rack cabling** (and draw same-colo traces in alert colour).
+Each line's Vendor / Model (PN) is a picker like the Rack Designer BOM: the item picked per cable type and length (`layout.bomItems`, key `<cable id>@<length m>`), else Generic; each DC item line (`Facility Items` and `Cross-rack cables`) also has an **SI may adjust** checkbox persisted in `layout.bomSiAdjustable`.
 
 **View menu** (toolbar, before rotation): checkboxes for Trays, Floating trays, Row labels and Cables. Drawing only:
 a hidden tray still routes cable traces (they keep following it), hidden row labels drop the row headers (and their
@@ -205,7 +217,7 @@ for problems.
 
 - **Tracing** (third segment of the `Layout | Cabling | Tracing` view switch) traces what is connected over compatible in-rack
   cables (both port-bound and `Port: any` runs), cross-rack cables, pass-through port groups (from the device model: port i continues as port i on the other face only) and
-  THROUGH devices on their DATA ports: a switch or server reached on a data port continues on all its other data
+  through devices on their DATA ports across any colos in the DC: a switch or server reached on a data port continues on all its other data
   ports. Mgmt, console and power ports are endpoints (a switch's mgmt port does not forward to its data ports, so the
   management network and PDUs never join otherwise separate paths).
 - Right panel, shaped like the cross-rack cabling one: select a rack on the plan, **Set A** / **Set B** (⇄ swaps

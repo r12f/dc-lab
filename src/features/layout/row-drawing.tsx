@@ -1,6 +1,6 @@
 import { memo, type PointerEvent } from 'react';
 import type { Library } from '../../domain/library/library';
-import type { DcLayout, RackAssignment, Rect, Row } from '../../domain/layout/types';
+import { coloOfRow, type Colo, type DcLayout, type RackAssignment, type Rect, type Row } from '../../domain/layout/types';
 import { assignmentProblem, formatTiles, tilesUsed, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
 import { tileRect } from '../../domain/layout/floor-plan';
 import { assignmentDesignWarnings, rackDesignCableWarnings } from '../../domain/design/issues';
@@ -11,7 +11,7 @@ import { clickTile, isSelected, isTileSelected, type LayoutSelection } from './s
 import { LAYOUT_PAINT, paint } from '../../theme/paint';
 import { useLabels } from './view-context';
 import { assignmentRole, servedRacks } from '../../domain/layout/infra';
-import { displayRackLabel, displayRowName, duplicateLayoutNames, type TileRef } from '../../domain/layout/assign';
+import { displayRackLabel, displayRowName, duplicateColoRowNames, duplicateLayoutNames, type TileRef } from '../../domain/layout/assign';
 import { RACK_DRAG_TYPE } from './rack-palette';
 
 /** Fill of infrastructure racks: power amber, CDU cyan (as their facility colors); IT racks use the accent. */
@@ -20,6 +20,7 @@ interface Props {
   lib: Library;
   designs: DesignLookup;
   layout: DcLayout;
+  colo?: Colo;
   row: Row;
   /** Where the floor plan put the row. */
   rect: Rect;
@@ -71,6 +72,7 @@ export function RowDrawing({
   lib,
   designs,
   layout,
+  colo: coloProp,
   row,
   rect,
   powerW,
@@ -93,6 +95,7 @@ export function RowDrawing({
   showHeader = true,
   onDropRack,
 }: Props) {
+  const colo = coloProp ?? coloOfRow(layout, row.id);
   const tiles = Array.from({ length: row.tileCount }, (_, i) => i);
   const resolvedItIndex =
     itDesignIndex ??
@@ -108,7 +111,10 @@ export function RowDrawing({
   const length = row.tileCount * row.tileWidthMm;
   const frontX = row.frontFacing === 'east' ? rect.x + rect.widthMm : rect.x;
   const rowSelected = isSelected(selection, 'row', row.id);
-  const dupNames = duplicateNames ?? duplicateLayoutNames(layout);
+  const dupNames = duplicateNames ?? {
+    duplicateRowNames: colo ? duplicateColoRowNames(colo) : duplicateLayoutNames(layout).duplicateRowNames,
+    duplicateRackLabels: duplicateLayoutNames(layout).duplicateRackLabels,
+  };
   const rowTrimmed = row.name.trim();
   const rowHeaderName = displayRowName(row);
   const rowNameProb = !rowTrimmed
@@ -283,7 +289,7 @@ export function RowDrawing({
         const my = r.y + r.depthMm / 2;
         const badgeX = r.x + r.widthMm - 110;
         const badgeY = r.y + 110;
-        const shownLabel = displayRackLabel(a, row);
+        const shownLabel = displayRackLabel(a, row, colo);
         return (
           <g key={a.id} data-rack-assignment={a.id} data-rack-problem={hasProblem ? 'true' : undefined} style={{ cursor: 'move' }}
             onClick={(e) => e.stopPropagation()}

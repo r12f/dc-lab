@@ -630,13 +630,13 @@ describe('DC Layout Topo tracing collapsed cable/port counts and header/legend S
     const row = addRowAfter(newLayout('dc-layout', 'New DC layout'));
     const layout = assignTiles(lib, designs, row.layout, [{ rowId: row.id!, tile: 0 }], design.id).layout;
     const rack = layout.assignments[0]!;
-    expect(rack.label).toBe('Row1-01');
+    expect(rack.label).toBe('C01-Row1-01');
 
     const res = traceTopology(lib, designs, layout, { assignmentId: rack.id });
     expect(res.links).toHaveLength(11);
     const trace: TopoTrace = {
       id: 'trace',
-      name: 'Row1-01 → all',
+      name: 'C01-Row1-01 → all',
       layoutId: layout.id,
       a: { assignmentId: rack.id },
       ...res,
@@ -706,7 +706,7 @@ describe('DC Layout Topo tracing collapsed cable/port counts and header/legend S
       act(() => {
         clickBtn('Tracing');
       });
-      const tile = container.queryAll((el) => el.tagName === 'text' && el.textContent === 'Row1-01')[0]!;
+      const tile = container.queryAll((el) => el.tagName === 'text' && el.textContent === 'C01-Row1-01')[0]!;
       const planSvg = tile.closest('svg')!;
       act(() => {
         tile.dispatch('pointerdown', { button: 0, clientX: 10, clientY: 10 });
@@ -715,7 +715,7 @@ describe('DC Layout Topo tracing collapsed cable/port counts and header/legend S
         planSvg.dispatch('pointerup', { button: 0, clientX: 10, clientY: 10 });
       });
       act(() => {
-        clickBtn('Set A = Row1-01');
+        clickBtn('Set A = C01-Row1-01');
       });
       act(() => {
         clickBtn('⌖ Trace');
@@ -726,7 +726,7 @@ describe('DC Layout Topo tracing collapsed cable/port counts and header/legend S
       const traceList = container.queryAll((el) => el.classList.contains('palette'))[0]!;
       const badge = traceList.queryAll((el) => el.classList.contains('badge'))[0];
       expect(badge?.textContent).toBe('11');
-      expect(container.textContent).toContain('Row1-01 → all · 12 devices · 11 cables · 11 ports');
+      expect(container.textContent).toContain('C01-Row1-01 → all · 12 devices · 11 cables · 11 ports');
       expect(container.textContent).not.toContain('0 cables · 0 ports');
       expect(container.textContent).toContain('100G QSFP28 AOC');
       expect(container.textContent).toContain('100G QSFP28 DAC');
@@ -734,7 +734,7 @@ describe('DC Layout Topo tracing collapsed cable/port counts and header/legend S
 
       const findRackHeader = () =>
         container.queryAll(
-          (el) => el.tagName === 'g' && el.style.getPropertyValue('cursor') === 'pointer' && el.textContent.includes('Row1-01'),
+          (el) => el.tagName === 'g' && el.style.getPropertyValue('cursor') === 'pointer' && el.textContent.includes('C01-Row1-01'),
         )[0]!;
       expect(findRackHeader().textContent).toContain('▸ ');
 
@@ -746,7 +746,7 @@ describe('DC Layout Topo tracing collapsed cable/port counts and header/legend S
         hdr.dispatch('click', { button: 0, clientX: 40, clientY: 40 });
       });
       expect(findRackHeader().textContent).toContain('▾ ');
-      expect(container.textContent).toContain('Row1-01 → all · 12 devices · 11 cables · 11 ports');
+      expect(container.textContent).toContain('C01-Row1-01 → all · 12 devices · 11 cables · 11 ports');
 
       // Export SVG while unfolded: standalone SVG keeps full `viewBox` width and all 3 cable legend labels.
       act(() => {
@@ -754,7 +754,7 @@ describe('DC Layout Topo tracing collapsed cable/port counts and header/legend S
       });
       expect(exportedBlobs).toHaveLength(1);
       const exportedXml = await exportedBlobs[0]!.text();
-      expect(exportedXml).toContain('Row1-01 → all · 12 devices · 11 cables · 11 ports');
+      expect(exportedXml).toContain('C01-Row1-01 → all · 12 devices · 11 cables · 11 ports');
       expect(exportedXml).toContain('100G QSFP28 AOC');
       expect(exportedXml).toContain('100G QSFP28 DAC');
       expect(exportedXml).toContain('Cat6A patch');

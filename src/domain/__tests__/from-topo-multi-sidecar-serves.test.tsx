@@ -50,6 +50,8 @@ const noopEditor = {
   setRoom: () => {},
   setWhitespace: () => {},
   rename: () => {},
+  renameColo: () => {},
+  setColoPowerBudget: () => {},
   setFacilityLinks: () => {},
   rotateView: () => {},
   addDoor: () => undefined,
@@ -271,7 +273,7 @@ describe('synthesizeDcLayoutFromTopo multi-sidecar CDU and Power row serves pool
     ]);
 
     // 6. Duplicating the row remaps both CDU sidecars in the copied row to all 4 copied GPU racks.
-    const duplicated = duplicateElements(layout, 'row', [layout.rows[0].id]);
+    const duplicated = duplicateElements(layout, 'row', [layout.colos[0]!.rows[0]!.id]);
     const copiedRowId = duplicated.ids[0];
     const copiedCdus = duplicated.layout.assignments.filter(
       (a) => a.rowId === copiedRowId && a.designId === 'cdu-sidecar',
@@ -544,8 +546,8 @@ describe('synthesizeDcLayoutFromTopo multi-sidecar CDU and Power row serves pool
     const summaryHtml = renderToStaticMarkup(
       <DcSummaryPanel lib={lib} designs={designs} layout={commit.layout} />,
     );
-    expect(summaryHtml).toContain('CDU R02-08 + R02-13');
-    expect(summaryHtml).toContain('R02-09, R02-10, R02-11, R02-12');
+    expect(summaryHtml).toContain('CDU C01-R02-08 + C01-R02-13');
+    expect(summaryHtml).toContain('C01-R02-09, C01-R02-10, C01-R02-11, C01-R02-12');
     expect(summaryHtml).toContain('220.0 / 118.4 kW');
     expect(summaryHtml).not.toContain('440.0 / 118.4 kW');
 
@@ -560,7 +562,7 @@ describe('synthesizeDcLayoutFromTopo multi-sidecar CDU and Power row serves pool
       />,
     );
     expect(canvasHtml).toContain('14/20 tiles');
-    for (const endLabel of ['R02-01', 'R02-02', 'R02-03', 'R02-04', 'R02-17', 'R02-18', 'R02-19', 'R02-20']) {
+    for (const endLabel of ['C01-R02-01', 'C01-R02-02', 'C01-R02-03', 'C01-R02-04', 'C01-R02-17', 'C01-R02-18', 'C01-R02-19', 'C01-R02-20']) {
       expect(canvasHtml).toContain(endLabel);
     }
   });

@@ -207,8 +207,8 @@ topo: []
     expect(dcDeleted.maxW).toBe(0);
     expect(dcDeleted.weightKg).toBe(0);
     expect(dcDeleted.warnings).toEqual([
-      'R01-01: Unknown rack template "new-rack"',
-      'R01-02: Unknown rack template "new-rack"',
+      'C01-R01-01: Unknown rack template "new-rack"',
+      'C01-R01-02: Unknown rack template "new-rack"',
     ]);
     expect(buildDcBom(libDeleted, lookupDeleted, layoutAfterDelete)).toEqual([]);
 
@@ -216,7 +216,7 @@ topo: []
       <DcSummaryPanel lib={libDeleted} designs={lookupDeleted} layout={layoutAfterDelete} />,
     );
     expect(dcSummaryHtml).toContain('3 / 8');
-    expect(dcSummaryHtml).toContain('R01-01: Unknown rack template &quot;new-rack&quot;');
+    expect(dcSummaryHtml).toContain('C01-R01-01: Unknown rack template &quot;new-rack&quot;');
 
     const plan = computeFloorPlan(layoutAfterDelete);
     const rowSvg = renderToStaticMarkup(
@@ -227,8 +227,8 @@ topo: []
           lib: libDeleted,
           designs: lookupDeleted,
           layout: layoutAfterDelete,
-          row: layoutAfterDelete.rows[0]!,
-          rect: plan.rects.get(layoutAfterDelete.rows[0]!.id)!,
+          row: layoutAfterDelete.colos[0]!.rows[0]!,
+          rect: plan.rects.get(layoutAfterDelete.colos[0]!.rows[0]!.id)!,
           powerW: dcDeleted.rows[0]!.typicalW,
           onSelect: () => {},
           onHeaderPointerDown: () => {},
@@ -290,8 +290,8 @@ topo: []
     expect(assignmentRole(libAfterNewCdu, lookupAfterNewCdu, layoutAfterDelete.assignments[0]!)).toBe('it');
     const dcAfterNewCdu = computeDcMetrics(libAfterNewCdu, lookupAfterNewCdu, store.getState().project.layouts[0]!);
     expect(dcAfterNewCdu.warnings).toEqual([
-      'R01-01: Unknown rack template "new-rack"',
-      'R01-02: Unknown rack template "new-rack"',
+      'C01-R01-01: Unknown rack template "new-rack"',
+      'C01-R01-02: Unknown rack template "new-rack"',
     ]);
     expect(dcAfterNewCdu.warnings.some((w) => w.includes('serves no IT rack'))).toBe(false);
     expect(buildDcBom(libAfterNewCdu, lookupAfterNewCdu, store.getState().project.layouts[0]!)).toEqual([]);

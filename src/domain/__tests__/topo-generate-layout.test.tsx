@@ -480,7 +480,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     const sortedWarmRaw = [...warmRawSamplesMs].sort((a, b) => a - b);
     expect(sortedWarmNorm[Math.floor(sortedWarmNorm.length / 2)]).toBeLessThan(150);
     expect(sortedWarmRaw[Math.floor(sortedWarmRaw.length / 2)]).toBeLessThan(750);
-    expect(warmCommit.layout.rows).toHaveLength(576);
+    expect(warmCommit.layout.colos[0]!.rows).toHaveLength(576);
   }, 15_000);
 
   it('auto-sizes cleared DC floorplan fields in GenerateLayoutDialog when YAML dc: exists and writes back expanded dimensions on hall overflow', async () => {
@@ -863,11 +863,11 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         findGenerateBtn().dispatchEvent(new FakeEvent('click', { bubbles: true, cancelable: true }));
       });
       expect(confirmedCommit).toBeDefined();
-      expect(confirmedCommit!.layout.rows.map((r) => r.name)).toEqual(['R01', 'R02', 'R03', 'R04']);
+      expect(confirmedCommit!.layout.colos[0]!.rows.map((r) => r.name)).toEqual(['R01', 'R02', 'R03', 'R04']);
       expect(floorWarnings(confirmedCommit!.layout)).toEqual([]);
       expect(computeDcMetrics(lib, designs, confirmedCommit!.layout).warnings).toEqual([]);
-      expect(confirmedCommit!.nextSource).toContain('R03-{01-02}');
-      expect(confirmedCommit!.nextSource).toContain('R04-01');
+      expect(confirmedCommit!.nextSource).toContain('C01-R03-{01-02}');
+      expect(confirmedCommit!.nextSource).toContain('C01-R04-01');
       const overflowParsed = parseVirtual(confirmedCommit!.nextSource);
       expect(overflowParsed.problems).toEqual([]);
       expect(overflowParsed.dc).toEqual({
@@ -902,8 +902,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         findGenerateBtn().dispatchEvent(new FakeEvent('click', { bubbles: true, cancelable: true }));
       });
       expect(confirmedCommit).toBeDefined();
-      expect(confirmedCommit!.layout.rows).toHaveLength(2);
-      expect(confirmedCommit!.layout.rows.every((r) => r.tileCount === 8)).toBe(true);
+      expect(confirmedCommit!.layout.colos[0]!.rows).toHaveLength(2);
+      expect(confirmedCommit!.layout.colos[0]!.rows.every((r) => r.tileCount === 8)).toBe(true);
       const autoSizedParsed = parseVirtual(confirmedCommit!.nextSource);
       expect(autoSizedParsed.problems).toEqual([]);
       expect(autoSizedParsed.dc).toEqual({
@@ -979,7 +979,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       layoutName: 'narrow-hall',
     });
     expect(wideCommit.synthesis.warnings.some((w) => w.includes('exceeding tiles_per_row (1)'))).toBe(true);
-    expect(wideCommit.layout.rows.map((r) => r.tileCount)).toEqual([2, 2]);
+    expect(wideCommit.layout.colos[0]!.rows.map((r) => r.tileCount)).toEqual([2, 2]);
     expect(floorWarnings(wideCommit.layout)).toEqual([]);
     expect(computeDcMetrics(lib, wideLookup, wideCommit.layout).warnings).toEqual([]);
     expect(parseVirtual(wideCommit.nextSource).dc).toEqual({
@@ -1058,7 +1058,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     });
     expect(parseVirtual(commitCenter.nextSource).problems).toEqual([]);
     expect(computeDcMetrics(lib, designs, commitCenter.layout).warnings).toEqual([]);
-    for (const row of commitCenter.layout.rows) {
+    for (const row of commitCenter.layout.colos[0]!.rows) {
       const seq = commitCenter.layout.assignments
         .filter((a) => a.rowId === row.id)
         .sort((a, b) => a.startTile - b.startTile)
@@ -1093,7 +1093,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     expect(commitEnds.nextSource).toContain('row_position: ends');
     expect(parseVirtual(commitEnds.nextSource).problems).toEqual([]);
     expect(computeDcMetrics(lib, designs, commitEnds.layout).warnings).toEqual([]);
-    for (const row of commitEnds.layout.rows) {
+    for (const row of commitEnds.layout.colos[0]!.rows) {
       const seq = commitEnds.layout.assignments
         .filter((a) => a.rowId === row.id)
         .sort((a, b) => a.startTile - b.startTile)
@@ -1177,7 +1177,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         .filter((a) => a.rowId === 'row-2')
         .sort((a, b) => a.startTile - b.startTile)
         .map((a) => a.label),
-    ).toEqual(['R02-03', 'R02-04']);
+    ).toEqual(['C01-R02-03', 'C01-R02-04']);
 
     // 2. `acme-plane-rr`: `expandTopoConnections` pairs `t1-k <-> t2-k` (`k = 1..4`) inside 4 co-located `Dual Switch Rack`s;
     //    `GenerateLayoutDialog` Preview displays `Cross-rack cables = 0` and `Avg cable length = 0.0 m`.

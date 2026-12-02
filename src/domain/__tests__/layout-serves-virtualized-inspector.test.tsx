@@ -9,7 +9,7 @@ import { useAppStore } from '../../state/store';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import type { RackDesign } from '../design/types';
-import { newLayout, newRow } from '../layout/factory';
+import { newLayout, newRow, withColo } from '../layout/factory';
 import * as metricsMod from '../layout/metrics';
 import type { DesignLookup } from '../layout/tiles';
 import type { DcLayout } from '../layout/types';
@@ -382,7 +382,7 @@ describe('DC Layout Serves scoped + virtualized inspector & memoized DC summary'
     });
     const generatedLayout: DcLayout = commit.layout;
     expect(generatedLayout.assignments).toHaveLength(20_992);
-    expect(generatedLayout.rows).toHaveLength(567);
+    expect(generatedLayout.colos[0]!.rows).toHaveLength(567);
 
     prevStoreProject = useAppStore.getState().project;
     useAppStore.setState({
@@ -536,9 +536,10 @@ describe('DC Layout Serves scoped + virtualized inspector & memoized DC summary'
       };
     });
     const base: DcLayout = {
-      ...newLayout('lay-1', 'Two-Row Hall'),
-      rows: [row1, row2],
-      sequence: ['row-1', 'row-2'],
+      ...withColo(newLayout('lay-1', 'Two-Row Hall'), {
+        rows: [row1, row2],
+        sequence: ['row-1', 'row-2'],
+      }),
       assignments: [
         { id: 'a-it-1', rowId: 'row-1', startTile: 0, designId: 'it-rack', label: 'R01-01' },
         { id: 'a-cdu-1', rowId: 'row-1', startTile: 1, designId: 'cdu-rack', label: 'R01-02' },

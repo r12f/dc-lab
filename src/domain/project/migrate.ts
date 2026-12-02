@@ -3,6 +3,7 @@ import { isMultiFiber } from '../optics/connectors';
 import type { CableType } from '../optics/types';
 import { migrateSideKind } from '../rack/side-elements';
 import { abbrFromName, cleanAbbr } from '../design/abbr';
+import { LAYOUT_SCHEMA } from '../layout/types';
 import type { PortRole } from '../device/types';
 import { LINK_KEYS } from '../topo/virtual';
 import { parseYaml, withoutComment, type YamlValue } from '../topo/yaml';
@@ -269,19 +270,103 @@ function sequenceLayout(l: Json): Json {
   };
 }
 
-export function migrateLayout(l: Json): Json {
-  const out = sequenceLayout(rotateLayout(l));
-  // Old per-row kW feeds become the PDU's row list; the kW is now computed.
-  const feeds = (out.feeds as Json[] | undefined) ?? [];
-  const facilities = ((out.facilities as Json[] | undefined) ?? []).map((f) => {
+function normalizeLegacyTrays(rawTrays: Json[] | undefined): Json[] {
+  return (rawTrays ?? []).map((raw) => {
+    if (raw.aisleId === undefined) return raw;
+    const { aisleId, ...t } = raw;
+    return { ...t, overId: t.overId ?? aisleId };
+  });
+}
+
+function normalizeLegacyFacilities(rawFacilities: Json[] | undefined, feeds: Json[]): Json[] {
+  return (rawFacilities ?? []).map((f) => {
+    if (!feeds.length) return f;
     const rows = feeds.filter((x) => x.facilityId === f.id).map((x) => x.rowId as string);
+    if (!rows.length) return f;
     const rowIds = [...new Set([...((f.rowIds as string[] | undefined) ?? []), ...rows])];
     return rowIds.length ? { ...f, rowIds } : f;
   });
-  const { feeds: _feeds, ...rest } = out;
+}
+
+export function migrateLayout(l: Json): Json {
+  if (Array.isArray(l.colos)) {
+    const colos = (l.colos as Json[]).map((c) => {
+      const feeds = (c.feeds as Json[] | undefined) ?? [];
+      const { feeds: _feeds, ...rc } = c;
+      return {
+        ...rc,
+        room: (c.room as Json | undefined) ?? { widthMm: 20000, depthMm: 16000 },
+        whitespace: (c.whitespace as Json | undefined) ?? { x: 3000, y: 2000, widthMm: 14000, depthMm: 12000 },
+        facilities: normalizeLegacyFacilities(c.facilities as Json[] | undefined, feeds),
+        rows: (c.rows as Json[] | undefined) ?? [],
+        aisles: (c.aisles as Json[] | undefined) ?? [],
+        sequence: (c.sequence as string[] | undefined) ?? [],
+        trays: normalizeLegacyTrays(c.trays as Json[] | undefined),
+        doors: (c.doors as Json[] | undefined) ?? [],
+      };
+    });
+    return {
+      ...(l.schema === undefined ? { schema: LAYOUT_SCHEMA } : {}),
+      ...l,
+      schema: LAYOUT_SCHEMA,
+      colos,
+      assignments: (l.assignments as Json[] | undefined) ?? [],
+    };
+  }
+
+  const out = sequenceLayout(rotateLayout(l));
+  // Old per-row kW feeds become the PDU's row list; the kW is now computed.
+  const feeds = (out.feeds as Json[] | undefined) ?? [];
+  const facilities = normalizeLegacyFacilities(out.facilities as Json[] | undefined, feeds);
   // Trays over an aisle (`aisleId`) became trays over any band (`overId`).
-  const trays = ((out.trays as Json[] | undefined) ?? []).map(({ aisleId, ...t }) => ({ ...t, overId: t.overId ?? aisleId }));
-  return { ...rest, facilities, trays, doors: (out.doors as Json[] | undefined) ?? [] };
+  const trays = normalizeLegacyTrays(out.trays as Json[] | undefined);
+  const doors = (out.doors as Json[] | undefined) ?? [];
+
+  const {
+    schema: _schema,
+    feeds: _feeds,
+    room,
+    whitespace,
+    facilities: _facilities,
+    rows,
+    aisles,
+    sequence,
+    trays: _trays,
+    doors: _doors,
+    assignments,
+    viewRotation,
+    crossCables,
+    bomItems,
+    bomSiAdjustable,
+    ...rest
+  } = out;
+  void _schema; void _feeds; void _facilities; void _trays; void _doors;
+
+  const colo: Json = {
+    id: 'colo-1',
+    name: 'C01',
+    x: 0,
+    y: 0,
+    room: (room as Json | undefined) ?? { widthMm: 20000, depthMm: 16000 },
+    whitespace: (whitespace as Json | undefined) ?? { x: 3000, y: 2000, widthMm: 14000, depthMm: 12000 },
+    facilities,
+    rows: (rows as Json[] | undefined) ?? [],
+    aisles: (aisles as Json[] | undefined) ?? [],
+    sequence: (sequence as string[] | undefined) ?? [],
+    trays,
+    doors,
+  };
+
+  return {
+    schema: LAYOUT_SCHEMA,
+    ...rest,
+    colos: [colo],
+    assignments: (assignments as Json[] | undefined) ?? [],
+    ...(viewRotation !== undefined ? { viewRotation } : {}),
+    ...(crossCables !== undefined ? { crossCables } : {}),
+    ...(bomItems !== undefined ? { bomItems } : {}),
+    ...(bomSiAdjustable !== undefined ? { bomSiAdjustable } : {}),
+  };
 }
 
 /** Removed form factor "QSFP-DD800" -> "QSFP-DD" (an 800G QSFP-DD cage); old built-in device id renamed. */

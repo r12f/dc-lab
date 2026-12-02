@@ -3,7 +3,7 @@ import { withoutPassThroughTwins } from '../device/ports';
 import { RACK_SCHEMA, type RackTemplate } from '../rack/types';
 import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
 import { DESIGN_SCHEMA } from '../design/types';
-import { LAYOUT_SCHEMA } from '../layout/types';
+import { LAYOUT_SCHEMA, LEGACY_LAYOUT_SCHEMA } from '../layout/types';
 import { isGenericVariant, ITEM_SCHEMA, type ItemVariant } from '../items/types';
 import { normalizePropertyDef } from '../properties/properties';
 import type { PropertyDef, PropertyTarget, PropertyType, PropertyValue } from '../properties/types';
@@ -130,6 +130,7 @@ const ITEM_SCHEMAS: Record<string, ListKey> = {
   [DESIGN_SCHEMA]: 'rackDesigns',
   [LEGACY_DESIGN_SCHEMA]: 'rackDesigns',
   [LAYOUT_SCHEMA]: 'layouts',
+  [LEGACY_LAYOUT_SCHEMA]: 'layouts',
   [TOPOLOGY_SCHEMA]: 'topologies',
 };
 

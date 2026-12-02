@@ -23,7 +23,7 @@ import {
   usedCrossEnds,
 } from '../layout/cross-cables';
 import { computeFacilityLoads } from '../layout/facility-load';
-import { newLayout } from '../layout/factory';
+import { newLayout, withColo } from '../layout/factory';
 import { infraGroups } from '../layout/infra';
 import { buildDcBom, buildDcBomGroups, computeDcMetrics } from '../layout/metrics';
 import { traceTopology } from '../layout/topo-trace';
@@ -62,6 +62,8 @@ const noopEditor = {
   setRoom: () => {},
   setWhitespace: () => {},
   rename: () => {},
+  renameColo: () => {},
+  setColoPowerBudget: () => {},
   setFacilityLinks: () => {},
   rotateView: () => {},
   addDoor: () => undefined,
@@ -114,13 +116,14 @@ describe('cross-rack cable connector-count bounds and swapped asymmetric cable e
     };
 
     const baseLayout: DcLayout = {
-      ...newLayout('dc-ocs', 'OCS Hall'),
-      rows: [
-        { id: 'r1', name: 'Row1', tileCount: 8, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 100, frontFacing: 'east' },
-      ],
-      aisles: [{ id: 'a1', kind: 'cold', widthMm: 1200 }],
-      sequence: ['r1', 'a1'],
-      trays: [{ id: 't1', kind: 'data', widthMm: 300, overId: 'a1' }],
+      ...withColo(newLayout('dc-ocs', 'OCS Hall'), {
+        rows: [
+          { id: 'r1', name: 'Row1', tileCount: 8, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 100, frontFacing: 'east' },
+        ],
+        aisles: [{ id: 'a1', kind: 'cold', widthMm: 1200 }],
+        sequence: ['r1', 'a1'],
+        trays: [{ id: 't1', kind: 'data', widthMm: 300, overId: 'a1' }],
+      }),
       assignments: [
         { id: 'r1-01', rowId: 'r1', startTile: 0, designId: ocsRack.id, label: 'Row1-01' },
         { id: 'r1-02', rowId: 'r1', startTile: 1, designId: ocsRack.id, label: 'Row1-02' },
@@ -251,11 +254,12 @@ describe('cross-rack cable connector-count bounds and swapped asymmetric cable e
       crossRack: [1, 2, 3, 4].map((i) => ({ placementId: 'ocs1', portRef: `lc/${i}`, connector: 1 })),
     };
     const wiredLayout: DcLayout = {
-      ...newLayout('dc-asym', 'Asym Hall'),
-      rows: [
-        { id: 'r1', name: 'Row1', tileCount: 6, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 100, frontFacing: 'east' },
-      ],
-      sequence: ['r1'],
+      ...withColo(newLayout('dc-asym', 'Asym Hall'), {
+        rows: [
+          { id: 'r1', name: 'Row1', tileCount: 6, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 100, frontFacing: 'east' },
+        ],
+        sequence: ['r1'],
+      }),
       assignments: [
         { id: 'r1-01', rowId: 'r1', startTile: 0, designId: ocsRack.id, label: 'Row1-01' },
         { id: 'r1-02', rowId: 'r1', startTile: 1, designId: ocsRack.id, label: 'Row1-02' },
@@ -349,18 +353,19 @@ describe('cross-rack cable connector-count bounds and swapped asymmetric cable e
     };
 
     const baseLayout: DcLayout = {
-      ...newLayout('dc-aec', 'AEC Hall'),
-      rows: [
-        { id: 'r1', name: 'Row1', tileCount: 8, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 100, frontFacing: 'west' },
-        { id: 'r2', name: 'Row2', tileCount: 8, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 100, frontFacing: 'east' },
-      ],
-      aisles: [{ id: 'hot1', kind: 'hot', widthMm: 1200 }],
-      sequence: ['r1', 'hot1', 'r2'],
-      trays: [{ id: 't1', kind: 'data', widthMm: 300, overId: 'hot1' }],
-      facilities: [
-        { id: 'pdu-r1', kind: 'pdu', name: 'PDU-R1', x: 0, y: 0, widthMm: 600, depthMm: 600, capacityKw: 50, rowIds: ['r1'] },
-        { id: 'pdu-r2', kind: 'pdu', name: 'PDU-R2', x: 1000, y: 0, widthMm: 600, depthMm: 600, capacityKw: 50, rowIds: ['r2'] },
-      ],
+      ...withColo(newLayout('dc-aec', 'AEC Hall'), {
+        rows: [
+          { id: 'r1', name: 'Row1', tileCount: 8, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 100, frontFacing: 'west' },
+          { id: 'r2', name: 'Row2', tileCount: 8, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 100, frontFacing: 'east' },
+        ],
+        aisles: [{ id: 'hot1', kind: 'hot', widthMm: 1200 }],
+        sequence: ['r1', 'hot1', 'r2'],
+        trays: [{ id: 't1', kind: 'data', widthMm: 300, overId: 'hot1' }],
+        facilities: [
+          { id: 'pdu-r1', kind: 'pdu', name: 'PDU-R1', x: 0, y: 0, widthMm: 600, depthMm: 600, capacityKw: 50, rowIds: ['r1'] },
+          { id: 'pdu-r2', kind: 'pdu', name: 'PDU-R2', x: 1000, y: 0, widthMm: 600, depthMm: 600, capacityKw: 50, rowIds: ['r2'] },
+        ],
+      }),
       assignments: [
         { id: 'a-1port', rowId: 'r1', startTile: 0, designId: switchRack.id, label: 'Row1-01' },
         { id: 'a-2port', rowId: 'r2', startTile: 0, designId: switchRack.id, label: 'Row2-01' },
@@ -485,8 +490,7 @@ describe('cross-rack cable connector-count bounds and swapped asymmetric cable e
     const libAfterSwap = makeLib(projAfterSwap);
     const designsAfterSwap = (id: string) => projAfterSwap.rackDesigns.find((d) => d.id === id);
     const busbarLayout: DcLayout = {
-      ...baseLayout,
-      facilities: [],
+      ...withColo(baseLayout, { facilities: [] }),
       assignments: [
         { id: 'bb-1port', rowId: 'r1', startTile: 0, designId: busbarRack.id, label: 'Row1-01' },
         { id: 'ac-2port', rowId: 'r2', startTile: 0, designId: switchRack.id, label: 'Row2-01' },
@@ -575,11 +579,12 @@ describe('cross-rack cable connector-count bounds and swapped asymmetric cable e
     };
 
     const layout: DcLayout = {
-      ...newLayout('dc-deduct', 'Deduct Hall'),
-      rows: [
-        { id: 'r1', name: 'Row1', tileCount: 6, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 100, frontFacing: 'east' },
-      ],
-      sequence: ['r1'],
+      ...withColo(newLayout('dc-deduct', 'Deduct Hall'), {
+        rows: [
+          { id: 'r1', name: 'Row1', tileCount: 6, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 100, frontFacing: 'east' },
+        ],
+        sequence: ['r1'],
+      }),
       assignments: [
         { id: 'a-800', rowId: 'r1', startTile: 0, designId: sw800Rack.id, label: 'Row1-01' },
         { id: 'a-400', rowId: 'r1', startTile: 1, designId: leafRack.id, label: 'Row1-02' },

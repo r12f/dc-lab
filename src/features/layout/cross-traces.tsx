@@ -28,13 +28,18 @@ const summary = (ts: CrossTrace[]) => {
  * other's. Traces sharing a tray are drawn on top of each other; each shared run shows a badge with the number of
  * traces on it. Hover a line or a badge for the pairs, cable and fiber counts.
  */
-export function CrossTraces({ lib, designs, layout, plan, highlight, onHover }: {
-  lib: Library; designs: DesignLookup; layout: DcLayout; plan: FloorPlan;
+export function CrossTraces({ lib, designs, layout, coloId, plan, highlight, onHover }: {
+  lib: Library; designs: DesignLookup; layout: DcLayout; coloId?: string; plan: FloorPlan;
   /** Racks whose traces are drawn strong (the A / B sides). */
   highlight?: string[];
   onHover(text: string | undefined, e?: { clientX: number; clientY: number }): void;
 }) {
-  const traces = useMemo(() => crossTraces(lib, designs, layout, plan), [lib, designs, layout, plan]);
+  const allTraces = useMemo(() => crossTraces(lib, designs, layout, plan), [lib, designs, layout, plan]);
+  const targetColoId = coloId ?? layout.colos[0]?.id;
+  const traces = useMemo(
+    () => (targetColoId ? allTraces.filter((t) => t.coloId === targetColoId) : allTraces.filter((t) => t.coloId !== undefined)),
+    [allTraces, targetColoId],
+  );
   const [over, setOver] = useState<string>();
   const { upright } = useLabels();
   const bundles = useMemo(

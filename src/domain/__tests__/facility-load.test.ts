@@ -6,7 +6,7 @@ import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { computeFacilityLoads, facilityCapacityKw, pruneFacilityLinks, rowHotAisle } from '../layout/facility-load';
 import { computeDcMetrics } from '../layout/metrics';
-import { newFacility, newLayout } from '../layout/factory';
+import { newFacility, newLayout, withColo } from '../layout/factory';
 import { normalizeProject } from '../project/serializer';
 import type { RackDesign } from '../design/types';
 import type { DcLayout, Row } from '../layout/types';
@@ -39,20 +39,21 @@ const row = (id: string, frontFacing: Row['frontFacing']): Row => ({ id, name: i
 /** cold | r1 (front west) | hot | r2 (front east) | cold — both rows exhaust into the hot aisle. */
 function layout(): DcLayout {
   return {
-    ...newLayout('l', 'L'),
-    rows: [row('r1', 'west'), row('r2', 'east')],
-    aisles: [{ id: 'c1', kind: 'cold', widthMm: 1200 }, { id: 'h1', kind: 'hot', widthMm: 1200 }, { id: 'c2', kind: 'cold', widthMm: 1200 }],
-    sequence: ['c1', 'r1', 'h1', 'r2', 'c2'],
+    ...withColo(newLayout('l', 'L'), {
+      rows: [row('r1', 'west'), row('r2', 'east')],
+      aisles: [{ id: 'c1', kind: 'cold', widthMm: 1200 }, { id: 'h1', kind: 'hot', widthMm: 1200 }, { id: 'c2', kind: 'cold', widthMm: 1200 }],
+      sequence: ['c1', 'r1', 'h1', 'r2', 'c2'],
+      facilities: [
+        { ...newFacility('p1', 'pdu', 0, 0), name: 'PDU-1', deviceId: 'pdu-300', rowIds: ['r1', 'r2'] },
+        { ...newFacility('p2', 'pdu', 0, 0), name: 'PDU-2', capacityKw: 50, rowIds: ['r2'] },
+        { ...newFacility('k1', 'cooling', 0, 0), name: 'CRAH-1', capacityKw: 100, aisleIds: ['h1'] },
+      ],
+    }),
     assignments: [
       { id: 'a1', rowId: 'r1', startTile: 0, designId: 'it', label: 'A1' },
       { id: 'a2', rowId: 'r1', startTile: 1, designId: 'pw', label: 'A2' },
       { id: 'b1', rowId: 'r2', startTile: 0, designId: 'it', label: 'B1' },
       { id: 'b2', rowId: 'r2', startTile: 1, designId: 'ch', label: 'B2' },
-    ],
-    facilities: [
-      { ...newFacility('p1', 'pdu', 0, 0), name: 'PDU-1', deviceId: 'pdu-300', rowIds: ['r1', 'r2'] },
-      { ...newFacility('p2', 'pdu', 0, 0), name: 'PDU-2', capacityKw: 50, rowIds: ['r2'] },
-      { ...newFacility('k1', 'cooling', 0, 0), name: 'CRAH-1', capacityKw: 100, aisleIds: ['h1'] },
     ],
   };
 }
@@ -70,8 +71,8 @@ describe('facility loads are computed, not entered', () => {
     expect(loads.warnings).toContain('PDU-2: feeds 52.5 kW but max is 50 kW');
   });
   it('max power: facility setting, else its item', () => {
-    expect(facilityCapacityKw(lib, l.facilities[0])).toBe(300);
-    expect(facilityCapacityKw(lib, { ...l.facilities[0], capacityKw: 200 })).toBe(200);
+    expect(facilityCapacityKw(lib, l.colos[0]!.facilities[0]!)).toBe(300);
+    expect(facilityCapacityKw(lib, { ...l.colos[0]!.facilities[0]!, capacityKw: 200 })).toBe(200);
   });
   it('hot aisle heat = rows exhausting into it minus in-row chillers; cooling is checked against it', () => {
     expect(rowHotAisle(l, 'r1')).toBe('h1');
@@ -82,9 +83,9 @@ describe('facility loads are computed, not entered', () => {
     expect(computeDcMetrics(lib, designs, l).warnings).toContain('CRAH-1: cools 165.0 kW but max is 100 kW');
   });
   it('deleting rows / aisles drops the links', () => {
-    const p = pruneFacilityLinks({ ...l, rows: l.rows.filter((r) => r.id !== 'r2'), aisles: [] });
-    expect(p.facilities[0].rowIds).toEqual(['r1']);
-    expect(p.facilities[2].aisleIds).toEqual([]);
+    const p = pruneFacilityLinks(withColo(l, { rows: l.colos[0]!.rows.filter((r) => r.id !== 'r2'), aisles: [] }));
+    expect(p.colos[0]!.facilities[0]!.rowIds).toEqual(['r1']);
+    expect(p.colos[0]!.facilities[2]!.aisleIds).toEqual([]);
   });
 });
 
@@ -94,7 +95,7 @@ describe('migration and catalog', () => {
       facilities: [{ id: 'p', kind: 'pdu', name: 'P', x: 0, y: 0, widthMm: 1, depthMm: 1 }],
       feeds: [{ id: 'f', facilityId: 'p', rowId: 'r1', kw: 100 }],
       room: { widthMm: 1, depthMm: 1 }, whitespace: { x: 0, y: 0, widthMm: 1, depthMm: 1 } }] });
-    expect(p.layouts[0].facilities[0].rowIds).toEqual(['r1']);
+    expect(p.layouts[0]!.colos[0]!.facilities[0]!.rowIds).toEqual(['r1']);
     expect('feeds' in p.layouts[0]).toBe(false);
   });
   it('ships a DC PDU item, an in-row chiller and a chiller rack', () => {

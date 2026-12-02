@@ -1,5 +1,6 @@
 import { memo } from 'react';
-import type { DcLayout, Facility, Rect } from '../../domain/layout/types';
+import { findColo, type Colo, type DcLayout, type Facility, type Rect } from '../../domain/layout/types';
+import { newColo } from '../../domain/layout/factory';
 import type { FloorPlan } from '../../domain/layout/floor-plan';
 import type { FacilityLoads } from '../../domain/layout/facility-load';
 import { paint } from '../../theme/paint';
@@ -13,18 +14,20 @@ const HEADER_H = 1040;
  * Facility links as dashed lines: PDU -> row header (power) and cooling unit -> hot aisle top, each labelled
  * with the computed kW. Several links into one target land side by side and their labels stack upward.
  */
-export function FeedLines({ layout, plan, loads, highlight, highlightedIds }: {
-  layout: DcLayout;
+export function FeedLines({ colo: coloProp, layout, plan, loads, highlight, highlightedIds }: {
+  colo?: Colo;
+  layout?: DcLayout;
   plan: FloorPlan;
   loads: FacilityLoads;
   highlight?: (facilityId: string, targetId: string) => boolean;
   highlightedIds?: ReadonlySet<string>;
 }) {
+  const colo = coloProp ?? (layout && findColo(layout)) ?? newColo();
   const { rotation } = useLabels();
-  const rowById = new Map(layout.rows.map((r) => [r.id, r]));
+  const rowById = new Map(colo.rows.map((r) => [r.id, r]));
   const byTarget = new Map<string, { f: Facility; target: string; rect: Rect; top: number }[]>();
   const links: { f: Facility; target: string; rect: Rect; top: number }[] = [];
-  for (const f of layout.facilities) {
+  for (const f of colo.facilities) {
     for (const id of f.kind === 'pdu' ? f.rowIds ?? [] : f.kind === 'cooling' ? f.aisleIds ?? [] : []) {
       const rect = plan.rects.get(id);
       if (rect) {

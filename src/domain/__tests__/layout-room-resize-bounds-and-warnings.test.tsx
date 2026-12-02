@@ -6,7 +6,7 @@ import { SHIPPED_CATALOG } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { addDoor } from '../layout/doors';
-import { newAisle, newFacility, newFloatingTray, newLayout, newRow } from '../layout/factory';
+import { newAisle, newFacility, newFloatingTray, newLayout, newRow, withColo } from '../layout/factory';
 import { floorWarnings } from '../layout/floor-plan';
 import { resizeRoom } from '../layout/geometry';
 import type { DcLayout } from '../layout/types';
@@ -324,23 +324,22 @@ describe('DC Layout room resize clamping & Rack area / facility / door boundary 
 
   it('re-clamps doors, facilities, and floating trays on resizeRoom and flags out-of-room Rack area / facilities / doors in floorWarnings', () => {
     const withDoor = addDoor(newLayout('l1', 'Hall 1')).layout;
-    const base: DcLayout = {
-      ...withDoor,
+    const base: DcLayout = withColo(withDoor, {
       rows: [newRow('r1', 'Row 1'), newRow('r2', 'Row 2')],
       aisles: [newAisle('a1')],
       sequence: ['r1', 'a1', 'r2'],
       facilities: [{ ...newFacility('pdu-1', 'pdu', 9500, 400, 'PDU 1') }],
       trays: [newFloatingTray('ft-1', 'r1', 'r2', 14800)],
-    };
+    });
     expect(floorWarnings(base)).toEqual([]);
-    expect(base.doors[0]!.offsetMm).toBe(9400);
+    expect(base.colos[0]!.doors[0]!.offsetMm).toBe(9400);
 
     // Shrink room from 20,000 × 16,000 mm to 5,000 × 10,000 mm
     const shrunk = resizeRoom(base, { widthMm: 5000, depthMm: 10000 });
-    expect(shrunk.doors[0]!.offsetMm).toBe(5000 - 1200);
-    expect(shrunk.facilities[0]!.x).toBe(5000 - 1200);
-    expect(shrunk.facilities[0]!.y).toBe(400);
-    expect(shrunk.trays[0]!.y).toBe(10000 - shrunk.trays[0]!.widthMm);
+    expect(shrunk.colos[0]!.doors[0]!.offsetMm).toBe(5000 - 1200);
+    expect(shrunk.colos[0]!.facilities[0]!.x).toBe(5000 - 1200);
+    expect(shrunk.colos[0]!.facilities[0]!.y).toBe(400);
+    expect(shrunk.colos[0]!.trays[0]!.y).toBe(10000 - shrunk.colos[0]!.trays[0]!.widthMm);
 
     const warnings = floorWarnings(shrunk);
     expect(warnings).toContain('Rack area extends outside the room (5000 × 10000 mm)');
@@ -357,11 +356,10 @@ describe('DC Layout room resize clamping & Rack area / facility / door boundary 
     expect(svgHtml).toContain(`stroke="${paint.danger}"`);
 
     // Hand-authored out-of-room facility and out-of-wall door are also flagged by floorWarnings
-    const invalidRaw: DcLayout = {
-      ...base,
-      facilities: [{ ...base.facilities[0]!, x: 19500 }],
-      doors: [{ ...base.doors[0]!, offsetMm: 19500 }],
-    };
+    const invalidRaw: DcLayout = withColo(base, {
+      facilities: [{ ...base.colos[0]!.facilities[0]!, x: 19500 }],
+      doors: [{ ...base.colos[0]!.doors[0]!, offsetMm: 19500 }],
+    });
     const rawWarns = floorWarnings(invalidRaw);
     expect(rawWarns).toContain('PDU 1 extends outside the room (20000 × 16000 mm)');
     expect(rawWarns).toContain('Door Entry extends outside the south wall (20000 mm)');
@@ -384,13 +382,12 @@ describe('DC Layout room resize clamping & Rack area / facility / door boundary 
     activeRoot = createRoot(container as unknown as Element);
 
     const withDoor = addDoor(newLayout('l1', 'Hall 1')).layout;
-    const initLayout: DcLayout = {
-      ...withDoor,
+    const initLayout: DcLayout = withColo(withDoor, {
       rows: [newRow('r1', 'Row 1'), newRow('r2', 'Row 2')],
       aisles: [newAisle('a1')],
       sequence: ['r1', 'a1', 'r2'],
       facilities: [{ ...newFacility('pdu-1', 'pdu', 9500, 400, 'PDU 1') }],
-    };
+    });
     useAppStore.getState().setProject({ ...emptyProject(), layouts: [initLayout] });
 
     let setSelExternal!: (sel: LayoutSelection | undefined) => void;
@@ -432,9 +429,9 @@ describe('DC Layout room resize clamping & Rack area / facility / door boundary 
     commitInput(roomWidthInput, '5000');
 
     const afterShrink = useAppStore.getState().project.layouts[0]!;
-    expect(afterShrink.room.widthMm).toBe(5000);
-    expect(afterShrink.doors[0]!.offsetMm).toBe(3800);
-    expect(afterShrink.facilities[0]!.x).toBe(3800);
+    expect(afterShrink.colos[0]!.room.widthMm).toBe(5000);
+    expect(afterShrink.colos[0]!.doors[0]!.offsetMm).toBe(3800);
+    expect(afterShrink.colos[0]!.facilities[0]!.x).toBe(3800);
 
     // Inspector renders Rack area warning
     const warnTexts = container.queryAll((el) => el.tagName === 'P' && el.className === 'warn').map((el) => el.textContent);
@@ -443,12 +440,12 @@ describe('DC Layout room resize clamping & Rack area / facility / door boundary 
     // Typing X mm = 12000 in FacilityForm clamps PDU 1.x to 3800 and snaps input value to 3800 on blur
     const facilityXInput = findInputsByLabel('X mm')[1]!; // [0] is Rack area X mm, [1] is FacilityForm X mm
     commitInput(facilityXInput, '12000');
-    expect(useAppStore.getState().project.layouts[0]!.facilities[0]!.x).toBe(3800);
+    expect(useAppStore.getState().project.layouts[0]!.colos[0]!.facilities[0]!.x).toBe(3800);
     expect(facilityXInput.value).toBe('3800');
 
     // Selecting the door shows Offset mm (of 5000) = 3800
     act(() => {
-      setSelExternal({ kind: 'door', ids: [afterShrink.doors[0]!.id] });
+      setSelExternal({ kind: 'door', ids: [afterShrink.colos[0]!.doors[0]!.id] });
     });
     const doorOffsetInput = findInputsByLabel('Offset mm (of 5000)')[0]!;
     expect(doorOffsetInput.value).toBe('3800');

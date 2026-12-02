@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { emptyProject, type Project } from '../project/types';
 import { serializeProject } from '../project/serializer';
 import { newDesign } from '../design/factory';
-import { newLayout } from '../layout/factory';
+import { newLayout, withColo } from '../layout/factory';
 import type { RackDesign } from '../design/types';
 import type { DcLayout } from '../layout/types';
 import { projectFiles } from '../../io/gateway';
@@ -388,19 +388,20 @@ function buildSwitchRackDesign(id: string, name: string, abbr: string): RackDesi
 function buildWiredLayout(id: string, name: string): DcLayout {
   const base = newLayout(id, name);
   return {
-    ...base,
-    rows: [
-      {
-        id: 'row-1',
-        name: 'Row 1',
-        tileCount: 12,
-        tileWidthMm: 600,
-        tileDepthMm: 1200,
-        powerBudgetKw: 400,
-        frontFacing: 'west',
-      },
-    ],
-    sequence: ['row-1'],
+    ...withColo(base, {
+      rows: [
+        {
+          id: 'row-1',
+          name: 'Row 1',
+          tileCount: 12,
+          tileWidthMm: 600,
+          tileDepthMm: 1200,
+          powerBudgetKw: 400,
+          frontFacing: 'west',
+        },
+      ],
+      sequence: ['row-1'],
+    }),
     assignments: [
       { id: 'r', rowId: 'row-1', startTile: 0, designId: 'tor-rack', label: 'Row1-01' },
       { id: 'r-2', rowId: 'row-1', startTile: 1, designId: 'leaf-rack', label: 'Row1-02' },
@@ -571,9 +572,10 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
     act(() => {
       useAppStore.getState().upsert('rackDesigns', torRack);
       useAppStore.getState().update('layouts', 'dc-layout', (l) => ({
-        ...l,
-        rows: wiredLayout.rows,
-        sequence: ['row-1'],
+        ...withColo(l, {
+          rows: wiredLayout.colos[0]!.rows,
+          sequence: ['row-1'],
+        }),
         assignments: [{ id: 'r', rowId: 'row-1', startTile: 0, designId: 'tor-rack', label: 'Row1-01' }],
       }));
     });
@@ -624,9 +626,10 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
 
     // Prepare Campus B file whose layout ALSO uses `"id": "dc-layout"` and has a rack `"r"` (`HallB-01`).
     const campusBLayout: DcLayout = {
-      ...newLayout('dc-layout', 'Campus B Floor'),
-      rows: wiredLayout.rows,
-      sequence: ['row-1'],
+      ...withColo(newLayout('dc-layout', 'Campus B Floor'), {
+        rows: wiredLayout.colos[0]!.rows,
+        sequence: ['row-1'],
+      }),
       assignments: [{ id: 'r', rowId: 'row-1', startTile: 0, designId: 'tor-rack', label: 'HallB-01' }],
     };
     const campusBProject: Project = {
@@ -759,8 +762,9 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
     const leafRack = buildSwitchRackDesign('leaf-rack', 'Leaf Rack', 'LEAF');
     const base = buildWiredLayout('dc-layout', 'New DC layout');
     const twoPeerLayout: DcLayout = {
-      ...base,
-      rows: base.rows.map((r) => ({ ...r, tileCount: 4 })),
+      ...withColo(base, {
+        rows: base.colos[0]!.rows.map((r) => ({ ...r, tileCount: 4 })),
+      }),
       assignments: [
         ...base.assignments,
         { id: 'r-3', rowId: 'row-1', startTile: 2, designId: 'leaf-rack', label: 'Row1-03' },

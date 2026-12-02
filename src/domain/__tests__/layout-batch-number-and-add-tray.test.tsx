@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { SHIPPED_CATALOG } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { newAisle, newCrossAisle, newFacility, newLayout, newRow, newTray } from '../layout/factory';
+import { newAisle, newCrossAisle, newFacility, newLayout, newRow, newTray, withColo } from '../layout/factory';
 import { addTrayOver, canAddFloatingTray, canAddTray } from '../layout/insert';
 import type { DcLayout } from '../layout/types';
 import { useAppStore } from '../../state/store';
@@ -334,8 +334,7 @@ describe('DC Layout BatchNumber editing & + Add -> Tray aisle availability', () 
     doc.body.appendChild(container);
     activeRoot = createRoot(container as unknown as Element);
 
-    const layoutInit: DcLayout = {
-      ...newLayout('l1', 'Hall 1'),
+    const layoutInit: DcLayout = withColo(newLayout('l1', 'Hall 1'), {
       rows: [newRow('r1', 'Row 1')],
       aisles: [newAisle('a1')],
       sequence: ['r1', 'a1'],
@@ -344,7 +343,7 @@ describe('DC Layout BatchNumber editing & + Add -> Tray aisle availability', () 
         newFacility('pdu-1', 'pdu', 200, 200, 'PDU 1'),
         { ...newFacility('pdu-2', 'pdu', 1600, 200, 'PDU 2'), capacityKw: 600 },
       ],
-    };
+    });
 
     const proj = { ...emptyProject(), layouts: [layoutInit] };
     useAppStore.getState().setProject(proj);
@@ -401,7 +400,7 @@ describe('DC Layout BatchNumber editing & + Add -> Tray aisle availability', () 
     typeValue(maxPowerInput, '45');
     typeValue(maxPowerInput, '450');
     expect(maxPowerInput.value).toBe('450');
-    expect(useAppStore.getState().project.layouts[0]!.facilities[0]!.capacityKw).toBe(450);
+    expect(useAppStore.getState().project.layouts[0]!.colos[0]!.facilities[0]!.capacityKw).toBe(450);
 
     // Backspace digit-by-digit all the way to empty:
     typeValue(maxPowerInput, '45');
@@ -409,14 +408,14 @@ describe('DC Layout BatchNumber editing & + Add -> Tray aisle availability', () 
     typeValue(maxPowerInput, '');
     expect(maxPowerInput.value).toBe('');
     expect(maxPowerInput.placeholder).toBe('');
-    expect(useAppStore.getState().project.layouts[0]!.facilities[0]!.capacityKw).toBeUndefined();
+    expect(useAppStore.getState().project.layouts[0]!.colos[0]!.facilities[0]!.capacityKw).toBeUndefined();
 
     // Select-all + Backspace from 450 -> '':
     typeValue(maxPowerInput, '450');
-    expect(useAppStore.getState().project.layouts[0]!.facilities[0]!.capacityKw).toBe(450);
+    expect(useAppStore.getState().project.layouts[0]!.colos[0]!.facilities[0]!.capacityKw).toBe(450);
     typeValue(maxPowerInput, '');
     expect(maxPowerInput.value).toBe('');
-    expect(useAppStore.getState().project.layouts[0]!.facilities[0]!.capacityKw).toBeUndefined();
+    expect(useAppStore.getState().project.layouts[0]!.colos[0]!.facilities[0]!.capacityKw).toBeUndefined();
 
     // 2. Multi-facility selection with differing capacityKw (undefined vs 600) DOES show placeholder="mixed" and blur keeps both untouched:
     act(() => {
@@ -429,8 +428,8 @@ describe('DC Layout BatchNumber editing & + Add -> Tray aisle availability', () 
       mixedPowerInput.dispatch('focusin');
       mixedPowerInput.dispatch('focusout');
     });
-    expect(useAppStore.getState().project.layouts[0]!.facilities[0]!.capacityKw).toBeUndefined();
-    expect(useAppStore.getState().project.layouts[0]!.facilities[1]!.capacityKw).toBe(600);
+    expect(useAppStore.getState().project.layouts[0]!.colos[0]!.facilities[0]!.capacityKw).toBeUndefined();
+    expect(useAppStore.getState().project.layouts[0]!.colos[0]!.facilities[1]!.capacityKw).toBe(600);
 
     // 3. Row Power budget kW (400): Backspace x5 -> '' -> typing '8' then '80' produces 80 (not 480).
     act(() => {
@@ -445,7 +444,7 @@ describe('DC Layout BatchNumber editing & + Add -> Tray aisle availability', () 
     typeValue(budgetInput, '8');
     typeValue(budgetInput, '80');
     expect(budgetInput.value).toBe('80');
-    expect(useAppStore.getState().project.layouts[0]!.rows[0]!.powerBudgetKw).toBe(80);
+    expect(useAppStore.getState().project.layouts[0]!.colos[0]!.rows[0]!.powerBudgetKw).toBe(80);
 
     // 4. Signed tray Offset mm (+ east/south): Backspace from '0' -> '' -> '-' -> '-3' -> '-30' -> '-300' commits -300 mm.
     act(() => {
@@ -461,7 +460,7 @@ describe('DC Layout BatchNumber editing & + Add -> Tray aisle availability', () 
     typeValue(offsetInput, '-30');
     typeValue(offsetInput, '-300');
     expect(offsetInput.value).toBe('-300');
-    expect(useAppStore.getState().project.layouts[0]!.trays[0]!.offsetMm).toBe(-300);
+    expect(useAppStore.getState().project.layouts[0]!.colos[0]!.trays[0]!.offsetMm).toBe(-300);
 
     // 5. Delete the only aisle: + Add -> Tray becomes disabled with a clear hint instead of silently no-oping.
     act(() => {
@@ -471,7 +470,7 @@ describe('DC Layout BatchNumber editing & + Add -> Tray aisle availability', () 
     act(() => {
       deleteButtons[0]!.dispatch('click');
     });
-    expect(useAppStore.getState().project.layouts[0]!.aisles).toHaveLength(0);
+    expect(useAppStore.getState().project.layouts[0]!.colos[0]!.aisles).toHaveLength(0);
     expect(canAddTray(useAppStore.getState().project.layouts[0]!)).toBe(false);
     expect(canAddFloatingTray(useAppStore.getState().project.layouts[0]!)).toBe(true);
 
@@ -487,20 +486,19 @@ describe('DC Layout BatchNumber editing & + Add -> Tray aisle availability', () 
     act(() => {
       trayMenuItem.dispatch('click');
     });
-    expect(useAppStore.getState().project.layouts[0]!.trays).toHaveLength(0);
+    expect(useAppStore.getState().project.layouts[0]!.colos[0]!.trays).toHaveLength(0);
   });
 
   it('supports adding an aisle tray onto a cross-aisle-only layout via addTrayOver and canAddTray', () => {
-    const crossOnly: DcLayout = {
-      ...newLayout('l-cross', 'Cross Only'),
+    const crossOnly: DcLayout = withColo(newLayout('l-cross', 'Cross Only'), {
       rows: [newRow('r1', 'Row 1'), newRow('r2', 'Row 2')],
       aisles: [newCrossAisle('c1')],
       sequence: ['r1', 'c1', 'r2'],
-    };
+    });
     expect(canAddTray(crossOnly)).toBe(true);
     const added = addTrayOver(crossOnly);
     expect(added.id).toBeDefined();
-    expect(added.layout.trays).toHaveLength(1);
-    expect(added.layout.trays[0]!.overId).toBe('c1');
+    expect(added.layout.colos[0]!.trays).toHaveLength(1);
+    expect(added.layout.colos[0]!.trays[0]!.overId).toBe('c1');
   });
 });

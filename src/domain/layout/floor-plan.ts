@@ -1,6 +1,7 @@
 import { wallLength } from './doors';
+import { newColo } from './factory';
 import { rectOutsideRoom } from './geometry';
-import type { CableTray, DcLayout, Rect, Row } from './types';
+import { coloOfBand, isDcLayout, type CableTray, type Colo, type DcLayout, type Rect, type Row } from './types';
 
 export type BandKind = 'row' | 'aisle';
 
@@ -31,20 +32,25 @@ export interface FloorPlan {
 const rowWidth = (r: Row) => r.tileDepthMm;
 const rowLength = (r: Row) => r.tileCount * r.tileWidthMm;
 
+function resolveColo(src: Colo | DcLayout): Colo {
+  return isDcLayout(src) ? (src.colos[0] ?? newColo()) : src;
+}
+
 /**
- * Packs the sequence into the rack area. Cross aisles split it into **row blocks** stacked north to south: inside a
+ * Packs a colo's sequence into its rack area. Cross aisles split it into **row blocks** stacked north to south: inside a
  * block, rows and aisles pack edge to edge from the west edge; a block is as deep as its longest row (the last block
  * reaches down to the rack area's south edge) and its aisles span that depth. A cross aisle spans the rack area's
  * width, `widthMm` north–south, between two blocks; the next block starts right below it. Row labels take no floor
  * space: they are drawn over whatever is north of the row (the cross aisle).
  */
-export function computeFloorPlan(l: DcLayout): FloorPlan {
-  const ws = l.whitespace;
-  const rows = new Map(l.rows.map((r) => [r.id, r]));
-  const aisles = new Map(l.aisles.map((a) => [a.id, a]));
+export function computeFloorPlan(src: Colo | DcLayout): FloorPlan {
+  const c = resolveColo(src);
+  const ws = c.whitespace;
+  const rows = new Map(c.rows.map((r) => [r.id, r]));
+  const aisles = new Map(c.aisles.map((a) => [a.id, a]));
   const segments: string[][] = [[]];
   const crosses: string[] = [];
-  for (const id of l.sequence) {
+  for (const id of c.sequence) {
     if (aisles.get(id)?.cross) { crosses.push(id); segments.push([]); continue; }
     if (rows.has(id) || aisles.has(id)) segments[segments.length - 1].push(id);
   }
@@ -67,9 +73,9 @@ export function computeFloorPlan(l: DcLayout): FloorPlan {
     blocks.push({ y, depthMm: depth });
     y += depth;
     if (!last) {
-      const c = aisles.get(crosses[i])!;
-      bands.push({ kind: 'aisle', id: c.id, block: i, cross: true, rect: { x: ws.x, y, widthMm: ws.widthMm, depthMm: c.widthMm } });
-      y += c.widthMm;
+      const cross = aisles.get(crosses[i])!;
+      bands.push({ kind: 'aisle', id: cross.id, block: i, cross: true, rect: { x: ws.x, y, widthMm: ws.widthMm, depthMm: cross.widthMm } });
+      y += cross.widthMm;
     }
   });
   const bandById = new Map<string, Band>();
@@ -79,6 +85,13 @@ export function computeFloorPlan(l: DcLayout): FloorPlan {
     rects.set(b.id, b.rect);
   }
   return { bands, bandById, rects, usedWidthMm, usedDepthMm: y - ws.y, blocks };
+}
+
+/** Computes a `FloorPlan` per colo (`colo.id -> FloorPlan`). */
+export function computeColoFloorPlans(layout: Pick<DcLayout, 'colos'>): Map<string, FloorPlan> {
+  const out = new Map<string, FloorPlan>();
+  for (const c of layout.colos) out.set(c.id, computeFloorPlan(c));
+  return out;
 }
 
 export function bandOfPlan(plan: FloorPlan, id: string | undefined): Band | undefined {
@@ -93,9 +106,7 @@ export function trayRunsEastWest(plan: FloorPlan, tray: CableTray): boolean {
 }
 
 /**
- * A tray's rect. Aisle tray: along its aisle / cross aisle, full length, centred and shifted `offsetMm` across.
- * Floating tray: east–west across the rows from `fromId` to `toId` (both bands included), `widthMm` deep at `y`.
- * Undefined if a band it needs is gone.
+ * A tray's rect. Aisle tray: along its aisle / cross aisle, full length, centred and shifted `offsetMm` across.\n * Floating tray: east–west across the rows from `fromId` to `toId` (both bands included), `widthMm` deep at `y`.\n * Undefined if a band it needs is gone.
  */
 export function trayRect(plan: FloorPlan, tray: CableTray): Rect | undefined {
   if (tray.floating) {
@@ -125,11 +136,12 @@ export function tileRect(rowRect: Rect, row: Row, tile: number, count = 1): Rect
  * Moves row / aisle `id` to the slot nearest (`centerX`, `centerY`): the row block under `centerY` (default: its
  * own block), then by centre x inside that block. Cross aisles are not dragged.
  */
-export function reorderTo(l: DcLayout, id: string, centerX: number, centerY?: number): string[] {
-  if (l.aisles.find((a) => a.id === id)?.cross) return l.sequence;
-  const own = computeFloorPlan(l).bands.find((b) => b.id === id)?.block ?? 0;
-  const others = l.sequence.filter((x) => x !== id);
-  const plan = computeFloorPlan({ ...l, sequence: others });
+export function reorderTo(src: Colo | DcLayout, id: string, centerX: number, centerY?: number): string[] {
+  const c = isDcLayout(src) ? (coloOfBand(src, id) ?? resolveColo(src)) : src;
+  if (c.aisles.find((a) => a.id === id)?.cross) return c.sequence;
+  const own = computeFloorPlan(c).bands.find((b) => b.id === id)?.block ?? 0;
+  const others = c.sequence.filter((x) => x !== id);
+  const plan = computeFloorPlan({ ...c, sequence: others });
   let block = own;
   if (centerY !== undefined) {
     block = plan.blocks.findIndex((b) => centerY < b.y + b.depthMm);
@@ -171,43 +183,54 @@ export function nearestAisle(plan: FloorPlan, x: number): string | undefined {
 }
 
 /** Rows in sequence order (block by block, west to east): the order racks step through when moved. */
-export function rowOrder(l: DcLayout): Row[] {
-  return l.sequence.map((id) => l.rows.find((r) => r.id === id)).filter((r): r is Row => !!r);
+export function rowOrder(src: Colo | DcLayout): Row[] {
+  const c = resolveColo(src);
+  return c.sequence.map((id) => c.rows.find((r) => r.id === id)).filter((r): r is Row => !!r);
 }
 
 const overlaps = (a: Rect, b: Rect) =>
   a.x < b.x + b.widthMm && b.x < a.x + a.widthMm && a.y < b.y + b.depthMm && b.y < a.y + a.depthMm;
 
-/** Arrangement problems: overflowing the room or rack area, facilities intruding into it, trays over nothing. */
-export function floorWarnings(l: DcLayout): string[] {
-  const plan = computeFloorPlan(l);
-  const ws = l.whitespace;
+function coloFloorWarnings(c: Colo): string[] {
+  const plan = computeFloorPlan(c);
+  const ws = c.whitespace;
   const out: string[] = [];
-  if (rectOutsideRoom(l.room, ws)) {
-    out.push(`Rack area extends outside the room (${l.room.widthMm} × ${l.room.depthMm} mm)`);
+  if (rectOutsideRoom(c.room, ws)) {
+    out.push(`Rack area extends outside the room (${c.room.widthMm} × ${c.room.depthMm} mm)`);
   }
   if (plan.usedWidthMm > ws.widthMm) out.push(`Rows and aisles need ${plan.usedWidthMm} mm; rack area is ${ws.widthMm} mm wide`);
   if (plan.blocks.length > 1) {
     if (plan.usedDepthMm > ws.depthMm) out.push(`Row blocks and cross aisles need ${plan.usedDepthMm} mm; rack area is ${ws.depthMm} mm deep`);
   } else {
-    for (const r of l.rows) if (rowLength(r) > ws.depthMm) out.push(`${r.name} is ${rowLength(r)} mm long; rack area is ${ws.depthMm} mm deep`);
+    for (const r of c.rows) if (rowLength(r) > ws.depthMm) out.push(`${r.name} is ${rowLength(r)} mm long; rack area is ${ws.depthMm} mm deep`);
   }
-  for (const f of l.facilities) {
-    if (rectOutsideRoom(l.room, f)) out.push(`${f.name} extends outside the room (${l.room.widthMm} × ${l.room.depthMm} mm)`);
+  for (const f of c.facilities) {
+    if (rectOutsideRoom(c.room, f)) out.push(`${f.name} extends outside the room (${c.room.widthMm} × ${c.room.depthMm} mm)`);
     if (overlaps(f, ws)) out.push(`${f.name} overlaps the rack area`);
   }
-  for (const d of l.doors) {
-    const wallLen = wallLength(l, d.wall);
+  for (const d of c.doors) {
+    const wallLen = wallLength(c, d.wall);
     if (d.offsetMm < 0 || d.offsetMm + d.widthMm > wallLen) {
       out.push(`Door ${d.name} extends outside the ${d.wall} wall (${wallLen} mm)`);
     }
   }
-  for (const t of l.trays) {
+  for (const t of c.trays) {
     const r = trayRect(plan, t);
     if (!r) out.push(`Tray ${t.id} runs over nothing`);
-    else if (t.floating && rectOutsideRoom(l.room, r)) {
+    else if (t.floating && rectOutsideRoom(c.room, r)) {
       out.push(`Floating tray ${t.id} extends outside the room`);
     }
+  }
+  return out;
+}
+
+/** Arrangement problems: overflowing the room or rack area, facilities intruding into it, trays over nothing. */
+export function floorWarnings(src: Colo | DcLayout): string[] {
+  if (!isDcLayout(src)) return coloFloorWarnings(src);
+  if (src.colos.length <= 1) return src.colos[0] ? coloFloorWarnings(src.colos[0]) : [];
+  const out: string[] = [];
+  for (const c of src.colos) {
+    for (const w of coloFloorWarnings(c)) out.push(`${c.name || c.id}: ${w}`);
   }
   return out;
 }

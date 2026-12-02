@@ -163,8 +163,8 @@ describe('Port: any (`portRef === ""`) compatibility and available non-cross-rac
     expect(dcMetrics.rows[0]?.typicalW).toBe(3200);
     expect(dcMetrics.rows[0]?.hasProblem).toBe(true);
     expect(dcMetrics.warnings).toEqual([
-      'Row1-01: SW1 → SW2: A SW1 has no compatible ports for 800G OSFP AEC (800G OSFP)',
-      'Row1-01: SW1 → SW2: B SW2 has no compatible ports for 800G OSFP AEC (800G OSFP)',
+      'C01-Row1-01: SW1 → SW2: A SW1 has no compatible ports for 800G OSFP AEC (800G OSFP)',
+      'C01-Row1-01: SW1 → SW2: B SW2 has no compatible ports for 800G OSFP AEC (800G OSFP)',
     ]);
 
     const dcBom = buildDcBom(lib, designs, layout);
@@ -175,7 +175,7 @@ describe('Port: any (`portRef === ""`) compatibility and available non-cross-rac
     const dcSummaryHtml = renderToStaticMarkup(<DcSummaryPanel lib={lib} designs={designs} layout={layout} />);
     expect(dcSummaryHtml).toContain('3.20 kW');
     expect(dcSummaryHtml).toContain('5.60 kW');
-    expect(dcSummaryHtml).toContain('Row1-01: SW1 → SW2: A SW1 has no compatible ports for 800G OSFP AEC (800G OSFP)');
+    expect(dcSummaryHtml).toContain('C01-Row1-01: SW1 → SW2: A SW1 has no compatible ports for 800G OSFP AEC (800G OSFP)');
     expect(rackSummary(lib, designs, layout.assignments[0]!, layout)).toContain(
       '⚠ SW1 → SW2: A SW1 has no compatible ports for 800G OSFP AEC (800G OSFP)',
     );
@@ -189,8 +189,8 @@ describe('Port: any (`portRef === ""`) compatibility and available non-cross-rac
           lib,
           designs,
           layout,
-          row: layout.rows[0]!,
-          rect: plan.rects.get(layout.rows[0]!.id)!,
+          row: layout.colos[0]!.rows[0]!,
+          rect: plan.rects.get(layout.colos[0]!.rows[0]!.id)!,
           powerW: dcMetrics.rows[0]!.typicalW,
           onSelect: () => {},
           onHeaderPointerDown: () => {},
@@ -358,8 +358,8 @@ describe('Port: any (`portRef === ""`) compatibility and available non-cross-rac
 
     const overDcMetrics = computeDcMetrics(lib, overLookup, layout);
     expect(overDcMetrics.warnings).toEqual([
-      'Row1-01: SW1 → SW2: A SW1 needs 64 compatible in-rack port(s) for 800G OSFP AEC, only 32 available (32 marked cross-rack)',
-      'Row1-02: SW1 → SW2: A SW1 needs 64 compatible in-rack port(s) for 800G OSFP AEC, only 32 available (32 marked cross-rack)',
+      'C01-Row1-01: SW1 → SW2: A SW1 needs 64 compatible in-rack port(s) for 800G OSFP AEC, only 32 available (32 marked cross-rack)',
+      'C01-Row1-02: SW1 → SW2: A SW1 needs 64 compatible in-rack port(s) for 800G OSFP AEC, only 32 available (32 marked cross-rack)',
     ]);
     const overDcGroups = buildDcBomGroups(lib, overLookup, layout);
     expect(overDcGroups.inRack.find((l) => l.key === 'portcable:aec-800g')).toMatchObject({ qty: 192, unitW: 10 });

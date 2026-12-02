@@ -11,7 +11,7 @@ import { newPlacement } from '../design/placement';
 import { computeRackMetrics } from '../design/metrics';
 import { bomToCsv } from '../bom/csv';
 import { lineTotalW } from '../bom/types';
-import { newLayout } from '../layout/factory';
+import { newLayout, withColo } from '../layout/factory';
 import { buildDcBom, buildDcBomGroups, computeDcMetrics } from '../layout/metrics';
 import { DcSummaryPanel } from '../../features/layout/dc-summary-panel';
 
@@ -137,9 +137,10 @@ describe('DC Layout BOM multi-design vendor item and SI-may-adjust preservation'
 
     const designs = (id: string) => (id === lfa.id ? lfa : id === lfb.id ? lfb : undefined);
     const makeLayout = (firstId: string, secondId: string) => ({
-      ...newLayout('dc-leaf', 'New DC layout'),
-      rows: [{ id: 'r1', name: 'Row 1', tileCount: 20, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 400, frontFacing: 'east' as const }],
-      sequence: ['r1'],
+      ...withColo(newLayout('dc-leaf', 'New DC layout'), {
+        rows: [{ id: 'r1', name: 'Row 1', tileCount: 20, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 400, frontFacing: 'east' as const }],
+        sequence: ['r1'],
+      }),
       assignments: [
         { id: 'a1', rowId: 'r1', startTile: 0, designId: firstId, label: 'T1' },
         { id: 'a2', rowId: 'r1', startTile: 1, designId: secondId, label: 'T2' },
@@ -268,9 +269,10 @@ describe('DC Layout BOM multi-design vendor item and SI-may-adjust preservation'
 
     const designs = (id: string) => (id === dA.id ? dA : id === dB.id ? dB : undefined);
     const layout = {
-      ...newLayout('dc2', 'Hall 2'),
-      rows: [{ id: 'r1', name: 'Row 1', tileCount: 8, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 200, frontFacing: 'east' as const }],
-      sequence: ['r1'],
+      ...withColo(newLayout('dc2', 'Hall 2'), {
+        rows: [{ id: 'r1', name: 'Row 1', tileCount: 8, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 200, frontFacing: 'east' as const }],
+        sequence: ['r1'],
+      }),
       assignments: [
         { id: 'a1', rowId: 'r1', startTile: 0, designId: dA.id, label: 'R1' },
         { id: 'a2', rowId: 'r1', startTile: 1, designId: dB.id, label: 'R2' },

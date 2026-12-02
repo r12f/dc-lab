@@ -535,20 +535,20 @@ describe('DC Layout Topo tracing with Port: any (`portRef: ""`) in-rack cable ru
 
     const wholeTrace: TopoTrace = {
       id: 'trace-whole',
-      name: 'Row1-01 → all',
+      name: 'C01-Row1-01 → all',
       layoutId: cabledLayout.id,
       a: { assignmentId: r1!.id },
       ...wholeRes,
     };
     const wholeDrawing = traceDrawing(lib, designs, cabledLayout, wholeTrace, new Set());
     expect(wholeDrawing.nodes.map((n) => `${n.rack}:${n.label}@${n.column}`).sort()).toEqual([
-      'Row1-01:SRV1@0',
-      'Row1-01:SW1@0',
-      'Row1-02:SRV1@2',
-      'Row1-02:SW1@1',
+      'C01-Row1-01:SRV1@0',
+      'C01-Row1-01:SW1@0',
+      'C01-Row1-02:SRV1@2',
+      'C01-Row1-02:SW1@1',
     ]);
     const wholeSvg = renderToStaticMarkup(<TraceView lib={lib} designs={designs} layout={cabledLayout} trace={wholeTrace} />);
-    expect(wholeSvg).toContain('Row1-01 → all · 4 devices · 12 cables · 12 ports');
+    expect(wholeSvg).toContain('C01-Row1-01 → all · 4 devices · 12 cables · 12 ports');
     expect(wholeSvg).toContain('4 × 800G OSFP DAC · 4 ports<');
     expect(wholeSvg).toContain('4 × 800G OSFP AOC · 4 ports · cross-rack');
 
@@ -610,24 +610,24 @@ describe('DC Layout Topo tracing with Port: any (`portRef: ""`) in-rack cable ru
       act(() => {
         clickBtn('Tracing');
       });
-      selectRackTile('Row1-01');
+      selectRackTile('C01-Row1-01');
       act(() => {
-        clickBtn('Set A = Row1-01');
+        clickBtn('Set A = C01-Row1-01');
       });
       act(() => {
         clickBtn('⌖ Trace');
       });
       expect(container.textContent).toContain('12 links traced.');
-      expect(container.textContent).toContain('Row1-01 → all · 4 devices · 12 cables · 12 ports');
+      expect(container.textContent).toContain('C01-Row1-01 → all · 4 devices · 12 cables · 12 ports');
 
-      // Return to floor plan, select Row1-02 as Side B, pick SRV1 on both A and B sides, and run `⌖ Trace`.
+      // Return to floor plan, select C01-Row1-02 as Side B, pick SRV1 on both A and B sides, and run `⌖ Trace`.
       const traceRow = container.queryAll((el) => el.classList.contains('palette-item'))[0]!;
       act(() => {
         traceRow.dispatch('click');
       });
-      selectRackTile('Row1-02');
+      selectRackTile('C01-Row1-02');
       act(() => {
-        clickBtn('Set B = Row1-02');
+        clickBtn('Set B = C01-Row1-02');
       });
 
       const srv1PickButtons = container.queryAll(

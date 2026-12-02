@@ -12,19 +12,42 @@ import {
   type PortCableSidePlugs,
 } from '../design/optics';
 import { categoryPickerLabel } from '../device/categories';
-import { crossCableItem, crossCablePowerSplitByAssignment, crossCableWarnings, crossPairKey, crossPairLengths, crossWiredPortSideUsageByAssignment, pruneCrossCables } from './cross-cables';
+import {
+  crossCableItem,
+  crossCablePowerSplitByAssignment,
+  crossCableWarnings,
+  crossPairKey,
+  crossPairLengths,
+  crossWiredPortSideUsageByAssignment,
+  pruneCrossCables,
+} from './cross-cables';
 import { cableAssemblyPowerW, cablePowerWPerEnd, deviceTypicalW, variantLabel, withItemSpecs } from '../items/variants';
 import type { BomLine } from '../bom/types';
 import type { DcLayout } from './types';
-import { displayRackLabel, displayRowName, duplicateLayoutNames } from './assign';
+import { displayRackLabel, displayRowName, duplicateColoRowNames, duplicateLayoutNames } from './assign';
 import { assignmentProblem, tileWidthOf, type DesignLookup } from './tiles';
 import { computeFacilityLoads, facilityDevice } from './facility-load';
 import { buildAssignmentIndex, infraWarnings, memoizeDesigns } from './infra';
 
 export { crossCableItem } from './cross-cables';
 
+export interface ColoMetrics {
+  coloId: string;
+  name: string;
+  rackCount: number;
+  tilesUsed: number;
+  totalTiles: number;
+  typicalW: number;
+  maxW: number;
+  weightKg: number;
+  powerBudgetKw?: number;
+  budgetW?: number;
+  hasProblem?: boolean;
+}
+
 export interface RowMetrics {
   rowId: string;
+  coloId: string;
   tilesUsed: number;
   typicalW: number;
   budgetW: number;
@@ -41,6 +64,7 @@ export interface DcMetrics {
   typicalW: number;
   maxW: number;
   weightKg: number;
+  colos: ColoMetrics[];
   rows: RowMetrics[];
   warnings: string[];
 }
@@ -67,102 +91,155 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
   const loads = computeFacilityLoads(lib, designs, layout);
   const crossPower = crossCablePowerSplitByAssignment(lib, designs, layout);
   const pduCountByRow = new Map<string, number>();
-  for (const f of layout.facilities) {
-    if (f.kind !== 'pdu') continue;
-    for (const rowId of f.rowIds ?? []) {
-      pduCountByRow.set(rowId, (pduCountByRow.get(rowId) ?? 0) + 1);
+  for (const colo of layout.colos) {
+    for (const f of colo.facilities) {
+      if (f.kind !== 'pdu') continue;
+      for (const rowId of f.rowIds ?? []) {
+        pduCountByRow.set(rowId, (pduCountByRow.get(rowId) ?? 0) + 1);
+      }
     }
   }
   const EPS = 1e-9;
-  const { duplicateRowNames, duplicateRackLabels } = duplicateLayoutNames(layout);
-  const reportedDupRows = new Set<string>();
+  const { duplicateRackLabels } = duplicateLayoutNames(layout);
   const reportedDupRacks = new Set<string>();
-  const m: DcMetrics = { rackCount: 0, typicalW: 0, maxW: 0, weightKg: 0, rows: [], warnings: [] };
-  for (const row of layout.rows) {
-    const inRow = index.byRow.get(row.id) ?? [];
-    const r: RowMetrics = { rowId: row.id, tilesUsed: 0, typicalW: 0, budgetW: row.powerBudgetKw * 1000,
-      demandKw: loads.rowDemandKw.get(row.id) ?? 0, pduCount: pduCountByRow.get(row.id) ?? 0 };
-    const rowTrimmed = row.name.trim();
-    const rowLabel = displayRowName(row);
-    if (!rowTrimmed) {
-      r.hasProblem = true;
-      m.warnings.push('Unnamed row: row name cannot be empty');
-    } else if (duplicateRowNames.has(rowTrimmed)) {
-      r.hasProblem = true;
-      if (!reportedDupRows.has(rowTrimmed)) {
-        reportedDupRows.add(rowTrimmed);
-        m.warnings.push(`Duplicate row name "${rowTrimmed}"`);
-      }
-    }
-    let maxPrevEnd = -Infinity;
-    for (let i = 0; i < inRow.length; i++) {
-      const a = inRow[i];
-      const rackTrimmed = a.label.trim();
-      const shownRackLabel = displayRackLabel(a, row);
-      if (!rackTrimmed) {
+  const multiColo = layout.colos.length > 1;
+  const m: DcMetrics = { rackCount: 0, typicalW: 0, maxW: 0, weightKg: 0, colos: [], rows: [], warnings: [] };
+
+  for (const colo of layout.colos) {
+    const coloName = colo.name.trim() || colo.id;
+    const cm: ColoMetrics = {
+      coloId: colo.id,
+      name: coloName,
+      rackCount: 0,
+      tilesUsed: 0,
+      totalTiles: 0,
+      typicalW: 0,
+      maxW: 0,
+      weightKg: 0,
+      ...(colo.powerBudgetKw !== undefined
+        ? { powerBudgetKw: colo.powerBudgetKw, budgetW: colo.powerBudgetKw * 1000 }
+        : {}),
+    };
+    const dupRowsInColo = duplicateColoRowNames(colo);
+    const reportedDupRows = new Set<string>();
+
+    for (const row of colo.rows) {
+      cm.totalTiles += row.tileCount;
+      const inRow = index.byRow.get(row.id) ?? [];
+      const r: RowMetrics = {
+        rowId: row.id,
+        coloId: colo.id,
+        tilesUsed: 0,
+        typicalW: 0,
+        budgetW: row.powerBudgetKw * 1000,
+        demandKw: loads.rowDemandKw.get(row.id) ?? 0,
+        pduCount: pduCountByRow.get(row.id) ?? 0,
+      };
+      const rowTrimmed = row.name.trim();
+      const rowLabel = multiColo ? `${coloName} · ${displayRowName(row)}` : displayRowName(row);
+      if (!rowTrimmed) {
         r.hasProblem = true;
-        m.warnings.push(`${rowLabel} tile ${Math.floor(a.startTile) + 1}: rack label cannot be empty`);
-      } else if (duplicateRackLabels.has(rackTrimmed)) {
+        m.warnings.push(multiColo ? `${coloName}: Unnamed row: row name cannot be empty` : 'Unnamed row: row name cannot be empty');
+      } else if (dupRowsInColo.has(rowTrimmed)) {
         r.hasProblem = true;
-        if (!reportedDupRacks.has(rackTrimmed)) {
-          reportedDupRacks.add(rackTrimmed);
-          m.warnings.push(`Duplicate rack label "${rackTrimmed}"`);
+        if (!reportedDupRows.has(rowTrimmed)) {
+          reportedDupRows.add(rowTrimmed);
+          m.warnings.push(
+            multiColo ? `${coloName}: Duplicate row name "${rowTrimmed}"` : `Duplicate row name "${rowTrimmed}"`,
+          );
         }
       }
-      const info = infoOf(a.designId);
-      if (!info) {
-        const width = tileWidthOf(lib, undefined);
-        const end = a.startTile + width;
-        if (end > maxPrevEnd) maxPrevEnd = end;
-        r.hasProblem = true;
-        m.rackCount++;
-        r.tilesUsed += width;
-        m.warnings.push(`${shownRackLabel}: unknown rack design`);
-        continue;
-      }
-      const { rm, width } = info;
-      const end = a.startTile + width;
-      const nextStart = i + 1 < inRow.length ? inRow[i + 1].startTile : Infinity;
-      const needsCheck =
-        a.startTile < -EPS ||
-        end > row.tileCount + EPS ||
-        maxPrevEnd > a.startTile + EPS ||
-        nextStart < end - EPS;
-      if (needsCheck) {
-        const problem = assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id, inRow);
-        if (problem) {
+      let maxPrevEnd = -Infinity;
+      for (let i = 0; i < inRow.length; i++) {
+        const a = inRow[i];
+        const rackTrimmed = a.label.trim();
+        const shownRackLabel = displayRackLabel(a, row, colo);
+        if (!rackTrimmed) {
           r.hasProblem = true;
-          m.warnings.push(`${shownRackLabel}: ${problem}`);
+          m.warnings.push(`${rowLabel} tile ${Math.floor(a.startTile) + 1}: rack label cannot be empty`);
+        } else if (duplicateRackLabels.has(rackTrimmed)) {
+          r.hasProblem = true;
+          if (!reportedDupRacks.has(rackTrimmed)) {
+            reportedDupRacks.add(rackTrimmed);
+            m.warnings.push(`Duplicate rack label "${rackTrimmed}"`);
+          }
         }
+        const info = infoOf(a.designId);
+        if (!info) {
+          const width = tileWidthOf(lib, undefined);
+          const end = a.startTile + width;
+          if (end > maxPrevEnd) maxPrevEnd = end;
+          r.hasProblem = true;
+          cm.rackCount++;
+          r.tilesUsed += width;
+          m.warnings.push(`${shownRackLabel}: unknown rack design`);
+          continue;
+        }
+        const { rm, width } = info;
+        const end = a.startTile + width;
+        const nextStart = i + 1 < inRow.length ? inRow[i + 1].startTile : Infinity;
+        const needsCheck =
+          a.startTile < -EPS ||
+          end > row.tileCount + EPS ||
+          maxPrevEnd > a.startTile + EPS ||
+          nextStart < end - EPS;
+        if (needsCheck) {
+          const problem = assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id, inRow);
+          if (problem) {
+            r.hasProblem = true;
+            m.warnings.push(`${shownRackLabel}: ${problem}`);
+          }
+        }
+        if (end > maxPrevEnd) maxPrevEnd = end;
+        const crossDelta = crossPower.get(a.id);
+        const crossW = crossDelta?.totalW ?? 0;
+        const designWarnings = assignmentDesignWarnings(rm, info.cableWarnings, crossDelta ?? 0);
+        if (designWarnings.length > 0) {
+          r.hasProblem = true;
+          for (const w of designWarnings) {
+            m.warnings.push(`${shownRackLabel}: ${w}`);
+          }
+        }
+        cm.rackCount++;
+        r.tilesUsed += width;
+        r.typicalW += rm.typicalW + crossW;
+        cm.maxW += rm.maxW + crossW;
+        cm.weightKg += rm.totalWeightKg;
       }
-      if (end > maxPrevEnd) maxPrevEnd = end;
-      const crossDelta = crossPower.get(a.id);
-      const crossW = crossDelta?.totalW ?? 0;
-      const designWarnings = assignmentDesignWarnings(rm, info.cableWarnings, crossDelta ?? 0);
-      if (designWarnings.length > 0) {
+      cm.tilesUsed += r.tilesUsed;
+      cm.typicalW += r.typicalW;
+      if (r.typicalW > r.budgetW) {
         r.hasProblem = true;
-        for (const w of designWarnings) {
-          m.warnings.push(`${shownRackLabel}: ${w}`);
-        }
+        m.warnings.push(`${rowLabel}: ${(r.typicalW / 1000).toFixed(1)} kW exceeds ${row.powerBudgetKw} kW budget`);
       }
-      m.rackCount++;
-      r.tilesUsed += width;
-      r.typicalW += rm.typicalW + crossW;
-      m.maxW += rm.maxW + crossW;
-      m.weightKg += rm.totalWeightKg;
+      if (r.hasProblem) cm.hasProblem = true;
+      m.rows.push(r);
     }
-    m.typicalW += r.typicalW;
-    if (r.typicalW > r.budgetW) m.warnings.push(`${rowLabel}: ${(r.typicalW / 1000).toFixed(1)} kW exceeds ${row.powerBudgetKw} kW budget`);
-    m.rows.push(r);
+
+    if (cm.budgetW !== undefined && cm.typicalW > cm.budgetW) {
+      cm.hasProblem = true;
+      m.warnings.push(`${coloName}: ${(cm.typicalW / 1000).toFixed(1)} kW exceeds ${colo.powerBudgetKw} kW budget`);
+    }
+
+    let facilityTypicalW = 0;
+    let facilityMaxW = 0;
+    let facilityWeightKg = 0;
+    for (const f of colo.facilities) {
+      const d = facilityDevice(lib, f);
+      if (!d) continue;
+      const specd = withItemSpecs(d, dcItem(lib, layout, d.id));
+      facilityTypicalW += specd.power.typicalW;
+      facilityMaxW += specd.power.maxW;
+      facilityWeightKg += specd.weightKg;
+    }
+
+    m.rackCount += cm.rackCount;
+    m.typicalW += cm.typicalW + facilityTypicalW;
+    m.maxW += cm.maxW + facilityMaxW;
+    m.weightKg += cm.weightKg + facilityWeightKg;
+    m.colos.push(cm);
   }
-  for (const f of layout.facilities) {
-    const d = facilityDevice(lib, f);
-    if (!d) continue;
-    const specd = withItemSpecs(d, dcItem(lib, layout, d.id));
-    m.typicalW += specd.power.typicalW;
-    m.maxW += specd.power.maxW;
-    m.weightKg += specd.weightKg;
-  }
+
   m.warnings.push(...loads.warnings);
   m.warnings.push(...infraWarnings(lib, designs, layout, index));
   m.warnings.push(...crossCableWarnings(lib, designs, layout));
@@ -312,17 +389,31 @@ export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout
       : baseKey;
     bom.add({ ...l, key });
   }
-  // Equipment on the DC floor: facilities that are an item (floor PDU, cooling unit…), one line per item type.
-  for (const f of layout.facilities) {
-    const d = facilityDevice(lib, f);
-    if (!d) continue;
-    const v = dcItem(lib, layout, d.id);
-    bom.add({ key: `dcfloor:${d.id}`, kind: 'device', item: d.name, category: categoryPickerLabel(d.category),
-      itemTypeId: d.id, pickKey: d.id, itemId: v?.id, siKey: d.id, siAdjustable: !!layout.bomSiAdjustable?.[d.id],
-      vendorModel: variantLabel(v), qty: 1, unitW: deviceTypicalW(d, v),
-      notes: ['dc-floor', f.name], properties: v?.properties });
+  // Equipment on the DC floor across all colos: facilities that are an item (floor PDU, cooling unit…), one line per item type.
+  for (const colo of layout.colos) {
+    for (const f of colo.facilities) {
+      const d = facilityDevice(lib, f);
+      if (!d) continue;
+      const v = dcItem(lib, layout, d.id);
+      bom.add({
+        key: `dcfloor:${d.id}`,
+        kind: 'device',
+        item: d.name,
+        category: categoryPickerLabel(d.category),
+        itemTypeId: d.id,
+        pickKey: d.id,
+        itemId: v?.id,
+        siKey: d.id,
+        siAdjustable: !!layout.bomSiAdjustable?.[d.id],
+        vendorModel: variantLabel(v),
+        qty: 1,
+        unitW: deviceTypicalW(d, v),
+        notes: ['dc-floor', layout.colos.length > 1 ? `${colo.name.trim() || colo.id} ${f.name}` : f.name],
+        properties: v?.properties,
+      });
+    }
   }
-  // Cables between racks (cross-rack cabling), one line per cable type and estimated length.
+  // Cables between racks (cross-rack cabling, both same-colo and cross-colo), one line per cable type and estimated length.
   const crossBuckets = new Map<string, { mediaId: string; len: number; qty: number }>();
   for (const c of pruned.crossCables ?? []) {
     const len = lengths.get(crossPairKey(c));
@@ -338,10 +429,23 @@ export function buildDcBom(lib: Library, designs: DesignLookup, layout: DcLayout
   for (const [pickKey, b] of crossBuckets) {
     const media = lib.cableMedia.get(b.mediaId);
     const v = crossCableItem(lib, layout, b.mediaId, pickKey);
-    bom.add({ key: `xcable:${pickKey}`, kind: 'cable', item: `${media?.name ?? b.mediaId} ${b.len} m`, category: 'Cable',
-      itemTypeId: b.mediaId, pickKey, itemId: v?.id, siKey: pickKey, siAdjustable: !!layout.bomSiAdjustable?.[pickKey],
-      vendorModel: variantLabel(v), qty: b.qty, unitW: cableAssemblyPowerW(v, media), lengthM: b.len * b.qty,
-      notes: ['cross-rack'], properties: v?.properties });
+    bom.add({
+      key: `xcable:${pickKey}`,
+      kind: 'cable',
+      item: `${media?.name ?? b.mediaId} ${b.len} m`,
+      category: 'Cable',
+      itemTypeId: b.mediaId,
+      pickKey,
+      itemId: v?.id,
+      siKey: pickKey,
+      siAdjustable: !!layout.bomSiAdjustable?.[pickKey],
+      vendorModel: variantLabel(v),
+      qty: b.qty,
+      unitW: cableAssemblyPowerW(v, media),
+      lengthM: b.len * b.qty,
+      notes: ['cross-rack'],
+      properties: v?.properties,
+    });
   }
   return bom.build();
 }

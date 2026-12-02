@@ -1,6 +1,6 @@
 import type { Library } from '../library/library';
 import { uniqueId } from '../ids';
-import type { DcLayout, RackAssignment, Row } from './types';
+import { buildRowMaps, coloOfRow, type Colo, type DcLayout, type RackAssignment, type Row } from './types';
 import { assignmentAt, assignmentProblem, spanOf, startInTile, type DesignLookup } from './tiles';
 
 /** A tile on the floor: row and 0-based tile index. */
@@ -13,17 +13,31 @@ export interface AssignResult {
   layout: DcLayout;
   /** Ids of the new assignments, in tile order. */
   ids: string[];
-  /** Per tile that got no rack: why ("Row 1 tile 3: Overlaps Row1-02"). */
+  /** Per tile that got no rack: why ("Row 1 tile 3: Overlaps C01-Row1-02"). */
   skipped: string[];
 }
 
-/** Label of a rack starting at `startTile` of a row: row name without spaces + 2-digit tile number ("Row1-03"). */
-export function rackLabel(rowName: string, startTile: number): string {
-  const prefix = rowName.replace(/\s+/g, '') || 'Row';
-  return `${prefix}-${String(Math.floor(startTile) + 1).padStart(2, '0')}`;
+/**
+ * Label of a rack starting at `startTile` of a row:
+ * - with `coloName` (`rackLabel('C01', 'R001', 16)`): `"C01-R001-17"`;
+ * - legacy / unprefixed (`rackLabel('R001', 16)`): `"R001-17"`.
+ */
+export function rackLabel(coloName: string, rowName: string, startTile: number): string;
+export function rackLabel(rowName: string, startTile: number): string;
+export function rackLabel(
+  coloOrRowName: string,
+  rowNameOrTile: string | number,
+  maybeStartTile?: number,
+): string {
+  const coloPart = typeof rowNameOrTile === 'string' ? coloOrRowName.replace(/\s+/g, '') : '';
+  const rawRow = typeof rowNameOrTile === 'string' ? rowNameOrTile : coloOrRowName;
+  const startTile = typeof rowNameOrTile === 'string' ? (maybeStartTile ?? 0) : rowNameOrTile;
+  const rowPart = rawRow.replace(/\s+/g, '') || 'Row';
+  const tilePart = String(Math.floor(startTile) + 1).padStart(2, '0');
+  return coloPart ? `${coloPart}-${rowPart}-${tilePart}` : `${rowPart}-${tilePart}`;
 }
 
-/** Next free sequential label ("Compute-A" -> "Compute-A 2", "Row1-01" -> "Row1-01 2"). */
+/** Next free sequential label ("Compute-A" -> "Compute-A 2", "C01-Row1-01" -> "C01-Row1-01 2"). */
 export function nextSequentialLabel(used: ReadonlySet<string>, base: string): string {
   const numbered = base.match(/^(.*\S)\s+(\d+)$/);
   const stem = numbered ? numbered[1] : base;
@@ -32,18 +46,47 @@ export function nextSequentialLabel(used: ReadonlySet<string>, base: string): st
   return `${stem} ${n}`;
 }
 
-/** Collision-free automatic rack label at `(rowName, startTile)` against `used` floor labels. */
-export function uniqueRackLabel(used: ReadonlySet<string>, rowName: string, startTile: number): string {
-  const candidate = rackLabel(rowName, startTile);
+/** Collision-free automatic rack label at `(rowName, startTile)` (optionally prefixed with `coloName`) against `used` floor labels. */
+export function uniqueRackLabel(
+  used: ReadonlySet<string>,
+  rowName: string,
+  startTile: number,
+  coloName?: string,
+): string {
+  const candidate = coloName !== undefined ? rackLabel(coloName, rowName, startTile) : rackLabel(rowName, startTile);
   return used.has(candidate) ? nextSequentialLabel(used, candidate) : candidate;
 }
 
-/** Whether `label` is still in automatic form (`Row1-01` or deduplicated `Row1-01 2`) for `(rowName, startTile)`. */
-export function isAutoRackLabelForRow(rowName: string, startTile: number, label: string): boolean {
-  const base = rackLabel(rowName, startTile);
+function matchesAutoBase(base: string, label: string): boolean {
   if (label === base) return true;
   if (!label.startsWith(`${base} `)) return false;
   return /^\d+$/.test(label.slice(base.length + 1));
+}
+
+export type AutoRackLabelKind = 'colo' | 'legacy';
+
+/** Identifies whether `label` is a colo-prefixed (`C01-Row1-01`) or migrated legacy (`Row1-01`) automatic label. */
+export function autoRackLabelKind(
+  rowName: string,
+  startTile: number,
+  label: string,
+  coloName?: string,
+): AutoRackLabelKind | undefined {
+  if (coloName && coloName.replace(/\s+/g, '') && matchesAutoBase(rackLabel(coloName, rowName, startTile), label)) {
+    return 'colo';
+  }
+  if (matchesAutoBase(rackLabel(rowName, startTile), label)) return 'legacy';
+  return undefined;
+}
+
+/** Whether `label` is still in automatic form (`C01-Row1-01`, `Row1-01`, or deduplicated `... 2`) for `(rowName, startTile)`. */
+export function isAutoRackLabelForRow(
+  rowName: string,
+  startTile: number,
+  label: string,
+  coloName?: string,
+): boolean {
+  return autoRackLabelKind(rowName, startTile, label, coloName) !== undefined;
 }
 
 /** Non-empty display name for a row, falling back when a legacy/imported row has a blank name. */
@@ -53,16 +96,26 @@ export function displayRowName(row: Pick<Row, 'name'> | undefined, fallback = '(
 }
 
 /** Non-empty display label for an assigned rack, falling back to its tile-based automatic label when blank. */
-export function displayRackLabel(a: Pick<RackAssignment, 'label' | 'startTile'>, row?: Pick<Row, 'name'>): string {
+export function displayRackLabel(
+  a: Pick<RackAssignment, 'label' | 'startTile'>,
+  row?: Pick<Row, 'name'>,
+  colo?: Pick<Colo, 'name'>,
+): string {
   const trimmed = a.label.trim();
-  return trimmed || rackLabel(row?.name ?? '', a.startTile);
+  if (trimmed) return trimmed;
+  return colo ? rackLabel(colo.name, row?.name ?? '', a.startTile) : rackLabel(row?.name ?? '', a.startTile);
 }
 
-/** Validation message when a proposed row name is empty or collides with another row in `layout`. */
-export function rowNameProblem(layout: Pick<DcLayout, 'rows'>, rowId: string, candidateName: string): string | undefined {
+/** Validation message when a proposed row name is empty or collides with another row in the same colo. */
+export function rowNameProblem(
+  src: Pick<Colo, 'rows'> | Pick<DcLayout, 'colos'>,
+  rowId: string,
+  candidateName: string,
+): string | undefined {
   const next = candidateName.trim();
   if (!next) return 'Row name cannot be empty';
-  if (layout.rows.some((r) => r.id !== rowId && r.name.trim() === next)) {
+  const rows = 'rows' in src ? src.rows : (coloOfRow(src, rowId)?.rows ?? []);
+  if (rows.some((r) => r.id !== rowId && r.name.trim() === next)) {
     return `Row name "${next}" is already used`;
   }
   return undefined;
@@ -82,18 +135,50 @@ export function rackLabelProblem(
   return undefined;
 }
 
-/** Sets of trimmed row names and rack labels that appear more than once in `layout` (`O(R + A)`). */
-export function duplicateLayoutNames(layout: { rows?: readonly Row[]; assignments?: readonly RackAssignment[] }): {
+/** Trimmed row names that appear more than once within `colo` (`O(R)`). */
+export function duplicateColoRowNames(colo: { rows?: readonly Row[] }): Set<string> {
+  const seen = new Set<string>();
+  const dup = new Set<string>();
+  for (const r of colo.rows ?? []) {
+    const t = r.name.trim();
+    if (!t) continue;
+    if (seen.has(t)) dup.add(t);
+    else seen.add(t);
+  }
+  return dup;
+}
+
+/**
+ * Duplicate row IDs / names (checked within each colo) and duplicate rack labels (checked across the DC) (`O(R + A)`).
+ */
+export function duplicateLayoutNames(
+  layout: { colos?: readonly Pick<Colo, 'rows'>[]; rows?: readonly Row[]; assignments?: readonly RackAssignment[] },
+): {
+  duplicateRowIds: Set<string>;
   duplicateRowNames: Set<string>;
   duplicateRackLabels: Set<string>;
 } {
-  const seenRows = new Set<string>();
+  const duplicateRowIds = new Set<string>();
   const duplicateRowNames = new Set<string>();
-  for (const r of layout.rows ?? []) {
-    const t = r.name.trim();
-    if (!t) continue;
-    if (seenRows.has(t)) duplicateRowNames.add(t);
-    else seenRows.add(t);
+  const rowGroups: readonly (readonly Row[])[] = layout.colos
+    ? layout.colos.map((c) => c.rows)
+    : layout.rows
+      ? [layout.rows]
+      : [];
+  for (const rows of rowGroups) {
+    const firstIdByName = new Map<string, string>();
+    for (const r of rows) {
+      const t = r.name.trim();
+      if (!t) continue;
+      const first = firstIdByName.get(t);
+      if (first !== undefined) {
+        duplicateRowNames.add(t);
+        duplicateRowIds.add(first);
+        duplicateRowIds.add(r.id);
+      } else {
+        firstIdByName.set(t, r.id);
+      }
+    }
   }
   const seenRacks = new Set<string>();
   const duplicateRackLabels = new Set<string>();
@@ -103,32 +188,44 @@ export function duplicateLayoutNames(layout: { rows?: readonly Row[]; assignment
     if (seenRacks.has(t)) duplicateRackLabels.add(t);
     else seenRacks.add(t);
   }
-  return { duplicateRowNames, duplicateRackLabels };
+  return { duplicateRowIds, duplicateRowNames, duplicateRackLabels };
+}
+
+function buildRowOrderIndex(layout: Pick<DcLayout, 'colos'>): Map<string, number> {
+  const out = new Map<string, number>();
+  let idx = 0;
+  for (const c of layout.colos ?? []) {
+    for (const r of c.rows) out.set(r.id, idx++);
+  }
+  return out;
 }
 
 /**
- * Assigns one design to several tiles, each in row order then tile order: every rack starts where its tile is free
+ * Assigns one design to several tiles, each in colo/row order then tile order: every rack starts where its tile is free
  * (after a fractional rack ending inside it). A tile already covered — by an existing rack or one just placed
  * (a 2-tile rack covers the next selected tile) — or where the design does not fit is skipped with the reason.
  */
 export function assignTiles(lib: Library, designs: DesignLookup, layout: DcLayout, tiles: TileRef[], designId: string): AssignResult {
-  const order = (r: string) => layout.rows.findIndex((x) => x.id === r);
+  const rowOrderIdx = buildRowOrderIndex(layout);
+  const { rowById, coloByRowId } = buildRowMaps(layout);
+  const order = (r: string) => rowOrderIdx.get(r) ?? -1;
   const sorted = [...tiles].sort((a, b) => order(a.rowId) - order(b.rowId) || a.tile - b.tile);
   let l = layout;
   const usedLabels = new Set(l.assignments.map((a) => a.label.trim()).filter(Boolean));
   const ids: string[] = [];
   const skipped: string[] = [];
   for (const t of sorted) {
-    const row = l.rows.find((r) => r.id === t.rowId);
-    if (!row) continue;
+    const row = rowById.get(t.rowId);
+    const colo = coloByRowId.get(t.rowId);
+    if (!row || !colo) continue;
     const where = `${displayRowName(row)} tile ${t.tile + 1}`;
     const taken = assignmentAt(lib, designs, l, row.id, t.tile);
-    if (taken) { skipped.push(`${where}: taken by ${displayRackLabel(taken, row)}`); continue; }
+    if (taken) { skipped.push(`${where}: taken by ${displayRackLabel(taken, row, colo)}`); continue; }
     const start = startInTile(lib, designs, l, row.id, t.tile);
     const problem = assignmentProblem(lib, designs, l, row, start, designId);
     if (problem) { skipped.push(`${where}: ${problem}`); continue; }
     const id = uniqueId('r', l.assignments.map((a) => a.id));
-    const label = uniqueRackLabel(usedLabels, row.name, start);
+    const label = uniqueRackLabel(usedLabels, row.name, start, colo.name);
     usedLabels.add(label);
     l = { ...l, assignments: [...l.assignments, { id, rowId: row.id, startTile: start, designId, label }] };
     ids.push(id);
@@ -141,24 +238,31 @@ export function assignTiles(lib: Library, designs: DesignLookup, layout: DcLayou
  * original — right after it, after a later rack's end, or on a later tile edge. Racks with no room are skipped.
  */
 export function duplicateRacks(lib: Library, designs: DesignLookup, layout: DcLayout, ids: string[]): AssignResult {
-  const order = (r: string) => layout.rows.findIndex((x) => x.id === r);
-  const src = layout.assignments.filter((a) => ids.includes(a.id))
+  const rowOrderIdx = buildRowOrderIndex(layout);
+  const { rowById, coloByRowId } = buildRowMaps(layout);
+  const order = (r: string) => rowOrderIdx.get(r) ?? -1;
+  const src = layout.assignments
+    .filter((a) => ids.includes(a.id))
     .sort((a, b) => order(a.rowId) - order(b.rowId) || a.startTile - b.startTile);
   let l = layout;
   const usedLabels = new Set(l.assignments.map((a) => a.label.trim()).filter(Boolean));
   const out: string[] = [];
   const skipped: string[] = [];
   for (const a of src) {
-    const row = l.rows.find((r) => r.id === a.rowId);
-    if (!row) continue;
+    const row = rowById.get(a.rowId);
+    const colo = coloByRowId.get(a.rowId);
+    if (!row || !colo) continue;
     const from = spanOf(lib, designs, a).end;
     const starts = new Set<number>([from]);
     for (const o of l.assignments) if (o.rowId === row.id) { const e = spanOf(lib, designs, o).end; if (e >= from) starts.add(e); }
     for (let t = Math.ceil(from); t < row.tileCount; t++) starts.add(t);
     const start = [...starts].sort((x, y) => x - y).find((s) => !assignmentProblem(lib, designs, l, row, s, a.designId));
-    if (start === undefined) { skipped.push(`${displayRackLabel(a, row)}: no free tiles after it in ${displayRowName(row)}`); continue; }
+    if (start === undefined) {
+      skipped.push(`${displayRackLabel(a, row, colo)}: no free tiles after it in ${displayRowName(row)}`);
+      continue;
+    }
     const id = uniqueId('r', l.assignments.map((x) => x.id));
-    const label = uniqueRackLabel(usedLabels, row.name, start);
+    const label = uniqueRackLabel(usedLabels, row.name, start, colo.name);
     usedLabels.add(label);
     l = { ...l, assignments: [...l.assignments, { id, rowId: row.id, startTile: start, designId: a.designId, label }] };
     out.push(id);
