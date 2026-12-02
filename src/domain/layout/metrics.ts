@@ -168,7 +168,6 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
       for (let i = 0; i < inRow.length; i++) {
         const a = inRow[i];
         const rackTrimmed = a.label.trim();
-        const shownRackLabel = displayRackLabel(a, row, colo);
         if (!rackTrimmed) {
           r.hasProblem = true;
           m.warnings.push(`${rowLabel} tile ${Math.floor(a.startTile) + 1}: rack label cannot be empty`);
@@ -187,7 +186,7 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
           r.hasProblem = true;
           cm.rackCount++;
           r.tilesUsed += width;
-          m.warnings.push(`${shownRackLabel}: unknown rack design`);
+          m.warnings.push(`${rackTrimmed || displayRackLabel(a, row, colo)}: unknown rack design`);
           continue;
         }
         const { rm, width } = info;
@@ -202,7 +201,7 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
           const problem = assignmentProblem(lib, designs, layout, row, a.startTile, a.designId, a.id, inRow);
           if (problem) {
             r.hasProblem = true;
-            m.warnings.push(`${shownRackLabel}: ${problem}`);
+            m.warnings.push(`${rackTrimmed || displayRackLabel(a, row, colo)}: ${problem}`);
           }
         }
         if (end > maxPrevEnd) maxPrevEnd = end;
@@ -211,6 +210,7 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
         const designWarnings = assignmentDesignWarnings(rm, info.cableWarnings, crossDelta ?? 0);
         if (designWarnings.length > 0) {
           r.hasProblem = true;
+          const shownRackLabel = rackTrimmed || displayRackLabel(a, row, colo);
           for (const w of designWarnings) {
             m.warnings.push(`${shownRackLabel}: ${w}`);
           }

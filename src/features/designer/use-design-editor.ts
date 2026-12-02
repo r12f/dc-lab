@@ -4,7 +4,7 @@ import type { CableRun, Mount, Placement, RackDesign, CableEndpoint } from '../.
 import { basePlacementId, defaultMount, duplicatePlacement, nextLabel, newPlacement, placementInstanceId, placementProblem } from '../../domain/design/placement';
 import { reconcileDesignPorts } from '../../domain/design/cross-rack';
 import { repeatCount } from '../../domain/design/sizing';
-import { uniqueId } from '../../domain/ids';
+import { uniqueId, uniqueIdAllocator } from '../../domain/ids';
 import { cleanAbbr } from '../../domain/design/abbr';
 import { useAppStore } from '../../state/store';
 
@@ -112,9 +112,8 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
   };
   /** Adds several runs in one change (ids unique among each other); returns their ids. */
   const addCables = (cables: Omit<CableRun, 'id'>[]): string[] => {
-    const ids: string[] = [];
-    const taken = design?.cables.map((c) => c.id) ?? [];
-    for (let i = 0; i < cables.length; i++) ids.push(uniqueId('c', [...taken, ...ids]));
+    const allocCableId = uniqueIdAllocator(design?.cables.map((c) => c.id) ?? []);
+    const ids = cables.map(() => allocCableId('c'));
     mutate((d) => ({ ...d, cables: [...d.cables, ...cables.map((c, i) => ({ ...c, id: ids[i] }))] }));
     return ids;
   };

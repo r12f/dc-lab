@@ -147,22 +147,39 @@ export function moveAssignments(
   dRow: number,
   dTile: number,
 ): MoveResult {
-  const moving = layout.assignments.filter((a) => ids.includes(a.id));
+  const movingSet = new Set(ids);
+  const moving = layout.assignments.filter((a) => movingSet.has(a.id));
   if (!moving.length || (dRow === 0 && dTile === 0)) return { layout };
   const colo = coloOfRow(layout, moving[0].rowId);
   if (!colo) return { layout, error: `${moving[0].label}: no row there` };
   const rows = rowOrder(colo);
   const index = new Map(rows.map((r, i) => [r.id, i]));
-  let next: DcLayout = { ...layout, assignments: layout.assignments.filter((a) => !ids.includes(a.id)) };
-  const usedLabels = new Set(next.assignments.map((a) => a.label.trim()).filter(Boolean));
+  const byRow = new Map<string, RackAssignment[]>();
+  const usedLabels = new Set<string>();
+  for (const a of layout.assignments) {
+    if (movingSet.has(a.id)) continue;
+    let list = byRow.get(a.rowId);
+    if (!list) {
+      list = [];
+      byRow.set(a.rowId, list);
+    }
+    list.push(a);
+    const trimmed = a.label.trim();
+    if (trimmed) usedLabels.add(trimmed);
+  }
   const moved: RackAssignment[] = [];
   for (const a of moving) {
     const fromIdx = index.get(a.rowId) ?? -1;
     const from = rows[fromIdx];
     const to = from && rows[fromIdx + dRow];
     if (!from || !to) return { layout, error: `${displayRackLabel(a, from, colo)}: no row there` };
+    let toList = byRow.get(to.id);
+    if (!toList) {
+      toList = [];
+      byRow.set(to.id, toList);
+    }
     const start = a.startTile + dTile;
-    const problem = assignmentProblem(lib, designs, next, to, start, a.designId);
+    const problem = assignmentProblem(lib, designs, layout, to, start, a.designId, undefined, toList);
     if (problem) return { layout, error: `${displayRackLabel(a, from, colo)}: ${problem}` };
     const autoKind = autoRackLabelKind(from.name, a.startTile, a.label, colo.name);
     const label = autoKind
@@ -171,7 +188,7 @@ export function moveAssignments(
     if (label.trim()) usedLabels.add(label.trim());
     const m = { ...a, rowId: to.id, startTile: start, label };
     moved.push(m);
-    next = { ...next, assignments: [...next.assignments, m] };
+    toList.push(m);
   }
   // Keep the original list order.
   const byId = new Map(moved.map((m) => [m.id, m]));
@@ -187,18 +204,35 @@ export function changeDesigns(
   designId: string,
 ): { layout: DcLayout; changed: number; skipped: string[] } {
   const { rowById } = buildRowMaps(layout);
-  let next = layout;
+  const byId = new Map<string, RackAssignment>();
+  const byRow = new Map<string, RackAssignment[]>();
+  for (const a of layout.assignments) {
+    byId.set(a.id, a);
+    let list = byRow.get(a.rowId);
+    if (!list) {
+      list = [];
+      byRow.set(a.rowId, list);
+    }
+    list.push(a);
+  }
   let changed = 0;
   const skipped: string[] = [];
   for (const id of ids) {
-    const a = next.assignments.find((x) => x.id === id);
+    const a = byId.get(id);
     const row = a && rowById.get(a.rowId);
     if (!a || !row || a.designId === designId) continue;
-    const problem = assignmentProblem(lib, designs, next, row, a.startTile, designId, a.id);
+    const rowList = byRow.get(row.id) ?? [];
+    const problem = assignmentProblem(lib, designs, layout, row, a.startTile, designId, a.id, rowList);
     if (problem) { skipped.push(`${a.label}: ${problem}`); continue; }
-    next = { ...next, assignments: next.assignments.map((x) => (x.id === id ? { ...x, designId, serves: undefined } : x)) };
+    const updated: RackAssignment = { ...a, designId, serves: undefined };
+    byId.set(id, updated);
+    const idx = rowList.findIndex((x) => x.id === id);
+    if (idx >= 0) rowList[idx] = updated;
     changed++;
   }
+  let next = changed
+    ? { ...layout, assignments: layout.assignments.map((a) => byId.get(a.id) ?? a) }
+    : layout;
   if (changed) next = pruneCrossCables(designs, next, lib);
   return { layout: next, changed, skipped };
 }

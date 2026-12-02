@@ -21,9 +21,17 @@ export function spanOf(lib: Library, designs: DesignLookup, a: RackAssignment): 
 }
 
 /** Where a rack placed on `tile` starts: the tile edge, or right after a rack that ends inside the tile. */
-export function startInTile(lib: Library, designs: DesignLookup, layout: DcLayout, rowId: string, tile: number): number {
+export function startInTile(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  rowId: string,
+  tile: number,
+  rowAssignments?: readonly RackAssignment[],
+): number {
   let start = tile;
-  for (const a of layout.assignments) {
+  const candidates = rowAssignments ?? layout.assignments;
+  for (const a of candidates) {
     if (a.rowId !== rowId) continue;
     const s = spanOf(lib, designs, a);
     if (s.start < start + EPS && s.end > start + EPS && s.end < tile + 1 - EPS) start = s.end;
@@ -33,10 +41,16 @@ export function startInTile(lib: Library, designs: DesignLookup, layout: DcLayou
 
 /** The rack covering the free start point of `tile` (none when part of the tile is still free). */
 export function assignmentAt(
-  lib: Library, designs: DesignLookup, layout: DcLayout, rowId: string, tile: number,
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  rowId: string,
+  tile: number,
+  rowAssignments?: readonly RackAssignment[],
 ): RackAssignment | undefined {
-  const at = startInTile(lib, designs, layout, rowId, tile);
-  return layout.assignments.find((a) => {
+  const candidates = rowAssignments ?? layout.assignments;
+  const at = startInTile(lib, designs, layout, rowId, tile, candidates);
+  return candidates.find((a) => {
     if (a.rowId !== rowId) return false;
     const s = spanOf(lib, designs, a);
     return at >= s.start - EPS && at < s.end - EPS;
