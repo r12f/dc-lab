@@ -972,7 +972,6 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       expect(multiColoParsed.problems).toEqual([]);
       expect(multiColoParsed.dc).toEqual({
         id: 'hall-a',
-        colos: 3,
         coloPowerKw: 25,
         rowBlocks: 1,
         rowsPerBlock: 2,
@@ -1740,7 +1739,6 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       expect(confirmedCommit!.synthesis.coloSummaries.every((s) => s.emptyRows === 0)).toBe(true);
       expect(topoDoc(confirmedCommit!.nextSource).dc).toEqual({
         id: 'dc-east',
-        colos: 4,
         tiles_per_row: 24,
       });
     } finally {
@@ -2105,7 +2103,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       'version: 1',
       '',
       'dc:',
-      '  colos: 4',
+      '  colo_rows: 2',
+      '  colo_columns: 2',
       '  row_blocks: 4',
       '  tiles_per_row: 16',
       '  row_power_kw: 300',
@@ -2292,30 +2291,32 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       g.IS_REACT_ACT_ENVIRONMENT = prevAct;
     }
 
-    // 4. Explicit `colos: 1` overflow (when `Colos` is NOT cleared to auto) writes back expanded `colos: 2`,
+    // 4. Explicit `row_blocks: 1` overflow (when `Row blocks` is NOT cleared to auto) writes back expanded `row_blocks: 2`,
     //    and inline flow-map `dc: { ... }` keeps inline flow formatting when cleared fields are replaced.
-    const overflowColosSource = prefilledSource.replace(
-      'dc:\n  colos: 4\n  row_blocks: 4\n  tiles_per_row: 16\n  row_power_kw: 300',
-      'dc:\n  colos: 1\n  colo_power_kw: 35',
+    const overflowRowBlocksSource = prefilledSource.replace(
+      'dc:\n  colo_rows: 2\n  colo_columns: 2\n  row_blocks: 4\n  tiles_per_row: 16\n  row_power_kw: 300',
+      'dc:\n  row_blocks: 1\n  rows_per_block: 1\n  tiles_per_row: 20\n  row_power_kw: 300',
     );
-    const overflowColosVirt = parseVirtual(overflowColosSource);
-    const overflowColosCommit = buildGeneratedLayoutCommit({
-      topo: { name: 'New topology', source: overflowColosSource },
-      virtual: overflowColosVirt,
+    const overflowRowBlocksVirt = parseVirtual(overflowRowBlocksSource);
+    const overflowRowBlocksCommit = buildGeneratedLayoutCommit({
+      topo: { name: 'New topology', source: overflowRowBlocksSource },
+      virtual: overflowRowBlocksVirt,
       lib,
       rackDesigns,
       existingLayouts: [],
       layoutName: 'New topology',
-      dcSpec: overflowColosVirt.dc,
+      dcSpec: overflowRowBlocksVirt.dc,
     });
-    expect(topoDoc(overflowColosCommit.nextSource).dc).toEqual({
-      colos: 2,
-      colo_power_kw: 35,
+    expect(topoDoc(overflowRowBlocksCommit.nextSource).dc).toEqual({
+      row_blocks: 2,
+      rows_per_block: 1,
+      tiles_per_row: 20,
+      row_power_kw: 300,
     });
 
     const inlineFlowSource = prefilledSource.replace(
-      'dc:\n  colos: 4\n  row_blocks: 4\n  tiles_per_row: 16\n  row_power_kw: 300',
-      'dc: { colos: 4 }',
+      'dc:\n  colo_rows: 2\n  colo_columns: 2\n  row_blocks: 4\n  tiles_per_row: 16\n  row_power_kw: 300',
+      'dc: { colo_rows: 2, colo_columns: 2 }',
     );
     const inlineFlowVirt = parseVirtual(inlineFlowSource);
     const inlineFlowCommit = buildGeneratedLayoutCommit({

@@ -71,6 +71,18 @@ export function buildGeneratedLayoutCommit(opts: BuildGeneratedLayoutCommitOptio
         opts.existingLayouts.map((x) => x.id),
       );
 
+  const yamlDc = opts.virtual.dc;
+  const yamlColos =
+    yamlDc?.coloRows !== undefined && yamlDc?.coloColumns !== undefined
+      ? yamlDc.coloRows * yamlDc.coloColumns
+      : undefined;
+  const requestedDc: DcFloorplanSpec | undefined =
+    opts.dcSpec !== undefined
+      ? opts.dcSpec
+      : yamlDc !== undefined
+        ? { ...yamlDc, ...(yamlColos !== undefined ? { colos: yamlColos } : {}) }
+        : undefined;
+
   const synthesis =
     opts.preview ??
     synthesizeDcLayoutFromTopo({
@@ -79,7 +91,7 @@ export function buildGeneratedLayoutCommit(opts: BuildGeneratedLayoutCommitOptio
       lib: opts.lib,
       layoutId,
       layoutName: trimmedName,
-      dcSpec: opts.dcSpec,
+      dcSpec: requestedDc,
     });
 
   const layout: DcLayout = {
@@ -89,17 +101,28 @@ export function buildGeneratedLayoutCommit(opts: BuildGeneratedLayoutCommitOptio
   };
 
   const eff = synthesis.effectiveDcSpec;
-  const yamlDc = opts.virtual.dc;
-  const requestedDc = opts.dcSpec !== undefined ? opts.dcSpec : yamlDc;
   let nextSource = opts.topo.source;
   if (opts.writeBackDeviceLabels !== false && synthesis.layout.assignments.length > 0) {
     const forceClear = opts.virtual.problems.length > 0;
+    const keepGrid =
+      requestedDc?.colos !== undefined &&
+      yamlColos !== undefined &&
+      eff.colos === yamlColos;
     const dcFields: readonly {
       readonly yamlKey: DcField;
       readonly prev: number | undefined;
       readonly next: number | undefined;
     }[] = [
-      { yamlKey: 'colos', prev: yamlDc?.colos, next: requestedDc?.colos !== undefined ? eff.colos : undefined },
+      {
+        yamlKey: 'colo_rows',
+        prev: yamlDc?.coloRows,
+        next: keepGrid ? yamlDc?.coloRows : undefined,
+      },
+      {
+        yamlKey: 'colo_columns',
+        prev: yamlDc?.coloColumns,
+        next: keepGrid ? yamlDc?.coloColumns : undefined,
+      },
       {
         yamlKey: 'colo_power_kw',
         prev: yamlDc?.coloPowerKw,
@@ -169,17 +192,23 @@ export function GenerateLayoutDialog({
   onCancel,
   onConfirm,
 }: GenerateLayoutDialogProps) {
+  const initialInputColos =
+    virtual.dc?.coloRows !== undefined && virtual.dc?.coloColumns !== undefined
+      ? virtual.dc.coloRows * virtual.dc.coloColumns
+      : undefined;
   const initialSynthesis = useMemo(
     () =>
       synthesizeDcLayoutFromTopo({
         topo: virtual,
         rackDesigns,
         lib,
-        dcSpec: virtual.dc,
+        dcSpec: {
+          ...virtual.dc,
+          ...(initialInputColos !== undefined ? { colos: initialInputColos } : {}),
+        },
       }),
-    [virtual, rackDesigns, lib],
+    [virtual, rackDesigns, lib, initialInputColos],
   );
-  const initialInputColos = virtual.dc?.colos;
   const initialInputColoPowerKw = virtual.dc?.coloPowerKw;
   const initialInputRowBlocks = virtual.dc?.rowBlocks;
   const initialInputRowsPerBlock = virtual.dc?.rowsPerBlock;
