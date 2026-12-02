@@ -10,7 +10,7 @@ import { RackInspector } from './rack-inspector';
 import { useAppStore } from '../../state/store';
 import { useItemVariants } from '../items/use-item-variants';
 import { fromItemKey, toItemKey } from '../items/item-key';
-import { variantChildren, variantKeywords } from '../items/variant-children';
+import { variantChildren } from '../items/variant-children';
 import { ItemVariantEditor } from '../items/item-variant-editor';
 import { ItemsSection } from '../items/items-section';
 import { ItemTabs } from '../items/item-tabs';
@@ -27,15 +27,17 @@ export function RacksModule() {
   const rack = variant ? lib.racks.get(variant.itemId) : ed.selected;
   const typeReadOnly = !!rack && lib.racks.sourceOf(rack.id) === 'builtin';
   const [elementId, setElementId] = useState<string>();
-  const items = lib.racks.all().map(({ item, source }) => ({
-    id: item.id,
-    name: item.name,
-    path: [RACK_KINDS[item.kind] ?? item.kind],
-    keywords: `${item.kind} ${item.units}${item.unitSystem} ${item.widthMm}mm ${item.sideElements.map((e) => e.name).join(' ')}`,
-    badge: `${item.units}${item.unitSystem}${source === 'project' ? ' *' : ''}`,
-    keywordsItems: variantKeywords(lib, item.id),
-    children: variantChildren(lib, item.id, [RACK_KINDS[item.kind] ?? item.kind]),
-  })).map(({ keywordsItems, ...i }) => ({ ...i, keywords: `${i.keywords} ${keywordsItems}` }));
+  const items = lib.racks.all().map(({ item, source }) => {
+    const path = [RACK_KINDS[item.kind] ?? item.kind];
+    return {
+      id: item.id,
+      name: item.name,
+      path,
+      keywords: `${item.kind} ${item.units}${item.unitSystem} ${item.widthMm}mm ${item.sideElements.map((e) => e.name).join(' ')}`,
+      badge: `${item.units}${item.unitSystem}${source === 'project' ? ' *' : ''}`,
+      children: variantChildren(lib, item.id, path),
+    };
+  });
   const chooseItem = (id: string) => select('racks', toItemKey(id));
   const items_ = rack && (variant
     ? <>

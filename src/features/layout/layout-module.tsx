@@ -120,23 +120,47 @@ export function LayoutModule() {
   const sidebarItems = useMemo(
     () =>
       layouts.map((l) => {
-        const countByRow = new Map<string, number>();
-        for (const a of l.assignments) countByRow.set(a.rowId, (countByRow.get(a.rowId) ?? 0) + 1);
+        const ownedRowIds = new Set<string>();
+        for (const c of l.colos) {
+          for (const r of c.rows) ownedRowIds.add(r.id);
+        }
+        const labelsByRow = new Map<string, string[]>();
+        const orphanLabels: string[] = [];
+        for (const a of l.assignments) {
+          if (!ownedRowIds.has(a.rowId)) {
+            orphanLabels.push(a.label);
+            continue;
+          }
+          let list = labelsByRow.get(a.rowId);
+          if (!list) {
+            list = [];
+            labelsByRow.set(a.rowId, list);
+          }
+          list.push(a.label);
+        }
         return {
           id: l.id,
           name: l.name,
           path: [] as string[],
           badge: `${l.assignments.length} racks`,
-          keywords: [
-            ...l.colos.flatMap((c) => [c.name, ...c.rows.map((r) => r.name)]),
-            ...l.assignments.map((a) => a.label),
-          ].join(' '),
+          keywords: orphanLabels.length ? orphanLabels.join(' ') : undefined,
           children: l.colos.map((c) => {
-            const coloRacks = c.rows.reduce((n, r) => n + (countByRow.get(r.id) ?? 0), 0);
+            const coloKeywords: string[] = [];
+            let coloRacks = 0;
+            for (const r of c.rows) {
+              coloKeywords.push(r.name);
+              const rowLabels = labelsByRow.get(r.id);
+              if (rowLabels) {
+                coloRacks += rowLabels.length;
+                for (const lbl of rowLabels) coloKeywords.push(lbl);
+              }
+            }
             return {
               id: encodeColoSidebarId(l.id, c.id),
+              matchId: '',
               name: c.name,
               path: [] as string[],
+              keywords: coloKeywords.join(' '),
               badge: `${coloRacks} racks`,
             };
           }),

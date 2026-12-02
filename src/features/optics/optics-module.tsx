@@ -15,7 +15,7 @@ import { OpticInspector } from './optic-inspector';
 import { CableInspector } from './cable-inspector';
 import { useItemVariants } from '../items/use-item-variants';
 import { fromItemKey, toItemKey } from '../items/item-key';
-import { variantChildren, variantKeywords } from '../items/variant-children';
+import { variantChildren } from '../items/variant-children';
 import { ItemVariantEditor } from '../items/item-variant-editor';
 import { ItemsSection } from '../items/items-section';
 import { ItemTabs } from '../items/item-tabs';
@@ -34,7 +34,7 @@ export function OpticsModule() {
       const place = opticTreePlacement(item);
       return {
         id: toKey({ catalog: 'optic', id: item.id }), name: item.name, ...place,
-        keywords: `${item.reach} ${item.packaging} ${item.fiberConnector} ${variantKeywords(lib, item.id)}`,
+        keywords: `${item.reach} ${item.packaging} ${item.fiberConnector}`,
         badge: `${item.formFactor}${item.packaging === 'pigtail' ? ' pigtail' : ''}${mark(source)}`,
         children: variantChildren(lib, item.id, place.path),
       };
@@ -44,7 +44,7 @@ export function OpticsModule() {
       const path = place.path;
       return {
         id: toKey({ catalog: 'cable', id: item.id }), name: item.name, ...place,
-        keywords: `${item.ends.a.connector} ${item.ends.b.connector} ${item.type} ${item.mapping} ${variantKeywords(lib, item.id)}`,
+        keywords: `${item.ends.a.connector} ${item.ends.b.connector} ${item.type} ${item.mapping}`,
         // The name already says the ends; only the project marker is shown.
         badge: mark(source).trim() || undefined,
         children: variantChildren(lib, item.id, path),
