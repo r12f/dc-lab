@@ -72,15 +72,11 @@ export function buildGeneratedLayoutCommit(opts: BuildGeneratedLayoutCommitOptio
       );
 
   const yamlDc = opts.virtual.dc;
-  const yamlColos =
-    yamlDc?.coloRows !== undefined && yamlDc?.coloColumns !== undefined
-      ? yamlDc.coloRows * yamlDc.coloColumns
-      : undefined;
   const requestedDc: DcFloorplanSpec | undefined =
     opts.dcSpec !== undefined
       ? opts.dcSpec
       : yamlDc !== undefined
-        ? { ...yamlDc, ...(yamlColos !== undefined ? { colos: yamlColos } : {}) }
+        ? { ...yamlDc }
         : undefined;
 
   const synthesis =
@@ -102,12 +98,13 @@ export function buildGeneratedLayoutCommit(opts: BuildGeneratedLayoutCommitOptio
 
   const eff = synthesis.effectiveDcSpec;
   let nextSource = opts.topo.source;
-  if (opts.writeBackDeviceLabels !== false && synthesis.layout.assignments.length > 0) {
+  if (
+    opts.writeBackDeviceLabels !== false &&
+    synthesis.problems.length === 0 &&
+    synthesis.layout.assignments.length > 0
+  ) {
     const forceClear = opts.virtual.problems.length > 0;
-    const keepGrid =
-      requestedDc?.colos !== undefined &&
-      yamlColos !== undefined &&
-      eff.colos === yamlColos;
+    const hasGrid = requestedDc?.coloRows !== undefined && requestedDc?.coloColumns !== undefined;
     const dcFields: readonly {
       readonly yamlKey: DcField;
       readonly prev: number | undefined;
@@ -116,12 +113,12 @@ export function buildGeneratedLayoutCommit(opts: BuildGeneratedLayoutCommitOptio
       {
         yamlKey: 'colo_rows',
         prev: yamlDc?.coloRows,
-        next: keepGrid ? yamlDc?.coloRows : undefined,
+        next: hasGrid ? eff.coloRows : undefined,
       },
       {
         yamlKey: 'colo_columns',
         prev: yamlDc?.coloColumns,
-        next: keepGrid ? yamlDc?.coloColumns : undefined,
+        next: hasGrid ? eff.coloColumns : undefined,
       },
       {
         yamlKey: 'colo_power_kw',
@@ -192,22 +189,17 @@ export function GenerateLayoutDialog({
   onCancel,
   onConfirm,
 }: GenerateLayoutDialogProps) {
-  const initialInputColos =
-    virtual.dc?.coloRows !== undefined && virtual.dc?.coloColumns !== undefined
-      ? virtual.dc.coloRows * virtual.dc.coloColumns
-      : undefined;
+  const initialInputColoRows = virtual.dc?.coloRows;
+  const initialInputColoColumns = virtual.dc?.coloColumns;
   const initialSynthesis = useMemo(
     () =>
       synthesizeDcLayoutFromTopo({
         topo: virtual,
         rackDesigns,
         lib,
-        dcSpec: {
-          ...virtual.dc,
-          ...(initialInputColos !== undefined ? { colos: initialInputColos } : {}),
-        },
+        dcSpec: virtual.dc ? { ...virtual.dc } : undefined,
       }),
-    [virtual, rackDesigns, lib, initialInputColos],
+    [virtual, rackDesigns, lib],
   );
   const initialInputColoPowerKw = virtual.dc?.coloPowerKw;
   const initialInputRowBlocks = virtual.dc?.rowBlocks;
@@ -218,7 +210,12 @@ export function GenerateLayoutDialog({
   const [layoutName, setLayoutName] = useState(topo.name);
   const [writeBackDeviceLabels, setWriteBackDeviceLabels] = useState(true);
   const [confirmedOverwriteId, setConfirmedOverwriteId] = useState<string | undefined>(undefined);
-  const [colosRaw, setColosRaw] = useState(() => (initialInputColos !== undefined ? String(initialInputColos) : ''));
+  const [coloRowsRaw, setColoRowsRaw] = useState(() =>
+    initialInputColoRows !== undefined ? String(initialInputColoRows) : '',
+  );
+  const [coloColumnsRaw, setColoColumnsRaw] = useState(() =>
+    initialInputColoColumns !== undefined ? String(initialInputColoColumns) : '',
+  );
   const [coloPowerKwRaw, setColoPowerKwRaw] = useState(() =>
     initialInputColoPowerKw !== undefined ? String(initialInputColoPowerKw) : '',
   );
@@ -246,14 +243,16 @@ export function GenerateLayoutDialog({
     return () => window.removeEventListener('keydown', onKey);
   }, [onCancel]);
 
-  const parsedColos = parsePositiveIntDraft(colosRaw);
+  const parsedColoRows = parsePositiveIntDraft(coloRowsRaw);
+  const parsedColoColumns = parsePositiveIntDraft(coloColumnsRaw);
   const parsedColoPowerKw = parsePositiveNumberDraft(coloPowerKwRaw);
   const parsedRowBlocks = parsePositiveIntDraft(rowBlocksRaw);
   const parsedRowsPerBlock = parsePositiveIntDraft(rowsPerBlockRaw);
   const parsedTilesPerRow = parsePositiveIntDraft(tilesPerRowRaw);
   const parsedRowPowerKw = parsePositiveNumberDraft(rowPowerKwRaw);
   const dcInputsValid =
-    parsedColos.ok &&
+    parsedColoRows.ok &&
+    parsedColoColumns.ok &&
     parsedColoPowerKw.ok &&
     parsedRowBlocks.ok &&
     parsedRowsPerBlock.ok &&
@@ -263,7 +262,8 @@ export function GenerateLayoutDialog({
   const dcSpec: DcFloorplanSpec = useMemo(
     () => ({
       ...(virtual.dc?.id !== undefined ? { id: virtual.dc.id } : {}),
-      ...(parsedColos.value !== undefined ? { colos: parsedColos.value } : {}),
+      ...(parsedColoRows.value !== undefined ? { coloRows: parsedColoRows.value } : {}),
+      ...(parsedColoColumns.value !== undefined ? { coloColumns: parsedColoColumns.value } : {}),
       ...(parsedColoPowerKw.value !== undefined ? { coloPowerKw: parsedColoPowerKw.value } : {}),
       ...(parsedRowBlocks.value !== undefined ? { rowBlocks: parsedRowBlocks.value } : {}),
       ...(parsedRowsPerBlock.value !== undefined ? { rowsPerBlock: parsedRowsPerBlock.value } : {}),
@@ -272,7 +272,8 @@ export function GenerateLayoutDialog({
     }),
     [
       virtual.dc?.id,
-      parsedColos.value,
+      parsedColoRows.value,
+      parsedColoColumns.value,
       parsedColoPowerKw.value,
       parsedRowBlocks.value,
       parsedRowsPerBlock.value,
@@ -297,7 +298,8 @@ export function GenerateLayoutDialog({
     }
     const matchesInitial =
       dcSpec.id === virtual.dc?.id &&
-      dcSpec.colos === initialInputColos &&
+      dcSpec.coloRows === initialInputColoRows &&
+      dcSpec.coloColumns === initialInputColoColumns &&
       dcSpec.coloPowerKw === initialInputColoPowerKw &&
       dcSpec.rowBlocks === initialInputRowBlocks &&
       dcSpec.rowsPerBlock === initialInputRowsPerBlock &&
@@ -316,7 +318,8 @@ export function GenerateLayoutDialog({
   }, [
     dcInputsValid,
     initialSynthesis,
-    initialInputColos,
+    initialInputColoRows,
+    initialInputColoColumns,
     initialInputColoPowerKw,
     initialInputRowBlocks,
     initialInputRowsPerBlock,
@@ -340,11 +343,14 @@ export function GenerateLayoutDialog({
     [coreSynthesis, targetLayoutId, trimmedName, topo.name],
   );
 
+  const hasProblems = preview.problems.length > 0;
+  const hasAnyMappedGroup = preview.groupPlans.some((g) => g.rackCount > 0);
   const hasMappedRacks = preview.layout.assignments.length > 0;
   const confirmOverwrite = existingMatch ? confirmedOverwriteId === existingMatch.id : false;
   const canSubmit =
     trimmedName.length > 0 &&
     dcInputsValid &&
+    !hasProblems &&
     hasMappedRacks &&
     (!existingMatch || confirmOverwrite);
 
@@ -369,8 +375,9 @@ export function GenerateLayoutDialog({
   const roomW = ((previewColo?.room.widthMm ?? 0) / 1000).toFixed(1);
   const roomD = ((previewColo?.room.depthMm ?? 0) / 1000).toFixed(1);
   const rowsPerColo = preview.effectiveDcSpec.rowBlocks * preview.effectiveDcSpec.rowsPerBlock;
-  const hallSizeValue =
-    preview.layout.colos.length > 1
+  const hallSizeValue = hasProblems
+    ? '—'
+    : preview.layout.colos.length > 1
       ? `${preview.layout.colos.length} colos × ${roomW} × ${roomD} m (${rowsPerColo} rows · ${preview.effectiveDcSpec.tilesPerRow} tiles/row)`
       : `${roomW} × ${roomD} m (${rowsPerColo} rows · ${preview.effectiveDcSpec.tilesPerRow} tiles/row)`;
 
@@ -451,16 +458,25 @@ export function GenerateLayoutDialog({
 
           <Section title="DC floorplan parameters">
             <p className="muted" style={{ margin: '0 0 8px' }}>
-              Leave any field blank to auto-size it from rack count, power, and floorplan aspect ratio.
+              Colo rows × Colo columns defaults to 1 × 1 when blank; leave row fields blank to auto-size from rack count and power.
             </p>
-            <div className="row2" style={{ marginBottom: 6 }}>
-              <Field label="Colos">
+            <div className="row3" style={{ marginBottom: 6 }}>
+              <Field label="Colo rows">
                 <input
-                  aria-label="Dialog colos"
+                  aria-label="Dialog colo rows"
                   inputMode="numeric"
-                  placeholder="auto"
-                  value={colosRaw}
-                  onChange={(e) => setColosRaw(e.target.value)}
+                  placeholder="1"
+                  value={coloRowsRaw}
+                  onChange={(e) => setColoRowsRaw(e.target.value)}
+                />
+              </Field>
+              <Field label="Colo columns">
+                <input
+                  aria-label="Dialog colo columns"
+                  inputMode="numeric"
+                  placeholder="1"
+                  value={coloColumnsRaw}
+                  onChange={(e) => setColoColumnsRaw(e.target.value)}
                 />
               </Field>
               <Field label="Colo power (kW)">
@@ -513,86 +529,89 @@ export function GenerateLayoutDialog({
             </div>
             {!dcInputsValid && (
               <p className="warn">
-                Colos, Row blocks, Rows / block, and Tiles / row must be positive integers; Colo power (kW) and Row power (kW) must be positive.
+                Colo rows, Colo columns, Row blocks, Rows / block, and Tiles / row must be positive integers; Colo power (kW) and Row power (kW) must be positive.
               </p>
             )}
           </Section>
 
           <Section title="Preview">
-            <WarningList warnings={preview.warnings} />
+            <WarningList warnings={[...preview.problems, ...preview.warnings]} />
             <StatGrid
               stats={[
                 {
                   label: 'Total racks',
                   value: preview.layout.assignments.length.toLocaleString('en-US'),
-                  warn: !hasMappedRacks,
+                  warn: hasProblems || !hasMappedRacks,
                 },
                 {
                   label: 'Hall size',
                   value: hallSizeValue,
+                  warn: hasProblems,
                 },
                 { label: 'Avg cable length', value: `${preview.averageCableLengthM.toFixed(1)} m` },
                 { label: 'Cross-rack cables', value: preview.cableStats.crossRackCables.toLocaleString('en-US') },
               ]}
             />
-            <div className="inspector-table-scroll">
-              <table className="table" aria-label="Per-colo layout preview">
-                <thead>
-                  <tr>
-                    <th>Colo</th>
-                    <th className="num">Stamps</th>
-                    <th className="num">Racks</th>
-                    <th className="num">Rack power / budget</th>
-                    <th className="num">Spare kW</th>
-                    <th className="num">Tiles used / total</th>
-                    <th className="num">Empty rows</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {preview.coloSummaries.map((c) => {
-                    const overPower = c.powerBudgetKw !== undefined && c.typicalW > c.powerBudgetKw * 1000 + 1e-6;
-                    return (
-                      <tr key={c.coloId} className={overPower ? 'warn' : ''}>
-                        <td>
-                          <b>{c.name}</b>
-                        </td>
-                        <td className="num">{c.stampCount.toLocaleString('en-US')}</td>
-                        <td className="num">{c.rackCount.toLocaleString('en-US')}</td>
-                        <td className="num">
-                          {c.powerBudgetKw !== undefined
-                            ? `${formatPreviewKw(c.rackPowerKw)} / ${formatPreviewKw(c.powerBudgetKw)} kW`
-                            : `${formatPreviewKw(c.rackPowerKw)} kW`}
-                        </td>
-                        <td className="num">
-                          {c.sparePowerKw !== undefined ? `${formatPreviewKw(c.sparePowerKw)} kW` : '—'}
-                        </td>
-                        <td className="num">{`${formatPreviewTiles(c.tilesUsed)} / ${c.totalTiles.toLocaleString('en-US')}`}</td>
-                        <td className="num">{c.emptyRows.toLocaleString('en-US')}</td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-                <tfoot>
-                  <tr>
-                    <td>
-                      {`Total (${preview.coloSummaries.length.toLocaleString('en-US')} ${preview.coloSummaries.length === 1 ? 'colo' : 'colos'})`}
-                    </td>
-                    <td className="num">{coloTotals.stamps.toLocaleString('en-US')}</td>
-                    <td className="num">{coloTotals.racks.toLocaleString('en-US')}</td>
-                    <td className="num">
-                      {coloTotals.powerBudgetKw !== undefined
-                        ? `${formatPreviewKw(coloTotals.rackPowerKw)} / ${formatPreviewKw(coloTotals.powerBudgetKw)} kW`
-                        : `${formatPreviewKw(coloTotals.rackPowerKw)} kW`}
-                    </td>
-                    <td className="num">
-                      {coloTotals.sparePowerKw !== undefined ? `${formatPreviewKw(coloTotals.sparePowerKw)} kW` : '—'}
-                    </td>
-                    <td className="num">{`${formatPreviewTiles(coloTotals.tilesUsed)} / ${coloTotals.totalTiles.toLocaleString('en-US')}`}</td>
-                    <td className="num">{coloTotals.emptyRows.toLocaleString('en-US')}</td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
+            {preview.coloSummaries.length > 0 && (
+              <div className="inspector-table-scroll">
+                <table className="table" aria-label="Per-colo layout preview">
+                  <thead>
+                    <tr>
+                      <th>Colo</th>
+                      <th className="num">Stamps</th>
+                      <th className="num">Racks</th>
+                      <th className="num">Rack power / budget</th>
+                      <th className="num">Spare kW</th>
+                      <th className="num">Tiles used / total</th>
+                      <th className="num">Empty rows</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preview.coloSummaries.map((c) => {
+                      const overPower = c.powerBudgetKw !== undefined && c.typicalW > c.powerBudgetKw * 1000 + 1e-6;
+                      return (
+                        <tr key={c.coloId} className={overPower ? 'warn' : ''}>
+                          <td>
+                            <b>{c.name}</b>
+                          </td>
+                          <td className="num">{c.stampCount.toLocaleString('en-US')}</td>
+                          <td className="num">{c.rackCount.toLocaleString('en-US')}</td>
+                          <td className="num">
+                            {c.powerBudgetKw !== undefined
+                              ? `${formatPreviewKw(c.rackPowerKw)} / ${formatPreviewKw(c.powerBudgetKw)} kW`
+                              : `${formatPreviewKw(c.rackPowerKw)} kW`}
+                          </td>
+                          <td className="num">
+                            {c.sparePowerKw !== undefined ? `${formatPreviewKw(c.sparePowerKw)} kW` : '—'}
+                          </td>
+                          <td className="num">{`${formatPreviewTiles(c.tilesUsed)} / ${c.totalTiles.toLocaleString('en-US')}`}</td>
+                          <td className="num">{c.emptyRows.toLocaleString('en-US')}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr>
+                      <td>
+                        {`Total (${preview.coloSummaries.length.toLocaleString('en-US')} ${preview.coloSummaries.length === 1 ? 'colo' : 'colos'})`}
+                      </td>
+                      <td className="num">{coloTotals.stamps.toLocaleString('en-US')}</td>
+                      <td className="num">{coloTotals.racks.toLocaleString('en-US')}</td>
+                      <td className="num">
+                        {coloTotals.powerBudgetKw !== undefined
+                          ? `${formatPreviewKw(coloTotals.rackPowerKw)} / ${formatPreviewKw(coloTotals.powerBudgetKw)} kW`
+                          : `${formatPreviewKw(coloTotals.rackPowerKw)} kW`}
+                      </td>
+                      <td className="num">
+                        {coloTotals.sparePowerKw !== undefined ? `${formatPreviewKw(coloTotals.sparePowerKw)} kW` : '—'}
+                      </td>
+                      <td className="num">{`${formatPreviewTiles(coloTotals.tilesUsed)} / ${coloTotals.totalTiles.toLocaleString('en-US')}`}</td>
+                      <td className="num">{coloTotals.emptyRows.toLocaleString('en-US')}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
             <div className="table-scroll">
               <table className="table">
                 <thead>
@@ -632,7 +651,7 @@ export function GenerateLayoutDialog({
                 </tbody>
               </table>
             </div>
-            {!hasMappedRacks && (
+            {!hasAnyMappedGroup && (
               <p className="warn">
                 Cannot generate an empty layout: map at least one device set group to an IT rack design in Rack Designer first.
               </p>
@@ -656,7 +675,13 @@ export function GenerateLayoutDialog({
           <Button
             variant="primary"
             disabled={!canSubmit}
-            title={!hasMappedRacks ? 'Map at least one device set group to an IT rack design first' : undefined}
+            title={
+              !hasAnyMappedGroup
+                ? 'Map at least one device set group to an IT rack design first'
+                : hasProblems
+                  ? preview.problems[0]
+                  : undefined
+            }
             onClick={submit}
           >
             {existingMatch ? 'Replace Layout' : 'Generate'}

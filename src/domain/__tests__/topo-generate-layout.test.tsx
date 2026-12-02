@@ -493,7 +493,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     expect(warmCommit.layout.colos[0]!.rows).toHaveLength(576);
   }, 15_000);
 
-  it('auto-sizes cleared DC floorplan fields in GenerateLayoutDialog when YAML dc: exists and writes back expanded dimensions on hall overflow', async () => {
+  it('blocks insufficient DC grid/row/tile capacity in GenerateLayoutDialog, auto-sizes cleared fields, and previews all grid colos including empty rooms', async () => {
     class FakeStyle {
       private vars = new Map<string, string>();
       setProperty(k: string, v: string) {
@@ -842,22 +842,26 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         );
       });
 
-      // 1. Even when YAML `dc:` (`row_blocks: 1`) overflows to 2 blocks, initial mount synthesizes only once.
+      // 1. When YAML `dc:` (`1 × 1` grid, `1 × 2 = 2` rows, `2` tiles/row) cannot fit 2 SUs (4 rows), initial mount synthesizes once,
+      //    shows the blocking `needs 2 colos, the DC has 1 (1 × 1)` problem, and disables `Generate`.
       expect(synthSpy).toHaveBeenCalledTimes(1);
 
       const findInputByAria = (aria: string): FakeElement =>
         container.queryAll((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === aria)[0]!;
 
-      const colosInput = findInputByAria('Dialog colos');
+      const coloRowsInput = findInputByAria('Dialog colo rows');
+      const coloColumnsInput = findInputByAria('Dialog colo columns');
       const coloPowerKwInput = findInputByAria('Dialog colo power (kW)');
       const rowBlocksInput = findInputByAria('Dialog row blocks');
       const rowsPerBlockInput = findInputByAria('Dialog rows per block');
       const tilesPerRowInput = findInputByAria('Dialog tiles per row');
       const rowPowerKwInput = findInputByAria('Dialog row power (kW)');
 
-      expect(colosInput.getAttribute('placeholder')).toBe('auto');
+      expect(coloRowsInput.getAttribute('placeholder')).toBe('1');
+      expect(coloColumnsInput.getAttribute('placeholder')).toBe('1');
       expect(coloPowerKwInput.getAttribute('placeholder')).toBe('no limit');
-      expect(colosInput.value).toBe('');
+      expect(coloRowsInput.value).toBe('');
+      expect(coloColumnsInput.value).toBe('');
       expect(coloPowerKwInput.value).toBe('');
 
       for (const inp of [rowBlocksInput, rowsPerBlockInput, tilesPerRowInput, rowPowerKwInput]) {
@@ -868,35 +872,17 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       expect(tilesPerRowInput.value).toBe('2');
       expect(rowPowerKwInput.value).toBe('200');
 
-      // Initial preview already shows the expanded 4-row hall geometry alongside the overflow warning.
-      expect(container.textContent).toContain('4 rows · 2 tiles/row');
-      expect(container.textContent).toContain('Hall capacity overflow: topology requires 4 rows');
+      expect(container.textContent).toContain('needs 2 colos, the DC has 1 (1 × 1)');
 
-      // 2. Submitting directly on overflow writes expanded `row_blocks: 2` (never stale `row_blocks: 1`) back to YAML.
       const findGenerateBtn = (): FakeElement =>
         container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent === 'Generate')[0]!;
 
+      expect(findGenerateBtn().disabled).toBe(true);
       act(() => {
         findGenerateBtn().dispatchEvent(new FakeEvent('click', { bubbles: true, cancelable: true }));
       });
-      expect(confirmedCommit).toBeDefined();
-      expect(confirmedCommit!.layout.colos[0]!.rows.map((r) => r.name)).toEqual(['R01', 'R02', 'R03', 'R04']);
-      expect(floorWarnings(confirmedCommit!.layout)).toEqual([]);
-      expect(computeDcMetrics(lib, designs, confirmedCommit!.layout).warnings).toEqual([]);
-      expect(confirmedCommit!.nextSource).toContain('C01-R03-{01-02}');
-      expect(confirmedCommit!.nextSource).toContain('C01-R04-01');
-      const overflowParsed = parseVirtual(confirmedCommit!.nextSource);
-      expect(overflowParsed.problems).toEqual([]);
-      expect(overflowParsed.dc).toEqual({
-        id: 'hall-a',
-        rowBlocks: 2,
-        rowsPerBlock: 2,
-        tilesPerRow: 2,
-        rowPowerKw: 200,
-      });
-      expect(formatDcSpecSummary(overflowParsed.dc)).toBe('4 rows × 2 tiles per colo · 800 kW per colo');
+      expect(confirmedCommit).toBeUndefined();
 
-      // 3. Clearing `Row blocks` and `Tiles / row` auto-sizes both in the layout and removes them from YAML `dc:`.
       const setInputValue = (inp: FakeElement, next: string) => {
         const setter = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!;
         act(() => {
@@ -906,13 +892,45 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         });
       };
 
+      // 2. Setting `Colo rows = 1` alone (without `Colo columns`) shows `dc.colo_rows and dc.colo_columns go together` and stays disabled;
+      //    completing `Colo columns = 2` enables `Generate` and places the 2 SUs across `C01` and `C02`.
+      setInputValue(coloRowsInput, '1');
+      expect(container.textContent).toContain('dc.colo_rows and dc.colo_columns go together');
+      expect(findGenerateBtn().disabled).toBe(true);
+
+      setInputValue(coloColumnsInput, '2');
+      expect(findGenerateBtn().disabled).toBe(false);
+      act(() => {
+        findGenerateBtn().dispatchEvent(new FakeEvent('click', { bubbles: true, cancelable: true }));
+      });
+      expect(confirmedCommit).toBeDefined();
+      expect(confirmedCommit!.layout.colos.map((c) => c.name)).toEqual(['C01', 'C02']);
+      expect(floorWarnings(confirmedCommit!.layout)).toEqual([]);
+      expect(computeDcMetrics(lib, designs, confirmedCommit!.layout).warnings).toEqual([]);
+      const twoColoParsed = parseVirtual(confirmedCommit!.nextSource);
+      expect(twoColoParsed.problems).toEqual([]);
+      expect(twoColoParsed.dc).toEqual({
+        id: 'hall-a',
+        coloRows: 1,
+        coloColumns: 2,
+        rowBlocks: 1,
+        rowsPerBlock: 2,
+        tilesPerRow: 2,
+        rowPowerKw: 200,
+      });
+      expect(formatDcSpecSummary(twoColoParsed.dc)).toBe('1 × 2 = 2 colos × 2 rows × 2 tiles · 400 kW per colo · 800 kW DC');
+
+      // 3. Clearing `Colo rows`, `Colo columns`, `Row blocks`, and `Tiles / row` auto-sizes `1 × 1` to `2 rows · 8 tiles/row`
+      //    and removes those keys from YAML `dc:`.
       confirmedCommit = undefined;
+      setInputValue(coloRowsInput, '');
+      setInputValue(coloColumnsInput, '');
       setInputValue(rowBlocksInput, '');
       setInputValue(tilesPerRowInput, '');
 
       expect(rowBlocksInput.value).toBe('');
       expect(tilesPerRowInput.value).toBe('');
-      expect(container.textContent).not.toContain('Hall capacity overflow');
+      expect(findGenerateBtn().disabled).toBe(false);
       expect(container.textContent).toContain('2 rows · 8 tiles/row');
 
       act(() => {
@@ -945,10 +963,12 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         id: 'hall-a',
       });
 
-      // 4b. Setting `Colo power (kW)` and `Colos` splits the 2 SUs across colos in the per-colo preview table and writes `colos` + `colo_power_kw` back to YAML.
+      // 4b. Setting `Colo rows = 1`, `Colo columns = 3`, and `Colo power (kW) = 25` previews all 3 colos (including empty `C03`)
+      //     and writes `dc` keys back in canonical order (`id, colo_rows, colo_columns, colo_power_kw, ...`).
       confirmedCommit = undefined;
+      setInputValue(coloRowsInput, '1');
+      setInputValue(coloColumnsInput, '3');
       setInputValue(coloPowerKwInput, '25');
-      setInputValue(colosInput, '3');
       setInputValue(rowBlocksInput, '1');
       setInputValue(rowsPerBlockInput, '2');
       setInputValue(tilesPerRowInput, '4');
@@ -961,6 +981,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       expect(previewTable.textContent).toContain('C01');
       expect(previewTable.textContent).toContain('C02');
       expect(previewTable.textContent).toContain('C03');
+      expect(previewTable.textContent).toContain('0 / 25 kW');
       expect(previewTable.textContent).toContain('Total (3 colos)');
 
       act(() => {
@@ -968,10 +989,24 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       });
       expect(confirmedCommit).toBeDefined();
       expect(confirmedCommit!.layout.colos.map((c) => c.name)).toEqual(['C01', 'C02', 'C03']);
+      expect(confirmedCommit!.layout.colos[2]!.rows).toHaveLength(2);
+      expect(confirmedCommit!.synthesis.coloSummaries[2]!.rackCount).toBe(0);
       const multiColoParsed = parseVirtual(confirmedCommit!.nextSource);
       expect(multiColoParsed.problems).toEqual([]);
+      expect(Object.keys(topoDoc(confirmedCommit!.nextSource).dc as Record<string, unknown>)).toEqual([
+        'id',
+        'colo_rows',
+        'colo_columns',
+        'colo_power_kw',
+        'row_blocks',
+        'rows_per_block',
+        'tiles_per_row',
+        'row_power_kw',
+      ]);
       expect(multiColoParsed.dc).toEqual({
         id: 'hall-a',
+        coloRows: 1,
+        coloColumns: 3,
         coloPowerKw: 25,
         rowBlocks: 1,
         rowsPerBlock: 2,
@@ -988,7 +1023,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       g.IS_REACT_ACT_ENVIRONMENT = prevAct;
     }
 
-    // 5. `tiles_per_row` overflow (wide 2-tile rack on `tiles_per_row: 1`) expands row `tileCount` and writes back `tiles_per_row: 2`.
+    // 5. `tiles_per_row` insufficient capacity (wide 2-tile rack on `tiles_per_row: 1`) returns a blocking problem without expanding rows/tiles.
     const wideServerRack = {
       ...newDesign('wide-srv-800', 'Wide 800mm Server Rack', 'server-48ru-800', 'WSRV'),
       placements: [
@@ -996,7 +1031,6 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       ],
     };
     const wideDesigns = [wideServerRack];
-    const wideLookup: DesignLookup = (id) => wideDesigns.find((d) => d.id === id);
     const narrowHallSource = [
       'topology: narrow-hall',
       'version: 1',
@@ -1030,17 +1064,10 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       existingLayouts: [],
       layoutName: 'narrow-hall',
     });
-    expect(wideCommit.synthesis.warnings.some((w) => w.includes('exceeding tiles_per_row (1)'))).toBe(true);
-    expect(wideCommit.layout.colos[0]!.rows.map((r) => r.tileCount)).toEqual([2, 2]);
-    expect(floorWarnings(wideCommit.layout)).toEqual([]);
-    expect(computeDcMetrics(lib, wideLookup, wideCommit.layout).warnings).toEqual([]);
-    expect(parseVirtual(wideCommit.nextSource).dc).toEqual({
-      id: 'narrow-a',
-      rowBlocks: 1,
-      rowsPerBlock: 2,
-      tilesPerRow: 2,
-      rowPowerKw: 200,
-    });
+    expect(wideCommit.synthesis.problems.some((p) => p.includes('exceeding tiles_per_row (1)'))).toBe(true);
+    expect(wideCommit.layout.colos).toEqual([]);
+    expect(wideCommit.layout.assignments).toEqual([]);
+    expect(wideCommit.nextSource).toBe(narrowHallSource);
   });
 
   it('honors group row_position (center vs ends) in GenerateLayoutDialog and buildGeneratedLayoutCommit', () => {
@@ -1627,14 +1654,16 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       const findInputByAria = (aria: string): FakeElement =>
         container.queryAll((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === aria)[0]!;
 
-      const colosInput = findInputByAria('Dialog colos');
+      const coloRowsInput = findInputByAria('Dialog colo rows');
+      const coloColumnsInput = findInputByAria('Dialog colo columns');
       const coloPowerKwInput = findInputByAria('Dialog colo power (kW)');
       const rowBlocksInput = findInputByAria('Dialog row blocks');
       const rowsPerBlockInput = findInputByAria('Dialog rows per block');
       const tilesPerRowInput = findInputByAria('Dialog tiles per row');
       const rowPowerKwInput = findInputByAria('Dialog row power (kW)');
 
-      expect(colosInput.value).toBe('');
+      expect(coloRowsInput.value).toBe('');
+      expect(coloColumnsInput.value).toBe('');
       expect(coloPowerKwInput.value).toBe('');
       expect(rowBlocksInput.value).toBe('');
       expect(rowsPerBlockInput.value).toBe('');
@@ -1655,9 +1684,9 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       expect(topoDoc(confirmedCommit!.nextSource).dc).toBeUndefined();
       expect(parseVirtual(confirmedCommit!.nextSource).problems).toEqual([]);
 
-      // 3. Setting `Colo power (kW)` to `500` without touching the blank `Colos` or row fields auto-sizes per-colo rows to 13
-      //    (`38.4 × 18.4 m`, `C01` `312 / 312` tiles with `0` empty rows) instead of locking to 16 rows,
-      //    and `Generate` writes back only `colo_power_kw: 500` while keeping `colos` and row fields unset (auto).
+      // 3. Setting `Colo power (kW)` to `500` on the default `1 × 1` grid blocks with `needs 2 colos, the DC has 1 (1 × 1)`;
+      //    setting `Colo rows = 1`, `Colo columns = 2` auto-sizes per-colo rows to 13 (`2 colos × 38.4 × 18.4 m`)
+      //    and writes back `colo_rows: 1, colo_columns: 2, colo_power_kw: 500` while keeping row fields unset (auto).
       const setInputValue = (inp: FakeElement, next: string) => {
         const setter = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!;
         act(() => {
@@ -1669,7 +1698,12 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
 
       confirmedCommit = undefined;
       setInputValue(coloPowerKwInput, '500');
+      expect(container.textContent).toContain('needs 2 colos, the DC has 1 (1 × 1)');
+      expect(findGenerateBtn().disabled).toBe(true);
 
+      setInputValue(coloRowsInput, '1');
+      setInputValue(coloColumnsInput, '2');
+      expect(findGenerateBtn().disabled).toBe(false);
       expect(container.textContent).toContain('2 colos × 38.4 × 18.4 m (13 rows · 24 tiles/row)');
       expect(container.textContent).not.toContain('2 colos × 45.6 × 18.4 m (16 rows · 24 tiles/row)');
 
@@ -1694,11 +1728,13 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       const splitParsed = parseVirtual(confirmedCommit!.nextSource);
       expect(splitParsed.problems).toEqual([]);
       expect(topoDoc(confirmedCommit!.nextSource).dc).toEqual({
+        colo_rows: 1,
+        colo_columns: 2,
         colo_power_kw: 500,
       });
 
       // 4. Partial YAML `dc:` (`id` + `tiles_per_row`) pre-fills only `Tiles / row`, leaves unset row fields blank,
-      //    auto-sizes per-colo rows when `Colos = 4` is entered, and writes back only present + user-set keys.
+      //    auto-sizes per-colo rows when `2 × 2` (`4` colos) is entered, and writes back only present + user-set keys.
       const partialSource = `dc:\n  id: dc-east\n  tiles_per_row: 24\n${fabricSource}`;
       const partialTopo: Topology = { ...fabricTopo, id: 'partial-dc', source: partialSource };
       const partialVirtual = parseVirtual(partialSource);
@@ -1722,14 +1758,16 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         );
       });
 
-      expect(findInputByAria('Dialog colos').value).toBe('');
+      expect(findInputByAria('Dialog colo rows').value).toBe('');
+      expect(findInputByAria('Dialog colo columns').value).toBe('');
       expect(findInputByAria('Dialog colo power (kW)').value).toBe('');
       expect(findInputByAria('Dialog row blocks').value).toBe('');
       expect(findInputByAria('Dialog rows per block').value).toBe('');
       expect(findInputByAria('Dialog tiles per row').value).toBe('24');
       expect(findInputByAria('Dialog row power (kW)').value).toBe('');
 
-      setInputValue(findInputByAria('Dialog colos'), '4');
+      setInputValue(findInputByAria('Dialog colo rows'), '2');
+      setInputValue(findInputByAria('Dialog colo columns'), '2');
       expect(container.textContent).toContain('4 colos × 16.8 × 18.4 m (4 rows · 24 tiles/row)');
 
       act(() => {
@@ -1739,6 +1777,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       expect(confirmedCommit!.synthesis.coloSummaries.every((s) => s.emptyRows === 0)).toBe(true);
       expect(topoDoc(confirmedCommit!.nextSource).dc).toEqual({
         id: 'dc-east',
+        colo_rows: 2,
+        colo_columns: 2,
         tiles_per_row: 24,
       });
     } finally {
@@ -1776,6 +1816,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       'topology: clos-pod',
       'version: 1',
       'dc:',
+      '  colo_rows: 1',
+      '  colo_columns: 2',
       '  colo_power_kw: 120',
       'device_set_groups:',
       '  server:',
@@ -2201,15 +2243,17 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         });
       };
 
-      expect(findInputByAria('Dialog colos').value).toBe('4');
+      expect(findInputByAria('Dialog colo rows').value).toBe('2');
+      expect(findInputByAria('Dialog colo columns').value).toBe('2');
       expect(findInputByAria('Dialog colo power (kW)').value).toBe('');
       expect(findInputByAria('Dialog row blocks').value).toBe('4');
       expect(findInputByAria('Dialog rows per block').value).toBe('');
       expect(findInputByAria('Dialog tiles per row').value).toBe('16');
       expect(findInputByAria('Dialog row power (kW)').value).toBe('300');
 
-      // 1. Clear pre-filled floorplan fields to blank (`auto`) and enter `35` in `Colo power (kW)`.
-      setInputValue(findInputByAria('Dialog colos'), '');
+      // 1. Set grid to `1 × 2`, clear pre-filled row floorplan fields to blank (`auto`), and enter `35` in `Colo power (kW)`.
+      setInputValue(findInputByAria('Dialog colo rows'), '1');
+      setInputValue(findInputByAria('Dialog colo columns'), '2');
       setInputValue(findInputByAria('Dialog row blocks'), '');
       setInputValue(findInputByAria('Dialog tiles per row'), '');
       setInputValue(findInputByAria('Dialog row power (kW)'), '');
@@ -2225,15 +2269,18 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       expect(floorWarnings(confirmedCommit!.layout)).toEqual([]);
       expect(computeDcMetrics(lib, designs, confirmedCommit!.layout).warnings).toEqual([]);
 
-      // Cleared fields (`colos`, `row_blocks`, `tiles_per_row`, `row_power_kw`) are removed from `dc:`, leaving only `colo_power_kw: 35`.
+      // Cleared row fields (`row_blocks`, `tiles_per_row`, `row_power_kw`) are removed from `dc:`, leaving `colo_rows`, `colo_columns`, and `colo_power_kw`.
       const afterGenerateParsed = parseVirtual(confirmedCommit!.nextSource);
       expect(afterGenerateParsed.problems).toEqual([]);
       expect(topoDoc(confirmedCommit!.nextSource).dc).toEqual({
+        colo_rows: 1,
+        colo_columns: 2,
         colo_power_kw: 35,
       });
-      expect(formatDcSpecSummary(afterGenerateParsed.dc)).toBe('35 kW per colo');
+      expect(formatDcSpecSummary(afterGenerateParsed.dc)).toBe('1 × 2 = 2 colos · 35 kW per colo · 70 kW DC');
 
-      // 2. Reopening `GenerateLayoutDialog` keeps cleared fields blank (`auto`) so changing `Colo power (kW)` to `100` re-auto-sizes to 1 colo.
+      // 2. Reopening `GenerateLayoutDialog`, clearing `Colo rows` and `Colo columns` to blank (`1 × 1` default),
+      //    and changing `Colo power (kW)` to `100` re-auto-sizes to 1 colo and removes `colo_rows` / `colo_columns`.
       const updatedTopo: Topology = { ...prefilledTopo, source: confirmedCommit!.nextSource };
       const firstLayout = confirmedCommit!.layout;
       confirmedCommit = undefined;
@@ -2255,13 +2302,16 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         );
       });
 
-      expect(findInputByAria('Dialog colos').value).toBe('');
+      expect(findInputByAria('Dialog colo rows').value).toBe('1');
+      expect(findInputByAria('Dialog colo columns').value).toBe('2');
       expect(findInputByAria('Dialog colo power (kW)').value).toBe('35');
       expect(findInputByAria('Dialog row blocks').value).toBe('');
       expect(findInputByAria('Dialog rows per block').value).toBe('');
       expect(findInputByAria('Dialog tiles per row').value).toBe('');
       expect(findInputByAria('Dialog row power (kW)').value).toBe('');
 
+      setInputValue(findInputByAria('Dialog colo rows'), '');
+      setInputValue(findInputByAria('Dialog colo columns'), '');
       setInputValue(findInputByAria('Dialog colo power (kW)'), '100');
       expect(container.textContent).not.toContain('2 colos ×');
       expect(container.textContent).toContain('2 rows · 20 tiles/row');
@@ -2291,31 +2341,28 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       g.IS_REACT_ACT_ENVIRONMENT = prevAct;
     }
 
-    // 4. Explicit `row_blocks: 1` overflow (when `Row blocks` is NOT cleared to auto) writes back expanded `row_blocks: 2`,
-    //    and inline flow-map `dc: { ... }` keeps inline flow formatting when cleared fields are replaced.
-    const overflowRowBlocksSource = prefilledSource.replace(
+    // 4. Explicit `row_blocks: 1, rows_per_block: 1` (`1` row in `1 × 1`) when topology needs 2 rows returns `needs 2 colos, the DC has 1 (1 × 1)`
+    //    without mutating YAML, and inline flow-map `dc: { ... }` keeps inline flow formatting when cleared fields are replaced.
+    const underSizedRowBlocksSource = prefilledSource.replace(
       'dc:\n  colo_rows: 2\n  colo_columns: 2\n  row_blocks: 4\n  tiles_per_row: 16\n  row_power_kw: 300',
       'dc:\n  row_blocks: 1\n  rows_per_block: 1\n  tiles_per_row: 20\n  row_power_kw: 300',
     );
-    const overflowRowBlocksVirt = parseVirtual(overflowRowBlocksSource);
-    const overflowRowBlocksCommit = buildGeneratedLayoutCommit({
-      topo: { name: 'New topology', source: overflowRowBlocksSource },
-      virtual: overflowRowBlocksVirt,
+    const underSizedRowBlocksVirt = parseVirtual(underSizedRowBlocksSource);
+    const underSizedRowBlocksCommit = buildGeneratedLayoutCommit({
+      topo: { name: 'New topology', source: underSizedRowBlocksSource },
+      virtual: underSizedRowBlocksVirt,
       lib,
       rackDesigns,
       existingLayouts: [],
       layoutName: 'New topology',
-      dcSpec: overflowRowBlocksVirt.dc,
+      dcSpec: underSizedRowBlocksVirt.dc,
     });
-    expect(topoDoc(overflowRowBlocksCommit.nextSource).dc).toEqual({
-      row_blocks: 2,
-      rows_per_block: 1,
-      tiles_per_row: 20,
-      row_power_kw: 300,
-    });
+    expect(underSizedRowBlocksCommit.synthesis.problems).toEqual(['needs 2 colos, the DC has 1 (1 × 1)']);
+    expect(underSizedRowBlocksCommit.layout.assignments).toEqual([]);
+    expect(underSizedRowBlocksCommit.nextSource).toBe(underSizedRowBlocksSource);
 
     const inlineFlowSource = prefilledSource.replace(
-      'dc:\n  colo_rows: 2\n  colo_columns: 2\n  row_blocks: 4\n  tiles_per_row: 16\n  row_power_kw: 300',
+      'dc:\n  colo_rows: 2\\n  colo_columns: 2\\n  row_blocks: 4\\n  tiles_per_row: 16\\n  row_power_kw: 300'.replaceAll('\\n', '\n'),
       'dc: { colo_rows: 2, colo_columns: 2 }',
     );
     const inlineFlowVirt = parseVirtual(inlineFlowSource);
@@ -2326,8 +2373,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       rackDesigns,
       existingLayouts: [],
       layoutName: 'New topology',
-      dcSpec: { coloPowerKw: 35 },
+      dcSpec: { coloPowerKw: 100 },
     });
-    expect(inlineFlowCommit.nextSource).toContain('dc: { colo_power_kw: 35 }\n');
+    expect(inlineFlowCommit.nextSource).toContain('dc: { colo_power_kw: 100 }\n');
   });
 });

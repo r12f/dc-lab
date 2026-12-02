@@ -42,7 +42,8 @@ import {
 
 export interface DcFloorplanSpec {
   id?: string;
-  colos?: number;
+  coloRows?: number;
+  coloColumns?: number;
   coloPowerKw?: number;
   rowBlocks?: number;
   rowsPerBlock?: number;
@@ -52,7 +53,8 @@ export interface DcFloorplanSpec {
 
 export interface EffectiveDcFloorplanSpec {
   id?: string;
-  colos?: number;
+  coloRows?: number;
+  coloColumns?: number;
   coloPowerKw?: number;
   rowBlocks: number;
   rowsPerBlock: number;
@@ -133,8 +135,6 @@ export interface CableLengthStats {
   maxCrossRackLengthM: number;
 }
 
-export type UpperTierPlacementStrategy = 'center' | 'spread';
-
 export interface SynthesizeDcLayoutOptions {
   topo: VirtualTopo;
   rackDesigns: readonly RackDesign[];
@@ -143,7 +143,6 @@ export interface SynthesizeDcLayoutOptions {
   layoutName?: string;
   dcSpec?: DcFloorplanSpec;
   groupRackDesignOverrides?: Record<string, string>;
-  upperTierPlacement?: UpperTierPlacementStrategy;
 }
 
 export interface SynthesizedDcLayoutResult {
@@ -155,6 +154,7 @@ export interface SynthesizedDcLayoutResult {
   mapping: SynthesizedGroupMapping[];
   cableStats: CableLengthStats;
   averageCableLengthM: number;
+  problems: string[];
   warnings: string[];
 }
 
@@ -2524,30 +2524,42 @@ function buildRowPlanForSpec(
   return { lowerUnits, upperChunks, totalMinRows };
 }
 
-function extractRawDcSpec(topo: VirtualTopo, override?: DcFloorplanSpec): DcFloorplanSpec {
+interface ExtractedDcFloorplanSpec extends DcFloorplanSpec {
+  readonly incompleteColoGrid: boolean;
+}
+
+function extractRawDcSpec(topo: VirtualTopo, override?: DcFloorplanSpec): ExtractedDcFloorplanSpec {
   const raw = (topo.dc ?? {}) as Record<string, unknown>;
   const rawId = typeof raw.id === 'string' && raw.id ? raw.id : undefined;
   const posInt = (v: unknown) => (typeof v === 'number' && Number.isInteger(v) && v >= 1 ? v : undefined);
   const posNum = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
   if (override !== undefined) {
+    const coloRows = posInt(override.coloRows);
+    const coloColumns = posInt(override.coloColumns);
     return {
       id: (typeof override.id === 'string' && override.id ? override.id : undefined) ?? rawId,
-      colos: posInt(override.colos),
+      coloRows,
+      coloColumns,
       coloPowerKw: posNum(override.coloPowerKw),
       rowBlocks: posInt(override.rowBlocks),
       rowsPerBlock: posInt(override.rowsPerBlock),
       tilesPerRow: posInt(override.tilesPerRow),
       rowPowerKw: posNum(override.rowPowerKw),
+      incompleteColoGrid: (coloRows !== undefined) !== (coloColumns !== undefined),
     };
   }
+  const coloRows = posInt(raw.coloRows ?? raw.colo_rows);
+  const coloColumns = posInt(raw.coloColumns ?? raw.colo_columns);
   return {
     id: rawId,
-    colos: posInt(raw.colos),
+    coloRows,
+    coloColumns,
     coloPowerKw: posNum(raw.coloPowerKw ?? raw.colo_power_kw),
     rowBlocks: posInt(raw.rowBlocks ?? raw.row_blocks),
     rowsPerBlock: posInt(raw.rowsPerBlock ?? raw.rows_per_block),
     tilesPerRow: posInt(raw.tilesPerRow ?? raw.tiles_per_row),
     rowPowerKw: posNum(raw.rowPowerKw ?? raw.row_power_kw),
+    incompleteColoGrid: (coloRows !== undefined) !== (coloColumns !== undefined),
   };
 }
 
@@ -3043,8 +3055,8 @@ function assignTemplatesTo2DFloorplan(
   return rowAssignment;
 }
 
-interface MultiColoPlacementPlan {
-  readonly coloCount: number;
+interface FixedGridPlacementPlan {
+  readonly fits: boolean;
   readonly minNeededColos: number;
   readonly rowTemplatesByColo: readonly (readonly (CompiledRowTemplate | undefined)[])[];
   readonly stampCountByColo: readonly number[];
@@ -3170,8 +3182,6 @@ function buildContiguousColoRowArray(
     return rowAssignment;
   }
 
-  // Insert `upperTemplatesInColo` at a whole-stamp boundary closest to `floor(nLowerRows / 2)` so populated rows run
-  // contiguously from `0 .. (nLowerRows + nUpper - 1)` (west end) and empty rows sit together at the east end.
   let bestPrefixUnits = 0;
   let bestDiff = Infinity;
   let accRows = 0;
@@ -3204,23 +3214,142 @@ function buildContiguousColoRowArray(
   return rowAssignment;
 }
 
-function assignTemplatesAcrossColos(
+function buildColoRowArrayWithTargets(
+  rowsPerColo: number,
+  coloIdx: number,
+  dcRowX: Float64Array,
+  dcRowY: Float64Array,
+  lowerUnitsInColo: readonly LowerStampUnit[],
+  upperEntriesInColo: readonly { template: CompiledRowTemplate; targetX: number; targetY: number; weight: number }[],
+): (CompiledRowTemplate | undefined)[] {
+  const nUpper = upperEntriesInColo.length;
+  if (nUpper === 0) return buildContiguousColoRowArray(rowsPerColo, lowerUnitsInColo, []);
+  let nLowerRows = 0;
+  let hasMultiRowUnit = false;
+  for (let i = 0; i < lowerUnitsInColo.length; i++) {
+    const len = lowerUnitsInColo[i].templates.length;
+    nLowerRows += len;
+    if (len >= 2) hasMultiRowUnit = true;
+  }
+  const nPop = Math.min(rowsPerColo, nLowerRows + nUpper);
+  const rowAssignment = new Array<CompiledRowTemplate | undefined>(rowsPerColo).fill(undefined);
+  if (nLowerRows === 0) {
+    for (let h = 0; h < nUpper && h < rowsPerColo; h++) {
+      rowAssignment[h] = upperEntriesInColo[h].template;
+    }
+    return rowAssignment;
+  }
+
+  const rowBase = coloIdx * rowsPerColo;
+  if (!hasMultiRowUnit) {
+    // Every lower unit is 1 row: claim the `nUpper` rows inside `0 .. nPop - 1` closest to each upper chunk's peer target,
+    // keeping populated rows contiguous `0 .. nPop - 1` from the west end and empty rows at `nPop .. rowsPerColo - 1`.
+    const claimed = new Int32Array(nPop).fill(-1);
+    const priority = Array.from({ length: nUpper }, (_, idx) => idx).sort(
+      (a, b) => upperEntriesInColo[b].weight - upperEntriesInColo[a].weight || a - b,
+    );
+    for (let p = 0; p < priority.length; p++) {
+      const h = priority[p];
+      const entry = upperEntriesInColo[h];
+      let bestR = -1;
+      let bestDist = Infinity;
+      for (let r = 0; r < nPop; r++) {
+        if (claimed[r] >= 0) continue;
+        const d = Math.abs(dcRowX[rowBase + r] - entry.targetX) + Math.abs(dcRowY[rowBase + r] - entry.targetY);
+        if (d < bestDist - EPS || (Math.abs(d - bestDist) <= EPS && (bestR < 0 || r < bestR))) {
+          bestDist = d;
+          bestR = r;
+        }
+      }
+      if (bestR >= 0) claimed[bestR] = h;
+    }
+    // Re-order claimed slots in ascending `h` order when upper chunks share a tier/region so adjacent planes stay contiguous.
+    const claimedSlots: number[] = [];
+    for (let r = 0; r < nPop; r++) {
+      if (claimed[r] >= 0) claimedSlots.push(r);
+    }
+    let uCursor = 0;
+    let hCursor = 0;
+    const upperSlotSet = new Uint8Array(nPop);
+    for (let i = 0; i < claimedSlots.length; i++) upperSlotSet[claimedSlots[i]] = 1;
+    for (let r = 0; r < nPop; r++) {
+      if (upperSlotSet[r] && hCursor < nUpper) {
+        rowAssignment[r] = upperEntriesInColo[hCursor++].template;
+      } else if (uCursor < lowerUnitsInColo.length) {
+        rowAssignment[r] = lowerUnitsInColo[uCursor++].templates[0];
+      }
+    }
+    return rowAssignment;
+  }
+
+  // Multi-row stamps: evaluate every whole-stamp boundary `prefixUnits` in `0 .. lowerUnitsInColo.length` so no stamp splits.
+  let bestPrefix = 0;
+  let bestCost = Infinity;
+  let accRows = 0;
+  for (let uIdx = 0; uIdx <= lowerUnitsInColo.length; uIdx++) {
+    if (accRows + nUpper <= nPop) {
+      let cost = 0;
+      for (let h = 0; h < nUpper; h++) {
+        const r = accRows + h;
+        const entry = upperEntriesInColo[h];
+        const w = Math.max(1, entry.weight);
+        cost += w * (Math.abs(dcRowX[rowBase + r] - entry.targetX) + Math.abs(dcRowY[rowBase + r] - entry.targetY));
+      }
+      if (cost < bestCost - EPS) {
+        bestCost = cost;
+        bestPrefix = uIdx;
+      }
+    }
+    if (uIdx < lowerUnitsInColo.length) accRows += lowerUnitsInColo[uIdx].templates.length;
+  }
+
+  let cursor = 0;
+  for (let u = 0; u < bestPrefix; u++) {
+    const tpls = lowerUnitsInColo[u].templates;
+    for (let t = 0; t < tpls.length && cursor < rowsPerColo; t++) {
+      rowAssignment[cursor++] = tpls[t];
+    }
+  }
+  for (let h = 0; h < nUpper && cursor < rowsPerColo; h++) {
+    rowAssignment[cursor++] = upperEntriesInColo[h].template;
+  }
+  for (let u = bestPrefix; u < lowerUnitsInColo.length; u++) {
+    const tpls = lowerUnitsInColo[u].templates;
+    for (let t = 0; t < tpls.length && cursor < rowsPerColo; t++) {
+      rowAssignment[cursor++] = tpls[t];
+    }
+  }
+  return rowAssignment;
+}
+
+/**
+ * Places lower-tier stamp units and upper-tier chunks onto the fixed `gridRows × gridCols` colo grid:
+ * 1. Computes the exact minimum colo count `minNeededColos` required to fit all whole stamps and upper-tier rows
+ *    within `rowsPerColo` and `coloPowerW`; returns `fits: false` without overflowing if `minNeededColos > gridRows * gridCols`.
+ * 2. When `H > 0`, minimizes cross-rack cable length tier by tier via alternating exact-`L1` row-slot selection,
+ *    nearest-colo stamp refill up to `coloPowerW` / `rowsPerColo`, and discrete multi-step upper-chunk move descent.
+ */
+function assignTemplatesAcrossColoGrid(
   lowerUnits: readonly LowerStampUnit[],
   upperChunks: readonly UpperRowChunk[],
-  rowsPerColo: number,
-  configuredColos: number | undefined,
+  gridRows: number,
+  gridCols: number,
+  rowBlocks: number,
+  rowsPerBlock: number,
+  tilesPerRow: number,
+  rowTileDepthMm: number,
   coloPowerW: number | undefined,
   room: { widthMm: number; depthMm: number },
   graph: RackGraph,
-  upperTierPlacement: UpperTierPlacementStrategy,
-): MultiColoPlacementPlan {
+): FixedGridPlacementPlan {
+  const coloCount = gridRows * gridCols;
+  const rowsPerColo = rowBlocks * rowsPerBlock;
   const U = lowerUnits.length;
   const H = upperChunks.length;
 
   if (U === 0 && H === 0) {
-    const coloCount = Math.max(1, configuredColos ?? 1);
     return {
-      coloCount,
+      fits: true,
       minNeededColos: 1,
       rowTemplatesByColo: Array.from({ length: coloCount }, () =>
         new Array<CompiledRowTemplate | undefined>(rowsPerColo).fill(undefined),
@@ -3228,150 +3357,6 @@ function assignTemplatesAcrossColos(
       stampCountByColo: new Array<number>(coloCount).fill(0),
     };
   }
-
-  const canPackLowerIntoColos = (
-    coloCount: number,
-    reservedRows: Int32Array,
-    reservedW: Float64Array,
-  ): boolean => {
-    if (U === 0) return true;
-    let c = 0;
-    let curRows = reservedRows[0];
-    let curW = reservedW[0];
-    let hasAnyInCur = curRows > 0;
-    for (let u = 0; u < U; u++) {
-      const unit = lowerUnits[u];
-      const uRows = unit.templates.length;
-      const uW = unit.totalTypicalW;
-      while (c < coloCount) {
-        const fitsRows = curRows + uRows <= rowsPerColo;
-        const fitsPwr = coloPowerW === undefined || curW + uW <= coloPowerW + EPS;
-        if (fitsRows && fitsPwr) break;
-        const singleOversize = uRows > rowsPerColo || (coloPowerW !== undefined && uW > coloPowerW + EPS);
-        if (!hasAnyInCur && curRows === 0 && singleOversize) break;
-        c += 1;
-        if (c < coloCount) {
-          curRows = reservedRows[c];
-          curW = reservedW[c];
-          hasAnyInCur = curRows > 0;
-        }
-      }
-      if (c >= coloCount) return false;
-      curRows += uRows;
-      curW += uW;
-      hasAnyInCur = true;
-    }
-    return true;
-  };
-
-  const materializeLowerByColo = (
-    coloCount: number,
-    reservedRows: Int32Array,
-    reservedW: Float64Array,
-  ): LowerStampUnit[][] => {
-    const out: LowerStampUnit[][] = Array.from({ length: coloCount }, () => []);
-    if (U === 0) return out;
-    let c = 0;
-    let curRows = reservedRows[0];
-    let curW = reservedW[0];
-    let hasAnyInCur = curRows > 0;
-    for (let u = 0; u < U; u++) {
-      const unit = lowerUnits[u];
-      const uRows = unit.templates.length;
-      const uW = unit.totalTypicalW;
-      while (c < coloCount) {
-        const fitsRows = curRows + uRows <= rowsPerColo;
-        const fitsPwr = coloPowerW === undefined || curW + uW <= coloPowerW + EPS;
-        if (fitsRows && fitsPwr) break;
-        const singleOversize = uRows > rowsPerColo || (coloPowerW !== undefined && uW > coloPowerW + EPS);
-        if (!hasAnyInCur && curRows === 0 && singleOversize) break;
-        c += 1;
-        if (c < coloCount) {
-          curRows = reservedRows[c];
-          curW = reservedW[c];
-          hasAnyInCur = curRows > 0;
-        }
-      }
-      const target = Math.min(c, coloCount - 1);
-      out[target].push(unit);
-      curRows += uRows;
-      curW += uW;
-      hasAnyInCur = true;
-    }
-    return out;
-  };
-
-  // Compute exact minimum colo count for `lowerUnits` alone (`seedColoOfUnit`).
-  const seedColoOfUnit = new Int32Array(U);
-  let minLowerColos = 0;
-  if (U > 0) {
-    let c = 0;
-    let curRows = 0;
-    let curW = 0;
-    let hasAnyInCur = false;
-    for (let u = 0; u < U; u++) {
-      const unit = lowerUnits[u];
-      const uRows = unit.templates.length;
-      const uW = unit.totalTypicalW;
-      const fitsRows = curRows + uRows <= rowsPerColo;
-      const fitsPwr = coloPowerW === undefined || curW + uW <= coloPowerW + EPS;
-      const singleOversize = uRows > rowsPerColo || (coloPowerW !== undefined && uW > coloPowerW + EPS);
-      if (!fitsRows || !fitsPwr) {
-        if (hasAnyInCur || !singleOversize) {
-          c += 1;
-          curRows = 0;
-          curW = 0;
-          hasAnyInCur = false;
-        }
-      }
-      seedColoOfUnit[u] = c;
-      curRows += uRows;
-      curW += uW;
-      hasAnyInCur = true;
-    }
-    minLowerColos = c + 1;
-  }
-
-  let totalLowerRows = 0;
-  let totalLowerW = 0;
-  for (let u = 0; u < U; u++) {
-    totalLowerRows += lowerUnits[u].templates.length;
-    totalLowerW += lowerUnits[u].totalTypicalW;
-  }
-  let totalUpperW = 0;
-  for (let k = 0; k < H; k++) {
-    totalUpperW += upperChunks[k].template.totalTypicalW;
-  }
-  const totalAllRows = totalLowerRows + H;
-  const totalAllW = totalLowerW + totalUpperW;
-
-  let initialMinColos = Math.max(
-    1,
-    minLowerColos,
-    Math.ceil(totalAllRows / Math.max(1, rowsPerColo)),
-    coloPowerW !== undefined && coloPowerW > 0 ? Math.ceil(Math.max(0, totalAllW - EPS) / coloPowerW) : 1,
-  );
-  if (initialMinColos < 1) initialMinColos = 1;
-
-  if (H === 0) {
-    const minNeededColos = Math.max(1, minLowerColos);
-    const coloCount = Math.max(configuredColos ?? 1, minNeededColos);
-    const lowerByColo = materializeLowerByColo(coloCount, new Int32Array(coloCount), new Float64Array(coloCount));
-    return {
-      coloCount,
-      minNeededColos,
-      rowTemplatesByColo: lowerByColo.map((units) => buildContiguousColoRowArray(rowsPerColo, units, [])),
-      stampCountByColo: lowerByColo.map((units) => units.reduce((acc, u) => acc + u.stampCount, 0)),
-    };
-  }
-
-  const ascUpperOrder = Array.from({ length: H }, (_, i) => i).sort(
-    (a, b) => upperChunks[a].tier - upperChunks[b].tier || a - b,
-  );
-  const lowerRacksByChunk = lowerUnits.map((u) =>
-    u.templates.length === 1 ? u.templates[0].itRacks : u.templates.flatMap((t) => t.itRacks),
-  );
-  const upperMat = buildUpperCouplingMatrix(lowerRacksByChunk, upperChunks, ascUpperOrder, graph);
 
   const u0Rows = U > 0 ? lowerUnits[0].templates.length : 1;
   const u0W = U > 0 ? lowerUnits[0].totalTypicalW : 0;
@@ -3393,321 +3378,1473 @@ function assignTemplatesAcrossColos(
     return Math.min(U, rowCap, pwrCap);
   };
 
-  const C = U + H;
-  const pitchX = room.widthMm + COLO_CORRIDOR_MM;
-  const pitchY = room.depthMm + COLO_CORRIDOR_MM;
+  const bfdOrder = U > 0 && !allUniformFittingLower
+    ? Array.from({ length: U }, (_, i) => i).sort(
+        (a, b) =>
+          lowerUnits[b].totalTypicalW - lowerUnits[a].totalTypicalW ||
+          lowerUnits[b].templates.length - lowerUnits[a].templates.length ||
+          a - b,
+      )
+    : [];
 
-  const tryPlaceForColoCount = (
-    coloCount: number,
-  ): { lowerByColo: LowerStampUnit[][]; upperByColo: CompiledRowTemplate[][] } | undefined => {
-    const gridCols = Math.max(1, Math.ceil(Math.sqrt(coloCount)));
-    const coloCenterX = new Float64Array(coloCount);
-    const coloCenterY = new Float64Array(coloCount);
-    for (let c = 0; c < coloCount; c++) {
-      coloCenterX[c] = (c % gridCols) * pitchX + room.widthMm * 0.5;
-      coloCenterY[c] = Math.floor(c / gridCols) * pitchY + room.depthMm * 0.5;
-    }
-
-    const activeCount = U > 0 ? Math.min(coloCount, Math.max(1, minLowerColos)) : coloCount;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (let c = 0; c < activeCount; c++) {
-      if (coloCenterX[c] < minX) minX = coloCenterX[c];
-      if (coloCenterX[c] > maxX) maxX = coloCenterX[c];
-      if (coloCenterY[c] < minY) minY = coloCenterY[c];
-      if (coloCenterY[c] > maxY) maxY = coloCenterY[c];
-    }
-    const defaultCenterX = (minX + maxX) * 0.5;
-    const defaultCenterY = (minY + maxY) * 0.5;
-
-    if (upperTierPlacement === 'spread') {
-      const lowerByColo = materializeLowerByColo(coloCount, new Int32Array(coloCount), new Float64Array(coloCount));
-      const usedRows = new Int32Array(coloCount);
-      const usedW = new Float64Array(coloCount);
-      for (let c = 0; c < coloCount; c++) {
-        let rSum = 0;
-        let wSum = 0;
-        for (const u of lowerByColo[c]) {
-          rSum += u.templates.length;
-          wSum += u.totalTypicalW;
-        }
-        usedRows[c] = rSum;
-        usedW[c] = wSum;
-      }
-
-      const chunkColo = new Int32Array(C).fill(-1);
-      let uCursor = 0;
-      for (let c = 0; c < coloCount; c++) {
-        for (let i = 0; i < lowerByColo[c].length; i++) {
-          chunkColo[uCursor++] = c;
-        }
-      }
-
-      const chunkTier = new Int32Array(C);
-      for (let k = 0; k < H; k++) chunkTier[U + k] = upperChunks[ascUpperOrder[k]].tier;
-
-      const countOfTier = new Map<number, number>();
-      for (let k = 0; k < H; k++) {
-        const t = chunkTier[U + k];
-        countOfTier.set(t, (countOfTier.get(t) ?? 0) + 1);
-      }
-      const assignedByTier = new Map<number, Int32Array>();
-      for (const t of countOfTier.keys()) assignedByTier.set(t, new Int32Array(coloCount));
-
-      const upperOrderedByColo: { orderKey: number; template: CompiledRowTemplate }[][] = Array.from(
-        { length: coloCount },
-        () => [],
-      );
-      const peerWInColo = new Float64Array(coloCount);
-
-      for (let k = 0; k < H; k++) {
-        const uIdx = ascUpperOrder[k];
-        const uc = upperChunks[uIdx];
-        const ucW = uc.template.totalTypicalW;
-        const myTier = uc.tier;
-        const tierTotal = countOfTier.get(myTier) ?? 1;
-        const tierCounts = assignedByTier.get(myTier)!;
-
-        peerWInColo.fill(0);
-        let sumPeer = 0;
-        if (upperMat) {
-          const baseOff = k * C;
-          for (let nb = 0; nb < U + k; nb++) {
-            if (chunkTier[nb] >= myTier) continue;
-            const w = upperMat[baseOff + nb];
-            const c = chunkColo[nb];
-            if (w > 0 && c >= 0) {
-              peerWInColo[c] += w;
-              sumPeer += w;
-            }
-          }
-        }
-        if (sumPeer <= EPS) {
-          for (let c = 0; c < activeCount; c++) {
-            const w = Math.max(1, lowerByColo[c].length);
-            peerWInColo[c] = w;
-            sumPeer += w;
-          }
-        }
-
-        let bestPeerColo = -1;
-        let bestDeficit = -Infinity;
-        let bestFallbackColo = -1;
-        let bestFallbackDist = Infinity;
-
-        for (let c = 0; c < coloCount; c++) {
-          const fitsRows = usedRows[c] + 1 <= rowsPerColo || (usedRows[c] === 0 && rowsPerColo < 1);
-          const fitsPwr =
-            coloPowerW === undefined ||
-            usedW[c] + ucW <= coloPowerW + EPS ||
-            (usedRows[c] === 0 && ucW > coloPowerW + EPS);
-          if (!fitsRows || !fitsPwr) continue;
-
-          if (peerWInColo[c] > 0 && sumPeer > EPS) {
-            const target = (peerWInColo[c] / sumPeer) * tierTotal;
-            const deficit = target - tierCounts[c];
-            if (deficit > bestDeficit + EPS || (Math.abs(deficit - bestDeficit) <= EPS && (bestPeerColo < 0 || c < bestPeerColo))) {
-              bestDeficit = deficit;
-              bestPeerColo = c;
-            }
-          }
-          const d = Math.abs(coloCenterX[c] - defaultCenterX) + Math.abs(coloCenterY[c] - defaultCenterY);
-          if (d < bestFallbackDist - EPS || (Math.abs(d - bestFallbackDist) <= EPS && (bestFallbackColo < 0 || c < bestFallbackColo))) {
-            bestFallbackDist = d;
-            bestFallbackColo = c;
-          }
-        }
-
-        const chosen = bestPeerColo >= 0 ? bestPeerColo : bestFallbackColo;
-        if (chosen < 0) return undefined;
-        usedRows[chosen] += 1;
-        usedW[chosen] += ucW;
-        tierCounts[chosen] += 1;
-        chunkColo[U + k] = chosen;
-        upperOrderedByColo[chosen].push({ orderKey: k, template: uc.template });
-      }
-
-      return {
-        lowerByColo,
-        upperByColo: upperOrderedByColo.map((list) =>
-          list.sort((a, b) => a.orderKey - b.orderKey).map((x) => x.template),
-        ),
-      };
-    }
-
-    // Default (`'center'`): bottom-up 2D `L1` peer median across colos, gathering upper-tier rows in the central colo(s).
-    const chunkX = new Float64Array(C);
-    const chunkY = new Float64Array(C);
-    const chunkTier = new Int32Array(C);
+  const packLowerSequential = (
+    kColos: number,
+    reservedRows: Int32Array,
+    reservedW: Float64Array,
+  ): number[][] | undefined => {
+    const out: number[][] = Array.from({ length: kColos }, () => []);
+    if (U === 0) return out;
+    let c = 0;
+    let curRows = reservedRows[0];
+    let curW = reservedW[0];
     for (let u = 0; u < U; u++) {
-      const c = Math.min(coloCount - 1, seedColoOfUnit[u]);
-      chunkX[u] = coloCenterX[c];
-      chunkY[u] = coloCenterY[c];
-      chunkTier[u] = 0;
-    }
-    for (let k = 0; k < H; k++) {
-      const uIdx = ascUpperOrder[k];
-      chunkTier[U + k] = upperChunks[uIdx].tier;
-      chunkX[U + k] = defaultCenterX;
-      chunkY[U + k] = defaultCenterY;
-    }
-
-    const totalCrossW = new Float64Array(H);
-    if (upperMat) {
-      const nbScratch = new Float64Array(C);
-      for (let k = 0; k < H; k++) {
-        const cId = U + k;
-        const myTier = chunkTier[cId];
-        const baseOff = k * C;
-        const lowerNbs: number[] = [];
-        let sumCross = 0;
-        let sumDown = 0;
-        for (let nb = 0; nb < C; nb++) {
-          const w = upperMat[baseOff + nb];
-          if (w <= 0) continue;
-          sumCross += w;
-          if (chunkTier[nb] < myTier) {
-            nbScratch[nb] = w;
-            lowerNbs.push(nb);
-            sumDown += w;
-          }
-        }
-        totalCrossW[k] = sumCross;
-        if (sumDown > 0 && lowerNbs.length > 0) {
-          chunkX[cId] = weightedL1Median(chunkX, nbScratch, lowerNbs);
-          chunkY[cId] = weightedL1Median(chunkY, nbScratch, lowerNbs);
+      const unit = lowerUnits[u];
+      const uRows = unit.templates.length;
+      const uW = unit.totalTypicalW;
+      while (c < kColos) {
+        const fitsRows = curRows + uRows <= rowsPerColo;
+        const fitsPwr = coloPowerW === undefined || curW + uW <= coloPowerW + EPS;
+        if (fitsRows && fitsPwr) break;
+        c += 1;
+        if (c < kColos) {
+          curRows = reservedRows[c];
+          curW = reservedW[c];
         }
       }
+      if (c >= kColos) return undefined;
+      out[c].push(u);
+      curRows += uRows;
+      curW += uW;
+    }
+    return out;
+  };
+
+  const packLowerBfd = (
+    kColos: number,
+    reservedRows: Int32Array,
+    reservedW: Float64Array,
+  ): number[][] | undefined => {
+    const out: number[][] = Array.from({ length: kColos }, () => []);
+    if (U === 0) return out;
+    const rUsed = new Int32Array(reservedRows.subarray(0, kColos));
+    const wUsed = new Float64Array(reservedW.subarray(0, kColos));
+    for (let idx = 0; idx < U; idx++) {
+      const u = bfdOrder[idx];
+      const unit = lowerUnits[u];
+      const uRows = unit.templates.length;
+      const uW = unit.totalTypicalW;
+      let bestC = -1;
+      let bestRemScore = Infinity;
+      for (let c = 0; c < kColos; c++) {
+        if (rUsed[c] + uRows > rowsPerColo) continue;
+        if (coloPowerW !== undefined && wUsed[c] + uW > coloPowerW + EPS) continue;
+        const remScore =
+          coloPowerW !== undefined
+            ? coloPowerW - (wUsed[c] + uW)
+            : rowsPerColo - (rUsed[c] + uRows);
+        if (remScore < bestRemScore - EPS) {
+          bestRemScore = remScore;
+          bestC = c;
+        }
+      }
+      if (bestC < 0) return undefined;
+      rUsed[bestC] += uRows;
+      wUsed[bestC] += uW;
+      out[bestC].push(u);
+    }
+    for (let c = 0; c < kColos; c++) out[c].sort((a, b) => a - b);
+    return out;
+  };
+
+  const canPackLowerIntoColos = (
+    kColos: number,
+    reservedRows: Int32Array,
+    reservedW: Float64Array,
+  ): boolean => {
+    if (U === 0) return true;
+    if (allUniformFittingLower) {
+      let sum = 0;
+      for (let c = 0; c < kColos; c++) {
+        sum += uniformColoLowerCap(reservedRows[c], reservedW[c]);
+        if (sum >= U) return true;
+      }
+      return sum >= U;
+    }
+    return (
+      packLowerSequential(kColos, reservedRows, reservedW) !== undefined ||
+      packLowerBfd(kColos, reservedRows, reservedW) !== undefined
+    );
+  };
+
+  let totalLowerRows = 0;
+  let totalLowerW = 0;
+  for (let u = 0; u < U; u++) {
+    totalLowerRows += lowerUnits[u].templates.length;
+    totalLowerW += lowerUnits[u].totalTypicalW;
+  }
+  let totalUpperW = 0;
+  for (let k = 0; k < H; k++) {
+    totalUpperW += upperChunks[k].template.totalTypicalW;
+  }
+  const totalAllRows = totalLowerRows + H;
+  const totalAllW = totalLowerW + totalUpperW;
+
+  let minLowerColos = 0;
+  if (U > 0) {
+    if (allUniformFittingLower) {
+      const perColo = uniformColoLowerCap(0, 0);
+      minLowerColos = perColo > 0 ? Math.ceil(U / perColo) : U + 1;
     } else {
-      for (let k = 0; k < H; k++) {
-        totalCrossW[k] = upperChunks[ascUpperOrder[k]].template.itRacks.length;
+      let lb = Math.max(
+        1,
+        Math.ceil(totalLowerRows / Math.max(1, rowsPerColo)),
+        coloPowerW !== undefined && coloPowerW > 0 ? Math.ceil(Math.max(0, totalLowerW - EPS) / coloPowerW) : 1,
+      );
+      while (lb <= U && !canPackLowerIntoColos(lb, new Int32Array(lb), new Float64Array(lb))) {
+        lb += 1;
       }
+      minLowerColos = lb;
     }
+  }
 
-    const distinctUpperTiers = new Set(upperChunks.map((u) => u.tier));
-    const priorityOrder =
-      distinctUpperTiers.size <= 1
-        ? Array.from({ length: H }, (_, k) => k)
-        : Array.from({ length: H }, (_, k) => k).sort(
-            (ka, kb) =>
-              chunkTier[U + kb] - chunkTier[U + ka] ||
-              totalCrossW[kb] - totalCrossW[ka] ||
-              ka - kb,
-          );
+  const initialMinColos = Math.max(
+    1,
+    minLowerColos,
+    Math.ceil(totalAllRows / Math.max(1, rowsPerColo)),
+    coloPowerW !== undefined && coloPowerW > 0 ? Math.ceil(Math.max(0, totalAllW - EPS) / coloPowerW) : 1,
+  );
 
-    const reservedRows = new Int32Array(coloCount);
-    const reservedW = new Float64Array(coloCount);
-    const capByColo = new Int32Array(coloCount);
-    let sumUniformCap = 0;
+  const descUpperByW = Array.from({ length: H }, (_, k) => k).sort(
+    (a, b) => upperChunks[b].template.totalTypicalW - upperChunks[a].template.totalTypicalW || a - b,
+  );
+
+  const canFitInKColos = (kColos: number): boolean => {
+    if (kColos <= 0) return false;
+    const rUsed = new Int32Array(kColos);
+    const wUsed = new Float64Array(kColos);
+    if (H === 0) return canPackLowerIntoColos(kColos, rUsed, wUsed);
+
     if (allUniformFittingLower) {
       const baseCap = uniformColoLowerCap(0, 0);
-      capByColo.fill(baseCap);
-      sumUniformCap = baseCap * coloCount;
-      if (sumUniformCap < U) return undefined;
-    } else if (!canPackLowerIntoColos(coloCount, reservedRows, reservedW)) {
-      return undefined;
-    }
-
-    const upperOrderedByColo: { orderKey: number; template: CompiledRowTemplate }[][] = Array.from(
-      { length: coloCount },
-      () => [],
-    );
-
-    const coloOrderScratch = Array.from({ length: coloCount }, (_, c) => c);
-
-    for (let idx = 0; idx < H; idx++) {
-      const k = priorityOrder[idx];
-      const uc = upperChunks[ascUpperOrder[k]];
-      const ucW = uc.template.totalTypicalW;
-      const tx = chunkX[U + k];
-      const ty = chunkY[U + k];
-
-      coloOrderScratch.sort((ca, cb) => {
-        const da = Math.abs(coloCenterX[ca] - tx) + Math.abs(coloCenterY[ca] - ty);
-        const db = Math.abs(coloCenterX[cb] - tx) + Math.abs(coloCenterY[cb] - ty);
-        if (Math.abs(da - db) > EPS) return da - db;
-        const gca = Math.abs(coloCenterX[ca] - defaultCenterX) + Math.abs(coloCenterY[ca] - defaultCenterY);
-        const gcb = Math.abs(coloCenterX[cb] - defaultCenterX) + Math.abs(coloCenterY[cb] - defaultCenterY);
-        if (Math.abs(gca - gcb) > EPS) return gca - gcb;
-        return ca - cb;
-      });
-
-      let chosen = -1;
-      for (let oi = 0; oi < coloCount; oi++) {
-        const c = coloOrderScratch[oi];
-        const nextRows = reservedRows[c] + 1;
-        if (nextRows > rowsPerColo && reservedRows[c] > 0) continue;
-        const oversizeSingleUpper = coloPowerW !== undefined && ucW > coloPowerW + EPS;
-        if (coloPowerW !== undefined && reservedW[c] + ucW > coloPowerW + EPS && !(reservedRows[c] === 0 && oversizeSingleUpper)) {
-          continue;
-        }
-        const nextW = oversizeSingleUpper && coloPowerW !== undefined
-          ? Math.max(coloPowerW + 1, reservedW[c] + ucW)
-          : reservedW[c] + ucW;
-
-        if (allUniformFittingLower) {
-          const nextCap = uniformColoLowerCap(nextRows, nextW);
-          if (sumUniformCap - capByColo[c] + nextCap < U) continue;
-          sumUniformCap = sumUniformCap - capByColo[c] + nextCap;
-          capByColo[c] = nextCap;
-        } else {
-          const prevR = reservedRows[c];
-          const prevW = reservedW[c];
-          reservedRows[c] = nextRows;
-          reservedW[c] = nextW;
-          const ok = canPackLowerIntoColos(coloCount, reservedRows, reservedW);
-          if (!ok) {
-            reservedRows[c] = prevR;
-            reservedW[c] = prevW;
-            continue;
+      const cap = new Int32Array(kColos).fill(baseCap);
+      let sumCap = baseCap * kColos;
+      if (sumCap < U) return false;
+      for (let i = 0; i < H; i++) {
+        const ucW = upperChunks[descUpperByW[i]].template.totalTypicalW;
+        let bestC = -1;
+        let bestLoss = Infinity;
+        let bestCurCap = Infinity;
+        let bestRemSlack = -Infinity;
+        for (let c = 0; c < kColos; c++) {
+          const nextR = rUsed[c] + 1;
+          const nextW = wUsed[c] + ucW;
+          if (nextR > rowsPerColo) continue;
+          if (coloPowerW !== undefined && nextW > coloPowerW + EPS) continue;
+          const nextCap = uniformColoLowerCap(nextR, nextW);
+          const loss = cap[c] - nextCap;
+          if (sumCap - loss < U) continue;
+          const remSlack = coloPowerW !== undefined ? coloPowerW - nextW - nextCap * u0W : rowsPerColo - nextR;
+          if (
+            loss < bestLoss ||
+            (loss === bestLoss &&
+              (cap[c] < bestCurCap || (cap[c] === bestCurCap && remSlack > bestRemSlack + EPS)))
+          ) {
+            bestLoss = loss;
+            bestCurCap = cap[c];
+            bestRemSlack = remSlack;
+            bestC = c;
           }
         }
-
-        reservedRows[c] = nextRows;
-        reservedW[c] = nextW;
-        chosen = c;
-        break;
+        if (bestC < 0) return false;
+        rUsed[bestC] += 1;
+        wUsed[bestC] += ucW;
+        sumCap -= bestLoss;
+        cap[bestC] -= bestLoss;
       }
-
-      if (chosen < 0) return undefined;
-      upperOrderedByColo[chosen].push({ orderKey: k, template: uc.template });
+      return sumCap >= U;
     }
 
-    const lowerByColo = materializeLowerByColo(coloCount, reservedRows, reservedW);
-    return {
-      lowerByColo,
-      upperByColo: upperOrderedByColo.map((list) =>
-        list.sort((a, b) => a.orderKey - b.orderKey).map((x) => x.template),
-      ),
-    };
+    const coloOrder = Array.from({ length: kColos }, (_, c) => c);
+    for (let i = 0; i < H; i++) {
+      const ucW = upperChunks[descUpperByW[i]].template.totalTypicalW;
+      coloOrder.sort((a, b) => (wUsed[a] - wUsed[b]) || (rUsed[a] - rUsed[b]) || a - b);
+      let placed = false;
+      for (let j = 0; j < kColos; j++) {
+        const c = coloOrder[j];
+        if (rUsed[c] + 1 > rowsPerColo) continue;
+        if (coloPowerW !== undefined && wUsed[c] + ucW > coloPowerW + EPS) continue;
+        rUsed[c] += 1;
+        wUsed[c] += ucW;
+        if (canPackLowerIntoColos(kColos, rUsed, wUsed)) {
+          placed = true;
+          break;
+        }
+        rUsed[c] -= 1;
+        wUsed[c] -= ucW;
+      }
+      if (!placed) return false;
+    }
+    return true;
   };
 
   let minNeededColos = initialMinColos;
-  const maxBoundColos = Math.max(initialMinColos, U + H + 1);
-  let minPlan = tryPlaceForColoCount(minNeededColos);
-  while (!minPlan && minNeededColos < maxBoundColos) {
+  const maxBoundColos = U + H + 1;
+  while (minNeededColos < maxBoundColos && !canFitInKColos(minNeededColos)) {
     minNeededColos += 1;
-    minPlan = tryPlaceForColoCount(minNeededColos);
   }
 
-  const coloCount = Math.max(configuredColos ?? 1, minNeededColos);
-  const finalPlan =
-    coloCount === minNeededColos && minPlan
-      ? minPlan
-      : (tryPlaceForColoCount(coloCount) ?? {
-          lowerByColo: materializeLowerByColo(coloCount, new Int32Array(coloCount), new Float64Array(coloCount)),
-          upperByColo: Array.from({ length: coloCount }, () => [] as CompiledRowTemplate[]),
+  if (minNeededColos > coloCount) {
+    return {
+      fits: false,
+      minNeededColos,
+      rowTemplatesByColo: [],
+      stampCountByColo: [],
+    };
+  }
+
+  if (H === 0) {
+    const zerosR = new Int32Array(coloCount);
+    const zerosW = new Float64Array(coloCount);
+    const packedIndices =
+      packLowerSequential(coloCount, zerosR, zerosW) ??
+      packLowerBfd(coloCount, zerosR, zerosW)!;
+    const lowerByColo = packedIndices.map((idxs) => idxs.map((u) => lowerUnits[u]));
+    return {
+      fits: true,
+      minNeededColos,
+      rowTemplatesByColo: lowerByColo.map((units) => buildContiguousColoRowArray(rowsPerColo, units, [])),
+      stampCountByColo: lowerByColo.map((units) => units.reduce((acc, u) => acc + u.stampCount, 0)),
+    };
+  }
+
+  // Precompute exact DC-plan row centers `(dcRowX, dcRowY)` for every `(colo c, row r)`.
+  const pitchX = room.widthMm + COLO_CORRIDOR_MM;
+  const pitchY = room.depthMm + COLO_CORRIDOR_MM;
+  const blockDepthMm = Math.max(FLOOR_TILE_MM, tilesPerRow * FLOOR_TILE_MM);
+  const inRoomRowX = new Float64Array(rowsPerColo);
+  const inRoomRowY = new Float64Array(rowsPerColo);
+  for (let r = 0; r < rowsPerColo; r++) {
+    const b = Math.floor(r / rowsPerBlock);
+    const col = r % rowsPerBlock;
+    inRoomRowX[r] = ROOM_PAD_X_MM + AISLE_WIDTH_MM + col * (rowTileDepthMm + AISLE_WIDTH_MM) + rowTileDepthMm * 0.5;
+    inRoomRowY[r] = ROOM_PAD_Y_MM + b * (blockDepthMm + CROSS_AISLE_WIDTH_MM) + blockDepthMm * 0.5;
+  }
+
+  const coloX = new Float64Array(coloCount);
+  const coloY = new Float64Array(coloCount);
+  const coloCenterX = new Float64Array(coloCount);
+  const coloCenterY = new Float64Array(coloCount);
+  const dcRowX = new Float64Array(coloCount * rowsPerColo);
+  const dcRowY = new Float64Array(coloCount * rowsPerColo);
+  for (let c = 0; c < coloCount; c++) {
+    const cx = (c % gridCols) * pitchX;
+    const cy = Math.floor(c / gridCols) * pitchY;
+    coloX[c] = cx;
+    coloY[c] = cy;
+    coloCenterX[c] = cx + room.widthMm * 0.5;
+    coloCenterY[c] = cy + room.depthMm * 0.5;
+    const base = c * rowsPerColo;
+    for (let r = 0; r < rowsPerColo; r++) {
+      dcRowX[base + r] = cx + inRoomRowX[r];
+      dcRowY[base + r] = cy + inRoomRowY[r];
+    }
+  }
+
+  const ascUpperOrder = Array.from({ length: H }, (_, i) => i).sort(
+    (a, b) => upperChunks[a].tier - upperChunks[b].tier || a - b,
+  );
+  const orderedUpper = ascUpperOrder.map((i) => upperChunks[i]);
+  const lowerRacksByChunk = lowerUnits.map((u) =>
+    u.templates.length === 1 ? u.templates[0].itRacks : u.templates.flatMap((t) => t.itRacks),
+  );
+  const upperMat = buildUpperCouplingMatrix(lowerRacksByChunk, upperChunks, ascUpperOrder, graph);
+
+  const C = U + H;
+  const distinctUpperTiers = new Set(orderedUpper.map((u) => u.tier));
+  let isSymmetricLower = allUniformFittingLower && distinctUpperTiers.size === 1;
+  if (isSymmetricLower && upperMat && U >= 2) {
+    for (let k = 0; k < H && isSymmetricLower; k++) {
+      const w0 = upperMat[k * C];
+      for (let u = 1; u < U; u++) {
+        if (Math.abs(upperMat[k * C + u] - w0) > 1e-5) {
+          isSymmetricLower = false;
+          break;
+        }
+      }
+    }
+  }
+
+  // Fast exact-L1 alternating + multi-step coordinate descent for uniform symmetric pod fabrics (1-row or multi-row stamps).
+  if (isSymmetricLower && coloCount <= 256 && H <= 512) {
+    const ucWs = new Float64Array(H);
+    const ucCables = new Float64Array(H);
+    for (let k = 0; k < H; k++) {
+      ucWs[k] = orderedUpper[k].template.totalTypicalW;
+      let sumW = 0;
+      if (upperMat) {
+        for (let u = 0; u < U; u++) sumW += upperMat[k * C + u];
+      }
+      ucCables[k] = sumW > 0 ? sumW : Math.max(1, orderedUpper[k].template.itRacks.length);
+    }
+
+    // Prefix mean X and Y for `cnt = 1 .. rowsPerColo` populated rows in any unshared colo `c`.
+    const prefixMeanInRoomX = new Float64Array(rowsPerColo + 1);
+    const prefixMeanInRoomY = new Float64Array(rowsPerColo + 1);
+    {
+      let sx = 0;
+      let sy = 0;
+      for (let cnt = 1; cnt <= rowsPerColo; cnt++) {
+        sx += inRoomRowX[cnt - 1];
+        sy += inRoomRowY[cnt - 1];
+        prefixMeanInRoomX[cnt] = sx / cnt;
+        prefixMeanInRoomY[cnt] = sy / cnt;
+      }
+    }
+
+    const gridCx = (coloCenterX[0] + coloCenterX[coloCount - 1]) * 0.5;
+    const gridCy = (coloCenterY[0] + coloCenterY[coloCount - 1]) * 0.5;
+
+    interface SymEval {
+      readonly rowObj: number;
+      readonly suCounts: Int32Array;
+      readonly upperCounts: Int32Array;
+      readonly upperSlotMask: Uint8Array;
+    }
+
+    // Sort upper chunks descending by power (`descOrder[0 .. H-1]` heaviest first, `descOrder[H-1]` lightest tail).
+    // Assign heaviest chunks to the most-central active colos first, swapping in the lightest remaining chunk whenever
+    // a heavy chunk would cost an extra lower-stamp unit (or exceed `coloPowerW`) that the light chunk avoids!
+    const descOrder = Array.from({ length: H }, (_, k) => k).sort(
+      (a, b) => orderedUpper[b].template.totalTypicalW - orderedUpper[a].template.totalTypicalW || a - b,
+    );
+    const ucWsDesc = new Float64Array(H);
+    for (let i = 0; i < H; i++) ucWsDesc[i] = orderedUpper[descOrder[i]].template.totalTypicalW;
+
+    const centralRankOfColo = new Int32Array(coloCount);
+    const baseCap0 = uniformColoLowerCap(0, 0);
+    const estSuRows0 = Math.max(1, Math.min(rowsPerColo, baseCap0 * u0Rows));
+    const popGridCx = (coloX[0] + coloX[coloCount - 1]) * 0.5 + prefixMeanInRoomX[estSuRows0];
+    const popGridCy = (coloY[0] + coloY[coloCount - 1]) * 0.5 + prefixMeanInRoomY[estSuRows0];
+    const centralColos = Array.from({ length: coloCount }, (_, c) => c).sort((a, b) => {
+      const da = Math.abs(coloX[a] + prefixMeanInRoomX[estSuRows0] - popGridCx) + Math.abs(coloY[a] + prefixMeanInRoomY[estSuRows0] - popGridCy);
+      const db = Math.abs(coloX[b] + prefixMeanInRoomX[estSuRows0] - popGridCx) + Math.abs(coloY[b] + prefixMeanInRoomY[estSuRows0] - popGridCy);
+      return da - db || a - b;
+    });
+    for (let i = 0; i < coloCount; i++) centralRankOfColo[centralColos[i]] = i;
+
+    const computeColoUpperW = (upperCounts: Int32Array, outW: Float64Array, outChunks?: number[][]): boolean => {
+      const activeColos: number[] = [];
+      let sumCnt = 0;
+      for (let c = 0; c < coloCount; c++) {
+        const cnt = upperCounts[c];
+        if (cnt < 0 || cnt > rowsPerColo) return false;
+        outW[c] = 0;
+        if (outChunks) outChunks[c] = [];
+        if (cnt > 0) {
+          activeColos.push(c);
+          sumCnt += cnt;
+        }
+      }
+      if (sumCnt !== H) return false;
+      activeColos.sort((a, b) => centralRankOfColo[a] - centralRankOfColo[b]);
+      let hi = 0;
+      let lo = H - 1;
+      for (let i = 0; i < activeColos.length; i++) {
+        const c = activeColos[i];
+        const cnt = upperCounts[c];
+        let wAcc = 0;
+        const list: number[] | undefined = outChunks ? new Array(cnt) : undefined;
+        for (let r = 1; r <= cnt; r++) {
+          const heavyW = ucWsDesc[hi];
+          const lightW = ucWsDesc[lo];
+          let takeLight = false;
+          if (hi < lo && heavyW > lightW + EPS) {
+            const remSlots = cnt - r;
+            // Optimistic remaining weight if we take `heavyW` now vs `lightW`:
+            const minRestHeavy = remSlots * lightW;
+            const overPwr = coloPowerW !== undefined && wAcc + heavyW + minRestHeavy > coloPowerW + EPS;
+            const capWithHeavy = overPwr ? -1 : uniformColoLowerCap(cnt, wAcc + heavyW + minRestHeavy);
+            const capWithLight =
+              coloPowerW !== undefined && wAcc + (remSlots + 1) * lightW > coloPowerW + EPS
+                ? -1
+                : uniformColoLowerCap(cnt, wAcc + (remSlots + 1) * lightW);
+            if (capWithLight > capWithHeavy) takeLight = true;
+          }
+          if (takeLight) {
+            wAcc += lightW;
+            if (list) list[r - 1] = descOrder[lo];
+            lo -= 1;
+          } else {
+            wAcc += heavyW;
+            if (list) list[r - 1] = descOrder[hi];
+            hi += 1;
+          }
+        }
+        if (list) {
+          list.sort((a, b) => a - b);
+          outChunks![c] = list;
+        }
+        outW[c] = wAcc;
+      }
+      return true;
+    };
+
+    const wScratch = new Float64Array(coloCount);
+
+    const chunksScratch: number[][] = Array.from({ length: coloCount }, () => []);
+
+    const evalSymmetricCounts = (upperCounts: Int32Array): SymEval | undefined => {
+      if (!computeColoUpperW(upperCounts, wScratch, chunksScratch)) return undefined;
+      let sumCap = 0;
+      for (let c = 0; c < coloCount; c++) {
+        const cnt = upperCounts[c];
+        const w = wScratch[c];
+        if (coloPowerW !== undefined && w > coloPowerW + EPS) return undefined;
+        sumCap += uniformColoLowerCap(cnt, w);
+      }
+      if (sumCap < U) return undefined;
+
+      const cap = new Int32Array(coloCount);
+      for (let c = 0; c < coloCount; c++) {
+        cap[c] = uniformColoLowerCap(upperCounts[c], wScratch[c]);
+      }
+
+      const suCounts = new Int32Array(coloCount);
+      const upperSlotMask = new Uint8Array(coloCount * rowsPerColo);
+
+      if (sumCap === U) {
+        suCounts.set(cap);
+      } else {
+        const seedOrder = Array.from({ length: coloCount }, (_, c) => c).sort((a, b) => {
+          const cntA = Math.max(1, cap[a] * u0Rows + upperCounts[a]);
+          const cntB = Math.max(1, cap[b] * u0Rows + upperCounts[b]);
+          const da = Math.abs(coloX[a] + prefixMeanInRoomX[cntA] - gridCx) + Math.abs(coloY[a] + prefixMeanInRoomY[cntA] - gridCy);
+          const db = Math.abs(coloX[b] + prefixMeanInRoomX[cntB] - gridCx) + Math.abs(coloY[b] + prefixMeanInRoomY[cntB] - gridCy);
+          return da - db || a - b;
         });
+        let rem = U;
+        for (let i = 0; i < coloCount && rem > 0; i++) {
+          const c = seedOrder[i];
+          const take = Math.min(rem, cap[c]);
+          suCounts[c] = take;
+          rem -= take;
+        }
+      }
+
+      const suRepX = new Float64Array(coloCount);
+      const suRepY = new Float64Array(coloCount);
+      const upperRowX = new Float64Array(H);
+      const upperRowY = new Float64Array(H);
+      const upperRowColo = new Int32Array(H);
+      const upperRowW = new Float64Array(H);
+
+      const refreshCentroids = (useMask: boolean) => {
+        for (let c = 0; c < coloCount; c++) {
+          const nSu = suCounts[c];
+          if (nSu === 0) continue;
+          const nLowerRows = nSu * u0Rows;
+          if (!useMask || upperCounts[c] === 0) {
+            suRepX[c] = coloX[c] + prefixMeanInRoomX[nLowerRows];
+            suRepY[c] = coloY[c] + prefixMeanInRoomY[nLowerRows];
+            continue;
+          }
+          const nPop = nLowerRows + upperCounts[c];
+          const base = c * rowsPerColo;
+          let mx = 0;
+          let my = 0;
+          let seen = 0;
+          for (let r = 0; r < nPop; r++) {
+            if (upperSlotMask[base + r]) continue;
+            mx += dcRowX[base + r];
+            my += dcRowY[base + r];
+            seen += 1;
+            if (seen === nLowerRows) break;
+          }
+          suRepX[c] = mx / Math.max(1, seen);
+          suRepY[c] = my / Math.max(1, seen);
+        }
+      };
+
+      const colCostX = new Float64Array(rowsPerBlock);
+      const blkCostY = new Float64Array(rowBlocks);
+
+      const selectUpperRowSlots = () => {
+        upperSlotMask.fill(0);
+        let uIdx = 0;
+        for (let c = 0; c < coloCount; c++) {
+          const nUp = upperCounts[c];
+          if (nUp === 0) continue;
+          const nSu = suCounts[c];
+          const nPop = nSu * u0Rows + nUp;
+          const base = c * rowsPerColo;
+          const nColsUsed = Math.min(rowsPerBlock, nPop);
+          const nBlksUsed = Math.min(rowBlocks, Math.ceil(nPop / rowsPerBlock));
+          for (let col = 0; col < nColsUsed; col++) {
+            const rx = dcRowX[base + col];
+            let cx = 0;
+            for (let sc = 0; sc < coloCount; sc++) {
+              const sw = suCounts[sc];
+              if (sw > 0) cx += sw * Math.abs(rx - suRepX[sc]);
+            }
+            colCostX[col] = cx;
+          }
+          const sameColoExtra = suCounts[c] * AISLE_WIDTH_MM;
+          for (let blk = 0; blk < nBlksUsed; blk++) {
+            const ry = dcRowY[base + blk * rowsPerBlock];
+            let cy = sameColoExtra;
+            for (let sc = 0; sc < coloCount; sc++) {
+              const sw = suCounts[sc];
+              if (sw > 0) cy += sw * Math.abs(ry - suRepY[sc]);
+            }
+            blkCostY[blk] = cy;
+          }
+          const scores = new Float64Array(nPop);
+          for (let r = 0; r < nPop; r++) {
+            scores[r] = colCostX[r % rowsPerBlock] + blkCostY[(r / rowsPerBlock) | 0];
+          }
+          if (u0Rows === 1 || nSu === 0) {
+            const chosen = Array.from({ length: nPop }, (_, r) => r)
+              .sort((a, b) => scores[a] - scores[b] || a - b)
+              .slice(0, nUp)
+              .sort((a, b) => a - b);
+            const cChunks = chunksScratch[c];
+            for (let j = 0; j < nUp; j++) {
+              const r = chosen[j];
+              upperSlotMask[base + r] = 1;
+              upperRowX[uIdx] = dcRowX[base + r];
+              upperRowY[uIdx] = dcRowY[base + r];
+              upperRowColo[uIdx] = c;
+              upperRowW[uIdx] = ucCables[cChunks[j]];
+              uIdx += 1;
+            }
+          } else {
+            // Whole-stamp boundary `p ∈ {0 .. nSu}`: upper rows occupy `p * u0Rows .. p * u0Rows + nUp - 1`.
+            const prefScore = new Float64Array(nPop + 1);
+            for (let r = 0; r < nPop; r++) prefScore[r + 1] = prefScore[r] + scores[r];
+            let bestStart = 0;
+            let bestSum = Infinity;
+            for (let p = 0; p <= nSu; p++) {
+              const rStart = p * u0Rows;
+              const sum = prefScore[rStart + nUp] - prefScore[rStart];
+              if (sum < bestSum - EPS) {
+                bestSum = sum;
+                bestStart = rStart;
+              }
+            }
+            const cChunks = chunksScratch[c];
+            for (let j = 0; j < nUp; j++) {
+              const r = bestStart + j;
+              upperSlotMask[base + r] = 1;
+              upperRowX[uIdx] = dcRowX[base + r];
+              upperRowY[uIdx] = dcRowY[base + r];
+              upperRowColo[uIdx] = c;
+              upperRowW[uIdx] = ucCables[cChunks[j]];
+              uIdx += 1;
+            }
+          }
+        }
+      };
+
+      const refillIters = sumCap === U ? 0 : 3;
+      for (let iter = 0; iter < refillIters; iter++) {
+        refreshCentroids(iter > 0);
+        selectUpperRowSlots();
+
+        const coloCost = new Float64Array(coloCount);
+        for (let c = 0; c < coloCount; c++) {
+          if (cap[c] === 0) {
+            coloCost[c] = Infinity;
+            continue;
+          }
+          let mx: number;
+          let my: number;
+          const capRows = cap[c] * u0Rows;
+          if (upperCounts[c] === 0) {
+            mx = coloX[c] + prefixMeanInRoomX[capRows];
+            my = coloY[c] + prefixMeanInRoomY[capRows];
+          } else {
+            const nPop = capRows + upperCounts[c];
+            const base = c * rowsPerColo;
+            let sx = 0;
+            let sy = 0;
+            let cnt = 0;
+            const hasFullMask = suCounts[c] === cap[c];
+            for (let r = 0; r < nPop; r++) {
+              if (hasFullMask && upperSlotMask[base + r]) continue;
+              sx += dcRowX[base + r];
+              sy += dcRowY[base + r];
+              cnt += 1;
+            }
+            mx = sx / Math.max(1, cnt);
+            my = sy / Math.max(1, cnt);
+          }
+          let sumD = 0;
+          for (let k = 0; k < H; k++) {
+            sumD +=
+              upperRowW[k] *
+              (Math.abs(mx - upperRowX[k]) + Math.abs(my - upperRowY[k]) + (upperRowColo[k] === c ? AISLE_WIDTH_MM : 0));
+          }
+          coloCost[c] = sumD;
+        }
+
+        const order = Array.from({ length: coloCount }, (_, c) => c).sort(
+          (a, b) => coloCost[a] - coloCost[b] || a - b,
+        );
+        suCounts.fill(0);
+        let rem = U;
+        for (let i = 0; i < coloCount && rem > 0; i++) {
+          const c = order[i];
+          const take = Math.min(rem, cap[c]);
+          suCounts[c] = take;
+          rem -= take;
+        }
+      }
+
+      refreshCentroids(false);
+      selectUpperRowSlots();
+      refreshCentroids(true);
+      selectUpperRowSlots();
+
+      // Exact row-to-row L1 objective across all `U` stamps and `H` upper rows:
+      // Whenever `sc` is in a different grid column (`sc % gridCols !== uCol`), all SU rows in `sc` lie on one side of `ux`,
+      // so `nLowerRows * |ux - suRepX[sc]|` is bit-exact; likewise for Y when `Math.floor(sc / gridCols) !== uRow`.
+      let rowObj = 0;
+      for (let k = 0; k < H; k++) {
+        const ux = upperRowX[k];
+        const uy = upperRowY[k];
+        const uc = upperRowColo[k];
+        const uCol = uc % gridCols;
+        const uRow = Math.floor(uc / gridCols);
+        const wUnit = upperRowW[k] / Math.max(1, U * u0Rows);
+        let sumDist = 0;
+        for (let sc = 0; sc < coloCount; sc++) {
+          const nSu = suCounts[sc];
+          if (nSu === 0) continue;
+          const nLowerRows = nSu * u0Rows;
+          const diffCol = sc % gridCols !== uCol;
+          const diffRow = Math.floor(sc / gridCols) !== uRow;
+          if (diffCol && diffRow) {
+            sumDist += nLowerRows * (Math.abs(ux - suRepX[sc]) + Math.abs(uy - suRepY[sc]));
+          } else {
+            const nPop = nLowerRows + upperCounts[sc];
+            const base = sc * rowsPerColo;
+            if (diffCol) {
+              sumDist += nLowerRows * Math.abs(ux - suRepX[sc]);
+              for (let r = 0; r < nPop; r++) {
+                if (!upperSlotMask[base + r]) sumDist += Math.abs(uy - dcRowY[base + r]);
+              }
+            } else if (diffRow) {
+              sumDist += nLowerRows * Math.abs(uy - suRepY[sc]);
+              for (let r = 0; r < nPop; r++) {
+                if (!upperSlotMask[base + r]) sumDist += Math.abs(ux - dcRowX[base + r]);
+              }
+            } else {
+              sumDist += nLowerRows * AISLE_WIDTH_MM;
+              for (let r = 0; r < nPop; r++) {
+                if (!upperSlotMask[base + r]) {
+                  sumDist += Math.abs(ux - dcRowX[base + r]) + Math.abs(uy - dcRowY[base + r]);
+                }
+              }
+            }
+          }
+        }
+        rowObj += wUnit * sumDist;
+      }
+
+      return {
+        rowObj,
+        suCounts,
+        upperCounts: new Int32Array(upperCounts),
+        upperSlotMask,
+      };
+    };
+
+    const buildGreedySeed = (maxPerColo: number, zeroLossFirst: boolean): Int32Array | undefined => {
+      const counts = new Int32Array(coloCount);
+      const wUsed = new Float64Array(coloCount);
+      const cap = new Int32Array(coloCount).fill(baseCap0);
+      let sumCap = baseCap0 * coloCount;
+      for (let k = 0; k < H; k++) {
+        const w = ucWs[k];
+        let placed = false;
+        const passes = zeroLossFirst ? 3 : 2;
+        for (let pass = 0; pass < passes && !placed; pass++) {
+          const limit = pass < passes - 1 ? maxPerColo : rowsPerColo;
+          const requireZeroLoss = zeroLossFirst && pass === 0;
+          for (let i = 0; i < coloCount; i++) {
+            const c = centralColos[i];
+            if (counts[c] + 1 > limit) continue;
+            if (coloPowerW !== undefined && wUsed[c] + w > coloPowerW + EPS) continue;
+            const nextCap = uniformColoLowerCap(counts[c] + 1, wUsed[c] + w);
+            if (requireZeroLoss && nextCap < cap[c]) continue;
+            if (sumCap - cap[c] + nextCap < U) continue;
+            counts[c] += 1;
+            wUsed[c] += w;
+            sumCap = sumCap - cap[c] + nextCap;
+            cap[c] = nextCap;
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) return undefined;
+      }
+      return counts;
+    };
+
+    let bestSym: SymEval | undefined;
+    const tryCounts = (counts: Int32Array | undefined) => {
+      if (!counts) return;
+      const ev = evalSymmetricCounts(counts);
+      if (ev && (!bestSym || ev.rowObj < bestSym.rowObj - 1e-3)) {
+        bestSym = ev;
+      }
+    };
+
+    tryCounts(buildGreedySeed(rowsPerColo, false));
+    tryCounts(buildGreedySeed(rowsPerColo, true));
+    if (coloCount >= 2) tryCounts(buildGreedySeed(Math.max(1, Math.ceil(H / Math.min(4, coloCount))), false));
+    if (coloCount >= 2) tryCounts(buildGreedySeed(Math.max(1, Math.ceil(H / 2)), false));
+
+    if (bestSym) {
+      let nonZeroColos = 0;
+      for (let c = 0; c < coloCount; c++) if (bestSym.upperCounts[c] > 0) nonZeroColos += 1;
+      const candColos = centralColos.slice(0, Math.min(coloCount, Math.max(12, nonZeroColos + 6)));
+      const maxUcW = Math.max(1, ...ucWs);
+      const stepForSu = u0W > EPS ? Math.max(1, Math.round(u0W / maxUcW)) : 1;
+      const stepSet = [...new Set([stepForSu + 1, stepForSu, 4, 2, 1].filter((s) => s >= 1 && s <= H))].sort(
+        (a, b) => b - a,
+      );
+
+      const cur = new Int32Array(bestSym.upperCounts);
+      const maxUcW0 = ucWs[0];
+      let improved = true;
+      let guard = 0;
+      while (improved && guard < 5) {
+        improved = false;
+        guard += 1;
+        for (let si = 0; si < stepSet.length; si++) {
+          const step = stepSet[si];
+          for (let fi = 0; fi < candColos.length; fi++) {
+            const cFrom = candColos[fi];
+            if (cur[cFrom] < step) continue;
+            const capFromBefore = uniformColoLowerCap(cur[cFrom], cur[cFrom] * maxUcW0);
+            const capFromAfter = uniformColoLowerCap(cur[cFrom] - step, (cur[cFrom] - step) * maxUcW0);
+            const freesSu = capFromAfter > capFromBefore;
+            for (let ti = 0; ti < candColos.length; ti++) {
+              if (cur[cFrom] < step) break;
+              if (!freesSu && ti > fi + 4 && fi >= 8) continue;
+              const cTo = candColos[ti];
+              if (cFrom === cTo || cur[cTo] + step > rowsPerColo) continue;
+              cur[cFrom] -= step;
+              cur[cTo] += step;
+              const cand = evalSymmetricCounts(cur);
+              if (cand && cand.rowObj < bestSym.rowObj - 1e-3) {
+                bestSym = cand;
+                improved = true;
+              } else {
+                cur[cFrom] += step;
+                cur[cTo] -= step;
+              }
+            }
+          }
+        }
+      }
+
+      const chunksByColo: number[][] = Array.from({ length: coloCount }, () => []);
+      computeColoUpperW(bestSym.upperCounts, wScratch, chunksByColo);
+
+      const rowTemplatesByColo: (CompiledRowTemplate | undefined)[][] = new Array(coloCount);
+      const stampCountByColo = new Array<number>(coloCount);
+      let uCursor = 0;
+      for (let c = 0; c < coloCount; c++) {
+        const nSu = bestSym.suCounts[c];
+        const nUp = bestSym.upperCounts[c];
+        const nPop = nSu * u0Rows + nUp;
+        const arr = new Array<CompiledRowTemplate | undefined>(rowsPerColo).fill(undefined);
+        let stampsHere = 0;
+        const base = c * rowsPerColo;
+        let curUnit: LowerStampUnit | undefined;
+        let curTplIdx = 0;
+        let localK = 0;
+        const localUpper = chunksByColo[c];
+        for (let r = 0; r < nPop; r++) {
+          if (bestSym.upperSlotMask[base + r]) {
+            arr[r] = orderedUpper[localUpper[localK++]].template;
+          } else {
+            if (!curUnit || curTplIdx >= curUnit.templates.length) {
+              curUnit = lowerUnits[uCursor++];
+              curTplIdx = 0;
+              stampsHere += curUnit.stampCount;
+            }
+            arr[r] = curUnit.templates[curTplIdx++];
+          }
+        }
+        rowTemplatesByColo[c] = arr;
+        stampCountByColo[c] = stampsHere;
+      }
+
+      return {
+        fits: true,
+        minNeededColos,
+        rowTemplatesByColo,
+        stampCountByColo,
+      };
+    }
+  }
+
+  // General tier-by-tier alternating L1 median + nearest-colo stamp refill + local swap/move improvement
+  // (handles multi-tier upper hierarchies `t1 -> t2`, zone-localized couplings, multi-row stamps, and uneven stamp sizes).
+  const chunkTier = new Int32Array(C);
+  for (let k = 0; k < H; k++) chunkTier[U + k] = orderedUpper[k].tier;
+
+  const lowerTotalW = new Float64Array(U);
+  const upperTotalW = new Float64Array(H);
+  if (upperMat) {
+    for (let k = 0; k < H; k++) {
+      let sumK = 0;
+      const base = k * C;
+      for (let nb = 0; nb < C; nb++) {
+        const w = upperMat[base + nb];
+        if (w <= 0) continue;
+        sumK += w;
+        if (nb < U) lowerTotalW[nb] += w;
+      }
+      upperTotalW[k] = sumK;
+    }
+  } else {
+    for (let u = 0; u < U; u++) lowerTotalW[u] = Math.max(1, lowerRacksByChunk[u].length);
+    for (let k = 0; k < H; k++) upperTotalW[k] = Math.max(1, orderedUpper[k].template.itRacks.length);
+  }
+
+  const gridCx = (coloCenterX[0] + coloCenterX[coloCount - 1]) * 0.5;
+  const gridCy = (coloCenterY[0] + coloCenterY[coloCount - 1]) * 0.5;
+
+  const repColoCoord = (c: number, estRows: number): [number, number] => {
+    const n = Math.max(1, Math.min(rowsPerColo, estRows));
+    let sx = 0;
+    let sy = 0;
+    const base = c * rowsPerColo;
+    for (let r = 0; r < n; r++) {
+      sx += dcRowX[base + r];
+      sy += dcRowY[base + r];
+    }
+    return [sx / n, sy / n];
+  };
+
+  interface GeneralState {
+    readonly lowerByColo: number[][];
+    readonly upperByColo: number[][];
+    readonly upperTargetX: Float64Array;
+    readonly upperTargetY: Float64Array;
+    readonly obj: number;
+  }
+
+  const evalGeneralState = (
+    lowerByColo: number[][],
+    upperByColo: number[][],
+    upperTargetX: Float64Array,
+    upperTargetY: Float64Array,
+  ): GeneralState => {
+    const chunkX = new Float64Array(C);
+    const chunkY = new Float64Array(C);
+    const chunkColo = new Int32Array(C);
+    for (let c = 0; c < coloCount; c++) {
+      const lIds = lowerByColo[c];
+      const uIds = upperByColo[c];
+      let nLowerR = 0;
+      for (let i = 0; i < lIds.length; i++) nLowerR += lowerUnits[lIds[i]].templates.length;
+      const nPop = Math.max(1, Math.min(rowsPerColo, nLowerR + uIds.length));
+      const [rx, ry] = repColoCoord(c, nPop);
+      for (let i = 0; i < lIds.length; i++) {
+        const u = lIds[i];
+        chunkX[u] = rx;
+        chunkY[u] = ry;
+        chunkColo[u] = c;
+      }
+      // Best row slot inside `0..nPop-1` for each upper chunk in `c`:
+      const base = c * rowsPerColo;
+      for (let j = 0; j < uIds.length; j++) {
+        const k = uIds[j];
+        let bestD = Infinity;
+        let bx = rx;
+        let by = ry;
+        for (let r = 0; r < nPop; r++) {
+          const d = Math.abs(dcRowX[base + r] - upperTargetX[k]) + Math.abs(dcRowY[base + r] - upperTargetY[k]);
+          if (d < bestD) {
+            bestD = d;
+            bx = dcRowX[base + r];
+            by = dcRowY[base + r];
+          }
+        }
+        chunkX[U + k] = bx;
+        chunkY[U + k] = by;
+        chunkColo[U + k] = c;
+      }
+    }
+
+    let obj = 0;
+    if (upperMat) {
+      for (let k = 0; k < H; k++) {
+        const ux = chunkX[U + k];
+        const uy = chunkY[U + k];
+        const uc = chunkColo[U + k];
+        const base = k * C;
+        for (let nb = 0; nb < U + k; nb++) {
+          const w = upperMat[base + nb];
+          if (w <= 0) continue;
+          const factor = nb >= U ? 0.5 : 1;
+          obj +=
+            factor *
+            w *
+            (Math.abs(ux - chunkX[nb]) + Math.abs(uy - chunkY[nb]) + (uc === chunkColo[nb] ? AISLE_WIDTH_MM : 0));
+        }
+      }
+    }
+    return { lowerByColo, upperByColo, upperTargetX, upperTargetY, obj };
+  };
+
+  const refillLowerGivenUpper = (
+    rReserved: Int32Array,
+    wReserved: Float64Array,
+    upperX: Float64Array,
+    upperY: Float64Array,
+    upperColo: Int32Array,
+  ): number[][] | undefined => {
+    if (U === 0) return Array.from({ length: coloCount }, () => []);
+
+    const unitCostInColo = (u: number, c: number, estPopRows: number): number => {
+      const [rx, ry] = repColoCoord(c, estPopRows);
+      if (!upperMat) {
+        return Math.abs(rx - gridCx) + Math.abs(ry - gridCy);
+      }
+      let sum = 0;
+      let any = false;
+      for (let k = 0; k < H; k++) {
+        const w = upperMat[k * C + u];
+        if (w <= 0) continue;
+        any = true;
+        sum += w * (Math.abs(rx - upperX[k]) + Math.abs(ry - upperY[k]) + (upperColo[k] === c ? AISLE_WIDTH_MM : 0));
+      }
+      return any ? sum : Math.abs(rx - gridCx) + Math.abs(ry - gridCy);
+    };
+
+    if (allUniformFittingLower) {
+      const cap = new Int32Array(coloCount);
+      let sumCap = 0;
+      for (let c = 0; c < coloCount; c++) {
+        cap[c] = uniformColoLowerCap(rReserved[c], wReserved[c]);
+        sumCap += cap[c];
+      }
+      if (sumCap < U) return undefined;
+
+      const costMat = new Float64Array(U * coloCount);
+      for (let c = 0; c < coloCount; c++) {
+        const estRows = rReserved[c] + cap[c] * u0Rows;
+        for (let u = 0; u < U; u++) {
+          costMat[u * coloCount + c] = cap[c] > 0 ? unitCostInColo(u, c, estRows) : Infinity;
+        }
+      }
+
+      // Order units by regret (`secondBest - best`) descending, then `lowerTotalW` descending.
+      const unitOrder = Array.from({ length: U }, (_, u) => {
+        let b1 = Infinity;
+        let b2 = Infinity;
+        for (let c = 0; c < coloCount; c++) {
+          if (cap[c] <= 0) continue;
+          const v = costMat[u * coloCount + c];
+          if (v < b1) {
+            b2 = b1;
+            b1 = v;
+          } else if (v < b2) {
+            b2 = v;
+          }
+        }
+        return { u, regret: Number.isFinite(b2) ? b2 - b1 : 0 };
+      }).sort((a, b) => b.regret - a.regret || lowerTotalW[b.u] - lowerTotalW[a.u] || a.u - b.u);
+
+      const used = new Int32Array(coloCount);
+      const coloOfU = new Int32Array(U);
+      for (let idx = 0; idx < U; idx++) {
+        const u = unitOrder[idx].u;
+        let bestC = -1;
+        let bestV = Infinity;
+        for (let c = 0; c < coloCount; c++) {
+          if (used[c] >= cap[c]) continue;
+          const v = costMat[u * coloCount + c];
+          if (v < bestV - EPS || (Math.abs(v - bestV) <= EPS && (bestC < 0 || c < bestC))) {
+            bestV = v;
+            bestC = c;
+          }
+        }
+        if (bestC < 0) return undefined;
+        used[bestC] += 1;
+        coloOfU[u] = bestC;
+      }
+
+      // 1-move and 2-swap descent across colos for provable optimality on uniform units:
+      let moved = true;
+      let passes = 0;
+      while (moved && passes < 8) {
+        moved = false;
+        passes += 1;
+        for (let u = 0; u < U; u++) {
+          const cCur = coloOfU[u];
+          let curV = costMat[u * coloCount + cCur];
+          for (let cAlt = 0; cAlt < coloCount; cAlt++) {
+            if (cAlt === cCur || used[cAlt] >= cap[cAlt]) continue;
+            const altV = costMat[u * coloCount + cAlt];
+            if (altV < curV - EPS) {
+              used[cCur] -= 1;
+              used[cAlt] += 1;
+              coloOfU[u] = cAlt;
+              curV = altV;
+              moved = true;
+              break;
+            }
+          }
+        }
+        if (U <= 1024) {
+          for (let u1 = 0; u1 < U; u1++) {
+            const c1 = coloOfU[u1];
+            for (let u2 = u1 + 1; u2 < U; u2++) {
+              const c2 = coloOfU[u2];
+              if (c1 === c2) continue;
+              const before = costMat[u1 * coloCount + c1] + costMat[u2 * coloCount + c2];
+              const after = costMat[u1 * coloCount + c2] + costMat[u2 * coloCount + c1];
+              if (after < before - EPS) {
+                coloOfU[u1] = c2;
+                coloOfU[u2] = c1;
+                moved = true;
+              }
+            }
+          }
+        }
+      }
+
+      const out: number[][] = Array.from({ length: coloCount }, () => []);
+      for (let u = 0; u < U; u++) out[coloOfU[u]].push(u);
+      return out;
+    }
+
+    // Non-uniform lower units: order by coupling density `lowerTotalW[u] / max(1, uW)` descending, guarding packability
+    // of remaining units via Best-Fit Decreasing fallback.
+    const rWork = new Int32Array(rReserved);
+    const wWork = new Float64Array(wReserved);
+    const densOrder = Array.from({ length: U }, (_, u) => u).sort(
+      (a, b) =>
+        lowerTotalW[b] / Math.max(1, lowerUnits[b].totalTypicalW) -
+          lowerTotalW[a] / Math.max(1, lowerUnits[a].totalTypicalW) || a - b,
+    );
+    const placedMask = new Uint8Array(U);
+    const out: number[][] = Array.from({ length: coloCount }, () => []);
+
+    const canPackRemainingNonUniform = (): boolean => {
+      const rTmp = new Int32Array(rWork);
+      const wTmp = new Float64Array(wWork);
+      for (let i = 0; i < U; i++) {
+        const u = bfdOrder[i];
+        if (placedMask[u]) continue;
+        const unit = lowerUnits[u];
+        const uR = unit.templates.length;
+        const uW = unit.totalTypicalW;
+        let bestC = -1;
+        let bestRem = Infinity;
+        for (let c = 0; c < coloCount; c++) {
+          if (rTmp[c] + uR > rowsPerColo) continue;
+          if (coloPowerW !== undefined && wTmp[c] + uW > coloPowerW + EPS) continue;
+          const rem = coloPowerW !== undefined ? coloPowerW - (wTmp[c] + uW) : rowsPerColo - (rTmp[c] + uR);
+          if (rem < bestRem - EPS) {
+            bestRem = rem;
+            bestC = c;
+          }
+        }
+        if (bestC < 0) return false;
+        rTmp[bestC] += uR;
+        wTmp[bestC] += uW;
+      }
+      return true;
+    };
+
+    for (let idx = 0; idx < U; idx++) {
+      const u = densOrder[idx];
+      const unit = lowerUnits[u];
+      const uR = unit.templates.length;
+      const uW = unit.totalTypicalW;
+      const cands = Array.from({ length: coloCount }, (_, c) => ({
+        c,
+        cost: unitCostInColo(u, c, rWork[c] + uR),
+      })).sort((a, b) => a.cost - b.cost || a.c - b.c);
+
+      placedMask[u] = 1;
+      let chosenC = -1;
+      for (let ci = 0; ci < cands.length; ci++) {
+        const c = cands[ci].c;
+        if (rWork[c] + uR > rowsPerColo) continue;
+        if (coloPowerW !== undefined && wWork[c] + uW > coloPowerW + EPS) continue;
+        rWork[c] += uR;
+        wWork[c] += uW;
+        if (canPackRemainingNonUniform()) {
+          chosenC = c;
+          break;
+        }
+        rWork[c] -= uR;
+        wWork[c] -= uW;
+      }
+      if (chosenC < 0) {
+        return packLowerSequential(coloCount, rReserved, wReserved) ?? packLowerBfd(coloCount, rReserved, wReserved);
+      }
+      out[chosenC].push(u);
+    }
+    for (let c = 0; c < coloCount; c++) out[c].sort((a, b) => a - b);
+    return out;
+  };
+
+  const runAlternatingFromLowerSeed = (seedLowerByColo: number[][], dispAlpha: number): GeneralState | undefined => {
+    let curLower = seedLowerByColo;
+    let bestLocal: GeneralState | undefined;
+
+    const nbScratch = new Float64Array(C);
+
+    for (let iter = 0; iter < 5; iter++) {
+      const chunkX = new Float64Array(C);
+      const chunkY = new Float64Array(C);
+      const chunkColo = new Int32Array(C).fill(-1);
+      const lowerCountInColo = new Int32Array(coloCount);
+      for (let c = 0; c < coloCount; c++) {
+        const list = curLower[c];
+        lowerCountInColo[c] = list.length;
+        let nR = 0;
+        for (let i = 0; i < list.length; i++) nR += lowerUnits[list[i]].templates.length;
+        const [rx, ry] = repColoCoord(c, Math.max(1, nR));
+        for (let i = 0; i < list.length; i++) {
+          const u = list[i];
+          chunkX[u] = rx;
+          chunkY[u] = ry;
+          chunkColo[u] = c;
+        }
+      }
+
+      const upperTargetX = new Float64Array(H);
+      const upperTargetY = new Float64Array(H);
+      const upperX = new Float64Array(H);
+      const upperY = new Float64Array(H);
+      const upperColo = new Int32Array(H).fill(-1);
+      const rReserved = new Int32Array(coloCount);
+      const wReserved = new Float64Array(coloCount);
+      const capByColo = new Int32Array(coloCount);
+      let sumCap = 0;
+      if (allUniformFittingLower) {
+        const baseCap = uniformColoLowerCap(0, 0);
+        capByColo.fill(baseCap);
+        sumCap = baseCap * coloCount;
+      }
+
+      // Approximate marginal stamp displacement penalty per colo when `dispAlpha > 0`:
+      const approxStampDist = new Float64Array(coloCount);
+      let marginalStampDist = 0;
+      if (dispAlpha > 0 && allUniformFittingLower) {
+        for (let c = 0; c < coloCount; c++) {
+          const [rx, ry] = repColoCoord(c, capByColo[c] * u0Rows);
+          approxStampDist[c] = Math.abs(rx - gridCx) + Math.abs(ry - gridCy);
+        }
+        const sortedD = [...approxStampDist].sort((a, b) => a - b);
+        const margIdx = Math.min(coloCount - 1, Math.max(0, minNeededColos - 1));
+        marginalStampDist = sortedD[margIdx];
+      }
+
+      const upperByColo: number[][] = Array.from({ length: coloCount }, () => []);
+      const avgStampW = U > 0 ? lowerTotalW.reduce((a, b) => a + b, 0) / U : 0;
+
+      // Place upper chunks tier-by-tier in ascending tier order so `t1` resolves from `t0`, then `t2` resolves from `t1`.
+      let failedUpper = false;
+      for (let k = 0; k < H; k++) {
+        const myTier = chunkTier[U + k];
+        const ucW = orderedUpper[k].template.totalTypicalW;
+        const peers: number[] = [];
+        let sumDown = 0;
+        if (upperMat) {
+          const base = k * C;
+          for (let nb = 0; nb < U + k; nb++) {
+            if (chunkTier[nb] >= myTier || chunkColo[nb] < 0) continue;
+            const w = upperMat[base + nb];
+            if (w > 0) {
+              nbScratch[nb] = w;
+              peers.push(nb);
+              sumDown += w;
+            }
+          }
+        }
+        const tx = sumDown > 0 && peers.length > 0 ? weightedL1Median(chunkX, nbScratch, peers) : gridCx;
+        const ty = sumDown > 0 && peers.length > 0 ? weightedL1Median(chunkY, nbScratch, peers) : gridCy;
+        upperTargetX[k] = tx;
+        upperTargetY[k] = ty;
+
+        // Remaining upper chunks `k + 1 .. H - 1` must also stay packable alongside `U` lower units.
+        let bestC = -1;
+        let bestScore = Infinity;
+        for (let c = 0; c < coloCount; c++) {
+          const nextR = rReserved[c] + 1;
+          const nextW = wReserved[c] + ucW;
+          if (nextR > rowsPerColo) continue;
+          if (coloPowerW !== undefined && nextW > coloPowerW + EPS) continue;
+
+          if (allUniformFittingLower) {
+            const nextCap = uniformColoLowerCap(nextR, nextW);
+            if (sumCap - capByColo[c] + nextCap < U) continue;
+            // Verify remaining `H - 1 - k` upper chunks can still fit across colos without pushing `sumCap < U`:
+            if (k + 1 < H) {
+              const rChk = new Int32Array(rReserved);
+              const wChk = new Float64Array(wReserved);
+              const cChk = new Int32Array(capByColo);
+              rChk[c] = nextR;
+              wChk[c] = nextW;
+              let sChk = sumCap - capByColo[c] + nextCap;
+              cChk[c] = nextCap;
+              let remOk = true;
+              for (let remK = k + 1; remK < H; remK++) {
+                const rw = orderedUpper[remK].template.totalTypicalW;
+                let pick = -1;
+                let pickLoss = Infinity;
+                for (let cc = 0; cc < coloCount; cc++) {
+                  if (rChk[cc] + 1 > rowsPerColo) continue;
+                  if (coloPowerW !== undefined && wChk[cc] + rw > coloPowerW + EPS) continue;
+                  const nc = uniformColoLowerCap(rChk[cc] + 1, wChk[cc] + rw);
+                  const ls = cChk[cc] - nc;
+                  if (sChk - ls < U) continue;
+                  if (ls < pickLoss) {
+                    pickLoss = ls;
+                    pick = cc;
+                    if (ls === 0) break;
+                  }
+                }
+                if (pick < 0) {
+                  remOk = false;
+                  break;
+                }
+                rChk[pick] += 1;
+                wChk[pick] += rw;
+                sChk -= pickLoss;
+                cChk[pick] -= pickLoss;
+              }
+              if (!remOk) continue;
+            }
+          } else {
+            rReserved[c] = nextR;
+            wReserved[c] = nextW;
+            const ok = canPackLowerIntoColos(coloCount, rReserved, wReserved);
+            rReserved[c] -= 1;
+            wReserved[c] -= ucW;
+            if (!ok) continue;
+          }
+
+          // Compute exact L1 cost of best row slot in colo `c` to chunk `k`'s lower-tier peers:
+          const estPop = Math.min(
+            rowsPerColo,
+            nextR + (allUniformFittingLower ? uniformColoLowerCap(nextR, nextW) * u0Rows : lowerCountInColo[c]),
+          );
+          const baseRow = c * rowsPerColo;
+          let bestRowX = coloCenterX[c];
+          let bestRowY = coloCenterY[c];
+          let directCost = 0;
+          if (peers.length > 0) {
+            let minRowCost = Infinity;
+            for (let r = 0; r < Math.max(1, estPop); r++) {
+              const rx = dcRowX[baseRow + r];
+              const ry = dcRowY[baseRow + r];
+              let rc = 0;
+              for (let pi = 0; pi < peers.length; pi++) {
+                const nb = peers[pi];
+                rc +=
+                  nbScratch[nb] *
+                  (Math.abs(rx - chunkX[nb]) + Math.abs(ry - chunkY[nb]) + (chunkColo[nb] === c ? AISLE_WIDTH_MM : 0));
+              }
+              if (rc < minRowCost) {
+                minRowCost = rc;
+                bestRowX = rx;
+                bestRowY = ry;
+              }
+            }
+            directCost = minRowCost;
+          } else {
+            directCost = Math.abs(coloCenterX[c] - tx) + Math.abs(coloCenterY[c] - ty);
+          }
+
+          let dispCost = 0;
+          if (dispAlpha > 0 && allUniformFittingLower) {
+            const nextCap = uniformColoLowerCap(nextR, nextW);
+            const hitRowCeil = nextR + nextCap * u0Rows >= rowsPerColo && capByColo[c] > nextCap;
+            const rate = hitRowCeil
+              ? 1
+              : capByColo[c] > nextCap && u0W > EPS
+                ? Math.min(1, ucW / u0W)
+                : 0;
+            if (rate > 0) {
+              dispCost = dispAlpha * rate * avgStampW * Math.max(0, marginalStampDist - approxStampDist[c]);
+            }
+          }
+
+          const score = directCost + dispCost;
+          if (
+            score < bestScore - EPS ||
+            (Math.abs(score - bestScore) <= EPS &&
+              (bestC < 0 ||
+                Math.abs(coloCenterX[c] - gridCx) + Math.abs(coloCenterY[c] - gridCy) <
+                  Math.abs(coloCenterX[bestC] - gridCx) + Math.abs(coloCenterY[bestC] - gridCy) - EPS ||
+                c < bestC))
+          ) {
+            bestScore = score;
+            bestC = c;
+            upperX[k] = bestRowX;
+            upperY[k] = bestRowY;
+          }
+        }
+
+        if (bestC < 0) {
+          failedUpper = true;
+          break;
+        }
+        rReserved[bestC] += 1;
+        wReserved[bestC] += ucW;
+        if (allUniformFittingLower) {
+          const nextCap = uniformColoLowerCap(rReserved[bestC], wReserved[bestC]);
+          sumCap = sumCap - capByColo[bestC] + nextCap;
+          capByColo[bestC] = nextCap;
+        }
+        upperByColo[bestC].push(k);
+        upperColo[k] = bestC;
+        chunkX[U + k] = upperX[k];
+        chunkY[U + k] = upperY[k];
+        chunkColo[U + k] = bestC;
+      }
+
+      if (failedUpper) break;
+
+      const refilled = refillLowerGivenUpper(rReserved, wReserved, upperX, upperY, upperColo);
+      if (!refilled) break;
+
+      const evaluated = evalGeneralState(refilled, upperByColo, upperTargetX, upperTargetY);
+      if (!bestLocal || evaluated.obj < bestLocal.obj - 1e-3) {
+        bestLocal = evaluated;
+        curLower = refilled;
+      } else {
+        break;
+      }
+    }
+
+    return bestLocal;
+  };
+
+  // Seed 0: row-major / BFD lower units from C01; Seed 1: lower units packed nearest grid center.
+  const zerosR = new Int32Array(coloCount);
+  const zerosW = new Float64Array(coloCount);
+  const rowMajorSeed =
+    packLowerSequential(coloCount, zerosR, zerosW) ??
+    packLowerBfd(coloCount, zerosR, zerosW)!;
+
+  let bestGen: GeneralState | undefined;
+  for (const alpha of [0, 1]) {
+    const cand = runAlternatingFromLowerSeed(rowMajorSeed, alpha);
+    if (cand && (!bestGen || cand.obj < bestGen.obj - 1e-3)) {
+      bestGen = cand;
+    }
+  }
+
+  if (!bestGen) {
+    // Fallback deterministic feasible packing constructed directly from `canFitInKColos(coloCount)`:
+    const rUsed = new Int32Array(coloCount);
+    const wUsed = new Float64Array(coloCount);
+    const upperByColo: number[][] = Array.from({ length: coloCount }, () => []);
+    if (allUniformFittingLower) {
+      const baseCap = uniformColoLowerCap(0, 0);
+      const cap = new Int32Array(coloCount).fill(baseCap);
+      let sumCap = baseCap * coloCount;
+      for (let i = 0; i < H; i++) {
+        const k = descUpperByW[i];
+        const ucW = orderedUpper[k].template.totalTypicalW;
+        let bestC = 0;
+        let bestLoss = Infinity;
+        for (let c = 0; c < coloCount; c++) {
+          if (rUsed[c] + 1 > rowsPerColo) continue;
+          if (coloPowerW !== undefined && wUsed[c] + ucW > coloPowerW + EPS) continue;
+          const nc = uniformColoLowerCap(rUsed[c] + 1, wUsed[c] + ucW);
+          const loss = cap[c] - nc;
+          if (sumCap - loss >= U && loss < bestLoss) {
+            bestLoss = loss;
+            bestC = c;
+          }
+        }
+        rUsed[bestC] += 1;
+        wUsed[bestC] += ucW;
+        const nc = uniformColoLowerCap(rUsed[bestC], wUsed[bestC]);
+        sumCap = sumCap - cap[bestC] + nc;
+        cap[bestC] = nc;
+        upperByColo[bestC].push(k);
+      }
+    } else {
+      for (let i = 0; i < H; i++) {
+        const k = descUpperByW[i];
+        const ucW = orderedUpper[k].template.totalTypicalW;
+        for (let c = 0; c < coloCount; c++) {
+          if (rUsed[c] + 1 > rowsPerColo) continue;
+          if (coloPowerW !== undefined && wUsed[c] + ucW > coloPowerW + EPS) continue;
+          rUsed[c] += 1;
+          wUsed[c] += ucW;
+          if (canPackLowerIntoColos(coloCount, rUsed, wUsed)) {
+            upperByColo[c].push(k);
+            break;
+          }
+          rUsed[c] -= 1;
+          wUsed[c] -= ucW;
+        }
+      }
+    }
+    for (let c = 0; c < coloCount; c++) upperByColo[c].sort((a, b) => a - b);
+    const upperX = new Float64Array(H).fill(gridCx);
+    const upperY = new Float64Array(H).fill(gridCy);
+    const upperColo = new Int32Array(H);
+    for (let c = 0; c < coloCount; c++) {
+      for (const k of upperByColo[c]) {
+        upperX[k] = coloCenterX[c];
+        upperY[k] = coloCenterY[c];
+        upperColo[k] = c;
+      }
+    }
+    const lowerByColo =
+      refillLowerGivenUpper(rUsed, wUsed, upperX, upperY, upperColo) ??
+      packLowerSequential(coloCount, rUsed, wUsed) ??
+      packLowerBfd(coloCount, rUsed, wUsed)!;
+    bestGen = evalGeneralState(
+      lowerByColo,
+      upperByColo,
+      new Float64Array(H).fill(gridCx),
+      new Float64Array(H).fill(gridCy),
+    );
+  }
+
+  const rowTemplatesByColo = Array.from({ length: coloCount }, (_, c) =>
+    buildColoRowArrayWithTargets(
+      rowsPerColo,
+      c,
+      dcRowX,
+      dcRowY,
+      bestGen.lowerByColo[c].map((u) => lowerUnits[u]),
+      bestGen.upperByColo[c].map((k) => ({
+        template: orderedUpper[k].template,
+        targetX: bestGen.upperTargetX[k],
+        targetY: bestGen.upperTargetY[k],
+        weight: upperTotalW[k],
+      })),
+    ),
+  );
+  const stampCountByColo = bestGen.lowerByColo.map((idxs) =>
+    idxs.reduce((acc, u) => acc + lowerUnits[u].stampCount, 0),
+  );
 
   return {
-    coloCount,
+    fits: true,
     minNeededColos,
-    rowTemplatesByColo: Array.from({ length: coloCount }, (_, c) =>
-      buildContiguousColoRowArray(rowsPerColo, finalPlan.lowerByColo[c], finalPlan.upperByColo[c]),
-    ),
-    stampCountByColo: finalPlan.lowerByColo.map((units) => units.reduce((acc, u) => acc + u.stampCount, 0)),
+    rowTemplatesByColo,
+    stampCountByColo,
   };
 }
 
@@ -5768,7 +6905,11 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
   // 4. Resolve sidecars, floorplan dimensions, and repeating canonical stamp templates.
   const sidecars = resolveInfraSidecars(lib, rackDesigns);
   const rawSpec = extractRawDcSpec(topo, options.dcSpec);
-  const isMultiColoMode = rawSpec.colos !== undefined || rawSpec.coloPowerKw !== undefined;
+  const hasColoGrid = rawSpec.coloRows !== undefined && rawSpec.coloColumns !== undefined;
+  const gridRows = hasColoGrid ? rawSpec.coloRows! : 1;
+  const gridCols = hasColoGrid ? rawSpec.coloColumns! : 1;
+  const coloCount = gridRows * gridCols;
+  const hasColoKeys = hasColoGrid || rawSpec.coloPowerKw !== undefined;
   const coloPowerW = rawSpec.coloPowerKw !== undefined ? rawSpec.coloPowerKw * 1000 : undefined;
   const { tilesPerRow, rowPowerKw } = deriveTilesAndPowerSpec(rawSpec, logicalRacks, podStamps, sidecars);
   const rowPowerW = rowPowerKw * 1000;
@@ -5790,10 +6931,10 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     }
   }
 
-  if (isMultiColoMode) {
-    if (rawSpec.rowBlocks !== undefined && rawSpec.rowsPerBlock !== undefined) {
-      minRowsPerColo = maxSingleUnitRows;
-    } else if (coloPowerW !== undefined) {
+  if (rawSpec.rowBlocks !== undefined && rawSpec.rowsPerBlock !== undefined) {
+    minRowsPerColo = maxSingleUnitRows;
+  } else if (coloCount > 1) {
+    if (coloPowerW !== undefined) {
       let powerBatches = 0;
       let maxBatchRows = 0;
       let maxBatchW = 0;
@@ -5838,131 +6979,184 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
           minRowsPerColo = Math.max(
             maxSingleUnitRows,
             maxBatchRows + Math.min(upperChunks.length, extraSharedRows),
-            Math.ceil(totalMinRows / Math.max(1, powerBatches)),
+            Math.ceil(totalMinRows / Math.max(1, Math.min(coloCount, powerBatches))),
           );
         }
+      } else if (coloCount > Math.max(1, powerBatches)) {
+        minRowsPerColo = Math.max(maxSingleUnitRows, Math.ceil(totalMinRows / coloCount));
       } else {
         minRowsPerColo = Math.max(maxSingleUnitRows, maxBatchRows);
       }
-      if (rawSpec.colos !== undefined && rawSpec.colos > Math.max(1, powerBatches)) {
-        minRowsPerColo = Math.max(maxSingleUnitRows, Math.ceil(totalMinRows / rawSpec.colos));
+    } else {
+      minRowsPerColo = Math.max(maxSingleUnitRows, Math.ceil(totalMinRows / coloCount));
+    }
+  } else if (coloPowerW !== undefined) {
+    let powerBatches = 0;
+    let maxBatchRows = 0;
+    let maxBatchW = 0;
+    if (lowerUnits.length > 0) {
+      let curRows = 0;
+      let curW = 0;
+      powerBatches = 1;
+      for (let i = 0; i < lowerUnits.length; i++) {
+        const u = lowerUnits[i];
+        const uRows = u.templates.length;
+        const uW = u.totalTypicalW;
+        if (curRows > 0 && curW + uW > coloPowerW + EPS) {
+          if (curRows > maxBatchRows) maxBatchRows = curRows;
+          if (curW > maxBatchW) maxBatchW = curW;
+          powerBatches += 1;
+          curRows = uRows;
+          curW = uW;
+        } else {
+          curRows += uRows;
+          curW += uW;
+        }
       }
-    } else if (rawSpec.colos !== undefined) {
-      minRowsPerColo = Math.max(maxSingleUnitRows, Math.ceil(totalMinRows / rawSpec.colos));
+      if (curRows > maxBatchRows) maxBatchRows = curRows;
+      if (curW > maxBatchW) maxBatchW = curW;
+    }
+    if (powerBatches > 1) {
+      if (upperChunks.length > 0) {
+        let minUpperW = Infinity;
+        for (let i = 0; i < upperChunks.length; i++) {
+          const w = upperChunks[i].template.totalTypicalW;
+          if (w < minUpperW) minUpperW = w;
+        }
+        const extraSharedRows =
+          minUpperW > EPS
+            ? Math.floor(Math.max(0, coloPowerW + EPS - maxBatchW) / minUpperW)
+            : upperChunks.length;
+        minRowsPerColo = Math.max(
+          maxSingleUnitRows,
+          maxBatchRows + Math.min(upperChunks.length, extraSharedRows),
+          Math.ceil(totalMinRows / powerBatches),
+        );
+      } else {
+        minRowsPerColo = Math.max(maxSingleUnitRows, maxBatchRows);
+      }
     }
   }
 
   const effectiveDcSpec = deriveBlockGridSpec(rawSpec, tilesPerRow, rowPowerKw, minRowsPerColo);
-  const configuredRowBlocks = effectiveDcSpec.rowBlocks;
-  let rowBlocks = configuredRowBlocks;
+  const rowBlocks = effectiveDcSpec.rowBlocks;
   const rowsPerBlock = effectiveDcSpec.rowsPerBlock;
-  const configuredRowsPerColo = configuredRowBlocks * rowsPerBlock;
+  const plannedRowsPerColo = rowBlocks * rowsPerBlock;
 
-  const widerRackBundles: (typeof bundles)[number][] = [];
-  for (const b of bundles) {
-    if (b.rackCount === 0) continue;
-    if (b.tileWidth > tilesPerRow + EPS) {
-      widerRackBundles.push(b);
-    }
-    if (b.metrics.typicalW > rowPowerW + EPS) {
-      warnings.push(
-        `Hall capacity overflow: rack design "${b.design.name}" draws ${(b.metrics.typicalW / 1000).toFixed(1)} kW typical, exceeding row_power_kw (${effectiveDcSpec.rowPowerKw} kW).`,
-      );
+  const finalEffectiveDcSpec: EffectiveDcFloorplanSpec =
+    !hasColoGrid && rawSpec.coloPowerKw === undefined
+      ? effectiveDcSpec
+      : {
+          ...(effectiveDcSpec.id ? { id: effectiveDcSpec.id } : {}),
+          ...(hasColoGrid ? { coloRows: gridRows, coloColumns: gridCols } : {}),
+          ...(rawSpec.coloPowerKw !== undefined ? { coloPowerKw: rawSpec.coloPowerKw } : {}),
+          rowBlocks,
+          rowsPerBlock,
+          tilesPerRow,
+          rowPowerKw: effectiveDcSpec.rowPowerKw,
+        };
+
+  // Single-row 1-colo hall (`1 × 1`, `plannedRowsPerColo === 1`, `<= 1` pod): merge upper tier into the single row when it fits.
+  if (
+    logicalRacks.length > 0 &&
+    coloCount === 1 &&
+    plannedRowsPerColo === 1 &&
+    podStamps.length <= 1 &&
+    upperChunks.length > 0 &&
+    totalMinRows > 1
+  ) {
+    const allBlocks: StampGroupBlock[] = [
+      ...podStamps.flatMap((p) => p.blocks),
+      ...unpoddedBlocks.filter((b) => b.racks.length > 0),
+    ];
+    const mergedOneRow = buildCanonicalRowTemplate(allBlocks, sidecars);
+    if (
+      mergedOneRow.totalNeededTiles <= tilesPerRow + EPS &&
+      mergedOneRow.totalTypicalW <= rowPowerW + EPS &&
+      (coloPowerW === undefined || mergedOneRow.totalTypicalW <= coloPowerW + EPS)
+    ) {
+      lowerUnits = [
+        {
+          templates: [mergedOneRow],
+          totalTypicalW: mergedOneRow.totalTypicalW,
+          stampCount: podStamps.length,
+        },
+      ];
+      upperChunks = [];
+      totalMinRows = 1;
+      maxSingleUnitRows = 1;
     }
   }
 
-  let plannedRowsPerColo = configuredRowsPerColo;
-  let minOverflowRows = 0;
+  const problems: string[] = [];
+  if (rawSpec.incompleteColoGrid) {
+    problems.push('dc.colo_rows and dc.colo_columns go together');
+  }
 
-  if (!isMultiColoMode) {
-    if (logicalRacks.length > 0 && totalMinRows > plannedRowsPerColo) {
-      // When a single-row hall (`configuredRowsPerColo === 1`, `<= 1` pod) can fit all tiers together inside that row,
-      // combine them into one canonical multi-group stamp row rather than overflowing `rowBlocks`.
-      let combinedSingleRow = false;
-      if (plannedRowsPerColo === 1 && podStamps.length <= 1 && upperChunks.length > 0) {
-        const allBlocks: StampGroupBlock[] = [
-          ...podStamps.flatMap((p) => p.blocks),
-          ...unpoddedBlocks.filter((b) => b.racks.length > 0),
-        ];
-        const mergedOneRow = buildCanonicalRowTemplate(allBlocks, sidecars);
-        if (mergedOneRow.totalNeededTiles <= tilesPerRow + EPS && mergedOneRow.totalTypicalW <= rowPowerW + EPS) {
-          lowerUnits = [
-            {
-              templates: [mergedOneRow],
-              totalTypicalW: mergedOneRow.totalTypicalW,
-              stampCount: podStamps.length,
-            },
-          ];
-          upperChunks = [];
-          totalMinRows = 1;
-          combinedSingleRow = true;
+  let maxNeededRowTiles = 0;
+  let maxNeededRowW = 0;
+  for (const unit of lowerUnits) {
+    for (const tpl of unit.templates) {
+      maxNeededRowTiles = Math.max(maxNeededRowTiles, Math.ceil(tpl.totalNeededTiles));
+      maxNeededRowW = Math.max(maxNeededRowW, tpl.totalTypicalW);
+    }
+  }
+  for (const uc of upperChunks) {
+    maxNeededRowTiles = Math.max(maxNeededRowTiles, Math.ceil(uc.template.totalNeededTiles));
+    maxNeededRowW = Math.max(maxNeededRowW, uc.template.totalTypicalW);
+  }
+
+  if (logicalRacks.length > 0 && problems.length === 0) {
+    const widerRackBundles = bundles.filter((b) => b.rackCount > 0 && b.tileWidth > tilesPerRow + EPS);
+    if (widerRackBundles.length > 0) {
+      for (const b of widerRackBundles) {
+        problems.push(
+          `rack design "${b.design.name}" requires ${b.tileWidth} tiles, exceeding tiles_per_row (${tilesPerRow})`,
+        );
+      }
+    } else if (maxNeededRowTiles > tilesPerRow) {
+      problems.push(
+        `row requires ${maxNeededRowTiles} tiles (including support sidecars), exceeding tiles_per_row (${tilesPerRow})`,
+      );
+    }
+
+    const overPowerBundles = bundles.filter((b) => b.rackCount > 0 && b.metrics.typicalW > rowPowerW + EPS);
+    if (overPowerBundles.length > 0) {
+      for (const b of overPowerBundles) {
+        problems.push(
+          `rack design "${b.design.name}" draws ${(b.metrics.typicalW / 1000).toFixed(1)} kW typical, exceeding row_power_kw (${effectiveDcSpec.rowPowerKw} kW)`,
+        );
+      }
+    } else if (maxNeededRowW > rowPowerW + EPS) {
+      problems.push(
+        `row draws ${(maxNeededRowW / 1000).toFixed(1)} kW typical (including support sidecars), exceeding row_power_kw (${effectiveDcSpec.rowPowerKw} kW)`,
+      );
+    }
+
+    if (problems.length === 0) {
+      if (maxSingleUnitRows > plannedRowsPerColo) {
+        problems.push(
+          `stamp requires ${maxSingleUnitRows} rows, exceeding ${plannedRowsPerColo} rows per colo (${rowBlocks} × ${rowsPerBlock})`,
+        );
+      }
+      if (coloPowerW !== undefined && rawSpec.coloPowerKw !== undefined) {
+        let maxSingleColoItemW = 0;
+        for (let i = 0; i < lowerUnits.length; i++) {
+          if (lowerUnits[i].totalTypicalW > maxSingleColoItemW) {
+            maxSingleColoItemW = lowerUnits[i].totalTypicalW;
+          }
+        }
+        for (let i = 0; i < upperChunks.length; i++) {
+          if (upperChunks[i].template.totalTypicalW > maxSingleColoItemW) {
+            maxSingleColoItemW = upperChunks[i].template.totalTypicalW;
+          }
+        }
+        if (maxSingleColoItemW > coloPowerW + EPS) {
+          problems.push(
+            `stamp/row draws ${(maxSingleColoItemW / 1000).toFixed(1)} kW typical, exceeding colo_power_kw (${rawSpec.coloPowerKw} kW)`,
+          );
         }
       }
-      if (!combinedSingleRow) {
-        minOverflowRows = totalMinRows;
-        rowBlocks = Math.ceil(totalMinRows / rowsPerBlock);
-        plannedRowsPerColo = rowBlocks * rowsPerBlock;
-      }
-    }
-  } else if (logicalRacks.length > 0) {
-    if (
-      plannedRowsPerColo === 1 &&
-      rawSpec.colos === 1 &&
-      podStamps.length <= 1 &&
-      upperChunks.length > 0 &&
-      totalMinRows > 1
-    ) {
-      const allBlocks: StampGroupBlock[] = [
-        ...podStamps.flatMap((p) => p.blocks),
-        ...unpoddedBlocks.filter((b) => b.racks.length > 0),
-      ];
-      const mergedOneRow = buildCanonicalRowTemplate(allBlocks, sidecars);
-      if (
-        mergedOneRow.totalNeededTiles <= tilesPerRow + EPS &&
-        mergedOneRow.totalTypicalW <= rowPowerW + EPS &&
-        (coloPowerW === undefined || mergedOneRow.totalTypicalW <= coloPowerW + EPS)
-      ) {
-        lowerUnits = [
-          {
-            templates: [mergedOneRow],
-            totalTypicalW: mergedOneRow.totalTypicalW,
-            stampCount: podStamps.length,
-          },
-        ];
-        upperChunks = [];
-        totalMinRows = 1;
-        maxSingleUnitRows = 1;
-      }
-    }
-    if (maxSingleUnitRows > plannedRowsPerColo) {
-      minOverflowRows = maxSingleUnitRows;
-      rowBlocks = Math.ceil(maxSingleUnitRows / rowsPerBlock);
-      plannedRowsPerColo = rowBlocks * rowsPerBlock;
-    }
-  }
-
-  if (rowBlocks > configuredRowBlocks) {
-    warnings.push(
-      `Hall capacity overflow: topology requires ${minOverflowRows} rows at ${tilesPerRow} tiles/row and ${effectiveDcSpec.rowPowerKw} kW/row, exceeding ${configuredRowBlocks} × ${rowsPerBlock} = ${configuredRowsPerColo} configured row(s); expanded row blocks to place all racks.`,
-    );
-  }
-
-  if (coloPowerW !== undefined && rawSpec.coloPowerKw !== undefined && logicalRacks.length > 0) {
-    let maxSingleColoItemW = 0;
-    for (let i = 0; i < lowerUnits.length; i++) {
-      if (lowerUnits[i].totalTypicalW > maxSingleColoItemW) {
-        maxSingleColoItemW = lowerUnits[i].totalTypicalW;
-      }
-    }
-    for (let i = 0; i < upperChunks.length; i++) {
-      if (upperChunks[i].template.totalTypicalW > maxSingleColoItemW) {
-        maxSingleColoItemW = upperChunks[i].template.totalTypicalW;
-      }
-    }
-    if (maxSingleColoItemW > coloPowerW + EPS) {
-      warnings.push(
-        `Colo capacity overflow: stamp/row draws ${(maxSingleColoItemW / 1000).toFixed(1)} kW typical, exceeding colo_power_kw (${rawSpec.coloPowerKw} kW).`,
-      );
     }
   }
 
@@ -5974,31 +7168,8 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     }),
   );
 
-  let maxNeededRowTiles = 0;
-  for (const unit of lowerUnits) {
-    for (const tpl of unit.templates) {
-      maxNeededRowTiles = Math.max(maxNeededRowTiles, Math.ceil(tpl.totalNeededTiles));
-    }
-  }
-  for (const uc of upperChunks) {
-    maxNeededRowTiles = Math.max(maxNeededRowTiles, Math.ceil(uc.template.totalNeededTiles));
-  }
-  const actualTilesPerRow = Math.max(1, tilesPerRow, maxNeededRowTiles);
-
-  if (widerRackBundles.length > 0) {
-    for (const b of widerRackBundles) {
-      warnings.push(
-        `Hall capacity overflow: rack design "${b.design.name}" requires ${b.tileWidth} tiles wide, exceeding tiles_per_row (${tilesPerRow}); expanded tiles per row to ${actualTilesPerRow}.`,
-      );
-    }
-  } else if (actualTilesPerRow > tilesPerRow) {
-    warnings.push(
-      `Hall capacity overflow: row requires ${actualTilesPerRow} tiles (including support sidecars), exceeding tiles_per_row (${tilesPerRow}); expanded tiles per row to ${actualTilesPerRow}.`,
-    );
-  }
-
   const blockWidthMm = rowsPerBlock * rowTileDepthMm + (rowsPerBlock + 1) * AISLE_WIDTH_MM;
-  const blockDepthMm = Math.max(FLOOR_TILE_MM, actualTilesPerRow * FLOOR_TILE_MM);
+  const blockDepthMm = Math.max(FLOOR_TILE_MM, tilesPerRow * FLOOR_TILE_MM);
   const totalDepthMm = rowBlocks * blockDepthMm + Math.max(0, rowBlocks - 1) * CROSS_AISLE_WIDTH_MM;
 
   const whitespace = {
@@ -6012,51 +7183,84 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     depthMm: whitespace.depthMm + ROOM_PAD_Y_MM * 2,
   };
 
-  // 5. Place lower-tier stamps and upper-tier chunks onto either the single-colo hall or a multi-colo grid.
-  let coloCount: number;
-  let rowTemplatesByColo: readonly (readonly (CompiledRowTemplate | undefined)[])[];
-  let stampCountByColo: readonly number[];
+  // 5. Place lower-tier stamps and upper-tier chunks onto either the compatibility single-colo hall or the fixed colo grid.
+  let rowTemplatesByColo: readonly (readonly (CompiledRowTemplate | undefined)[])[] = [];
+  let stampCountByColo: readonly number[] = [];
 
-  if (!isMultiColoMode) {
-    coloCount = 1;
-    rowTemplatesByColo = [
-      assignTemplatesTo2DFloorplan(
-        lowerUnits.map((u) => u.templates),
+  if (problems.length === 0) {
+    if (!hasColoKeys && totalMinRows <= plannedRowsPerColo) {
+      rowTemplatesByColo = [
+        assignTemplatesTo2DFloorplan(
+          lowerUnits.map((u) => u.templates),
+          upperChunks,
+          rowBlocks,
+          rowsPerBlock,
+          tilesPerRow,
+          rowTileDepthMm,
+          graph,
+        ),
+      ];
+      stampCountByColo = [lowerUnits.reduce((acc, u) => acc + u.stampCount, 0)];
+    } else {
+      const gridPlan = assignTemplatesAcrossColoGrid(
+        lowerUnits,
         upperChunks,
+        gridRows,
+        gridCols,
         rowBlocks,
         rowsPerBlock,
-        actualTilesPerRow,
+        tilesPerRow,
         rowTileDepthMm,
+        coloPowerW,
+        room,
         graph,
-      ),
-    ];
-    stampCountByColo = [lowerUnits.reduce((acc, u) => acc + u.stampCount, 0)];
-  } else {
-    const multiPlan = assignTemplatesAcrossColos(
-      lowerUnits,
-      upperChunks,
-      plannedRowsPerColo,
-      rawSpec.colos,
-      coloPowerW,
-      room,
-      graph,
-      options.upperTierPlacement ?? 'center',
-    );
-    coloCount = multiPlan.coloCount;
-    rowTemplatesByColo = multiPlan.rowTemplatesByColo;
-    stampCountByColo = multiPlan.stampCountByColo;
-    if (rawSpec.colos !== undefined && coloCount > rawSpec.colos) {
-      warnings.push(
-        `Colo capacity overflow: topology needs ${coloCount} colos, ${rawSpec.colos} configured; added ${coloCount - rawSpec.colos} colo${coloCount - rawSpec.colos === 1 ? '' : 's'} to place all racks.`,
       );
+      if (!gridPlan.fits) {
+        problems.push(
+          `needs ${gridPlan.minNeededColos} colos, the DC has ${coloCount} (${gridRows} × ${gridCols})`,
+        );
+      } else {
+        rowTemplatesByColo = gridPlan.rowTemplatesByColo;
+        stampCountByColo = gridPlan.stampCountByColo;
+      }
     }
   }
 
-  // 6. Materialize `DcLayout` colos (near-square row-major grid with 3,000 mm corridors), rows, aisles, trays, and doors.
+  const layoutId = options.layoutId ?? 'layout-1';
+  const layoutName = (options.layoutName ?? topo.name).trim() || 'Generated layout';
+
+  if (problems.length > 0) {
+    return {
+      layout: {
+        schema: LAYOUT_SCHEMA,
+        id: layoutId,
+        name: layoutName,
+        colos: [],
+        assignments: [],
+      },
+      effectiveDcSpec: finalEffectiveDcSpec,
+      coloSummaries: [],
+      groupPlans,
+      deviceLabels: [],
+      mapping: [],
+      cableStats: {
+        crossRackCables: 0,
+        inRackCables: 0,
+        totalCrossRackLengthM: 0,
+        averageCrossRackLengthM: 0,
+        minCrossRackLengthM: 0,
+        maxCrossRackLengthM: 0,
+      },
+      averageCableLengthM: 0,
+      problems,
+      warnings,
+    };
+  }
+
+  // 6. Materialize fixed `gridRows × gridCols` `DcLayout` colos (`C01, C02, …` row-major with 3,000 mm corridors), rows, aisles, trays, and doors.
   const colos: Colo[] = new Array(coloCount);
   const coloPad = Math.max(2, String(coloCount).length);
   const rowPad = Math.max(2, String(plannedRowsPerColo).length);
-  const gridCols = Math.max(1, Math.ceil(Math.sqrt(coloCount)));
   const coloPitchXMm = room.widthMm + COLO_CORRIDOR_MM;
   const coloPitchYMm = room.depthMm + COLO_CORRIDOR_MM;
 
@@ -6095,7 +7299,7 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
         const row: Row = {
           id: `row-${globalRowSeq++}`,
           name: rowName,
-          tileCount: actualTilesPerRow,
+          tileCount: tilesPerRow,
           tileWidthMm: FLOOR_TILE_MM,
           tileDepthMm: rowTileDepthMm,
           powerBudgetKw: effectiveDcSpec.rowPowerKw,
@@ -6177,8 +7381,8 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
 
   const baseLayout: DcLayout = {
     schema: LAYOUT_SCHEMA,
-    id: options.layoutId ?? 'layout-1',
-    name: (options.layoutName ?? topo.name).trim() || 'Generated layout',
+    id: layoutId,
+    name: layoutName,
     colos,
     assignments: [],
   };
@@ -6371,7 +7575,7 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
           }
         : {}),
       tilesUsed: coloTilesUsed,
-      totalTiles: totalRows * actualTilesPerRow,
+      totalTiles: totalRows * tilesPerRow,
       populatedRows: coloPopulatedRows,
       totalRows,
       emptyRows: totalRows - coloPopulatedRows,
@@ -6396,19 +7600,6 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     rowDirByRowName,
   );
 
-  const finalEffectiveDcSpec: EffectiveDcFloorplanSpec =
-    !isMultiColoMode && rowBlocks === effectiveDcSpec.rowBlocks && actualTilesPerRow === effectiveDcSpec.tilesPerRow
-      ? effectiveDcSpec
-      : {
-          ...(effectiveDcSpec.id ? { id: effectiveDcSpec.id } : {}),
-          ...(isMultiColoMode ? { colos: coloCount } : {}),
-          ...(rawSpec.coloPowerKw !== undefined ? { coloPowerKw: rawSpec.coloPowerKw } : {}),
-          rowBlocks,
-          rowsPerBlock: effectiveDcSpec.rowsPerBlock,
-          tilesPerRow: actualTilesPerRow,
-          rowPowerKw: effectiveDcSpec.rowPowerKw,
-        };
-
   return {
     layout,
     effectiveDcSpec: finalEffectiveDcSpec,
@@ -6418,6 +7609,7 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     mapping,
     cableStats,
     averageCableLengthM: cableStats.averageCrossRackLengthM,
+    problems,
     warnings,
   };
 }

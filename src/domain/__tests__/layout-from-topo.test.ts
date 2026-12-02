@@ -418,7 +418,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       'dc:',
       '  id: dc-pod',
       '  row_blocks: 2',
-      '  rows_per_block: 4',
+      '  rows_per_block: 5',
       '  tiles_per_row: 8',
       '  row_power_kw: 400',
       'device_set_groups:',
@@ -493,7 +493,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       'version: 1',
       'dc:',
       '  row_blocks: 1',
-      '  rows_per_block: 4',
+      '  rows_per_block: 8',
       '  tiles_per_row: 10',
       '  row_power_kw: 400',
       'device_set_groups:',
@@ -605,7 +605,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     expect(synthSL.averageCableLengthM).toBeLessThan(naiveLenSL.avgLengthM);
   });
 
-  it('handles unmapped groups and explicit hall capacity overflows gracefully with clear warnings', () => {
+  it('reports non-blocking warnings for unmapped groups and returns blocking problems without generating a layout on capacity overflow', () => {
     const srvRack = makeServerRackDesign('srv-rack', 'Compute Server Rack', 8);
     const designs = [srvRack];
 
@@ -628,23 +628,65 @@ describe('synthesizeDcLayoutFromTopo', () => {
     ].join('\n');
 
     const topo = parseVirtual(yaml);
-    const res = synthesizeDcLayoutFromTopo({
+    const blockedRowsRes = synthesizeDcLayoutFromTopo({
       topo,
       rackDesigns: designs,
       lib,
       dcSpec: { rowBlocks: 1, rowsPerBlock: 1, tilesPerRow: 3, rowPowerKw: 400 },
     });
 
-    expect(res.warnings.some((w) => w.includes('mystery') && w.includes('no device_type'))).toBe(true);
-    expect(res.warnings.some((w) => w.includes('Hall capacity overflow'))).toBe(true);
-    expect(res.layout.colos[0]!.rows).toHaveLength(4);
-    expect(res.effectiveDcSpec).toEqual({
-      rowBlocks: 4,
-      rowsPerBlock: 1,
-      tilesPerRow: 3,
-      rowPowerKw: 400,
+    expect(blockedRowsRes.warnings.some((w) => w.includes('mystery') && w.includes('no device_type'))).toBe(true);
+    expect(blockedRowsRes.problems).toEqual(['needs 4 colos, the DC has 1 (1 × 1)']);
+    expect(blockedRowsRes.layout.colos).toEqual([]);
+    expect(blockedRowsRes.layout.assignments).toEqual([]);
+
+    const swRack = makeSwitchRackDesign('sw-pwr-rack', 'Switch Power Rack', 'SWP', 4);
+    const powerTopo = parseVirtual(
+      [
+        'topology: power-overflow-check',
+        'version: 1',
+        'device_set_groups:',
+        '  t0: { role: tor, count: 8, device_type: switch-64x800g-osfp, ports: { up: osfp{1-4} } }',
+        'topo: []',
+      ].join('\n'),
+    );
+    const blockedPowerRes = synthesizeDcLayoutFromTopo({
+      topo: powerTopo,
+      rackDesigns: [swRack],
+      lib,
+      dcSpec: { rowBlocks: 2, rowsPerBlock: 2, tilesPerRow: 3, rowPowerKw: 1 },
     });
-    expect(floorWarnings(res.layout)).toEqual([]);
+    expect(blockedPowerRes.problems.some((p) => p.includes('exceeding row_power_kw (1 kW)'))).toBe(true);
+    expect(blockedPowerRes.layout.assignments).toEqual([]);
+
+    const blockedColoPowerRes = synthesizeDcLayoutFromTopo({
+      topo: powerTopo,
+      rackDesigns: [swRack],
+      lib,
+      dcSpec: { coloRows: 2, coloColumns: 2, coloPowerKw: 1, rowBlocks: 1, rowsPerBlock: 2, tilesPerRow: 3, rowPowerKw: 400 },
+    });
+    expect(blockedColoPowerRes.problems.some((p) => p.includes('exceeding colo_power_kw (1 kW)'))).toBe(true);
+    expect(blockedColoPowerRes.layout.assignments).toEqual([]);
+
+    const incompleteGridRes = synthesizeDcLayoutFromTopo({
+      topo,
+      rackDesigns: designs,
+      lib,
+      dcSpec: { coloRows: 2 },
+    });
+    expect(incompleteGridRes.problems).toEqual(['dc.colo_rows and dc.colo_columns go together']);
+    expect(incompleteGridRes.layout.colos).toEqual([]);
+
+    const validRes = synthesizeDcLayoutFromTopo({
+      topo,
+      rackDesigns: designs,
+      lib,
+      dcSpec: { coloRows: 2, coloColumns: 2, rowBlocks: 1, rowsPerBlock: 1, tilesPerRow: 3, rowPowerKw: 400 },
+    });
+    expect(validRes.problems).toEqual([]);
+    expect(validRes.warnings.some((w) => w.includes('mystery') && w.includes('no device_type'))).toBe(true);
+    expect(validRes.layout.colos.map((c) => c.name)).toEqual(['C01', 'C02', 'C03', 'C04']);
+    expect(floorWarnings(validRes.layout)).toEqual([]);
   });
 
   it('synthesizes the full 131,072-server / 16,384-T0 / 8,192-T1 rail-32plane-512su-8x100g layout in < 500 ms with 0 metrics or mapping problems', () => {
@@ -3119,7 +3161,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     expect(r3Eval.byGroup.get('mgmt')).toHaveLength(14);
   }, 20_000);
 
-  it('spreads the 512-SU reference topology across power-bounded colos with one stamp template, west-contiguous rows, central upper tiers, and zero mapping or metrics warnings', () => {
+  it('lays out the 512-SU reference topology onto the fixed 4 × 8 colo grid under 30,000 kW/colo in < 300 ms, beats both cross-colo baselines, and blocks on 4 × 6', () => {
     const { project: railProject } = parseOpenedFile(RAIL_512SU_RAW);
     const railLib = new Library(
       SHIPPED_CATALOG,
@@ -3130,11 +3172,411 @@ describe('synthesizeDcLayoutFromTopo', () => {
     );
     const designs: DesignLookup = (id) => railProject.rackDesigns.find((d) => d.id === id);
 
+    // Helper computing exact cross-rack total length on a 4 × 8 512-SU rail layout (`mpo8-4x4-shuffle-smf`)
+    // matching `estimateRackPairLengthM` for Baselines (a) and (b) verification:
+    const computeExact4x8RailTotalM = (
+      layout: DcLayout,
+      serverCount: number,
+      t1RackOrderByAssignId?: readonly string[],
+    ): { totalM: number; maxM: number } => {
+      const colo0 = layout.colos[0]!;
+      const plan0 = computeFloorPlan(colo0);
+      const rowRects = colo0.rows.map((r) => plan0.rects.get(r.id)!);
+      const crossBandYById = new Map<string, number>();
+      for (const b of plan0.bands) if (b.cross) crossBandYById.set(b.id, b.rect.y + b.rect.depthMm / 2);
+      const horizTrayYs: number[] = [];
+      for (const t of colo0.trays) {
+        if (t.floating && t.y !== undefined) horizTrayYs.push(t.y + t.widthMm / 2);
+        else if (t.overId && crossBandYById.has(t.overId)) horizTrayYs.push(crossBandYById.get(t.overId)!);
+      }
+      horizTrayYs.sort((a, b) => a - b);
+
+      const hCompMm = railLib.racks.get('mgx-48ru')!.heightMm;
+      const hSwMm = railLib.racks.get('network-48ru-600-sidepods')!.heightMm;
+      const roundLen = (totalMm: number) => Math.ceil((totalMm / 1000 + 1 - 1e-9) * 2) * 0.5;
+      const sameColoMm = (rA: number, yA: number, rB: number, yB: number) => {
+        const dx = Math.abs(rowRects[rA]!.x - rowRects[rB]!.x);
+        const sameBlk = Math.floor(rA / 20) === Math.floor(rB / 20);
+        if (dx < 1e-6 || !sameBlk || horizTrayYs.length === 0) return 1200 + dx + Math.abs(yA - yB);
+        let bestY = Infinity;
+        for (const ty of horizTrayYs) {
+          const d = Math.abs(yA - ty) + Math.abs(yB - ty);
+          if (d < bestY) bestY = d;
+        }
+        return 1200 + dx + bestY;
+      };
+
+      const byRowId = new Map<string, RackAssignment[]>();
+      for (const a of layout.assignments) {
+        let l = byRowId.get(a.rowId);
+        if (!l) {
+          l = [];
+          byRowId.set(a.rowId, l);
+        }
+        l.push(a);
+      }
+      for (const l of byRowId.values()) l.sort((a, b) => a.startTile - b.startTile);
+
+      interface Loc { c: number; r: number; y: number; dcX: number; dcY: number }
+      const compRacks: Loc[] = [];
+      const t0Racks: Loc[] = [];
+      const t1LocById = new Map<string, Loc>();
+      const t1RowOrder: Loc[] = [];
+      for (let c = 0; c < layout.colos.length; c++) {
+        const colo = layout.colos[c]!;
+        for (let r = 0; r < colo.rows.length; r++) {
+          const rr = rowRects[r]!;
+          const dcX = colo.x + rr.x + rr.widthMm / 2;
+          for (const a of byRowId.get(colo.rows[r]!.id) ?? []) {
+            const w = a.designId === 'nvl72-800g-compute-rack' ? 1 : 2;
+            const y = rr.y + (a.startTile + w / 2) * 600;
+            const loc = { c, r, y, dcX, dcY: colo.y + y };
+            if (a.designId === 'nvl72-800g-compute-rack') compRacks.push(loc);
+            else if (a.designId === 't0-leaf-rack-8x64x800g') t0Racks.push(loc);
+            else if (a.designId === 't1-spine-rack-8x64x800g') {
+              t1LocById.set(a.id, loc);
+              t1RowOrder.push(loc);
+            }
+          }
+        }
+      }
+      const t1Racks: Loc[] = t1RackOrderByAssignId
+        ? t1RackOrderByAssignId.map((id) => t1LocById.get(id)!)
+        : t1RowOrder;
+
+      const compPerSu = compRacks.length / 512;
+      const srvPerSu = serverCount / 512;
+      let totalM = 0;
+      let maxM = 0;
+      for (let su = 0; su < 512; su++) {
+        let rem = srvPerSu;
+        for (let ci = 0; ci < compPerSu; ci++) {
+          const nSrv = Math.min(rem, 18);
+          rem -= nSrv;
+          const cLoc = compRacks[su * compPerSu + ci]!;
+          const w = nSrv * 0.5;
+          for (let q = 0; q < 4; q++) {
+            const tLoc = t0Racks[su * 4 + q]!;
+            const len = roundLen(sameColoMm(cLoc.r, cLoc.y, tLoc.r, tLoc.y) + hCompMm + hSwMm);
+            totalM += w * len;
+            if (len > maxM) maxM = len;
+          }
+        }
+      }
+      for (let su = 0; su < 512; su++) {
+        for (let q = 0; q < 4; q++) {
+          const t0Loc = t0Racks[su * 4 + q]!;
+          for (let pOff = 0; pOff < 8; pOff++) {
+            const plane = q * 8 + pOff;
+            for (let rk = 0; rk < 32; rk++) {
+              const t1Loc = t1Racks[plane * 32 + rk]!;
+              const distMm =
+                t0Loc.c === t1Loc.c
+                  ? sameColoMm(t0Loc.r, t0Loc.y, t1Loc.r, t1Loc.y) + hSwMm * 2
+                  : Math.abs(t0Loc.dcX - t1Loc.dcX) + Math.abs(t0Loc.dcY - t1Loc.dcY) + hSwMm * 2;
+              const len = roundLen(distMm);
+              totalM += 0.5 * len;
+              if (len > maxM) maxM = len;
+            }
+          }
+        }
+      }
+      return { totalM, maxM };
+    };
+
+    const buildBaselinesOn4x8 = (baseRes: ReturnType<typeof synthesizeDcLayoutFromTopo>, u0Rows: number) => {
+      const byRowId = new Map<string, RackAssignment[]>();
+      for (const a of baseRes.layout.assignments) {
+        let l = byRowId.get(a.rowId);
+        if (!l) {
+          l = [];
+          byRowId.set(a.rowId, l);
+        }
+        l.push(a);
+      }
+      for (const l of byRowId.values()) l.sort((a, b) => a.startTile - b.startTile);
+      const c0Rows = baseRes.layout.colos[0]!.rows;
+      const suTplRows = Array.from({ length: u0Rows }, (_, r) =>
+        byRowId.get(c0Rows[r]!.id)!.map((a) => ({ startTile: a.startTile, designId: a.designId })),
+      );
+      const sample20 = baseRes.layout.colos
+        .flatMap((c) => c.rows)
+        .map((r) => byRowId.get(r.id) ?? [])
+        .find((l) => l.length === 20 && l[0]?.designId === 't1-spine-rack-8x64x800g')!
+        .map((a) => ({ startTile: a.startTile, designId: a.designId }));
+      const sample4 = baseRes.layout.colos
+        .flatMap((c) => c.rows)
+        .map((r) => byRowId.get(r.id) ?? [])
+        .find((l) => l.length === 4 && l[0]?.designId === 't1-spine-rack-8x64x800g')!
+        .map((a) => ({ startTile: a.startTile, designId: a.designId }));
+      const t1RowTpls = [...Array.from({ length: 51 }, () => sample20), sample4];
+
+      const u0W = baseRes.coloSummaries[0]!.typicalW / baseRes.coloSummaries[0]!.stampCount;
+      const maxSu = Math.floor((30_000_000 + 1e-6) / u0W);
+      const colo0 = baseRes.layout.colos[0]!;
+
+      const materializeMiddle = (suCounts: number[], upperByColo: number[][]): DcLayout => {
+        const assignments: RackAssignment[] = [];
+        let seq = 1;
+        for (let cIdx = 0; cIdx < 32; cIdx++) {
+          const colo = baseRes.layout.colos[cIdx]!;
+          const nSu = suCounts[cIdx]!;
+          const ups = upperByColo[cIdx]!;
+          let bestPrefix = 0;
+          let bestDiff = Infinity;
+          const targetHalf = Math.floor((nSu * u0Rows) / 2);
+          for (let p = 0; p <= nSu; p++) {
+            const d = Math.abs(p * u0Rows - targetHalf);
+            if (d < bestDiff) {
+              bestDiff = d;
+              bestPrefix = p;
+            }
+          }
+          const rowTpls: { startTile: number; designId: string; uChunk?: number }[][] = [];
+          for (let u = 0; u < bestPrefix; u++) rowTpls.push(...suTplRows);
+          for (const k of ups) {
+            rowTpls.push(t1RowTpls[k]!.map((it) => ({ ...it, uChunk: k })));
+          }
+          for (let u = bestPrefix; u < nSu; u++) rowTpls.push(...suTplRows);
+          for (let rIdx = 0; rIdx < rowTpls.length; rIdx++) {
+            const row = colo.rows[rIdx]!;
+            for (const it of rowTpls[rIdx]!) {
+              assignments.push({
+                id: `r-${seq++}`,
+                rowId: row.id,
+                startTile: it.startTile,
+                designId: it.designId,
+                label: `${colo.name}-${row.name}-${seq}`,
+              });
+            }
+          }
+        }
+        return { ...baseRes.layout, assignments };
+      };
+
+      const orderedT1IdsFor = (suCounts: number[], upperByColo: number[][], layout: DcLayout): string[] => {
+        const idsByChunk = new Array<string[]>(t1RowTpls.length);
+        let aIdx = 0;
+        for (let cIdx = 0; cIdx < 32; cIdx++) {
+          const nSu = suCounts[cIdx]!;
+          const ups = upperByColo[cIdx]!;
+          let bestPrefix = 0;
+          let bestDiff = Infinity;
+          const targetHalf = Math.floor((nSu * u0Rows) / 2);
+          for (let p = 0; p <= nSu; p++) {
+            const d = Math.abs(p * u0Rows - targetHalf);
+            if (d < bestDiff) {
+              bestDiff = d;
+              bestPrefix = p;
+            }
+          }
+          for (let u = 0; u < bestPrefix; u++) {
+            for (const r of suTplRows) aIdx += r.length;
+          }
+          for (const k of ups) {
+            const len = t1RowTpls[k]!.length;
+            idsByChunk[k] = layout.assignments.slice(aIdx, aIdx + len).map((a) => a.id);
+            aIdx += len;
+          }
+          for (let u = bestPrefix; u < nSu; u++) {
+            for (const r of suTplRows) aIdx += r.length;
+          }
+        }
+        return idsByChunk.flat();
+      };
+
+      // Baseline (a): stamps filled row-major from C01, upper tiers at populated colos' center.
+      const suA = new Array<number>(32).fill(0);
+      {
+        let rem = 512;
+        for (let c = 0; c < 32 && rem > 0; c++) {
+          suA[c] = Math.min(rem, maxSu);
+          rem -= suA[c]!;
+        }
+      }
+      const popColos = suA.map((n, c) => (n > 0 ? c : -1)).filter((c) => c >= 0);
+      const popCx =
+        (Math.min(...popColos.map((c) => baseRes.layout.colos[c]!.x)) +
+          Math.max(...popColos.map((c) => baseRes.layout.colos[c]!.x)) +
+          colo0.room.widthMm) /
+        2;
+      const popCy =
+        (Math.min(...popColos.map((c) => baseRes.layout.colos[c]!.y)) +
+          Math.max(...popColos.map((c) => baseRes.layout.colos[c]!.y)) +
+          colo0.room.depthMm) /
+        2;
+      const orderA = Array.from({ length: 32 }, (_, c) => c).sort((a, b) => {
+        const inPopA = suA[a]! > 0 ? 0 : 1;
+        const inPopB = suA[b]! > 0 ? 0 : 1;
+        if (inPopA !== inPopB) return inPopA - inPopB;
+        const da =
+          Math.abs(baseRes.layout.colos[a]!.x + colo0.room.widthMm / 2 - popCx) +
+          Math.abs(baseRes.layout.colos[a]!.y + colo0.room.depthMm / 2 - popCy);
+        const db =
+          Math.abs(baseRes.layout.colos[b]!.x + colo0.room.widthMm / 2 - popCx) +
+          Math.abs(baseRes.layout.colos[b]!.y + colo0.room.depthMm / 2 - popCy);
+        return da - db || a - b;
+      });
+      const upA: number[][] = Array.from({ length: 32 }, () => []);
+      {
+        const rUsed = suA.map((n) => n * u0Rows);
+        const wUsed = suA.map((n) => n * u0W);
+        for (let k = 0; k < t1RowTpls.length; k++) {
+          const w = t1RowTpls[k]!.length * 12_845;
+          const c = orderA.find((ci) => rUsed[ci]! + 1 <= 40 && wUsed[ci]! + w <= 30_000_000 + 1e-6)!;
+          rUsed[c]! += 1;
+          wUsed[c]! += w;
+          upA[c]!.push(k);
+        }
+      }
+
+      // Baseline (b): previous `'center'` rule on `4 × 8`.
+      const upB: number[][] = Array.from({ length: 32 }, () => []);
+      const suB = new Array<number>(32).fill(0);
+      {
+        const xs = suA.flatMap((n, c) => Array(n).fill(baseRes.layout.colos[c]!.x + colo0.room.widthMm / 2)).sort((a, b) => a - b);
+        const ys = suA.flatMap((n, c) => Array(n).fill(baseRes.layout.colos[c]!.y + colo0.room.depthMm / 2)).sort((a, b) => a - b);
+        const medX = xs[Math.floor((xs.length - 1) / 2)]!;
+        const medY = ys[Math.floor((ys.length - 1) / 2)]!;
+        const orderB = Array.from({ length: 32 }, (_, c) => c).sort((a, b) => {
+          const da =
+            Math.abs(baseRes.layout.colos[a]!.x + colo0.room.widthMm / 2 - medX) +
+            Math.abs(baseRes.layout.colos[a]!.y + colo0.room.depthMm / 2 - medY);
+          const db =
+            Math.abs(baseRes.layout.colos[b]!.x + colo0.room.widthMm / 2 - medX) +
+            Math.abs(baseRes.layout.colos[b]!.y + colo0.room.depthMm / 2 - medY);
+          if (Math.abs(da - db) > 1e-6) return da - db;
+          const gca =
+            Math.abs(baseRes.layout.colos[a]!.x + colo0.room.widthMm / 2 - popCx) +
+            Math.abs(baseRes.layout.colos[a]!.y + colo0.room.depthMm / 2 - popCy);
+          const gcb =
+            Math.abs(baseRes.layout.colos[b]!.x + colo0.room.widthMm / 2 - popCx) +
+            Math.abs(baseRes.layout.colos[b]!.y + colo0.room.depthMm / 2 - popCy);
+          return gca - gcb || a - b;
+        });
+        const rRes = new Array<number>(32).fill(0);
+        const wRes = new Array<number>(32).fill(0);
+        const cap = new Array<number>(32).fill(maxSu);
+        let sumCap = 32 * maxSu;
+        for (let k = 0; k < t1RowTpls.length; k++) {
+          const w = t1RowTpls[k]!.length * 12_845;
+          for (const c of orderB) {
+            if (rRes[c]! + 1 > 40 || wRes[c]! + w > 30_000_000 + 1e-6) continue;
+            const nextCap = Math.min(
+              Math.floor((40 - (rRes[c]! + 1)) / u0Rows),
+              Math.floor((30_000_000 + 1e-6 - (wRes[c]! + w)) / u0W),
+            );
+            if (sumCap - cap[c]! + nextCap < 512) continue;
+            sumCap = sumCap - cap[c]! + nextCap;
+            cap[c] = nextCap;
+            rRes[c]! += 1;
+            wRes[c]! += w;
+            upB[c]!.push(k);
+            break;
+          }
+        }
+        let rem = 512;
+        for (let c = 0; c < 32 && rem > 0; c++) {
+          suB[c] = Math.min(rem, cap[c]!);
+          rem -= suB[c]!;
+        }
+      }
+
+      const layoutA = materializeMiddle(suA, upA);
+      const layoutB = materializeMiddle(suB, upB);
+      return {
+        layoutA,
+        t1IdsA: orderedT1IdsFor(suA, upA, layoutA),
+        layoutB,
+        t1IdsB: orderedT1IdsFor(suB, upB, layoutB),
+      };
+    };
+
+    // Part A: Exact `examples/rail-32plane-512su-8x100g.dclab.json` (`131,072` servers, `524,288` cross-rack cables)
+    // on `4 × 8` (`colo_power_kw: 30000, row_blocks: 2, rows_per_block: 20, tiles_per_row: 40, row_power_kw: 2750`).
+    const exampleVt = parseVirtual(railProject.topologies[0]!.source);
+    const dcSpec4x8 = {
+      id: 'dc1',
+      coloRows: 4,
+      coloColumns: 8,
+      coloPowerKw: 30_000,
+      rowBlocks: 2,
+      rowsPerBlock: 20,
+      tilesPerRow: 40,
+      rowPowerKw: 2750,
+    };
+    synthesizeDcLayoutFromTopo({
+      topo: exampleVt,
+      rackDesigns: railProject.rackDesigns,
+      lib: railLib,
+      dcSpec: dcSpec4x8,
+    });
+    const tEx0 = performance.now();
+    const exRes = synthesizeDcLayoutFromTopo({
+      topo: exampleVt,
+      rackDesigns: railProject.rackDesigns,
+      lib: railLib,
+      dcSpec: dcSpec4x8,
+    });
+    expect(performance.now() - tEx0).toBeLessThan(300);
+    expect(exRes.problems).toEqual([]);
+    expect(exRes.warnings).toHaveLength(1);
+    expect(exRes.warnings[0]).toContain('7168 unused spare devices');
+    expect(exRes.layout.colos).toHaveLength(32);
+    expect(exRes.cableStats.crossRackCables).toBe(524_288);
+    expect(floorWarnings(exRes.layout)).toEqual([]);
+    expect(computeDcMetrics(railLib, designs, exRes.layout).warnings).toEqual([]);
+
+    const extractMappedT1RackIds = (
+      vtArg: ReturnType<typeof parseVirtual>,
+      synthArg: ReturnType<typeof synthesizeDcLayoutFromTopo>,
+    ): string[] => {
+      const ev = evaluatePhysicalTopoMapping(
+        railLib,
+        designs,
+        synthArg.layout,
+        vtArg,
+        synthArg.deviceLabels,
+        synthArg.mapping,
+      );
+      expect(ev.problems).toEqual([]);
+      const t1Members = ev.byGroup.get('t1')!;
+      const ids: string[] = [];
+      for (let i = 0; i < t1Members.length; i += 8) {
+        ids.push(t1Members[i]!.device.assignmentId);
+      }
+      return ids;
+    };
+
+    const exBaselines = buildBaselinesOn4x8(exRes, 2);
+    const exExactNew = computeExact4x8RailTotalM(exRes.layout, 131_072, extractMappedT1RackIds(exampleVt, exRes));
+    const exExactA = computeExact4x8RailTotalM(exBaselines.layoutA, 131_072, exBaselines.t1IdsA);
+    const exExactB = computeExact4x8RailTotalM(exBaselines.layoutB, 131_072, exBaselines.t1IdsB);
+    expect(exRes.cableStats.totalCrossRackLengthM).toBeCloseTo(exExactNew.totalM, 6);
+    expect(exRes.cableStats.totalCrossRackLengthM).toBeLessThan(exExactA.totalM);
+    expect(exRes.cableStats.totalCrossRackLengthM).toBeLessThan(exExactB.totalM);
+    expect(exRes.cableStats.maxCrossRackLengthM).toBeLessThan(exExactA.maxM);
+    expect(exRes.cableStats.maxCrossRackLengthM).toBeLessThan(exExactB.maxM);
+
+    const exUnder = synthesizeDcLayoutFromTopo({
+      topo: exampleVt,
+      rackDesigns: railProject.rackDesigns,
+      lib: railLib,
+      dcSpec: { ...dcSpec4x8, coloRows: 4, coloColumns: 6 },
+    });
+    expect(exUnder.problems).toEqual(['needs 32 colos, the DC has 24 (4 × 6)']);
+    expect(exUnder.layout.colos).toEqual([]);
+    expect(exUnder.layout.assignments).toEqual([]);
+
+    // Part B: 1-row-stamp `129,024`-server `31`-colo variant on `4 × 8` (31 populated colos + 1 empty corner colo room)
+    // and `4 × 6` (`needs 31 colos, the DC has 24 (4 × 6)`).
     const refYaml = [
       'topology: rail-32plane-512su-8x100g',
       'version: 1',
       'dc:',
       '  id: dc1',
+      '  colo_rows: 4',
+      '  colo_columns: 8',
       '  colo_power_kw: 30000',
       '  row_blocks: 2',
       '  rows_per_block: 20',
@@ -3203,15 +3645,16 @@ describe('synthesizeDcLayoutFromTopo', () => {
     });
     const warmMs = performance.now() - tWarm0;
     expect(warmMs).toBeLessThan(300);
-    expect(coldMs).toBeLessThan(2_000);
+    expect(coldMs).toBeLessThan(1_000);
     expect(warmRes.cableStats).toEqual(res.cableStats);
 
-    // 1. Minimum colo count = 31 (17 SUs = 28,857.5 kW <= 30,000 kW; 18 SUs = 30,555 kW > 30,000 kW; 30 * 17 = 510 < 512).
+    expect(res.problems).toEqual([]);
     expect(res.warnings).toEqual([]);
-    expect(res.layout.colos).toHaveLength(31);
+    expect(res.layout.colos).toHaveLength(32);
     expect(res.effectiveDcSpec).toEqual({
       id: 'dc1',
-      colos: 31,
+      coloRows: 4,
+      coloColumns: 8,
       coloPowerKw: 30_000,
       rowBlocks: 2,
       rowsPerBlock: 20,
@@ -3219,7 +3662,6 @@ describe('synthesizeDcLayoutFromTopo', () => {
       rowPowerKw: 2750,
     });
 
-    // 2. Near-square 6x6 row-major grid separated by a 3,000 mm corridor; identical colo geometry; C01..C31 naming.
     const room0 = res.layout.colos[0]!.room;
     const pitchX = room0.widthMm + 3_000;
     const pitchY = room0.depthMm + 3_000;
@@ -3228,13 +3670,19 @@ describe('synthesizeDcLayoutFromTopo', () => {
       expect(colo.room).toEqual(room0);
       expect(colo.rows).toHaveLength(40);
       expect(colo.rows.every((r) => r.tileCount === 40)).toBe(true);
-      expect(colo.x).toBe((idx % 6) * pitchX);
-      expect(colo.y).toBe(Math.floor(idx / 6) * pitchY);
+      expect(colo.x).toBe((idx % 8) * pitchX);
+      expect(colo.y).toBe(Math.floor(idx / 8) * pitchY);
       expect(colo.powerBudgetKw).toBe(30_000);
     });
 
-    // 3. Every colo respects `<= 30,000 kW`, populated rows start at index 0 (west) and run contiguously,
-    //    empty rows sit at the east end, and every SU stamp row uses the exact same `(startTile, designId)` template.
+    const emptyColos = res.coloSummaries.filter((s) => s.rackCount === 0);
+    expect(emptyColos.length).toBeGreaterThanOrEqual(1);
+    for (const emptySummary of emptyColos) {
+      expect(emptySummary.stampCount).toBe(0);
+      expect(emptySummary.emptyRows).toBe(40);
+      expect(emptySummary.sparePowerKw).toBe(30_000);
+    }
+
     const byRowId = new Map<string, RackAssignment[]>();
     for (const a of res.layout.assignments) {
       let arr = byRowId.get(a.rowId);
@@ -3267,7 +3715,6 @@ describe('synthesizeDcLayoutFromTopo', () => {
           seenEmpty = true;
           continue;
         }
-        // No populated row may appear after an empty row (populated rows run contiguously from west end).
         expect(seenEmpty).toBe(false);
         for (const a of inRow) {
           expect(a.label.startsWith(`${colo.name}-${row.name}-`)).toBe(true);
@@ -3283,25 +3730,22 @@ describe('synthesizeDcLayoutFromTopo', () => {
     expect(totalStamps).toBe(512);
     expect(suRowCount).toBe(512);
 
-    // 4. Prototype comparison: central upper-tier placement strictly beats spreading upper-tier rows over peer colos.
-    const spreadRes = synthesizeDcLayoutFromTopo({
-      topo: vt,
-      rackDesigns: railProject.rackDesigns,
-      lib: railLib,
-      upperTierPlacement: 'spread',
-    });
+    const baselines31 = buildBaselinesOn4x8(res, 1);
+    const exactNew31 = computeExact4x8RailTotalM(res.layout, 129_024, extractMappedT1RackIds(vt, res));
+    const exactA31 = computeExact4x8RailTotalM(baselines31.layoutA, 129_024, baselines31.t1IdsA);
+    const exactB31 = computeExact4x8RailTotalM(baselines31.layoutB, 129_024, baselines31.t1IdsB);
     expect(res.cableStats.crossRackCables).toBe(520_192);
-    expect(spreadRes.cableStats.crossRackCables).toBe(520_192);
-    expect(res.cableStats.totalCrossRackLengthM).toBeLessThan(spreadRes.cableStats.totalCrossRackLengthM);
-    expect(res.cableStats.maxCrossRackLengthM).toBeLessThan(spreadRes.cableStats.maxCrossRackLengthM);
+    expect(res.cableStats.totalCrossRackLengthM).toBeCloseTo(exactNew31.totalM, 6);
+    expect(res.cableStats.totalCrossRackLengthM).toBeLessThan(exactA31.totalM);
+    expect(res.cableStats.totalCrossRackLengthM).toBeLessThan(exactB31.totalM);
+    expect(res.cableStats.maxCrossRackLengthM).toBeLessThan(exactA31.maxM);
+    expect(res.cableStats.maxCrossRackLengthM).toBeLessThan(exactB31.maxM);
 
-    // Verify fast analytical cross-colo / intra-colo cable lengths match `estimateRackPairLengthM`.
     const coloPlans = computeColoFloorPlans(res.layout);
     const firstRack = res.layout.assignments[0]!;
-    const crossColoRack = res.layout.assignments[5_000]!;
-    expect(estimateRackPairLengthM(railLib, designs, res.layout, firstRack.id, crossColoRack.id, coloPlans)).toBeGreaterThan(100);
+    const crossColoRack = res.layout.assignments.at(-1)!;
+    expect(estimateRackPairLengthM(railLib, designs, res.layout, firstRack.id, crossColoRack.id, coloPlans)).toBeGreaterThan(300);
 
-    // 5. `evaluatePhysicalTopoMapping` reports `[]` problems across all 129,024 servers + 16,384 T0 + 8,192 T1.
     const evalRes = evaluatePhysicalTopoMapping(
       railLib,
       designs,
@@ -3315,20 +3759,19 @@ describe('synthesizeDcLayoutFromTopo', () => {
     expect(evalRes.byGroup.get('t0')).toHaveLength(16_384);
     expect(evalRes.byGroup.get('t1')).toHaveLength(8_192);
 
-    // 6. `floorWarnings` and `computeDcMetrics` report `[]` warnings across all 31 colos.
     expect(floorWarnings(res.layout)).toEqual([]);
     const fullMetrics = computeDcMetrics(railLib, designs, res.layout);
     expect(fullMetrics.warnings).toEqual([]);
-    expect(fullMetrics.colos).toHaveLength(31);
+    expect(fullMetrics.colos).toHaveLength(32);
 
-    // 7. `dc.colos: 2` on the reference topology adds colos (31) and emits the `needs 31 colos, 2 configured` warning.
     const underSizedRes = synthesizeDcLayoutFromTopo({
       topo: vt,
       rackDesigns: railProject.rackDesigns,
       lib: railLib,
       dcSpec: {
         id: 'dc1',
-        colos: 2,
+        coloRows: 4,
+        coloColumns: 6,
         coloPowerKw: 30_000,
         rowBlocks: 2,
         rowsPerBlock: 20,
@@ -3336,12 +3779,12 @@ describe('synthesizeDcLayoutFromTopo', () => {
         rowPowerKw: 2750,
       },
     });
-    expect(underSizedRes.layout.colos).toHaveLength(31);
-    expect(underSizedRes.effectiveDcSpec.colos).toBe(31);
-    expect(underSizedRes.warnings.some((w) => w.includes('needs 31 colos, 2 configured'))).toBe(true);
+    expect(underSizedRes.problems).toEqual(['needs 31 colos, the DC has 24 (4 × 6)']);
+    expect(underSizedRes.layout.colos).toEqual([]);
+    expect(underSizedRes.layout.assignments).toEqual([]);
   }, 25_000);
 
-  it('respects configured excess colos without error and preserves single-colo layout positions when colos and colo_power_kw are omitted', () => {
+  it('respects configured excess colos as empty rooms, optimizes multi-tier t1 -> t2 colos, and preserves single-colo positions when grid is unset', () => {
     const srvRack = makeServerRackDesign('srv-mc', 'Compute Rack', 16);
     const torRack = makeSwitchRackDesign('tor-mc', 'Leaf Rack', 'TOR', 4);
     const rackDesigns = [srvRack, torRack];
@@ -3385,15 +3828,16 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const baseTopo = parseVirtual(baseYaml);
     expect(baseTopo.problems).toEqual([]);
     const singleRes = synthesizeDcLayoutFromTopo({ topo: baseTopo, rackDesigns, lib });
+    expect(singleRes.problems).toEqual([]);
     expect(singleRes.layout.colos).toHaveLength(1);
     expect(singleRes.layout.colos[0]!.name).toBe('C01');
-    expect(singleRes.effectiveDcSpec.colos).toBeUndefined();
+    expect(singleRes.effectiveDcSpec.coloRows).toBeUndefined();
+    expect(singleRes.effectiveDcSpec.coloColumns).toBeUndefined();
     expect(singleRes.effectiveDcSpec.coloPowerKw).toBeUndefined();
     expect(singleRes.coloSummaries).toHaveLength(1);
     expect(singleRes.coloSummaries[0]!.stampCount).toBe(2);
     expect(singleRes.coloSummaries[0]!.emptyRows).toBe(2);
 
-    // Configuring `colos: 4` with `coloPowerKw: 60` (1 SU fits per colo; C03 and C04 stay empty) produces 4 identical-sized colos with zero warnings.
     const oneSuW = singleRes.coloSummaries[0]!.typicalW / 2;
     const budgetKw = Math.ceil((oneSuW * 1.2) / 1000);
     const fourColoRes = synthesizeDcLayoutFromTopo({
@@ -3402,7 +3846,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
       lib,
       dcSpec: {
         id: 'dc1',
-        colos: 4,
+        coloRows: 2,
+        coloColumns: 2,
         coloPowerKw: budgetKw,
         rowBlocks: 1,
         rowsPerBlock: 4,
@@ -3410,8 +3855,11 @@ describe('synthesizeDcLayoutFromTopo', () => {
         rowPowerKw: 500,
       },
     });
+    expect(fourColoRes.problems).toEqual([]);
     expect(fourColoRes.warnings).toEqual([]);
     expect(fourColoRes.layout.colos.map((c) => c.name)).toEqual(['C01', 'C02', 'C03', 'C04']);
+    expect(fourColoRes.layout.colos[2]!.rows).toHaveLength(4);
+    expect(fourColoRes.layout.colos[3]!.rows).toHaveLength(4);
     expect(fourColoRes.coloSummaries.map((s) => s.stampCount)).toEqual([1, 1, 0, 0]);
     expect(fourColoRes.coloSummaries.map((s) => s.emptyRows)).toEqual([3, 3, 4, 4]);
     expect(fourColoRes.coloSummaries[2]!.sparePowerKw).toBe(budgetKw);
@@ -3425,6 +3873,69 @@ describe('synthesizeDcLayoutFromTopo', () => {
         baseTopo,
         fourColoRes.deviceLabels,
         fourColoRes.mapping,
+      ).problems,
+    ).toEqual([]);
+
+    // Multi-tier (`server -> t0 -> t1 -> t2`) on a `1 × 3` grid (`C01`, `C02`, `C03`) with 2 rows/colo (`1` SU + at most `1` upper row per colo)
+    // places `t1` in `C01`/`C03` (or `C02`) and places `t2` in the central colo `C02`.
+    const t1SwRack = makeSwitchRackDesign('t1-mc', 'Aggr Rack', 'AGG', 4);
+    const t2SwRack = makeSwitchRackDesign('t2-mc', 'Core Rack', 'COR', 4);
+    const multiTierDesigns = [srvRack, torRack, t1SwRack, t2SwRack];
+    const multiTierLookup: DesignLookup = (id) => multiTierDesigns.find((d) => d.id === id);
+    const threeTierGridTopo = parseVirtual(
+      [
+        'topology: three-tier-grid',
+        'version: 1',
+        'dc:',
+        '  colo_rows: 1',
+        '  colo_columns: 3',
+        '  row_blocks: 1',
+        '  rows_per_block: 2',
+        '  tiles_per_row: 8',
+        '  row_power_kw: 500',
+        'device_set_groups:',
+        '  server: { role: server, count: 96, device_type: server-2u-2s, rack_design: srv-mc, partitions: [{ key: su, count: 3 }], ports: { nic: p{1-4} } }',
+        '  t0: { role: tor, count: 12, device_type: switch-64x800g-osfp, rack_design: tor-mc, partitions: [{ key: su, count: 3 }], ports: { down: osfp{1-32}, up: osfp{33-40} } }',
+        '  t1: { role: leaf, count: 8, device_type: switch-64x800g-osfp, rack_design: t1-mc, partitions: [{ key: zone, count: 2 }], ports: { down: osfp{1-24}, up: osfp{25-32} } }',
+        '  t2: { role: core, count: 4, device_type: switch-64x800g-osfp, rack_design: t2-mc, ports: { down: osfp{1-16} } }',
+        'topo:',
+        '  - { name: srv-t0, from: { group: server, key: "${su}", ports: nic }, to: { group: t0, key: "${su}", ports: down }, pattern: { type: mesh, per_pair: 1 } }',
+        '  - { name: t0-t1, from: { group: t0, ports: up }, to: { group: t1, ports: down }, pattern: { type: round-robin, per_pair: 1 } }',
+        '  - { name: t1-t2, from: { group: t1, ports: up }, to: { group: t2, ports: down }, pattern: { type: mesh, per_pair: 1 } }',
+      ].join('\n'),
+    );
+    const threeTierGridRes = synthesizeDcLayoutFromTopo({
+      topo: threeTierGridTopo,
+      rackDesigns: multiTierDesigns,
+      lib,
+      dcSpec: {
+        coloRows: 1,
+        coloColumns: 3,
+        rowBlocks: 1,
+        rowsPerBlock: 2,
+        tilesPerRow: 8,
+        rowPowerKw: 500,
+      },
+    });
+    expect(threeTierGridRes.problems).toEqual([]);
+    expect(threeTierGridRes.layout.colos.map((c) => c.name)).toEqual(['C01', 'C02', 'C03']);
+    expect(threeTierGridRes.coloSummaries.reduce((acc, s) => acc + s.stampCount, 0)).toBe(3);
+    const t2Assign = threeTierGridRes.layout.assignments.find((a) => a.designId === 't2-mc')!;
+    expect(['C01', 'C02', 'C03'].some((c) => t2Assign.label.startsWith(`${c}-`))).toBe(true);
+    // Verify `t1` and `t2` co-locate or sit adjacent (never at opposite ends C01 vs C03):
+    const t1Assigns = threeTierGridRes.layout.assignments.filter((a) => a.designId === 't1-mc');
+    const t2ColoNum = Number(t2Assign.label.slice(1, 3));
+    for (const a of t1Assigns) {
+      expect(Math.abs(Number(a.label.slice(1, 3)) - t2ColoNum)).toBeLessThanOrEqual(1);
+    }
+    expect(
+      evaluatePhysicalTopoMapping(
+        lib,
+        multiTierLookup,
+        threeTierGridRes.layout,
+        threeTierGridTopo,
+        threeTierGridRes.deviceLabels,
+        threeTierGridRes.mapping,
       ).problems,
     ).toEqual([]);
   });
@@ -3443,6 +3954,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
       'topology: acme-clos',
       'version: 1',
       'dc:',
+      '  colo_rows: 1',
+      '  colo_columns: 2',
       '  colo_power_kw: 120',
       'device_set_groups:',
       '  server:',
@@ -3577,6 +4090,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
       'topology: acme-clos-reversed',
       'version: 1',
       'dc:',
+      '  colo_rows: 1',
+      '  colo_columns: 2',
       '  colo_power_kw: 120',
       'device_set_groups:',
       '  t1:',

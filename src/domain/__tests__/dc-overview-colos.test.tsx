@@ -1355,8 +1355,11 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
       lib,
       layoutId: 'rail-32',
       layoutName: topo.name,
-      dcSpec: { ...virtual.dc, coloPowerKw: 30_000 },
+      dcSpec: { ...virtual.dc, coloRows: 4, coloColumns: 8, coloPowerKw: 30_000 },
     });
+    const c1Racks = synth.coloSummaries[0]!.rackCount;
+    const sixColoRacks = synth.coloSummaries.slice(0, 6).reduce((acc, s) => acc + s.rackCount, 0);
+    const expectedDup6Racks = 20_992 + sixColoRacks;
 
     useAppStore.getState().setProject({
       ...project,
@@ -1395,14 +1398,14 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
       });
       expect(performance.now() - tDup1).toBeLessThan(1200);
       expect(useAppStore.getState().project.layouts[0]!.colos).toHaveLength(33);
-      expect(useAppStore.getState().project.layouts[0]!.assignments).toHaveLength(21_616);
+      expect(useAppStore.getState().project.layouts[0]!.assignments).toHaveLength(20_992 + c1Racks);
 
       act(() => {
         clickToolbarOrInspectorBtn('Undo');
       });
       expect(useAppStore.getState().project.layouts[0]!.colos).toHaveLength(32);
 
-      // 2. Select C01 and Shift-select C02..C06, then click toolbar `Duplicate (6)` -> 38 colos / 24,878 racks
+      // 2. Select C01 and Shift-select C02..C06, then click toolbar `Duplicate (6)` -> 38 colos
       act(() => {
         container.querySelector('[data-colo-id="colo-1"]')!.dispatch('pointerdown', { button: 0 });
         dcSvg.dispatch('pointerup', { button: 0 });
@@ -1420,9 +1423,9 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
       });
       expect(performance.now() - tDup6).toBeLessThan(1500);
       expect(useAppStore.getState().project.layouts[0]!.colos).toHaveLength(38);
-      expect(useAppStore.getState().project.layouts[0]!.assignments).toHaveLength(24_878);
+      expect(useAppStore.getState().project.layouts[0]!.assignments).toHaveLength(expectedDup6Racks);
       expect(container.queryAll((el) => el.getAttribute('data-colo-id') !== null)).toHaveLength(38);
-      expect(container.textContent).toContain('24878');
+      expect(container.textContent).toContain(String(expectedDup6Racks));
 
       act(() => {
         clickToolbarOrInspectorBtn('Undo');
