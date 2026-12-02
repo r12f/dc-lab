@@ -34,6 +34,27 @@ import { useAppStore } from '../../state/store';
 type ListName = LayoutListName;
 type Element = Row | Aisle | CableTray | Facility | Door;
 
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+function sameElementFields(a: object, b: object): boolean {
+  const aEntries = Object.entries(a).filter(([, v]) => v !== undefined);
+  const bEntries = Object.entries(b).filter(([, v]) => v !== undefined);
+  if (aEntries.length !== bEntries.length) return false;
+  const bMap = new Map<string, unknown>(bEntries);
+  for (const [k, av] of aEntries) {
+    if (!bMap.has(k)) return false;
+    const bv = bMap.get(k);
+    if (Array.isArray(av) && Array.isArray(bv)) {
+      if (av.length !== bv.length || av.some((x, i) => x !== bv[i])) return false;
+      continue;
+    }
+    if (av !== bv) return false;
+  }
+  return true;
+}
+
 /** Commands on one DC layout (and its active colo), with referentially stable callbacks across layout edits. */
 export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcLayout | undefined, coloId?: string) {
   const update = useAppStore((s) => s.update);
@@ -98,10 +119,17 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
       mutate((l) => {
         const owner = coloOfElement(l, id) ?? findColo(l, latestRef.current.activeColoId);
         if (!owner) return l;
-        return updateColo(l, owner.id, (c) => ({
-          ...c,
-          doors: c.doors.map((d) => (d.id === id ? clampDoor(c, { ...d, wall, offsetMm }) : d)),
-        }));
+        return updateColo(l, owner.id, (c) => {
+          let changed = false;
+          const doors = c.doors.map((d) => {
+            if (d.id !== id) return d;
+            const next = clampDoor(c, { ...d, wall, offsetMm });
+            if (next.wall === d.wall && next.offsetMm === d.offsetMm) return d;
+            changed = true;
+            return next;
+          });
+          return changed ? { ...c, doors } : c;
+        });
       });
 
     function updateElement<T extends Element>(list: ListName, id: string, patch: Partial<T>) {
@@ -118,22 +146,23 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
         const colos = l.colos.map((c) => {
           const items = c[list] as Element[];
           if (!items.some((e) => idSet.has(e.id))) return c;
-          changed = true;
-          return {
-            ...c,
-            [list]: items.map((e) => {
-              if (!idSet.has(e.id)) return e;
-              const merged = { ...e, ...patch };
-              if (list === 'facilities') {
-                const norm = normalizeFacilityForKind(curLib, merged as Facility);
-                return { ...norm, ...clampToRoom(c, norm.x, norm.y, norm.widthMm, norm.depthMm) };
-              }
-              if (list === 'doors') {
-                return clampDoor(c, merged as Door);
-              }
-              return merged;
-            }),
-          };
+          let coloChanged = false;
+          const nextItems = items.map((e) => {
+            if (!idSet.has(e.id)) return e;
+            const merged = { ...e, ...patch };
+            let next: Element = merged;
+            if (list === 'facilities') {
+              const norm = normalizeFacilityForKind(curLib, merged as Facility);
+              next = { ...norm, ...clampToRoom(c, norm.x, norm.y, norm.widthMm, norm.depthMm) };
+            } else if (list === 'doors') {
+              next = clampDoor(c, merged as Door);
+            }
+            if (sameElementFields(e, next)) return e;
+            coloChanged = true;
+            changed = true;
+            return next;
+          });
+          return coloChanged ? { ...c, [list]: nextItems } : c;
         });
         return changed ? { ...l, colos } : l;
       });
@@ -142,7 +171,7 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
       const cur = currentLayout();
       if (!cur) return [];
       const r = duplicateElements(cur, kind, ids);
-      mutate(() => r.layout);
+      if (r.ids.length) mutate(() => r.layout);
       return r.ids;
     };
     const removeElement = (list: ListName, id: string) => removeElements(list, [id]);
@@ -152,47 +181,75 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
       mutate((l) => {
         const owner = coloOfElement(l, id) ?? findColo(l, latestRef.current.activeColoId);
         if (!owner) return l;
-        return updateColo(l, owner.id, (c) => ({
-          ...c,
-          facilities: c.facilities.map((f) => (f.id === id ? { ...f, ...patch } : f)),
-        }));
+        return updateColo(l, owner.id, (c) => {
+          let changed = false;
+          const facilities = c.facilities.map((f) => {
+            if (f.id !== id) return f;
+            const next = { ...f, ...patch };
+            if (sameElementFields(f, next)) return f;
+            changed = true;
+            return next;
+          });
+          return changed ? { ...c, facilities } : c;
+        });
       });
 
     const reorder = (id: string, centerX: number, centerY?: number) =>
       mutate((l) => {
         const owner = coloOfElement(l, id) ?? findColo(l, latestRef.current.activeColoId);
         if (!owner) return l;
-        return updateColo(l, owner.id, (c) => ({ ...c, sequence: reorderTo(c, id, centerX, centerY) }));
+        return updateColo(l, owner.id, (c) => {
+          const sequence = reorderTo(c, id, centerX, centerY);
+          return sameStringArray(c.sequence, sequence) ? c : { ...c, sequence };
+        });
       });
-    const setSequence = (sequence: string[]) => mutateActiveColo((c) => ({ ...c, sequence }));
+    const setSequence = (sequence: string[]) =>
+      mutateActiveColo((c) => (sameStringArray(c.sequence, sequence) ? c : { ...c, sequence }));
     const moveFloatingTray = (id: string, y: number) =>
       mutate((l) => {
         const owner = coloOfElement(l, id) ?? findColo(l, latestRef.current.activeColoId);
         if (!owner) return l;
-        return updateColo(l, owner.id, (c) => ({
-          ...c,
-          trays: c.trays.map((t) => (t.id === id ? { ...t, y: clampFloatingTrayY(c, y, t.widthMm) } : t)),
-        }));
+        return updateColo(l, owner.id, (c) => {
+          let changed = false;
+          const trays = c.trays.map((t) => {
+            if (t.id !== id) return t;
+            const ny = clampFloatingTrayY(c, y, t.widthMm);
+            if (ny === t.y) return t;
+            changed = true;
+            return { ...t, y: ny };
+          });
+          return changed ? { ...c, trays } : c;
+        });
       });
     const moveTray = (id: string, overId: string) =>
       mutate((l) => {
         const owner = coloOfElement(l, id) ?? findColo(l, latestRef.current.activeColoId);
         if (!owner) return l;
-        return updateColo(l, owner.id, (c) => ({
-          ...c,
-          trays: c.trays.map((t) => (t.id === id ? { ...t, overId, offsetMm: t.overId === overId ? t.offsetMm : undefined } : t)),
-        }));
+        return updateColo(l, owner.id, (c) => {
+          let changed = false;
+          const trays = c.trays.map((t) => {
+            if (t.id !== id || t.overId === overId) return t;
+            changed = true;
+            return { ...t, overId, offsetMm: undefined };
+          });
+          return changed ? { ...c, trays } : c;
+        });
       });
     const moveFacility = (id: string, x: number, y: number) =>
       mutate((l) => {
         const owner = coloOfElement(l, id) ?? findColo(l, latestRef.current.activeColoId);
         if (!owner) return l;
-        return updateColo(l, owner.id, (c) => ({
-          ...c,
-          facilities: c.facilities.map((f) =>
-            f.id === id ? { ...f, ...clampToRoom(c, snap(x), snap(y), f.widthMm, f.depthMm) } : f,
-          ),
-        }));
+        return updateColo(l, owner.id, (c) => {
+          let changed = false;
+          const facilities = c.facilities.map((f) => {
+            if (f.id !== id) return f;
+            const pos = clampToRoom(c, snap(x), snap(y), f.widthMm, f.depthMm);
+            if (pos.x === f.x && pos.y === f.y) return f;
+            changed = true;
+            return { ...f, ...pos };
+          });
+          return changed ? { ...c, facilities } : c;
+        });
       });
 
     const assign = (rowId: string, startTile: number, designId: string): string | undefined => {
@@ -248,16 +305,29 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
       return r;
     };
     const setServes = (id: string, serves: string[] | undefined) =>
-      mutate((l) => ({ ...l, assignments: l.assignments.map((a) => (a.id === id ? { ...a, serves } : a)) }));
+      mutate((l) => {
+        let changed = false;
+        const assignments = l.assignments.map((a) => {
+          if (a.id !== id) return a;
+          if (a.serves === serves || (a.serves && serves && sameStringArray(a.serves, serves))) return a;
+          changed = true;
+          return { ...a, serves };
+        });
+        return changed ? { ...l, assignments } : l;
+      });
     const relabel = (id: string, label: string) =>
       mutate((l) => relabelAssignment(l, id, label));
 
     const pickBomItem = (key: string, itemId: string | undefined) => mutate((l) => {
+      const cur = l.bomItems && Object.hasOwn(l.bomItems, key) ? l.bomItems[key] : undefined;
+      if (cur === itemId) return l;
       const bomItems = { ...(l.bomItems ?? {}) };
       if (itemId) bomItems[key] = itemId; else delete bomItems[key];
       return { ...l, bomItems };
     });
     const setSiAdjustable = (siKey: string, on: boolean) => mutate((l) => {
+      const cur = Boolean(l.bomSiAdjustable && Object.hasOwn(l.bomSiAdjustable, siKey) && l.bomSiAdjustable[siKey]);
+      if (cur === on) return l;
       const { [siKey]: _old, ...rest } = l.bomSiAdjustable ?? {};
       const next = on ? { ...rest, [siKey]: true } : rest;
       return { ...l, bomSiAdjustable: Object.keys(next).length ? next : undefined };
@@ -266,7 +336,15 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
     const setRoom = (room: Colo['room']) => mutateActiveColo((c) => resizeColoRoom(c, room));
     const setColoRoomById = (id: string, room: Colo['room']) =>
       mutate((l) => updateColo(l, id, (c) => resizeColoRoom(c, room)));
-    const setWhitespace = (whitespace: Rect) => mutateActiveColo((c) => ({ ...c, whitespace }));
+    const setWhitespace = (whitespace: Rect) =>
+      mutateActiveColo((c) =>
+        c.whitespace.x === whitespace.x &&
+        c.whitespace.y === whitespace.y &&
+        c.whitespace.widthMm === whitespace.widthMm &&
+        c.whitespace.depthMm === whitespace.depthMm
+          ? c
+          : { ...c, whitespace },
+      );
     const rename = (name: string) => mutate((l) => (l.name === name ? l : { ...l, name }));
     const addColo = () => add((l) => addColoTo(l));
     const duplicateColos = (ids: readonly string[]): string[] => {

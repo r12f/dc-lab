@@ -39,18 +39,32 @@ export function updateRows(layout: DcLayout, rowIds: readonly string[], patch: P
   const effectivePatch: Partial<Row> = canApplyName ? { ...restPatch, name: rawName!.trim() } : restPatch;
   if (Object.keys(effectivePatch).length === 0) return layout;
 
+  let rowsChanged = false;
   const prevNames = new Map<string, string>();
   const colos: Colo[] = layout.colos.map((c) => {
     if (!c.rows.some((r) => idSet.has(r.id))) return c;
-    return {
-      ...c,
-      rows: c.rows.map((r) => {
-        if (!idSet.has(r.id)) return r;
-        prevNames.set(r.id, r.name);
-        return { ...r, ...effectivePatch };
-      }),
-    };
+    let coloChanged = false;
+    const rows = c.rows.map((r) => {
+      if (!idSet.has(r.id)) return r;
+      const next: Row = { ...r, ...effectivePatch };
+      if (
+        next.name === r.name &&
+        next.tileCount === r.tileCount &&
+        next.tileWidthMm === r.tileWidthMm &&
+        next.tileDepthMm === r.tileDepthMm &&
+        next.powerBudgetKw === r.powerBudgetKw &&
+        next.frontFacing === r.frontFacing
+      ) {
+        return r;
+      }
+      prevNames.set(r.id, r.name);
+      coloChanged = true;
+      rowsChanged = true;
+      return next;
+    });
+    return coloChanged ? { ...c, rows } : c;
   });
+  if (!rowsChanged) return layout;
   if (effectivePatch.name === undefined) {
     return { ...layout, colos };
   }
@@ -123,6 +137,8 @@ export function renameColo(layout: DcLayout, coloId: string, name: string): DcLa
 export function relabelAssignment(layout: DcLayout, id: string, label: string): DcLayout {
   if (rackLabelProblem(layout, id, label)) return layout;
   const next = label.trim();
+  const target = layout.assignments.find((a) => a.id === id);
+  if (!target || target.label === next) return layout;
   return {
     ...layout,
     assignments: layout.assignments.map((a) => (a.id === id ? { ...a, label: next } : a)),

@@ -43,17 +43,36 @@ export function clampFloatingTrayY(src: Pick<Colo, 'room'> | DcLayout, y: number
  * so none are left detached in exterior space when room dimensions shrink.
  */
 export function resizeColoRoom(c: Colo, room: Colo['room']): Colo {
-  const next: Colo = { ...c, room };
+  const roomChanged = c.room.widthMm !== room.widthMm || c.room.depthMm !== room.depthMm;
+  const ref = roomChanged ? { room } : c;
+  let doorsChanged = false;
+  const doors = c.doors.map((d) => {
+    const clamped = clampDoor(ref, d);
+    if (clamped !== d) doorsChanged = true;
+    return clamped;
+  });
+  let facilitiesChanged = false;
+  const facilities = c.facilities.map((f) => {
+    const pos = clampToRoom(ref, f.x, f.y, f.widthMm, f.depthMm);
+    if (pos.x === f.x && pos.y === f.y) return f;
+    facilitiesChanged = true;
+    return { ...f, ...pos };
+  });
+  let traysChanged = false;
+  const trays = c.trays.map((t) => {
+    if (!t.floating || t.y === undefined) return t;
+    const ny = clampFloatingTrayY(ref, t.y, t.widthMm);
+    if (ny === t.y) return t;
+    traysChanged = true;
+    return { ...t, y: ny };
+  });
+  if (!roomChanged && !doorsChanged && !facilitiesChanged && !traysChanged) return c;
   return {
-    ...next,
-    doors: next.doors.map((d) => clampDoor(next, d)),
-    facilities: next.facilities.map((f) => ({
-      ...f,
-      ...clampToRoom(next, f.x, f.y, f.widthMm, f.depthMm),
-    })),
-    trays: next.trays.map((t) =>
-      t.floating && t.y !== undefined ? { ...t, y: clampFloatingTrayY(next, t.y, t.widthMm) } : t,
-    ),
+    ...c,
+    ...(roomChanged ? { room } : {}),
+    ...(doorsChanged ? { doors } : {}),
+    ...(facilitiesChanged ? { facilities } : {}),
+    ...(traysChanged ? { trays } : {}),
   };
 }
 

@@ -14,10 +14,7 @@ const swingOptions: { value: DoorSwing; label: string }[] = [
 export function DoorForm({ doors, colo: coloProp, layout, editor }: { doors: Door[]; colo?: Colo; layout?: DcLayout; editor: LayoutEditor }) {
   const colo = coloProp ?? (layout && findColo(layout)) ?? newColo();
   const ids = doors.map((d) => d.id);
-  const set = (patch: Partial<Door>) => {
-    editor.updateElements<Door>('doors', ids, patch);
-    for (const d of doors) editor.moveDoor(d.id, patch.wall ?? d.wall, patch.offsetMm ?? d.offsetMm);
-  };
+  const set = (patch: Partial<Door>) => editor.updateElements<Door>('doors', ids, patch);
   const one = doors.length === 1 ? doors[0] : undefined;
   return (
     <>
