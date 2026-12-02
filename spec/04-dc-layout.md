@@ -179,7 +179,7 @@ A layout (`schema: "dc-lab/layout@2"`) models a whole data center (`DC › colo 
     the canvas zoom fits the room width to the pane (≤ 100 %), so the zoom level always matches the drawing.
 - Inspector: room and rack-area fields, layout warnings, group selections, selected element(s) editor,
   tile assignment, DC BOM.
-- Export SVG (tooltip and drag previews are not exported).
+- Export SVG: always exports the full 100 %-zoom floor plan regardless of canvas zoom / low-zoom LOD (tooltip and drag previews are not exported).
 
 ## Cross-rack cabling
 
