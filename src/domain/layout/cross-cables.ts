@@ -182,26 +182,70 @@ function endFitsCross(
   return endFits(media, side, endpointLeg(lib, design, toEndpoint(e)));
 }
 
-/**
- * Cables whose physical ends fit the selected cross-rack connectors (all cables when nothing is selected;
- * with one side selected, cables with an end that fits it). Keeps physically compatible cables selectable even
- * when `planCrossCables` rejects the assignment due to count/fanout mismatch or an already-cabled connector so
- * `CrossCablingPanel` can surface `plan.error`.
- */
-export function applicableCrossCables(lib: Library, designs: DesignLookup, layout: DcLayout, a: CrossRackEnd[], b: CrossRackEnd[]): CableMedia[] {
-  const all = lib.cableMedia.items();
-  if (!a.length && !b.length) return all;
-  const assignmentById = new Map(layout.assignments.map((x) => [x.id, x]));
-  const fit = (m: CableMedia, side: 'a' | 'b', ends: CrossRackEnd[]) =>
-    ends.every((e) => endFitsCross(lib, designs, layout, m, side, e, assignmentById));
-  if (!a.length || !b.length) {
-    const ends = [...a, ...b];
-    return all.filter((m) => (['a', 'b'] as const).some((s) => fit(m, s, ends)));
+function rackCrossLegs(
+  lib: Library,
+  designs: DesignLookup,
+  assignmentById: ReadonlyMap<string, RackAssignment>,
+  rackId: string,
+): PortLeg[] {
+  const rack = assignmentById.get(rackId);
+  const design = rack && designs(rack.designId);
+  if (!rack || !design) return [];
+  const seen = new Set<string>();
+  const out: PortLeg[] = [];
+  for (const m of reconcileCrossRack(lib, design)) {
+    if (isUnmountedPlacementInstance(lib, design, m.placementId)) continue;
+    const leg = endpointLeg(lib, design, m);
+    if (!leg) continue;
+    const sig = `${leg.connector}\0${leg.cableGender ?? ''}\0${leg.portGbps}\0${leg.reach ?? ''}\0${leg.fiberType ?? ''}`;
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    out.push(leg);
   }
-  const aRacks = new Set(a.map((e) => e.assignmentId));
-  const bRacks = new Set(b.map((e) => e.assignmentId));
-  if (aRacks.size > 1 || bRacks.size > 1 || [...aRacks][0] === [...bRacks][0]) return [];
-  return all.filter((m) => (fit(m, 'a', a) && fit(m, 'b', b)) || (fit(m, 'a', b) && fit(m, 'b', a)));
+  return out;
+}
+
+/**
+ * Cables whose physical ends fit the selected cross-rack connectors — or, on a side where no connectors are
+ * selected yet, the cross-rack connectors available on that side's rack (`sides`). Keeps physically compatible
+ * cables selectable even when `planCrossCables` rejects the assignment due to count/fanout mismatch or an
+ * already-cabled connector so `CrossCablingPanel` can surface `plan.error`.
+ */
+export function applicableCrossCables(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  a: CrossRackEnd[],
+  b: CrossRackEnd[],
+  sides?: { a?: string; b?: string },
+): CableMedia[] {
+  const all = lib.cableMedia.items();
+  if (!a.length && !b.length && !sides?.a && !sides?.b) return sides !== undefined ? [] : all;
+  const assignmentById = new Map(layout.assignments.map((x) => [x.id, x]));
+  const aRacks = a.length ? new Set(a.map((e) => e.assignmentId)) : sides?.a ? new Set([sides.a]) : undefined;
+  const bRacks = b.length ? new Set(b.map((e) => e.assignmentId)) : sides?.b ? new Set([sides.b]) : undefined;
+  if ((aRacks && aRacks.size > 1) || (bRacks && bRacks.size > 1)) return [];
+  if (aRacks?.size === 1 && bRacks?.size === 1 && [...aRacks][0] === [...bRacks][0]) return [];
+  const sidePredicate = (
+    ends: CrossRackEnd[],
+    rackId: string | undefined,
+  ): ((m: CableMedia, endSide: 'a' | 'b') => boolean) | undefined => {
+    if (ends.length) {
+      return (m, endSide) => ends.every((e) => endFitsCross(lib, designs, layout, m, endSide, e, assignmentById));
+    }
+    if (rackId !== undefined) {
+      const legs = rackCrossLegs(lib, designs, assignmentById, rackId);
+      return (m, endSide) => legs.some((l) => endFits(m, endSide, l));
+    }
+    return undefined;
+  };
+  const predA = sidePredicate(a, sides?.a);
+  const predB = sidePredicate(b, sides?.b);
+  if (predA && predB) {
+    return all.filter((m) => (predA(m, 'a') && predB(m, 'b')) || (predB(m, 'a') && predA(m, 'b')));
+  }
+  const pred = predA ?? predB;
+  return pred ? all.filter((m) => pred(m, 'a') || pred(m, 'b')) : [];
 }
 
 /** Fibers of one cable: its stated fiber count, else connectors × fibers per connector of its A end. */
