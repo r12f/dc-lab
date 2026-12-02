@@ -1,10 +1,10 @@
-import { memo, useMemo } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import { displayRackLabel, displayRowName } from '../../domain/layout/assign';
 import { formatTiles } from '../../domain/layout/tiles';
 import type { Library } from '../../domain/library/library';
-import { buildRowMaps, type DcLayout } from '../../domain/layout/types';
+import { buildRowMaps, type Colo, type DcLayout, type Row } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
-import { buildDcBomGroups, computeDcMetrics } from '../../domain/layout/metrics';
+import { buildDcBomGroups, computeDcMetrics, type RowMetrics } from '../../domain/layout/metrics';
 import type { BomNode } from '../../domain/bom/rack-bom-tree';
 import { BomTreeTable } from '../../ui/bom-tree-table';
 import { buildAssignmentIndex, infraGroups } from '../../domain/layout/infra';
@@ -16,32 +16,87 @@ import type { LayoutEditor } from './use-layout-editor';
 import type { BomLine } from '../../domain/bom/types';
 
 /** Power / CDU groups: capacity of the sidecars vs max power of the IT racks they serve. */
-function InfraTable({ lib, designs, layout }: { lib: Library; designs: DesignLookup; layout: DcLayout }) {
-  const index = buildAssignmentIndex(layout);
-  const groups = [...infraGroups(lib, designs, layout, 'power', index), ...infraGroups(lib, designs, layout, 'cdu', index)];
-  if (groups.length === 0) return null;
-  const { rowById, coloByRowId } = buildRowMaps(layout);
-  const label = (id: string) => {
-    const a = index.byId.get(id);
-    return a ? displayRackLabel(a, rowById.get(a.rowId), coloByRowId.get(a.rowId)) : id;
-  };
+const MemoInfraTable = memo(function InfraTable({
+  lib,
+  designs,
+  layout,
+}: {
+  lib: Library;
+  designs: DesignLookup;
+  layout: DcLayout;
+}) {
+  const rows = useMemo(() => {
+    const index = buildAssignmentIndex(layout);
+    const groups = [...infraGroups(lib, designs, layout, 'power', index), ...infraGroups(lib, designs, layout, 'cdu', index)];
+    if (groups.length === 0) return [];
+    const { rowById, coloByRowId } = buildRowMaps(layout);
+    const label = (id: string) => {
+      const a = index.byId.get(id);
+      return a ? displayRackLabel(a, rowById.get(a.rowId), coloByRowId.get(a.rowId)) : id;
+    };
+    return groups.map((g) => ({
+      key: `${g.role}:${g.infraIds.join()}`,
+      warn: !(g.ok && g.itIds.length),
+      head: `${g.role === 'power' ? 'Power' : 'CDU'} ${g.infraIds.map(label).join(' + ')}`,
+      serves: g.itIds.map(label).join(', ') || '—',
+      capLoad: `${g.capacityKw.toFixed(1)} / ${g.loadKw.toFixed(1)} kW`,
+    }));
+  }, [lib, designs, layout]);
+
+  if (rows.length === 0) return null;
   return (
     <div className="inspector-table-scroll">
       <table className="table">
         <thead><tr><th>Power / CDU</th><th>Serves</th><th className="num">Capacity / IT max</th></tr></thead>
         <tbody>
-          {groups.map((g) => (
-            <tr key={`${g.role}:${g.infraIds.join()}`} className={g.ok && g.itIds.length ? '' : 'warn'}>
-              <td>{`${g.role === 'power' ? 'Power' : 'CDU'} ${g.infraIds.map(label).join(' + ')}`}</td>
-              <td>{g.itIds.map(label).join(', ') || '—'}</td>
-              <td className="num">{`${g.capacityKw.toFixed(1)} / ${g.loadKw.toFixed(1)} kW`}</td>
+          {rows.map((r) => (
+            <tr key={r.key} className={r.warn ? 'warn' : ''}>
+              <td>{r.head}</td>
+              <td>{r.serves}</td>
+              <td className="num">{r.capLoad}</td>
             </tr>
           ))}
         </tbody>
       </table>
     </div>
   );
-}
+});
+
+const MemoRowSummaryTable = memo(function RowSummaryTable({
+  rows,
+  rowById,
+  coloByRowId,
+  multiColo,
+}: {
+  rows: readonly RowMetrics[];
+  rowById: ReadonlyMap<string, Row>;
+  coloByRowId: ReadonlyMap<string, Colo>;
+  multiColo: boolean;
+}) {
+  if (rows.length === 0) return null;
+  return (
+    <div className="inspector-table-scroll">
+      <table className="table">
+        <thead><tr><th>Row</th><th className="num">Tiles</th><th className="num">Power / budget</th><th className="num">PDU draw</th></tr></thead>
+        <tbody>
+          {rows.map((r) => {
+            const row = rowById.get(r.rowId);
+            const colo = coloByRowId.get(r.rowId);
+            const rowDisplay = row ? displayRowName(row) : r.rowId;
+            return (
+              <tr key={r.rowId} className={r.typicalW > r.budgetW || r.hasProblem ? 'warn' : ''}>
+                <td>{multiColo && colo ? `${colo.name.trim() || colo.id} · ${rowDisplay}` : rowDisplay}</td>
+                <td className="num">{`${formatTiles(r.tilesUsed)} / ${row?.tileCount ?? 0}`}</td>
+                <td className="num">{`${formatPower(r.typicalW)} / ${formatPower(r.budgetW)}`}</td>
+                <td className="num" title="Max power drawn from PDUs (power racks excluded)">{r.pduCount ? `${r.demandKw.toFixed(1)} kW / ${r.pduCount} PDU` : '—'}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+});
 
 /**
  * DC BOM tree: "In-rack" — everything the racks hold (items picked per rack design in the Rack Designer, read-only
@@ -93,6 +148,7 @@ export function DcSummaryPanel({
   );
   const { rowById, coloByRowId } = useMemo(() => buildRowMaps(layout), [layout]);
   const bomRoot = useMemo(() => dcBomTree(lib, designs, layout), [lib, designs, layout]);
+  const itemsOf = useCallback((id: string) => lib.variants.of(id), [lib]);
   const selectedSet = useMemo(
     () => (selectedColoIds?.length ? new Set(selectedColoIds) : undefined),
     [selectedColoIds],
@@ -148,34 +204,13 @@ export function DcSummaryPanel({
             </table>
           </div>
         )}
-        {m.rows.length > 0 && (
-          <div className="inspector-table-scroll">
-            <table className="table">
-              <thead><tr><th>Row</th><th className="num">Tiles</th><th className="num">Power / budget</th><th className="num">PDU draw</th></tr></thead>
-              <tbody>
-                {m.rows.map((r) => {
-                  const row = rowById.get(r.rowId);
-                  const colo = coloByRowId.get(r.rowId);
-                  const rowDisplay = row ? displayRowName(row) : r.rowId;
-                  return (
-                    <tr key={r.rowId} className={r.typicalW > r.budgetW || r.hasProblem ? 'warn' : ''}>
-                      <td>{multiColo && colo ? `${colo.name.trim() || colo.id} · ${rowDisplay}` : rowDisplay}</td>
-                      <td className="num">{`${formatTiles(r.tilesUsed)} / ${row?.tileCount ?? 0}`}</td>
-                      <td className="num">{`${formatPower(r.typicalW)} / ${formatPower(r.budgetW)}`}</td>
-                      <td className="num" title="Max power drawn from PDUs (power racks excluded)">{r.pduCount ? `${r.demandKw.toFixed(1)} kW / ${r.pduCount} PDU` : '—'}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <InfraTable lib={lib} designs={designs} layout={layout} />
+        <MemoRowSummaryTable rows={m.rows} rowById={rowById} coloByRowId={coloByRowId} multiColo={multiColo} />
+        <MemoInfraTable lib={lib} designs={designs} layout={layout} />
         <WarningList warnings={m.warnings} />
       </Section>
       <Section title="DC BOM">
         <BomTreeTable filename={layout.id} root={bomRoot}
-          itemsOf={(id) => lib.variants.of(id)} onPick={editor?.pickBomItem} onSiAdjustable={editor?.setSiAdjustable} />
+          itemsOf={itemsOf} onPick={editor?.pickBomItem} onSiAdjustable={editor?.setSiAdjustable} />
       </Section>
     </>
   );

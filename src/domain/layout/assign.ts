@@ -1,5 +1,5 @@
 import type { Library } from '../library/library';
-import { uniqueId } from '../ids';
+import { uniqueIdAllocator } from '../ids';
 import { buildRowMaps, coloOfRow, type Colo, type DcLayout, type RackAssignment, type Row } from './types';
 import { assignmentAt, assignmentProblem, spanOf, startInTile, type DesignLookup } from './tiles';
 
@@ -44,6 +44,27 @@ export function nextSequentialLabel(used: ReadonlySet<string>, base: string): st
   let n = numbered ? Number(numbered[2]) + 1 : 2;
   while (used.has(`${stem} ${n}`)) n++;
   return `${stem} ${n}`;
+}
+
+/**
+ * Stateful sequential-label allocator over a growing `used` set, tracking the smallest unchecked suffix per `stem`
+ * (`2 .. minFree - 1` all present in `used`) so bulk duplication stays amortized `O(1)` while returning the exact
+ * same labels as `nextSequentialLabel(used, base)` + `used.add(label)`.
+ */
+export function sequentialLabelAllocator(used: Set<string>): (base: string) => string {
+  const minFreeByStem = new Map<string, number>();
+  return (base: string): string => {
+    const numbered = base.match(/^(.*\S)\s+(\d+)$/);
+    const stem = numbered ? numbered[1]! : base;
+    const start = numbered ? Number(numbered[2]) + 1 : 2;
+    const minFree = minFreeByStem.get(stem) ?? 2;
+    let n = start > minFree ? start : minFree;
+    while (used.has(`${stem} ${n}`)) n++;
+    const label = `${stem} ${n}`;
+    used.add(label);
+    if (start <= minFree) minFreeByStem.set(stem, n + 1);
+    return label;
+  };
 }
 
 /** Collision-free automatic rack label at `(rowName, startTile)` (optionally prefixed with `coloName`) against `used` floor labels. */
@@ -210,27 +231,55 @@ export function assignTiles(lib: Library, designs: DesignLookup, layout: DcLayou
   const { rowById, coloByRowId } = buildRowMaps(layout);
   const order = (r: string) => rowOrderIdx.get(r) ?? -1;
   const sorted = [...tiles].sort((a, b) => order(a.rowId) - order(b.rowId) || a.tile - b.tile);
-  let l = layout;
-  const usedLabels = new Set(l.assignments.map((a) => a.label.trim()).filter(Boolean));
+  const byRow = new Map<string, RackAssignment[]>();
+  const usedLabels = new Set<string>();
+  for (const a of layout.assignments) {
+    let list = byRow.get(a.rowId);
+    if (!list) {
+      list = [];
+      byRow.set(a.rowId, list);
+    }
+    list.push(a);
+    const trimmed = a.label.trim();
+    if (trimmed) usedLabels.add(trimmed);
+  }
+  const allocRackId = uniqueIdAllocator(
+    (function* () {
+      for (const a of layout.assignments) yield a.id;
+    })(),
+  );
+  const allocSeqLabel = sequentialLabelAllocator(usedLabels);
+  const added: RackAssignment[] = [];
   const ids: string[] = [];
   const skipped: string[] = [];
   for (const t of sorted) {
     const row = rowById.get(t.rowId);
     const colo = coloByRowId.get(t.rowId);
     if (!row || !colo) continue;
+    let rowList = byRow.get(row.id);
+    if (!rowList) {
+      rowList = [];
+      byRow.set(row.id, rowList);
+    }
     const where = `${displayRowName(row)} tile ${t.tile + 1}`;
-    const taken = assignmentAt(lib, designs, l, row.id, t.tile);
+    const taken = assignmentAt(lib, designs, layout, row.id, t.tile, rowList);
     if (taken) { skipped.push(`${where}: taken by ${displayRackLabel(taken, row, colo)}`); continue; }
-    const start = startInTile(lib, designs, l, row.id, t.tile);
-    const problem = assignmentProblem(lib, designs, l, row, start, designId);
+    const start = startInTile(lib, designs, layout, row.id, t.tile, rowList);
+    const problem = assignmentProblem(lib, designs, layout, row, start, designId, undefined, rowList);
     if (problem) { skipped.push(`${where}: ${problem}`); continue; }
-    const id = uniqueId('r', l.assignments.map((a) => a.id));
-    const label = uniqueRackLabel(usedLabels, row.name, start, colo.name);
-    usedLabels.add(label);
-    l = { ...l, assignments: [...l.assignments, { id, rowId: row.id, startTile: start, designId, label }] };
+    const id = allocRackId('r');
+    const candidate = rackLabel(colo.name, row.name, start);
+    const label = usedLabels.has(candidate) ? allocSeqLabel(candidate) : (usedLabels.add(candidate), candidate);
+    const created: RackAssignment = { id, rowId: row.id, startTile: start, designId, label };
+    rowList.push(created);
+    added.push(created);
     ids.push(id);
   }
-  return { layout: l, ids, skipped };
+  return {
+    layout: added.length ? { ...layout, assignments: [...layout.assignments, ...added] } : layout,
+    ids,
+    skipped,
+  };
 }
 
 /**
@@ -241,31 +290,64 @@ export function duplicateRacks(lib: Library, designs: DesignLookup, layout: DcLa
   const rowOrderIdx = buildRowOrderIndex(layout);
   const { rowById, coloByRowId } = buildRowMaps(layout);
   const order = (r: string) => rowOrderIdx.get(r) ?? -1;
+  const idSet = new Set(ids);
   const src = layout.assignments
-    .filter((a) => ids.includes(a.id))
+    .filter((a) => idSet.has(a.id))
     .sort((a, b) => order(a.rowId) - order(b.rowId) || a.startTile - b.startTile);
-  let l = layout;
-  const usedLabels = new Set(l.assignments.map((a) => a.label.trim()).filter(Boolean));
+  if (!src.length) return { layout, ids: [], skipped: [] };
+  const byRow = new Map<string, RackAssignment[]>();
+  const usedLabels = new Set<string>();
+  for (const a of layout.assignments) {
+    let list = byRow.get(a.rowId);
+    if (!list) {
+      list = [];
+      byRow.set(a.rowId, list);
+    }
+    list.push(a);
+    const trimmed = a.label.trim();
+    if (trimmed) usedLabels.add(trimmed);
+  }
+  const allocRackId = uniqueIdAllocator(
+    (function* () {
+      for (const a of layout.assignments) yield a.id;
+    })(),
+  );
+  const allocSeqLabel = sequentialLabelAllocator(usedLabels);
+  const added: RackAssignment[] = [];
   const out: string[] = [];
   const skipped: string[] = [];
   for (const a of src) {
     const row = rowById.get(a.rowId);
     const colo = coloByRowId.get(a.rowId);
     if (!row || !colo) continue;
+    let rowList = byRow.get(row.id);
+    if (!rowList) {
+      rowList = [];
+      byRow.set(row.id, rowList);
+    }
     const from = spanOf(lib, designs, a).end;
     const starts = new Set<number>([from]);
-    for (const o of l.assignments) if (o.rowId === row.id) { const e = spanOf(lib, designs, o).end; if (e >= from) starts.add(e); }
+    for (const o of rowList) {
+      const e = spanOf(lib, designs, o).end;
+      if (e >= from) starts.add(e);
+    }
     for (let t = Math.ceil(from); t < row.tileCount; t++) starts.add(t);
-    const start = [...starts].sort((x, y) => x - y).find((s) => !assignmentProblem(lib, designs, l, row, s, a.designId));
+    const start = [...starts].sort((x, y) => x - y).find((s) => !assignmentProblem(lib, designs, layout, row, s, a.designId, undefined, rowList));
     if (start === undefined) {
       skipped.push(`${displayRackLabel(a, row, colo)}: no free tiles after it in ${displayRowName(row)}`);
       continue;
     }
-    const id = uniqueId('r', l.assignments.map((x) => x.id));
-    const label = uniqueRackLabel(usedLabels, row.name, start, colo.name);
-    usedLabels.add(label);
-    l = { ...l, assignments: [...l.assignments, { id, rowId: row.id, startTile: start, designId: a.designId, label }] };
+    const id = allocRackId('r');
+    const candidate = rackLabel(colo.name, row.name, start);
+    const label = usedLabels.has(candidate) ? allocSeqLabel(candidate) : (usedLabels.add(candidate), candidate);
+    const created: RackAssignment = { id, rowId: row.id, startTile: start, designId: a.designId, label };
+    rowList.push(created);
+    added.push(created);
     out.push(id);
   }
-  return { layout: l, ids: out, skipped };
+  return {
+    layout: added.length ? { ...layout, assignments: [...layout.assignments, ...added] } : layout,
+    ids: out,
+    skipped,
+  };
 }

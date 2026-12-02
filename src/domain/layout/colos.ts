@@ -1,5 +1,5 @@
-import { uniqueId } from '../ids';
-import { autoRackLabelKind, nextSequentialLabel, rackLabel, uniqueRackLabel } from './assign';
+import { uniqueIdAllocator } from '../ids';
+import { autoRackLabelKind, rackLabel, sequentialLabelAllocator } from './assign';
 import { pruneFacilityLinks } from './facility-load';
 import { newColo } from './factory';
 import { rectOutsideRoom, snap } from './geometry';
@@ -173,47 +173,164 @@ export function duplicateColos(layout: DcLayout, coloIds: readonly string[]): { 
 
   const allColos: Colo[] = [...layout.colos];
   const createdIds: string[] = [];
-  const takenBandIds = layout.colos.flatMap((c) => [...c.rows, ...c.aisles]).map((x) => x.id);
-  const takenTrayIds = layout.colos.flatMap((c) => c.trays).map((t) => t.id);
-  const takenFacilityIds = layout.colos.flatMap((c) => c.facilities).map((f) => f.id);
-  const takenDoorIds = layout.colos.flatMap((c) => c.doors).map((d) => d.id);
-  const takenRackIds = layout.assignments.map((a) => a.id);
-  const usedRackLabels = new Set(layout.assignments.map((a) => a.label.trim()).filter(Boolean));
-  const takenCableIds = (layout.crossCables ?? []).map((c) => c.id);
+
+  const allocBandId = uniqueIdAllocator(
+    (function* () {
+      for (const c of layout.colos) {
+        for (const r of c.rows) yield r.id;
+        for (const a of c.aisles) yield a.id;
+      }
+    })(),
+  );
+  const allocTrayId = uniqueIdAllocator(
+    (function* () {
+      for (const c of layout.colos) {
+        for (const t of c.trays) yield t.id;
+      }
+    })(),
+  );
+  const allocFacilityId = uniqueIdAllocator(
+    (function* () {
+      for (const c of layout.colos) {
+        for (const f of c.facilities) yield f.id;
+      }
+    })(),
+  );
+  const allocDoorId = uniqueIdAllocator(
+    (function* () {
+      for (const c of layout.colos) {
+        for (const d of c.doors) yield d.id;
+      }
+    })(),
+  );
+  const allocRackId = uniqueIdAllocator(
+    (function* () {
+      for (const a of layout.assignments) yield a.id;
+    })(),
+  );
+  const allocCableId = uniqueIdAllocator(
+    (function* () {
+      for (const c of layout.crossCables ?? []) yield c.id;
+    })(),
+  );
+
+  const usedColoIds = new Set<string>();
+  const usedColoNames = new Set<string>();
+  for (const c of layout.colos) {
+    usedColoIds.add(c.id);
+    const trimmed = c.name.trim();
+    if (trimmed) usedColoNames.add(trimmed);
+  }
+  let nextColoIdCursor = allColos.length + 1;
+  let nextColoNameCursor = allColos.length + 1;
+  const allocColoSeqName = sequentialLabelAllocator(usedColoNames);
+  const fmtColoName = (k: number) => `C${String(k).padStart(2, '0')}`;
+  let east = rightmostColo(allColos);
+
+  const usedRackLabels = new Set<string>();
+  for (const a of layout.assignments) {
+    const trimmed = a.label.trim();
+    if (trimmed) usedRackLabels.add(trimmed);
+  }
+  const allocRackSeqLabel = sequentialLabelAllocator(usedRackLabels);
+
+  const racksByColoId = new Map<string, RackAssignment[]>();
+  const targetColoIdByRowId = new Map<string, string>();
+  let duplicateTargetRowId = false;
+  for (const src of targets) {
+    racksByColoId.set(src.id, []);
+    for (const r of src.rows) {
+      if (targetColoIdByRowId.has(r.id)) duplicateTargetRowId = true;
+      targetColoIdByRowId.set(r.id, src.id);
+    }
+  }
+  const targetColoIdByRackId = new Map<string, string>();
+  if (!duplicateTargetRowId) {
+    for (const a of layout.assignments) {
+      const cid = targetColoIdByRowId.get(a.rowId);
+      if (cid !== undefined) {
+        racksByColoId.get(cid)!.push(a);
+        targetColoIdByRackId.set(a.id, cid);
+      }
+    }
+  }
+
+  const intraCablesByColoId = new Map<string, CrossRackCable[]>();
+  if (!duplicateTargetRowId && layout.crossCables?.length) {
+    for (const c of layout.crossCables) {
+      const firstId = c.from[0]?.assignmentId ?? c.to[0]?.assignmentId;
+      if (!firstId) continue;
+      const cid = targetColoIdByRackId.get(firstId);
+      if (cid === undefined) continue;
+      let sameColo = true;
+      for (const e of c.from) {
+        if (targetColoIdByRackId.get(e.assignmentId) !== cid) {
+          sameColo = false;
+          break;
+        }
+      }
+      if (sameColo) {
+        for (const e of c.to) {
+          if (targetColoIdByRackId.get(e.assignmentId) !== cid) {
+            sameColo = false;
+            break;
+          }
+        }
+      }
+      if (sameColo) {
+        let list = intraCablesByColoId.get(cid);
+        if (!list) {
+          list = [];
+          intraCablesByColoId.set(cid, list);
+        }
+        list.push(c);
+      }
+    }
+  }
 
   const addedAssignments: RackAssignment[] = [];
   const addedCrossCables: CrossRackCable[] = [];
 
   for (const src of targets) {
-    const newId = nextColoId(allColos);
-    const usedColoNames = new Set(allColos.map((c) => c.name.trim()).filter(Boolean));
+    let idNum = Math.max(allColos.length + 1, nextColoIdCursor);
+    while (usedColoIds.has(`colo-${idNum}`)) idNum++;
+    const newId = `colo-${idNum}`;
+    usedColoIds.add(newId);
+    nextColoIdCursor = idNum + 1;
+
     const trimmedSrcName = src.name.trim();
-    const newName = /^c\d+$/i.test(trimmedSrcName)
-      ? nextColoName(allColos)
-      : nextSequentialLabel(usedColoNames, trimmedSrcName || 'C01');
-    const east = rightmostColo(allColos) ?? src;
-    const nx = snap(east.x + east.room.widthMm + COLO_GAP_MM);
+    let newName: string;
+    if (/^c\d+$/i.test(trimmedSrcName)) {
+      let nameNum = Math.max(allColos.length + 1, nextColoNameCursor);
+      while (usedColoNames.has(fmtColoName(nameNum))) nameNum++;
+      newName = fmtColoName(nameNum);
+      usedColoNames.add(newName);
+      nextColoNameCursor = nameNum + 1;
+    } else {
+      newName = allocColoSeqName(trimmedSrcName || 'C01');
+    }
+
+    const refEast = east ?? src;
+    const nx = snap(refEast.x + refEast.room.widthMm + COLO_GAP_MM);
     const ny = snap(src.y);
 
     const rowIdMap = new Map<string, string>();
     const origRowById = new Map<string, Row>();
     const copyRowById = new Map<string, Row>();
     const copiedRows: Row[] = src.rows.map((r) => {
-      const rid = uniqueId('row', takenBandIds);
-      takenBandIds.push(rid);
+      const rid = allocBandId('row');
       rowIdMap.set(r.id, rid);
       origRowById.set(r.id, r);
-      const copy: Row = { ...structuredClone(r), id: rid };
+      const copy: Row = { ...r, id: rid };
       copyRowById.set(rid, copy);
       return copy;
     });
 
     const aisleIdMap = new Map<string, string>();
     const copiedAisles: Aisle[] = src.aisles.map((a) => {
-      const aid = uniqueId('aisle', takenBandIds);
-      takenBandIds.push(aid);
+      const aid = allocBandId('aisle');
       aisleIdMap.set(a.id, aid);
-      return { ...structuredClone(a), id: aid };
+      return { ...a, id: aid };
     });
 
     const bandIdMap = new Map<string, string>([...rowIdMap, ...aisleIdMap]);
@@ -222,9 +339,8 @@ export function duplicateColos(layout: DcLayout, coloIds: readonly string[]): { 
       .filter((id): id is string => id !== undefined);
 
     const copiedTrays: CableTray[] = src.trays.map((t) => {
-      const tid = uniqueId('tray', takenTrayIds);
-      takenTrayIds.push(tid);
-      const copy: CableTray = { ...structuredClone(t), id: tid };
+      const tid = allocTrayId('tray');
+      const copy: CableTray = { ...t, id: tid };
       if (copy.overId !== undefined) copy.overId = bandIdMap.get(copy.overId);
       if (copy.fromId !== undefined) copy.fromId = bandIdMap.get(copy.fromId);
       if (copy.toId !== undefined) copy.toId = bandIdMap.get(copy.toId);
@@ -232,9 +348,8 @@ export function duplicateColos(layout: DcLayout, coloIds: readonly string[]): { 
     });
 
     const copiedFacilities: Facility[] = src.facilities.map((f) => {
-      const fid = uniqueId(f.kind, takenFacilityIds);
-      takenFacilityIds.push(fid);
-      const copy: Facility = { ...structuredClone(f), id: fid };
+      const fid = allocFacilityId(f.kind);
+      const copy: Facility = { ...f, id: fid };
       if (copy.rowIds !== undefined) {
         copy.rowIds = copy.rowIds.map((id) => rowIdMap.get(id)).filter((id): id is string => id !== undefined);
       }
@@ -245,17 +360,18 @@ export function duplicateColos(layout: DcLayout, coloIds: readonly string[]): { 
     });
 
     const copiedDoors: Door[] = src.doors.map((d) => {
-      const did = uniqueId('door', takenDoorIds);
-      takenDoorIds.push(did);
-      return { ...structuredClone(d), id: did };
+      const did = allocDoorId('door');
+      return { ...d, id: did };
     });
 
     const copyColo: Colo = {
-      ...structuredClone(src),
+      ...src,
       id: newId,
       name: newName,
       x: nx,
       y: ny,
+      room: { ...src.room },
+      whitespace: { ...src.whitespace },
       rows: copiedRows,
       aisles: copiedAisles,
       sequence,
@@ -264,13 +380,17 @@ export function duplicateColos(layout: DcLayout, coloIds: readonly string[]): { 
       doors: copiedDoors,
     };
     allColos.push(copyColo);
+    if (!east || copyColo.x + copyColo.room.widthMm > east.x + east.room.widthMm) {
+      east = copyColo;
+    }
     createdIds.push(newId);
 
-    const srcRacks = layout.assignments.filter((a) => rowIdMap.has(a.rowId));
+    const srcRacks = duplicateTargetRowId
+      ? layout.assignments.filter((a) => rowIdMap.has(a.rowId))
+      : (racksByColoId.get(src.id) ?? []);
     const rackIdMap = new Map<string, string>();
     for (const a of srcRacks) {
-      const rid = uniqueId('r', takenRackIds);
-      takenRackIds.push(rid);
+      const rid = allocRackId('r');
       rackIdMap.set(a.id, rid);
     }
 
@@ -280,13 +400,13 @@ export function duplicateColos(layout: DcLayout, coloIds: readonly string[]): { 
       const newRowId = rowIdMap.get(a.rowId)!;
       const copyRow = copyRowById.get(newRowId)!;
       const autoKind = autoRackLabelKind(origRow.name, a.startTile, a.label, src.name);
-      const label = autoKind !== undefined
-        ? uniqueRackLabel(usedRackLabels, copyRow.name, a.startTile, copyColo.name)
-        : (() => {
-            const base = a.label.trim() || rackLabel(copyColo.name, copyRow.name, a.startTile);
-            return usedRackLabels.has(base) ? nextSequentialLabel(usedRackLabels, base) : base;
-          })();
-      usedRackLabels.add(label);
+      const candidate =
+        autoKind !== undefined
+          ? rackLabel(copyColo.name, copyRow.name, a.startTile)
+          : a.label.trim() || rackLabel(copyColo.name, copyRow.name, a.startTile);
+      const label = usedRackLabels.has(candidate)
+        ? allocRackSeqLabel(candidate)
+        : (usedRackLabels.add(candidate), candidate);
 
       const { serves: rawServes, ...restRack } = a;
       let nextServes: string[] | undefined;
@@ -314,11 +434,15 @@ export function duplicateColos(layout: DcLayout, coloIds: readonly string[]): { 
       });
     }
 
-    for (const c of layout.crossCables ?? []) {
-      const ends = [...c.from, ...c.to];
-      if (!ends.length || !ends.every((e) => rackIdMap.has(e.assignmentId))) continue;
-      const cid = uniqueId('xc', takenCableIds);
-      takenCableIds.push(cid);
+    const candidateCables = duplicateTargetRowId
+      ? (layout.crossCables ?? [])
+      : (intraCablesByColoId.get(src.id) ?? []);
+    for (const c of candidateCables) {
+      if (duplicateTargetRowId) {
+        const ends = [...c.from, ...c.to];
+        if (!ends.length || !ends.every((e) => rackIdMap.has(e.assignmentId))) continue;
+      }
+      const cid = allocCableId('xc');
       addedCrossCables.push({
         ...c,
         id: cid,

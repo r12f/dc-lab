@@ -10,7 +10,7 @@ import { endpointKey, pickDefaultCable } from '../../domain/design/cable-assign'
 import { canonicalEndpoint, crossRackKeys } from '../../domain/design/cross-rack';
 import { expandPlacements, isUnmountedPlacementInstance } from '../../domain/design/placement';
 import { faceRows, groupCols, portCell, portName } from '../../domain/device/ports';
-import { uniqueId } from '../../domain/ids';
+import { uniqueIdAllocator } from '../../domain/ids';
 import { Button } from '../../ui/button';
 import { Section, SelectField } from '../../ui/fields';
 import { WarningList } from '../../ui/stat-grid';
@@ -132,12 +132,8 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
   const assign = () => {
     if (!plan || plan.error) return;
     const existing = prunedLayout.crossCables ?? [];
-    const ids = existing.map((c) => c.id);
-    const added = plan.cables.map((c) => {
-      const id = uniqueId('xc', ids);
-      ids.push(id);
-      return { id, ...c };
-    });
+    const allocCableId = uniqueIdAllocator(existing.map((c) => c.id));
+    const added = plan.cables.map((c) => ({ id: allocCableId('xc'), ...c }));
     onChange([...existing, ...added]);
     setSel({ a: [], b: [] });
   };

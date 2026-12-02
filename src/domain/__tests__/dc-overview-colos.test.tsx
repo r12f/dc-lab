@@ -4,12 +4,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SHIPPED_CATALOG } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject, type Project } from '../project/types';
+import { parseOpenedFile } from '../project/serializer';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { toggleCrossRack } from '../design/cross-rack';
 import type { RackDesign } from '../design/types';
 import { newColo, newFacility, newLayout, newRow } from '../layout/factory';
 import { assignTiles } from '../layout/assign';
+import { synthesizeDcLayoutFromTopo } from '../layout/from-topo';
+import { parseVirtual } from '../topo/virtual';
 import {
   addColo,
   COLO_GAP_MM,
@@ -1317,4 +1320,118 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
       errSpy.mockRestore();
     }
   });
+
+  it('duplicates 1 and 6 colos interactively on a 32-colo 20,992-rack generated layout via toolbar and inspector without main-thread stall', async () => {
+    const rawExamples = import.meta.glob('../../../examples/**/*', {
+      query: '?raw',
+      import: 'default',
+      eager: true,
+    }) as Record<string, string>;
+    const railRaw = Object.entries(rawExamples).find(([p]) =>
+      p.endsWith('/rail-32plane-512su-8x100g.dclab.json'),
+    )?.[1]!;
+
+    const { container } = installFakeDom();
+    const [{ createRoot }, { useAppStore }, { LayoutModule }] = await Promise.all([
+      import('react-dom/client'),
+      import('../../state/store'),
+      import('../../features/layout/layout-module'),
+    ]);
+    resetStoreFn = () => useAppStore.getState().setProject(emptyProject());
+
+    const { project } = parseOpenedFile(railRaw);
+    const lib = new Library(
+      SHIPPED_CATALOG,
+      project,
+      project.hiddenBuiltins,
+      project.builtinProperties,
+      project.builtinProfiles,
+    );
+    const topo = project.topologies.find((t) => t.id === 'rail-32plane-512su-8x100g') ?? project.topologies[0]!;
+    const virtual = parseVirtual(topo.source);
+    const synth = synthesizeDcLayoutFromTopo({
+      topo: virtual,
+      rackDesigns: project.rackDesigns,
+      lib,
+      layoutId: 'rail-32',
+      layoutName: topo.name,
+      dcSpec: { ...virtual.dc, coloPowerKw: 30_000 },
+    });
+
+    useAppStore.getState().setProject({
+      ...project,
+      name: 'Acme 800G Rail-Optimized 32-Plane 512-SU',
+      layouts: [synth.layout],
+    });
+    useAppStore.getState().setTab('layout');
+    useAppStore.getState().select('layout', synth.layout.id);
+
+    activeRoot = createRoot(container as unknown as Element);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const clickToolbarOrInspectorBtn = (text: string, last = false) => {
+      const matches = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === text);
+      const btn = last ? matches.at(-1) : matches[0];
+      expect(btn, `Expected button "${text}"`).toBeDefined();
+      expect(btn!.disabled).toBe(false);
+      btn!.dispatch('click');
+    };
+
+    try {
+      act(() => {
+        activeRoot!.render(<LayoutModule />);
+      });
+      expect(container.queryAll((el) => el.getAttribute('data-colo-id') !== null)).toHaveLength(32);
+
+      // 1. Select C01 and duplicate via right-hand Colo inspector `Duplicate`, then `Undo`
+      const dcSvg = container.querySelector('[data-dc-plan]')!;
+      act(() => {
+        container.querySelector('[data-colo-id="colo-1"]')!.dispatch('pointerdown', { button: 0 });
+        dcSvg.dispatch('pointerup', { button: 0 });
+      });
+      const tDup1 = performance.now();
+      act(() => {
+        clickToolbarOrInspectorBtn('Duplicate', true);
+      });
+      expect(performance.now() - tDup1).toBeLessThan(1200);
+      expect(useAppStore.getState().project.layouts[0]!.colos).toHaveLength(33);
+      expect(useAppStore.getState().project.layouts[0]!.assignments).toHaveLength(21_616);
+
+      act(() => {
+        clickToolbarOrInspectorBtn('Undo');
+      });
+      expect(useAppStore.getState().project.layouts[0]!.colos).toHaveLength(32);
+
+      // 2. Select C01 and Shift-select C02..C06, then click toolbar `Duplicate (6)` -> 38 colos / 24,878 racks
+      act(() => {
+        container.querySelector('[data-colo-id="colo-1"]')!.dispatch('pointerdown', { button: 0 });
+        dcSvg.dispatch('pointerup', { button: 0 });
+      });
+      for (let i = 2; i <= 6; i++) {
+        act(() => {
+          container.querySelector(`[data-colo-id="colo-${i}"]`)!.dispatch('pointerdown', { button: 0, shiftKey: true });
+          dcSvg.dispatch('pointerup', { button: 0, shiftKey: true });
+        });
+      }
+
+      const tDup6 = performance.now();
+      act(() => {
+        clickToolbarOrInspectorBtn('Duplicate (6)');
+      });
+      expect(performance.now() - tDup6).toBeLessThan(1500);
+      expect(useAppStore.getState().project.layouts[0]!.colos).toHaveLength(38);
+      expect(useAppStore.getState().project.layouts[0]!.assignments).toHaveLength(24_878);
+      expect(container.queryAll((el) => el.getAttribute('data-colo-id') !== null)).toHaveLength(38);
+      expect(container.textContent).toContain('24878');
+
+      act(() => {
+        clickToolbarOrInspectorBtn('Undo');
+      });
+      expect(useAppStore.getState().project.layouts[0]!.colos).toHaveLength(32);
+      expect(useAppStore.getState().project.layouts[0]!.assignments).toHaveLength(20_992);
+      expect(errSpy).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
+  }, 20_000);
 });
