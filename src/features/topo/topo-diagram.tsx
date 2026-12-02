@@ -111,7 +111,7 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
     ev.preventDefault();
     const start = toSvg(ev);
     const curView = latestRef.current.view;
-    const from = curView.offsets?.[groupName] ?? { dx: 0, dy: 0 };
+    const from = curView.offsets && Object.hasOwn(curView.offsets, groupName) ? curView.offsets[groupName] : { dx: 0, dy: 0 };
     let last = { dx: 0, dy: 0 };
     const pane = svgEl.current?.closest('.canvas-scroll');
     const move = (e: PointerEvent) => {

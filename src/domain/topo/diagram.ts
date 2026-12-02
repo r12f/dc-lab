@@ -1,5 +1,6 @@
 import { analyzeGroupPartitions, type GroupPartitionModel } from './partitions';
-import { hasMappedEndKeys, isSelfInstanceLink, keyVars, type VGroup, type VirtualTopo, type VLink } from './virtual';
+import { hasMappedEndKeys, isSelfInstanceLink, keyVars, type Topology, type VGroup, type VirtualTopo, type VLink } from './virtual';
+import { parseYaml, type YamlValue } from './yaml';
 import {
   drawnValues,
   matchKeyTemplate,
@@ -138,10 +139,270 @@ export function nestingChoices(g: VGroup): string[] {
 
 /** Updates a group's chosen partition split (`su`, `su>plane`) when one of its partition keys is renamed. */
 export function renamePartitionInOptions(o: DiagramOptions, group: string, from: string, to: string): DiagramOptions {
-  const cur = o.partition[group];
+  const cur = Object.hasOwn(o.partition, group) ? o.partition[group] : undefined;
   if (!cur) return o;
   const next = cur.split('>').map((k) => (k === from ? to : k)).join('>');
   return next === cur ? o : { ...o, partition: { ...o.partition, [group]: next } };
+}
+
+const TOP_LEVEL_TOPO_KEYS = new Set([
+  'topology',
+  'version',
+  'dc',
+  'device_set_groups',
+  'topo',
+  'device_labels',
+  'mapping',
+]);
+
+function isYamlRecord(v: YamlValue | undefined): v is { [k: string]: YamlValue } {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function isValidOffset(v: unknown): v is { dx: number; dy: number } {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const { dx, dy } = v as { dx?: unknown; dy?: unknown };
+  return (
+    typeof dx === 'number' &&
+    typeof dy === 'number' &&
+    Number.isFinite(dx) &&
+    Number.isFinite(dy) &&
+    (dx !== 0 || dy !== 0)
+  );
+}
+
+/**
+ * Extracts group names from an already-parsed topology YAML root value, or `undefined` when `device_set_groups` is
+ * absent/invalid (unless `treatMissingAsEmpty` is true and the document has only recognized top-level topology keys
+ * or is empty).
+ */
+export function groupNamesFromYamlValue(
+  doc: YamlValue | undefined,
+  treatMissingAsEmpty = false,
+): string[] | undefined {
+  if (doc === undefined || doc === null) return treatMissingAsEmpty ? [] : undefined;
+  if (!isYamlRecord(doc)) return undefined;
+  if (!Object.hasOwn(doc, 'device_set_groups')) {
+    if (treatMissingAsEmpty && Object.keys(doc).every((k) => TOP_LEVEL_TOPO_KEYS.has(k))) {
+      return [];
+    }
+    return undefined;
+  }
+  const dsg = doc.device_set_groups;
+  if (dsg === undefined || dsg === null) return [];
+  if (!isYamlRecord(dsg)) return undefined;
+  return Object.keys(dsg);
+}
+
+/**
+ * Group names defined in `src`'s `device_set_groups` map, or `undefined` when `src` does not parse with a valid
+ * `device_set_groups` section (so temporary YAML syntax or key typos never wipe saved view state mid-edit).
+ */
+export function parseTopoGroupNames(src: string, treatMissingAsEmpty = false): string[] | undefined {
+  let doc: YamlValue;
+  try {
+    doc = parseYaml(src);
+  } catch {
+    return undefined;
+  }
+  return groupNamesFromYamlValue(doc, treatMissingAsEmpty);
+}
+
+/**
+ * Normalizes a `DiagramView` (filtering to `allowedGroups` when provided, dropping zero offsets and duplicate
+ * `collapsed` entries, and returning `undefined` when nothing remains moved or collapsed).
+ * Preserves the input `view` reference when effective contents are unchanged.
+ */
+export function pruneDiagramView(
+  view: DiagramView | undefined,
+  allowedGroups?: ReadonlySet<string>,
+): DiagramView | undefined {
+  if (!view) return undefined;
+
+  const rawOffsets =
+    view.offsets && typeof view.offsets === 'object' && !Array.isArray(view.offsets) ? view.offsets : undefined;
+  let offsetsChanged = view.offsets !== undefined && rawOffsets === undefined;
+  const nextOffsets: Record<string, { dx: number; dy: number }> = {};
+  let offsetCount = 0;
+  if (rawOffsets) {
+    for (const [k, off] of Object.entries(rawOffsets)) {
+      if ((allowedGroups && !allowedGroups.has(k)) || !isValidOffset(off)) {
+        offsetsChanged = true;
+        continue;
+      }
+      nextOffsets[k] = off;
+      offsetCount += 1;
+    }
+    if (offsetCount === 0) offsetsChanged = true;
+  }
+
+  const rawCollapsed = Array.isArray(view.collapsed) ? view.collapsed : undefined;
+  let collapsedChanged = view.collapsed !== undefined && rawCollapsed === undefined;
+  const nextCollapsed: string[] = [];
+  if (rawCollapsed) {
+    const seen = new Set<string>();
+    for (const k of rawCollapsed) {
+      if (typeof k !== 'string' || seen.has(k) || (allowedGroups && !allowedGroups.has(k))) {
+        collapsedChanged = true;
+        continue;
+      }
+      seen.add(k);
+      nextCollapsed.push(k);
+    }
+    if (nextCollapsed.length === 0) collapsedChanged = true;
+  }
+
+  if (offsetCount === 0 && nextCollapsed.length === 0) {
+    return undefined;
+  }
+
+  const extraViewKeys = Object.keys(view).some((k) => k !== 'offsets' && k !== 'collapsed');
+  if (!offsetsChanged && !collapsedChanged && !extraViewKeys) {
+    return view;
+  }
+
+  return {
+    ...(offsetCount > 0 ? { offsets: offsetsChanged ? nextOffsets : rawOffsets! } : {}),
+    ...(nextCollapsed.length > 0 ? { collapsed: collapsedChanged ? nextCollapsed : rawCollapsed! } : {}),
+  };
+}
+
+function renameGroupInView(view: DiagramView | undefined, from: string, to: string): DiagramView | undefined {
+  if (!view || from === to) return view;
+  const rawOffsets =
+    view.offsets && typeof view.offsets === 'object' && !Array.isArray(view.offsets) ? view.offsets : undefined;
+  let nextOffsets = rawOffsets;
+  if (rawOffsets && (Object.hasOwn(rawOffsets, from) || Object.hasOwn(rawOffsets, to))) {
+    nextOffsets = {};
+    for (const [k, v] of Object.entries(rawOffsets)) {
+      if (k === to) continue;
+      nextOffsets[k === from ? to : k] = v;
+    }
+  }
+  const rawCollapsed = Array.isArray(view.collapsed) ? view.collapsed : undefined;
+  let nextCollapsed = rawCollapsed;
+  if (rawCollapsed && (rawCollapsed.includes(from) || rawCollapsed.includes(to))) {
+    nextCollapsed = rawCollapsed.filter((k) => k !== to).map((k) => (k === from ? to : k));
+  }
+  if (nextOffsets === rawOffsets && nextCollapsed === rawCollapsed) return view;
+  return {
+    ...(nextOffsets ? { offsets: nextOffsets } : {}),
+    ...(nextCollapsed ? { collapsed: nextCollapsed } : {}),
+  };
+}
+
+/**
+ * Reconciles a topology's `DiagramView` across group renames and deletions in `source`, omitting `view` (`undefined`)
+ * once no live group remains moved or collapsed.
+ */
+export function reconcileDiagramView(
+  view: DiagramView | undefined,
+  source: string,
+  renamed?: { from: string; to: string },
+  prevSource?: string,
+): DiagramView | undefined {
+  if (!view) return undefined;
+  const afterRename = renamed ? renameGroupInView(view, renamed.from, renamed.to) : view;
+  const hadGroups = prevSource !== undefined && parseTopoGroupNames(prevSource) !== undefined;
+  const liveGroups = parseTopoGroupNames(source, hadGroups);
+  return pruneDiagramView(afterRename, liveGroups ? new Set(liveGroups) : undefined);
+}
+
+/** Structural equality for normalized `DiagramView` values. */
+export function diagramViewsEqual(a: DiagramView | undefined, b: DiagramView | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const aCol = a.collapsed ?? [];
+  const bCol = b.collapsed ?? [];
+  if (aCol.length !== bCol.length) return false;
+  for (let i = 0; i < aCol.length; i++) {
+    if (aCol[i] !== bCol[i]) return false;
+  }
+  const aOff = a.offsets;
+  const bOff = b.offsets;
+  if (aOff === bOff) return true;
+  const aKeys = aOff ? Object.keys(aOff) : [];
+  const bKeys = bOff ? Object.keys(bOff) : [];
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) {
+    if (!bOff || !Object.hasOwn(bOff, k)) return false;
+    const va = aOff![k];
+    const vb = bOff[k];
+    if (va.dx !== vb.dx || va.dy !== vb.dy) return false;
+  }
+  return true;
+}
+
+/** Normalizes a `Topology`'s `view` against its YAML `device_set_groups`, omitting `view` when empty. */
+export function normalizeTopology(t: Topology, prevSource?: string): Topology {
+  const nextView = reconcileDiagramView(
+    t.view,
+    t.source,
+    undefined,
+    typeof prevSource === 'string' ? prevSource : undefined,
+  );
+  if (nextView === undefined) {
+    if (!Object.hasOwn(t, 'view')) return t;
+    const { view: _prevView, ...rest } = t;
+    void _prevView;
+    return rest;
+  }
+  return nextView === t.view ? t : { ...t, view: nextView };
+}
+
+/** Prunes per-group partition split overrides not present in `allowedGroups` (preserving reference when unchanged). */
+export function prunePartitionOverrides(
+  partition: Record<string, string>,
+  allowedGroups?: ReadonlySet<string>,
+): Record<string, string> {
+  if (!allowedGroups) return partition;
+  const entries = Object.entries(partition);
+  if (entries.length === 0) return partition;
+  let changed = false;
+  const next: Record<string, string> = {};
+  for (const [k, v] of entries) {
+    if (!allowedGroups.has(k)) {
+      changed = true;
+      continue;
+    }
+    next[k] = v;
+  }
+  return changed ? next : partition;
+}
+
+/** Reconciles per-group partition split overrides (`Groups ▾`) across group renames and deletions in `source`. */
+export function reconcilePartitionOverrides(
+  partition: Record<string, string>,
+  source: string,
+  renamed?: { from: string; to: string },
+  prevSource?: string,
+): Record<string, string> {
+  let cur = partition;
+  if (renamed && renamed.from !== renamed.to) {
+    if (Object.hasOwn(cur, renamed.from) || Object.hasOwn(cur, renamed.to)) {
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(cur)) {
+        if (k === renamed.to) continue;
+        next[k === renamed.from ? renamed.to : k] = v;
+      }
+      cur = next;
+    }
+  }
+  if (Object.keys(cur).length === 0) return cur;
+  const hadGroups = prevSource !== undefined && parseTopoGroupNames(prevSource) !== undefined;
+  const liveGroups = parseTopoGroupNames(source, hadGroups);
+  return prunePartitionOverrides(cur, liveGroups ? new Set(liveGroups) : undefined);
+}
+
+/** Reconciles `DiagramOptions` (`Groups ▾` partition split overrides) across group renames and deletions in `source`. */
+export function reconcileDiagramOptions(
+  options: DiagramOptions,
+  source: string,
+  renamed?: { from: string; to: string },
+  prevSource?: string,
+): DiagramOptions {
+  const nextPartition = reconcilePartitionOverrides(options.partition, source, renamed, prevSource);
+  return nextPartition === options.partition ? options : { ...options, partition: nextPartition };
 }
 
 /**
@@ -151,7 +412,7 @@ export function renamePartitionInOptions(o: DiagramOptions, group: string, from:
  */
 export function shownNesting(g: VGroup, o: DiagramOptions, v: VirtualTopo): string {
   const choices = nestingChoices(g);
-  const p = o.partition[g.name];
+  const p = Object.hasOwn(o.partition, g.name) ? o.partition[g.name] : undefined;
   if (p !== undefined) {
     if (p === '' || choices.includes(p)) return p;
     const outerChoice = p.split('>')[0];
@@ -396,7 +657,7 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
     const caption = groupCaption(group, keys, model);
     const grids = o.ports && !folded ? portGrids(group, v, (pool) => up.has(`${group.name}\u0000${pool}`)) : [];
     const top = grids.find((q) => q.side === 'top'); const bottom = grids.find((q) => q.side === 'bottom');
-    const device = devices[group.name];
+    const device = Object.hasOwn(devices, group.name) ? devices[group.name] : undefined;
     const head = M.head + (device ? M.headLine : 0);
     const w = Math.max(body.w + 24, group.name.length * 9 + 200, caption.length * 6.4 + 24, (device?.length ?? 0) * 7 + 40, ...grids.map((q) => q.w + 24));
     body.y = head + (top ? top.h + 8 : 0);
@@ -418,8 +679,9 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
     y += Math.max(0, ...t.map((b) => b.h)) + M.gapY;
   }
   // Moved boxes: their offset, kept inside the drawing's top-left corner (the drawing grows right / down).
+  const hasOffset = (name: string) => Boolean(view.offsets && Object.hasOwn(view.offsets, name));
   for (const b of boxes) {
-    const off = view.offsets?.[b.group.name];
+    const off = hasOffset(b.group.name) ? view.offsets![b.group.name] : undefined;
     if (off) { b.x = Math.max(4, b.x + off.dx); b.y = Math.max(4, b.y + off.dy); }
   }
   const at = new Map(boxes.map((b) => [b.group.name, b]));
@@ -457,8 +719,8 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
           lines.push({ link: li, from: [x1, y1], to: [x2, y2], arcY: baseY + (peakY - baseY) / 0.75 });
         }
       }
-      const lowerRow = !view.offsets?.[a.group.name]
-        ? boxes.filter((x) => x.tier === a.tier - 1 && !view.offsets?.[x.group.name])
+      const lowerRow = !hasOffset(a.group.name)
+        ? boxes.filter((x) => x.tier === a.tier - 1 && !hasOffset(x.group.name))
         : [];
       if (lowerRow.length > 0) {
         rules.push({ link: li, x: width - M.pad, y: (a.y + a.h + lowerRow[0].y) / 2 });
