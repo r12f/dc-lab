@@ -974,4 +974,124 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
       errSpy.mockRestore();
     }
   });
+
+  it('keeps toolbar, mode switcher, + Colo, and Ctrl+Z / Ctrl+Y active when switching a 0-colo layout to Cabling or Tracing', async () => {
+    const { win, container } = installFakeDom();
+    const [{ createRoot }, { useAppStore }, { LayoutModule }] = await Promise.all([
+      import('react-dom/client'),
+      import('../../state/store'),
+      import('../../features/layout/layout-module'),
+    ]);
+    resetStoreFn = () => useAppStore.getState().setProject(emptyProject());
+
+    const dc = newLayout('dc-layout', 'New DC layout');
+    useAppStore.getState().setProject({
+      ...emptyProject('Zero-Colo Mode Switch Project'),
+      layouts: [dc],
+    });
+    useAppStore.getState().setTab('layout');
+    useAppStore.getState().select('layout', dc.id);
+
+    activeRoot = createRoot(container as unknown as Element);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const findBtn = (text: string) =>
+      container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === text)[0];
+
+    const clickBtn = (text: string) => {
+      const btn = findBtn(text);
+      expect(btn, `Expected button "${text}"`).toBeDefined();
+      expect(btn!.disabled).toBe(false);
+      btn!.dispatch('click');
+    };
+
+    try {
+      act(() => {
+        activeRoot!.render(<LayoutModule />);
+      });
+
+      // Select C01 on the DC plan and delete it so the layout has 0 colos
+      const c1Group = container.querySelector('[data-colo-id="colo-1"]')!;
+      const dcSvg = container.querySelector('[data-dc-plan]')!;
+      act(() => {
+        c1Group.dispatch('pointerdown', { button: 0, clientX: 0, clientY: 0 });
+        dcSvg.dispatch('pointerup', { button: 0, clientX: 0, clientY: 0 });
+      });
+      act(() => {
+        // Click Delete in the Colo inspector (or toolbar)
+        const inspectorDelete = container
+          .queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Delete')
+          .at(-1)!;
+        inspectorDelete.dispatch('click');
+      });
+
+      expect(useAppStore.getState().project.layouts[0]!.colos).toHaveLength(0);
+      expect(container.textContent).toContain('No colos yet — click + Colo to add one.');
+      expect(findBtn('+ Colo')).toBeDefined();
+      expect(findBtn('Undo')?.disabled).toBe(false);
+
+      // Switch to Cabling on the 0-colo layout -> toolbar, mode switcher, + Colo, Undo, and empty-colo DC plan stay mounted
+      act(() => {
+        clickBtn('Cabling');
+      });
+      expect(container.textContent).not.toContain('Select or create a DC layout.');
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+      expect(container.textContent).toContain('No colos yet — click + Colo to add one.');
+      expect(container.textContent).toContain('Cross-rack cabling');
+      expect(findBtn('+ Colo')?.disabled).toBe(false);
+      expect(findBtn('Undo')?.disabled).toBe(false);
+      expect(findBtn('Layout')).toBeDefined();
+      expect(findBtn('Cabling')).toBeDefined();
+      expect(findBtn('Tracing')).toBeDefined();
+
+      // Switch to Tracing on the 0-colo layout -> toolbar and empty-colo DC plan still stay mounted
+      act(() => {
+        clickBtn('Tracing');
+      });
+      expect(container.textContent).not.toContain('Select or create a DC layout.');
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+      expect(container.textContent).toContain('No colos yet — click + Colo to add one.');
+      expect(container.textContent).toContain('Topo tracing');
+      expect(findBtn('+ Colo')?.disabled).toBe(false);
+      expect(findBtn('Undo')?.disabled).toBe(false);
+
+      // Ctrl+Z in Tracing mode undoes deleting C01 and opens C01's floor plan
+      act(() => {
+        win.dispatch('keydown', { key: 'z', ctrlKey: true });
+      });
+      expect(useAppStore.getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual(['C01']);
+      expect(container.querySelector('[data-dc-plan]')).toBeNull();
+
+      // Returning to Layout mode restores the DC overview with C01 (no phantom sub-selection from 0-colo mode switch)
+      act(() => {
+        clickBtn('Layout');
+      });
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+      expect(container.querySelector('[data-colo-id="colo-1"]')).not.toBeNull();
+
+      // Ctrl+Y redoes deleting C01; switching to Cabling and clicking + Colo adds a colo and opens its floor plan
+      act(() => {
+        win.dispatch('keydown', { key: 'y', ctrlKey: true });
+      });
+      expect(useAppStore.getState().project.layouts[0]!.colos).toHaveLength(0);
+      act(() => {
+        clickBtn('Cabling');
+      });
+      act(() => {
+        clickBtn('+ Colo');
+      });
+      expect(useAppStore.getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual(['C01']);
+      expect(container.querySelector('[data-dc-plan]')).toBeNull();
+
+      // Deselecting the layout entirely still renders EmptyCanvas ("Select or create a DC layout.")
+      act(() => {
+        useAppStore.getState().select('layout', undefined);
+      });
+      expect(container.textContent).toContain('Select or create a DC layout.');
+
+      expect(errSpy).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });
