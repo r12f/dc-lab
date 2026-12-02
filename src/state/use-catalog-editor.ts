@@ -3,12 +3,17 @@ import { withoutPassThroughTwins } from '../domain/device/ports';
 import { slugify, uniqueId } from '../domain/ids';
 import { genericVariantId, type ItemTarget, type ItemVariant } from '../domain/items/types';
 import type { ItemCollection } from '../domain/library/library';
+import {
+  reservedCatalogIds,
+  reservedRackDesignIds,
+  type CatalogKey,
+} from '../domain/project/reserved-ids';
 import type { Project } from '../domain/project/types';
 import type { PropertyValue } from '../domain/properties/types';
 import { useAppStore } from './store';
 import type { ModuleTab } from './ui-slice';
 
-type CatalogKey = 'devices' | 'racks' | 'optics' | 'cableMedia';
+export { reservedCatalogIds, reservedRackDesignIds, type CatalogKey };
 
 const KEY_TO_TARGET: Record<CatalogKey, ItemTarget> = {
   devices: 'device',
@@ -16,50 +21,6 @@ const KEY_TO_TARGET: Record<CatalogKey, ItemTarget> = {
   optics: 'optic',
   cableMedia: 'cable',
 };
-
-/**
- * Returns all IDs that must not be reused when creating or duplicating an item in `key`:
- * live catalog IDs, hidden built-ins, and any foreign-key references still present in `project`
- * (such as `rackDesigns[].templateId` after deleting a custom rack template), preventing `+ New`
- * from silently hijacking existing designs onto an unrelated newly created item.
- */
-export function reservedCatalogIds(project: Project, key: CatalogKey, liveIds: readonly string[]): string[] {
-  const out = new Set<string>(liveIds);
-  for (const h of project.hiddenBuiltins) out.add(h);
-  if (key === 'racks') {
-    for (const d of project.rackDesigns) {
-      if (d.templateId) out.add(d.templateId);
-    }
-  } else if (key === 'devices') {
-    for (const d of project.rackDesigns) {
-      for (const p of d.placements) if (p.deviceId) out.add(p.deviceId);
-    }
-    for (const l of project.layouts) {
-      for (const c of l.colos) {
-        for (const f of c.facilities) if (f.deviceId) out.add(f.deviceId);
-      }
-    }
-  } else if (key === 'optics') {
-    for (const d of project.rackDesigns) {
-      for (const p of d.placements) {
-        for (const s of Object.values(p.portSettings ?? {})) if (s.opticId) out.add(s.opticId);
-        for (const s of Object.values(p.groupSettings ?? {})) if (s.opticId) out.add(s.opticId);
-      }
-    }
-  } else if (key === 'cableMedia') {
-    for (const d of project.rackDesigns) {
-      for (const c of d.cables) if (c.mediaId) out.add(c.mediaId);
-      for (const p of d.placements) {
-        for (const s of Object.values(p.portSettings ?? {})) if (s.cableId) out.add(s.cableId);
-        for (const s of Object.values(p.groupSettings ?? {})) if (s.cableId) out.add(s.cableId);
-      }
-    }
-    for (const l of project.layouts) {
-      for (const c of l.crossCables ?? []) if (c.mediaId) out.add(c.mediaId);
-    }
-  }
-  return [...out];
-}
 
 /**
  * Copies the `Generic` item's effective custom properties / specs (including `builtinProperties` on built-ins)
