@@ -237,8 +237,8 @@ for problems.
   hops(A → one end) + 1 + hops(other end → B) equals the A-to-B distance; longer detours are not drawn. Links inside a side (both ends
   among its ports) are kept as well, so a rack side shows its servers behind its fiber housing, not just the housing
   the path reaches. Cable
-  connectors pair 1:1, fan out evenly when one end's count divides the other (10x MMC-16 to 20x MPO-8), and
-  all-to-all on shuffles.
+  connectors follow the cable's fiber map / straight lane pairing (`1:1`, `1:k` fan-out such as `10x MMC-16` to `20x MPO-8`, ordered conversion trunks such as `4x MPO-12F` to `6x MPO-8F`, and
+  all-to-all on shuffles).
 - Left sidebar in tracing mode: a **Traces** pane (instead of the rack palette) lists the session's traces of the
   layout (not saved in the project); click one to show it on the canvas, again to go back to the plan, ✕ deletes.
 - Trace drawing: one box per device with a traced port, in columns by hops from A (devices with pass-through groups add no level: a link to

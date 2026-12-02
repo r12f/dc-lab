@@ -1,5 +1,5 @@
 import type { CableEndpoint, CableRun } from '../../domain/design/types';
-import { cablePairs } from '../../domain/layout/topo-trace';
+import { cablePairs } from '../../domain/optics/fiber-map';
 
 export type CablingFace = 'front' | 'rear';
 
@@ -46,10 +46,12 @@ export function routeCablingLines(
   channels: Record<CablingFace, FaceChannels>,
   bandY: number,
   isShuffle?: (run: CableRun) => boolean,
+  pairsForRun?: (run: CableRun) => readonly (readonly [number, number])[],
 ): CablingLine[] {
   const turn = (a: LegAnchor) => (a.exitY !== undefined ? a.exitY : a.y - a.gapAbove <= a.gapBelow - a.y ? a.gapAbove : a.gapBelow);
   const placed = runs.map((run) => {
-    const pairs = cablePairs(run.from.length, run.to.length, isShuffle?.(run) ?? false)
+    const rawPairs = pairsForRun ? pairsForRun(run) : cablePairs(run.from.length, run.to.length, isShuffle?.(run) ?? false);
+    const pairs = rawPairs
       .map(([i, j]) => {
         const fa = run.from[i];
         const tb = run.to[j];
