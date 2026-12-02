@@ -195,6 +195,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; }
 .inspector-table-scroll { max-height: 240px; overflow: auto; border: 1px solid var(--border); border-radius: 4px; margin: 6px 0; }
 .inspector-table-scroll .table { margin: 0; }
 .inspector-table-scroll .table th { position: sticky; top: 0; z-index: 1; }
+.inspector-table-scroll .table tfoot td { position: sticky; bottom: 0; z-index: 1; background: var(--surface-panel-alt); border-top: 1px solid var(--border); border-bottom: 0; font-weight: 600; }
 .serves-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .serves-status { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
 .serves-status .muted { margin: 0; }
@@ -341,7 +342,7 @@ button.link { width: auto; background: none; border: none; padding: 0; color: va
 .topo-menu-row select { width: auto; }
 .row4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .modal-backdrop { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 16px; background: rgba(0, 0, 0, .48); }
-.modal-dialog { width: min(680px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column;
+.modal-dialog { width: min(760px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column;
   background: var(--panel); color: var(--dialog-text, var(--text)); border: 1px solid var(--dialog-border, var(--border));
   border-radius: 8px; box-shadow: 0 14px 40px rgba(0, 0, 0, .4); overflow: hidden; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
