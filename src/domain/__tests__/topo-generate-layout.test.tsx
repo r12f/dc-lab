@@ -886,7 +886,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       });
       expect(formatDcSpecSummary(overflowParsed.dc)).toBe('4 rows × 2 tiles per colo · 800 kW per colo');
 
-      // 3. Clearing `Row blocks` and `Tiles / row` auto-sizes both instead of falling back to YAML `dc:`.
+      // 3. Clearing `Row blocks` and `Tiles / row` auto-sizes both in the layout and removes them from YAML `dc:`.
       const setInputValue = (inp: FakeElement, next: string) => {
         const setter = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!;
         act(() => {
@@ -915,13 +915,11 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       expect(autoSizedParsed.problems).toEqual([]);
       expect(autoSizedParsed.dc).toEqual({
         id: 'hall-a',
-        rowBlocks: 1,
         rowsPerBlock: 2,
-        tilesPerRow: 8,
         rowPowerKw: 200,
       });
 
-      // 4. Clearing `Rows / block` and `Row power (kW)` also auto-sizes them rather than reverting to `virtual.dc`.
+      // 4. Clearing `Rows / block` and `Row power (kW)` also auto-sizes synthesis while removing those keys from YAML `dc:`.
       confirmedCommit = undefined;
       setInputValue(rowsPerBlockInput, '');
       setInputValue(rowPowerKwInput, '');
@@ -929,10 +927,13 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         findGenerateBtn().dispatchEvent(new FakeEvent('click', { bubbles: true, cancelable: true }));
       });
       expect(confirmedCommit).toBeDefined();
+      expect(confirmedCommit!.synthesis.effectiveDcSpec.rowPowerKw).toBe(400);
+      expect(confirmedCommit!.synthesis.effectiveDcSpec.tilesPerRow).toBe(8);
       const allClearedParsed = parseVirtual(confirmedCommit!.nextSource);
       expect(allClearedParsed.problems).toEqual([]);
-      expect(allClearedParsed.dc?.rowPowerKw).toBe(400);
-      expect(allClearedParsed.dc?.tilesPerRow).toBe(8);
+      expect(allClearedParsed.dc).toEqual({
+        id: 'hall-a',
+      });
 
       // 4b. Setting `Colo power (kW)` and `Colos` splits the 2 SUs across colos in the per-colo preview table and writes `colos` + `colo_power_kw` back to YAML.
       confirmedCommit = undefined;
@@ -1645,9 +1646,9 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       expect(topoDoc(confirmedCommit!.nextSource).dc).toBeUndefined();
       expect(parseVirtual(confirmedCommit!.nextSource).problems).toEqual([]);
 
-      // 3. Setting `Colo power (kW)` to `500` without touching the blank row fields auto-sizes per-colo rows to 13
+      // 3. Setting `Colo power (kW)` to `500` without touching the blank `Colos` or row fields auto-sizes per-colo rows to 13
       //    (`38.4 × 18.4 m`, `C01` `312 / 312` tiles with `0` empty rows) instead of locking to 16 rows,
-      //    and `Generate` writes back only `colos: 2` and `colo_power_kw: 500`.
+      //    and `Generate` writes back only `colo_power_kw: 500` while keeping `colos` and row fields unset (auto).
       const setInputValue = (inp: FakeElement, next: string) => {
         const setter = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!;
         act(() => {
@@ -1684,7 +1685,6 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       const splitParsed = parseVirtual(confirmedCommit!.nextSource);
       expect(splitParsed.problems).toEqual([]);
       expect(topoDoc(confirmedCommit!.nextSource).dc).toEqual({
-        colos: 2,
         colo_power_kw: 500,
       });
 
@@ -1831,5 +1831,492 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     expect(html).toContain('4 → 2 racks');
     expect(html).toContain('118.4 / 120 kW');
     expect(html).toContain('112 / 120 kW');
+  });
+
+  it('removes pre-filled dc: floorplan fields from YAML when cleared to blank (auto) in GenerateLayoutDialog and preserves auto-sizing on reopen', async () => {
+    class FakeStyle {
+      private vars = new Map<string, string>();
+      setProperty(k: string, v: string) {
+        this.vars.set(k, v);
+      }
+      getPropertyValue(k: string): string {
+        return this.vars.get(k) ?? '';
+      }
+    }
+
+    class FakeEvent {
+      type: string;
+      bubbles: boolean;
+      cancelable: boolean;
+      defaultPrevented = false;
+      stopped = false;
+      target: unknown = null;
+      srcElement: unknown = null;
+      currentTarget: unknown = null;
+      constructor(type: string, init?: { bubbles?: boolean; cancelable?: boolean }) {
+        this.type = type;
+        this.bubbles = init?.bubbles ?? false;
+        this.cancelable = init?.cancelable ?? false;
+      }
+      preventDefault() {
+        if (this.cancelable) this.defaultPrevented = true;
+      }
+      stopPropagation() {
+        this.stopped = true;
+      }
+    }
+
+    type Listener = (ev: FakeEvent) => void;
+
+    class FakeNode {
+      nodeType = 1;
+      nodeName = 'DIV';
+      tagName = 'DIV';
+      namespaceURI = 'http://www.w3.org/1999/xhtml';
+      parentNode: FakeElement | null = null;
+      childNodes: FakeNode[] = [];
+      ownerDocument: FakeDocument;
+      private listeners = new Map<string, { fn: Listener; capture: boolean }[]>();
+
+      constructor(doc: FakeDocument) {
+        this.ownerDocument = doc;
+      }
+      get firstChild(): FakeNode | null {
+        return this.childNodes[0] ?? null;
+      }
+      get nextSibling(): FakeNode | null {
+        if (!this.parentNode) return null;
+        const idx = this.parentNode.childNodes.indexOf(this);
+        return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+      }
+      appendChild<T extends FakeNode>(child: T): T {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this as unknown as FakeElement;
+        this.childNodes.push(child);
+        return child;
+      }
+      insertBefore<T extends FakeNode>(child: T, refNode: FakeNode | null): T {
+        if (!refNode) return this.appendChild(child);
+        if (child.parentNode) child.parentNode.removeChild(child);
+        const idx = this.childNodes.indexOf(refNode);
+        if (idx < 0) return this.appendChild(child);
+        child.parentNode = this as unknown as FakeElement;
+        this.childNodes.splice(idx, 0, child);
+        return child;
+      }
+      removeChild<T extends FakeNode>(child: T): T {
+        const idx = this.childNodes.indexOf(child);
+        if (idx >= 0) {
+          this.childNodes.splice(idx, 1);
+          child.parentNode = null;
+        }
+        return child;
+      }
+      addEventListener(type: string, fn: Listener, opts?: boolean | { capture?: boolean }) {
+        const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+        const list = this.listeners.get(type) ?? [];
+        list.push({ fn, capture });
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: Listener, opts?: boolean | { capture?: boolean }) {
+        const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+        const list = this.listeners.get(type);
+        if (!list) return;
+        const idx = list.findIndex((l) => l.fn === fn && l.capture === capture);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+      dispatchEvent(ev: FakeEvent): boolean {
+        if (!ev.target) ev.target = this;
+        if (!ev.srcElement) ev.srcElement = this;
+        const path: FakeNode[] = [];
+        for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) path.push(cur);
+        if (ev.bubbles && path[path.length - 1] !== this.ownerDocument) path.push(this.ownerDocument);
+        for (let i = path.length - 1; i >= 0 && !ev.stopped; i -= 1) {
+          const node = path[i]!;
+          ev.currentTarget = node;
+          for (const entry of [...(node.listeners.get(ev.type) ?? [])]) {
+            if (entry.capture) entry.fn(ev);
+          }
+        }
+        for (let i = 0; i < path.length && !ev.stopped; i += 1) {
+          const node = path[i]!;
+          ev.currentTarget = node;
+          for (const entry of [...(node.listeners.get(ev.type) ?? [])]) {
+            if (!entry.capture) entry.fn(ev);
+          }
+          if (!ev.bubbles) break;
+        }
+        return !ev.defaultPrevented;
+      }
+      get textContent(): string {
+        return this.childNodes.map((c) => c.textContent).join('');
+      }
+      set textContent(v: string) {
+        this.childNodes = [];
+        if (v) this.appendChild(new FakeText(this.ownerDocument, v));
+      }
+    }
+
+    class FakeText extends FakeNode {
+      data: string;
+      constructor(doc: FakeDocument, text: string) {
+        super(doc);
+        this.nodeType = 3;
+        this.nodeName = '#text';
+        this.tagName = '#text';
+        this.data = text;
+      }
+      override get textContent(): string {
+        return this.data;
+      }
+      override set textContent(v: string) {
+        this.data = v;
+      }
+      get nodeValue(): string {
+        return this.data;
+      }
+      set nodeValue(v: string) {
+        this.data = v;
+      }
+    }
+
+    class FakeElement extends FakeNode {
+      attributes = new Map<string, string>();
+      style = new FakeStyle();
+      className = '';
+      disabled = false;
+      checked = false;
+      selected = false;
+      type = 'text';
+      oninput: unknown = null;
+      onchange: unknown = null;
+      onclick: unknown = null;
+      private _value = '';
+
+      constructor(doc: FakeDocument, tag: string, ns?: string) {
+        super(doc);
+        const name = ns ? tag : tag.toUpperCase();
+        this.nodeName = name;
+        this.tagName = name;
+        if (ns) this.namespaceURI = ns;
+      }
+      get value(): string {
+        return this._value;
+      }
+      set value(v: string) {
+        this._value = String(v);
+      }
+      setAttribute(k: string, v: string) {
+        const s = String(v);
+        this.attributes.set(k, s);
+        if (k === 'class') this.className = s;
+        if (k === 'type') this.type = s;
+        if (k === 'value' && this.tagName !== 'OPTION') this._value = s;
+        if (k === 'disabled') this.disabled = true;
+        if (k === 'checked') this.checked = true;
+      }
+      removeAttribute(k: string) {
+        this.attributes.delete(k);
+        if (k === 'disabled') this.disabled = false;
+        if (k === 'checked') this.checked = false;
+      }
+      getAttribute(k: string): string | null {
+        return this.attributes.get(k) ?? null;
+      }
+      getAttributeNames(): string[] {
+        return [...this.attributes.keys()];
+      }
+      focus() {
+        this.ownerDocument.activeElement = this;
+        this.dispatchEvent(new FakeEvent('focusin', { bubbles: true }));
+      }
+      blur() {
+        if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body;
+        this.dispatchEvent(new FakeEvent('focusout', { bubbles: true }));
+      }
+      queryAll(pred: (el: FakeElement) => boolean, acc: FakeElement[] = []): FakeElement[] {
+        for (const c of this.childNodes) {
+          if (c instanceof FakeElement) {
+            if (pred(c)) acc.push(c);
+            c.queryAll(pred, acc);
+          }
+        }
+        return acc;
+      }
+    }
+
+    class FakeDocument extends FakeNode {
+      body: FakeElement;
+      documentElement: FakeElement;
+      activeElement: FakeElement;
+      defaultView: Record<string, unknown>;
+      oninput: unknown = null;
+      onclick: unknown = null;
+      constructor(win: Record<string, unknown>) {
+        super(null as unknown as FakeDocument);
+        this.ownerDocument = this;
+        this.nodeType = 9;
+        this.nodeName = '#document';
+        this.tagName = '#document';
+        this.defaultView = win;
+        this.documentElement = new FakeElement(this, 'html');
+        this.body = new FakeElement(this, 'body');
+        this.documentElement.appendChild(this.body);
+        this.appendChild(this.documentElement);
+        this.activeElement = this.body;
+      }
+      createElement(tag: string) {
+        return new FakeElement(this, tag);
+      }
+      createElementNS(ns: string, tag: string) {
+        return new FakeElement(this, tag, ns);
+      }
+      createTextNode(text: string) {
+        return new FakeText(this, text);
+      }
+    }
+
+    const acmeSwitchRack = {
+      ...newDesign('acme-switch-rack', 'Acme Switch Rack', 'network-42ru-600', 'SW'),
+      placements: [
+        newPlacement('sw-1', 'switch-64x800g-osfp', 'SW1', {
+          kind: 'rack',
+          position: 1,
+          face: 'front',
+        }),
+      ],
+    };
+    const rackDesigns = [acmeSwitchRack];
+    const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
+    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+
+    const prefilledSource = [
+      'topology: acme-fabric',
+      'version: 1',
+      '',
+      'dc:',
+      '  colos: 4',
+      '  row_blocks: 4',
+      '  tiles_per_row: 16',
+      '  row_power_kw: 300',
+      '',
+      'device_set_groups:',
+      '  t0:',
+      '    role: tor',
+      '    count: 32',
+      '    device_type: switch-64x800g-osfp',
+      '    partitions:',
+      '      - { key: su, count: 4 }',
+      '    ports:',
+      '      up: osfp{1-4}',
+      '  t1:',
+      '    role: spine',
+      '    count: 8',
+      '    device_type: switch-64x800g-osfp',
+      '    partitions:',
+      '      - { key: su, count: 4 }',
+      '    ports:',
+      '      down: osfp{1-16}',
+      '',
+      'topo:',
+      '  - name: t0-t1',
+      '    from: { group: t0, key: "${su}", ports: up }',
+      '    to:   { group: t1, key: "${su}", ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+      '',
+    ].join('\n');
+    const prefilledTopo: Topology = {
+      schema: TOPOLOGY_SCHEMA,
+      id: 'acme-fabric',
+      name: 'New topology',
+      source: prefilledSource,
+    };
+    const prefilledVirtual = parseVirtual(prefilledSource);
+    expect(prefilledVirtual.problems).toEqual([]);
+
+    const g = globalThis as Record<string, unknown>;
+    const prevWin = g.window;
+    const prevDoc = g.document;
+    const prevAct = g.IS_REACT_ACT_ENVIRONMENT;
+
+    const win: Record<string, unknown> = {
+      Event: FakeEvent,
+      HTMLElement: FakeElement,
+      HTMLInputElement: FakeElement,
+      HTMLIFrameElement: class {},
+      Node: FakeNode,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const doc = new FakeDocument(win);
+    win.document = doc;
+    g.window = win;
+    g.document = doc;
+    g.IS_REACT_ACT_ENVIRONMENT = true;
+
+    const { createRoot } = await import('react-dom/client');
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    const root = createRoot(container as unknown as Element);
+
+    let confirmedCommit: GeneratedLayoutCommit | undefined;
+
+    try {
+      act(() => {
+        root.render(
+          <GenerateLayoutDialog
+            key="initial"
+            topo={prefilledTopo}
+            virtual={prefilledVirtual}
+            lib={lib}
+            rackDesigns={rackDesigns}
+            existingLayouts={[]}
+            onCancel={() => {}}
+            onConfirm={(c) => {
+              confirmedCommit = c;
+            }}
+          />,
+        );
+      });
+
+      const findInputByAria = (aria: string): FakeElement =>
+        container.queryAll((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === aria)[0]!;
+      const findButtonByText = (label: string): FakeElement =>
+        container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent === label)[0]!;
+      const setInputValue = (inp: FakeElement, next: string) => {
+        const setter = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!;
+        act(() => {
+          inp.focus();
+          setter.call(inp, next);
+          inp.dispatchEvent(new FakeEvent('input', { bubbles: true }));
+        });
+      };
+
+      expect(findInputByAria('Dialog colos').value).toBe('4');
+      expect(findInputByAria('Dialog colo power (kW)').value).toBe('');
+      expect(findInputByAria('Dialog row blocks').value).toBe('4');
+      expect(findInputByAria('Dialog rows per block').value).toBe('');
+      expect(findInputByAria('Dialog tiles per row').value).toBe('16');
+      expect(findInputByAria('Dialog row power (kW)').value).toBe('300');
+
+      // 1. Clear pre-filled floorplan fields to blank (`auto`) and enter `35` in `Colo power (kW)`.
+      setInputValue(findInputByAria('Dialog colos'), '');
+      setInputValue(findInputByAria('Dialog row blocks'), '');
+      setInputValue(findInputByAria('Dialog tiles per row'), '');
+      setInputValue(findInputByAria('Dialog row power (kW)'), '');
+      setInputValue(findInputByAria('Dialog colo power (kW)'), '35');
+
+      expect(container.textContent).toContain('2 colos × 9.6 × 16.0 m (1 rows · 20 tiles/row)');
+
+      act(() => {
+        findButtonByText('Generate').dispatchEvent(new FakeEvent('click', { bubbles: true, cancelable: true }));
+      });
+      expect(confirmedCommit).toBeDefined();
+      expect(confirmedCommit!.layout.colos.map((c) => c.name)).toEqual(['C01', 'C02']);
+      expect(floorWarnings(confirmedCommit!.layout)).toEqual([]);
+      expect(computeDcMetrics(lib, designs, confirmedCommit!.layout).warnings).toEqual([]);
+
+      // Cleared fields (`colos`, `row_blocks`, `tiles_per_row`, `row_power_kw`) are removed from `dc:`, leaving only `colo_power_kw: 35`.
+      const afterGenerateParsed = parseVirtual(confirmedCommit!.nextSource);
+      expect(afterGenerateParsed.problems).toEqual([]);
+      expect(topoDoc(confirmedCommit!.nextSource).dc).toEqual({
+        colo_power_kw: 35,
+      });
+      expect(formatDcSpecSummary(afterGenerateParsed.dc)).toBe('35 kW per colo');
+
+      // 2. Reopening `GenerateLayoutDialog` keeps cleared fields blank (`auto`) so changing `Colo power (kW)` to `100` re-auto-sizes to 1 colo.
+      const updatedTopo: Topology = { ...prefilledTopo, source: confirmedCommit!.nextSource };
+      const firstLayout = confirmedCommit!.layout;
+      confirmedCommit = undefined;
+
+      act(() => {
+        root.render(
+          <GenerateLayoutDialog
+            key="reopened"
+            topo={updatedTopo}
+            virtual={afterGenerateParsed}
+            lib={lib}
+            rackDesigns={rackDesigns}
+            existingLayouts={[firstLayout]}
+            onCancel={() => {}}
+            onConfirm={(c) => {
+              confirmedCommit = c;
+            }}
+          />,
+        );
+      });
+
+      expect(findInputByAria('Dialog colos').value).toBe('');
+      expect(findInputByAria('Dialog colo power (kW)').value).toBe('35');
+      expect(findInputByAria('Dialog row blocks').value).toBe('');
+      expect(findInputByAria('Dialog rows per block').value).toBe('');
+      expect(findInputByAria('Dialog tiles per row').value).toBe('');
+      expect(findInputByAria('Dialog row power (kW)').value).toBe('');
+
+      setInputValue(findInputByAria('Dialog colo power (kW)'), '100');
+      expect(container.textContent).not.toContain('2 colos ×');
+      expect(container.textContent).toContain('2 rows · 20 tiles/row');
+
+      // 3. Clearing `Colo power (kW)` too and confirming `Replace Layout` removes `dc:` completely when no `dc.id` is set.
+      setInputValue(findInputByAria('Dialog colo power (kW)'), '');
+      const overwriteCb = findInputByAria('Confirm overwrite existing layout');
+      act(() => {
+        Object.getOwnPropertyDescriptor(FakeElement.prototype, 'checked')?.set?.call(overwriteCb, true);
+        overwriteCb.checked = true;
+        overwriteCb.dispatchEvent(new FakeEvent('click', { bubbles: true, cancelable: true }));
+      });
+      act(() => {
+        findButtonByText('Replace Layout').dispatchEvent(new FakeEvent('click', { bubbles: true, cancelable: true }));
+      });
+      expect(confirmedCommit).toBeDefined();
+      expect(confirmedCommit!.replacedExisting).toBe(true);
+      expect(parseVirtual(confirmedCommit!.nextSource).problems).toEqual([]);
+      expect(topoDoc(confirmedCommit!.nextSource).dc).toBeUndefined();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      g.window = prevWin;
+      g.document = prevDoc;
+      g.IS_REACT_ACT_ENVIRONMENT = prevAct;
+    }
+
+    // 4. Explicit `colos: 1` overflow (when `Colos` is NOT cleared to auto) writes back expanded `colos: 2`,
+    //    and inline flow-map `dc: { ... }` keeps inline flow formatting when cleared fields are replaced.
+    const overflowColosSource = prefilledSource.replace(
+      'dc:\n  colos: 4\n  row_blocks: 4\n  tiles_per_row: 16\n  row_power_kw: 300',
+      'dc:\n  colos: 1\n  colo_power_kw: 35',
+    );
+    const overflowColosVirt = parseVirtual(overflowColosSource);
+    const overflowColosCommit = buildGeneratedLayoutCommit({
+      topo: { name: 'New topology', source: overflowColosSource },
+      virtual: overflowColosVirt,
+      lib,
+      rackDesigns,
+      existingLayouts: [],
+      layoutName: 'New topology',
+      dcSpec: overflowColosVirt.dc,
+    });
+    expect(topoDoc(overflowColosCommit.nextSource).dc).toEqual({
+      colos: 2,
+      colo_power_kw: 35,
+    });
+
+    const inlineFlowSource = prefilledSource.replace(
+      'dc:\n  colos: 4\n  row_blocks: 4\n  tiles_per_row: 16\n  row_power_kw: 300',
+      'dc: { colos: 4 }',
+    );
+    const inlineFlowVirt = parseVirtual(inlineFlowSource);
+    const inlineFlowCommit = buildGeneratedLayoutCommit({
+      topo: { name: 'New topology', source: inlineFlowSource },
+      virtual: inlineFlowVirt,
+      lib,
+      rackDesigns,
+      existingLayouts: [],
+      layoutName: 'New topology',
+      dcSpec: { coloPowerKw: 35 },
+    });
+    expect(inlineFlowCommit.nextSource).toContain('dc: { colo_power_kw: 35 }\n');
   });
 });

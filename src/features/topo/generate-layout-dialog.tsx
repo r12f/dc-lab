@@ -8,7 +8,7 @@ import {
 } from '../../domain/layout/from-topo';
 import type { DcLayout } from '../../domain/layout/types';
 import type { Library } from '../../domain/library/library';
-import { setDcField, setPhysicalTopoSections } from '../../domain/topo/edit';
+import { setDcField, setPhysicalTopoSections, type DcField } from '../../domain/topo/edit';
 import type { Topology, VirtualTopo } from '../../domain/topo/virtual';
 import { Button } from '../../ui/button';
 import { Field, Section } from '../../ui/fields';
@@ -90,26 +90,51 @@ export function buildGeneratedLayoutCommit(opts: BuildGeneratedLayoutCommitOptio
 
   const eff = synthesis.effectiveDcSpec;
   const yamlDc = opts.virtual.dc;
-  const specDc = opts.dcSpec;
+  const requestedDc = opts.dcSpec !== undefined ? opts.dcSpec : yamlDc;
   let nextSource = opts.topo.source;
   if (opts.writeBackDeviceLabels !== false && synthesis.layout.assignments.length > 0) {
-    if (eff.colos !== undefined || yamlDc?.colos !== undefined) {
-      nextSource = setDcField(nextSource, 'colos', eff.colos);
+    const forceClear = opts.virtual.problems.length > 0;
+    const dcFields: readonly {
+      readonly yamlKey: DcField;
+      readonly prev: number | undefined;
+      readonly next: number | undefined;
+    }[] = [
+      { yamlKey: 'colos', prev: yamlDc?.colos, next: requestedDc?.colos !== undefined ? eff.colos : undefined },
+      {
+        yamlKey: 'colo_power_kw',
+        prev: yamlDc?.coloPowerKw,
+        next: requestedDc?.coloPowerKw !== undefined ? eff.coloPowerKw : undefined,
+      },
+      {
+        yamlKey: 'row_blocks',
+        prev: yamlDc?.rowBlocks,
+        next: requestedDc?.rowBlocks !== undefined ? eff.rowBlocks : undefined,
+      },
+      {
+        yamlKey: 'rows_per_block',
+        prev: yamlDc?.rowsPerBlock,
+        next: requestedDc?.rowsPerBlock !== undefined ? eff.rowsPerBlock : undefined,
+      },
+      {
+        yamlKey: 'tiles_per_row',
+        prev: yamlDc?.tilesPerRow,
+        next: requestedDc?.tilesPerRow !== undefined ? eff.tilesPerRow : undefined,
+      },
+      {
+        yamlKey: 'row_power_kw',
+        prev: yamlDc?.rowPowerKw,
+        next: requestedDc?.rowPowerKw !== undefined ? eff.rowPowerKw : undefined,
+      },
+    ];
+    for (const f of dcFields) {
+      if (f.next !== undefined && f.next !== f.prev) {
+        nextSource = setDcField(nextSource, f.yamlKey, f.next);
+      }
     }
-    if (eff.coloPowerKw !== undefined || yamlDc?.coloPowerKw !== undefined) {
-      nextSource = setDcField(nextSource, 'colo_power_kw', eff.coloPowerKw);
-    }
-    if (yamlDc?.rowBlocks !== undefined || specDc?.rowBlocks !== undefined) {
-      nextSource = setDcField(nextSource, 'row_blocks', eff.rowBlocks);
-    }
-    if (yamlDc?.rowsPerBlock !== undefined || specDc?.rowsPerBlock !== undefined) {
-      nextSource = setDcField(nextSource, 'rows_per_block', eff.rowsPerBlock);
-    }
-    if (yamlDc?.tilesPerRow !== undefined || specDc?.tilesPerRow !== undefined) {
-      nextSource = setDcField(nextSource, 'tiles_per_row', eff.tilesPerRow);
-    }
-    if (yamlDc?.rowPowerKw !== undefined || specDc?.rowPowerKw !== undefined) {
-      nextSource = setDcField(nextSource, 'row_power_kw', eff.rowPowerKw);
+    for (const f of dcFields) {
+      if (f.next === undefined && (f.prev !== undefined || forceClear)) {
+        nextSource = setDcField(nextSource, f.yamlKey, undefined);
+      }
     }
     nextSource = setPhysicalTopoSections(nextSource, {
       deviceLabels: synthesis.deviceLabels,
