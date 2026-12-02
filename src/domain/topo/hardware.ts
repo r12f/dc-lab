@@ -20,7 +20,7 @@ import {
 } from '../ports/optic-match';
 import { formFactorSpec, heatSinkOf, moduleFits } from '../ports/form-factors';
 import { isDirectAttach, isFiberShuffle } from '../optics/cable-types';
-import { connectorsMate, genderFits, isMultiFiber, matingGender, MODULE_FACE_GENDER } from '../optics/connectors';
+import { connectorsMate, defaultFibers, genderFits, isMultiFiber, matingGender, MODULE_FACE_GENDER } from '../optics/connectors';
 import { pigtailFiberMismatch } from '../optics/factory';
 import { fiberMap } from '../optics/fiber-map';
 import { formatGbps } from '../units';
@@ -548,34 +548,40 @@ function linkSpeedProblem(
   return undefined;
 }
 
-const cablePlugCache = new WeakMap<CableMedia, { a: number; b: number }>();
+interface CablePlugInfo {
+  readonly a: number;
+  readonly b: number;
+  /** Per-pair lane divisor applied to an `ends.a` receptacle's capacity (`1 / aDiv` per connected `ends.b` receptacle). */
+  readonly aDiv: number;
+  /** Per-pair lane divisor applied to an `ends.b` receptacle's capacity (`1 / bDiv` per connected `ends.a` receptacle). */
+  readonly bDiv: number;
+}
 
-/**
- * Connected plug-component dimensions `(a, b)` of `cable` in its native `ends.a -> ends.b` orientation:
- * - direct-attach (`DAC` / `AEC` / `AOC`): `(ends.a.count, ends.b.count)` (`1×1` straight, `1×K` / `K×1` breakout);
- * - optical cables (`fiberMap(cable).links.length > 0`): largest connected component `(A_c, B_c)` of `fiberMap(cable).pairs`
- *   (`1×1` for `1x1` patch and `NxN` straight trunks, `1×K` / `K×1` for breakouts and `N×(K·N)` breakout trunks, `A×B` for shuffles);
- * - copper patch cables without fiber lanes (`Cat6A`): `(1, 1)` for equal-count straight cables, else reduced ratio.
- */
-export function cablePlugComponent(cable: CableMedia): { a: number; b: number } {
+const cablePlugCache = new WeakMap<CableMedia, CablePlugInfo>();
+
+function cablePlugInfo(cable: CableMedia): CablePlugInfo {
   const cached = cablePlugCache.get(cable);
   if (cached) return cached;
 
   const aCount = Math.max(1, cable.ends.a.count);
   const bCount = Math.max(1, cable.ends.b.count);
-  let res: { a: number; b: number };
+  let a: number;
+  let b: number;
 
   if (isDirectAttach(cable.type)) {
-    res = { a: aCount, b: bCount };
+    a = aCount;
+    b = bCount;
   } else {
     const fm = fiberMap(cable);
     if (fm.links.length === 0) {
       if (isFiberShuffle(cable)) {
-        res = { a: aCount, b: bCount };
+        a = aCount;
+        b = bCount;
       } else {
         const gcd = (x: number, y: number): number => (y === 0 ? x : gcd(y, x % y));
         const g = gcd(aCount, bCount);
-        res = { a: aCount / g, b: bCount / g };
+        a = aCount / g;
+        b = bCount / g;
       }
     } else {
       const visitedA = new Uint8Array(aCount);
@@ -617,13 +623,56 @@ export function cablePlugComponent(cable: CableMedia): { a: number; b: number } 
         if (compA > maxA) maxA = compA;
         if (compB > maxB) maxB = compB;
       }
-      res = { a: maxA, b: maxB };
+      a = maxA;
+      b = maxB;
     }
   }
 
+  let aDiv = b;
+  let bDiv = a;
+  if (!isDirectAttach(cable.type) && isFiberShuffle(cable)) {
+    const fa = cable.ends.a.fibers ?? defaultFibers(cable.ends.a.connector) ?? 0;
+    const fb = cable.ends.b.fibers ?? defaultFibers(cable.ends.b.connector) ?? 0;
+    if (cable.ends.a.count > 0 && cable.ends.b.count > 0 && fa > 0 && fb > 0) {
+      const group = Math.min(Math.floor(fa / cable.ends.b.count), Math.floor(fb / cable.ends.a.count));
+      if (group <= 0) {
+        aDiv = Number.POSITIVE_INFINITY;
+        bDiv = Number.POSITIVE_INFINITY;
+      } else if (connectorsMate(cable.ends.a.connector, cable.ends.b.connector)) {
+        const d = Math.max(a, b);
+        aDiv = d;
+        bDiv = d;
+      } else {
+        aDiv = Math.max(b, Math.ceil(fa / group));
+        bDiv = Math.max(a, Math.ceil(fb / group));
+      }
+    }
+  }
+
+  const res: CablePlugInfo = { a, b, aDiv, bDiv };
   cablePlugCache.set(cable, res);
   return res;
 }
+
+/**
+ * Connected plug-component dimensions `(a, b)` of `cable` in its native `ends.a -> ends.b` orientation:
+ * - direct-attach (`DAC` / `AEC` / `AOC`): `(ends.a.count, ends.b.count)` (`1×1` straight, `1×K` / `K×1` breakout);
+ * - optical cables (`fiberMap(cable).links.length > 0`): largest connected component `(A_c, B_c)` of `fiberMap(cable).pairs`
+ *   (`1×1` for `1x1` patch and `NxN` straight trunks, `1×K` / `K×1` for breakouts and `N×(K·N)` breakout trunks, `A×B` for shuffles);
+ * - copper patch cables without fiber lanes (`Cat6A`): `(1, 1)` for equal-count straight cables, else reduced ratio.
+ */
+export function cablePlugComponent(cable: CableMedia): { a: number; b: number } {
+  const { a, b } = cablePlugInfo(cable);
+  return { a, b };
+}
+
+export interface ReceptacleMultiPair {
+  readonly lanes: number;
+  readonly fromLanesPerReceptacle?: number;
+  readonly toLanesPerReceptacle?: number;
+}
+
+const EMPTY_MULTI_PAIRS: readonly ReceptacleMultiPair[] = [];
 
 export interface ReceptacleComponent {
   readonly uSize: number;
@@ -631,11 +680,9 @@ export interface ReceptacleComponent {
   readonly uPhys?: number;
   readonly vPhys?: number;
   readonly links?: number;
-  readonly multiPairs: readonly {
-    readonly lanes: number;
-    readonly fromLanesPerReceptacle?: number;
-    readonly toLanesPerReceptacle?: number;
-  }[];
+  readonly minFromPairCap?: number;
+  readonly minToPairCap?: number;
+  readonly multiPairs: readonly ReceptacleMultiPair[];
 }
 
 export interface ComponentRun {
@@ -903,11 +950,9 @@ function buildComponentsFromIntPairs(
       }
     }
 
-    const multiPairs: {
-      lanes: number;
-      fromLanesPerReceptacle?: number;
-      toLanesPerReceptacle?: number;
-    }[] = [];
+    let multiPairs: ReceptacleMultiPair[] | undefined;
+    let minFromPairCap: number | undefined;
+    let minToPairCap: number | undefined;
     let uPhys = 0;
     let vPhys = 0;
     let links = 0;
@@ -916,23 +961,45 @@ function buildComponentsFromIntPairs(
     }
     for (let idx = 0; idx < uTail; idx++) {
       const u = qU[idx];
-      uPhys += uDensePhys[u];
+      const pU = uDensePhys[u];
+      uPhys += pU;
       const fromLpr = uDenseLpr[u];
       const targets = uAdjTargets[u];
       const lanes = uAdjLanes[u];
       for (let k = 0; k < targets.length; k++) {
         const ln = lanes[k];
         links += ln;
+        const v = targets[k];
+        const toLpr = vDenseLpr[v];
+        const pV = vDensePhys[v];
+        const fromCap = fromLpr !== undefined ? fromLpr * pV : undefined;
+        const toCap = toLpr !== undefined ? toLpr * pU : undefined;
+        if (fromCap !== undefined && (minFromPairCap === undefined || fromCap < minFromPairCap)) {
+          minFromPairCap = fromCap;
+        }
+        if (toCap !== undefined && (minToPairCap === undefined || toCap < minToPairCap)) {
+          minToPairCap = toCap;
+        }
         if (ln > 1) {
+          multiPairs ??= [];
           multiPairs.push({
             lanes: ln,
-            fromLanesPerReceptacle: fromLpr,
-            toLanesPerReceptacle: vDenseLpr[targets[k]],
+            fromLanesPerReceptacle: fromCap,
+            toLanesPerReceptacle: toCap,
           });
         }
       }
     }
-    components.push({ uSize: uTail, vSize: vTail, uPhys, vPhys, links, multiPairs });
+    components.push({
+      uSize: uTail,
+      vSize: vTail,
+      uPhys,
+      vPhys,
+      links,
+      ...(minFromPairCap !== undefined ? { minFromPairCap } : {}),
+      ...(minToPairCap !== undefined ? { minToPairCap } : {}),
+      multiPairs: multiPairs ?? EMPTY_MULTI_PAIRS,
+    });
   }
 
   return {
@@ -943,12 +1010,13 @@ function buildComponentsFromIntPairs(
   };
 }
 
-function componentShapeKey(c: ReceptacleComponent): string {
-  if (c.multiPairs.length === 0) return `${c.uSize}x${c.vSize}`;
+export function componentShapeKey(c: ReceptacleComponent): string {
+  const base = `${c.uSize}x${c.vSize}:${c.minFromPairCap ?? ''}:${c.minToPairCap ?? ''}`;
+  if (c.multiPairs.length === 0) return base;
   const mp = c.multiPairs
     .map((m) => `${m.lanes}:${m.fromLanesPerReceptacle ?? ''}:${m.toLanesPerReceptacle ?? ''}`)
     .join(',');
-  return `${c.uSize}x${c.vSize}|${mp}`;
+  return `${base}|${mp}`;
 }
 
 function dedupComponentShapes(comps: readonly ReceptacleComponent[]): ReceptacleComponent[] {
@@ -1816,11 +1884,19 @@ export function buildLinkReceptacleGraph(
   return result;
 }
 
+function formatLaneCapacityProblem(link: VLink, cable: CableMedia, maxLanes: number, lanes: number): string {
+  const capText = `${maxLanes} lane${maxLanes === 1 ? '' : 's'}`;
+  const runText = lanes === 1 ? '1 link' : `${lanes} parallel links`;
+  return `${link.name}: ${cable.name} carries at most ${capText} per receptacle pair, ${link.from.group} ${link.from.ports} → ${link.to.group} ${link.to.ports} runs ${runText} per pair`;
+}
+
 function receptacleFanoutProblem(
   link: VLink,
   cable: CableMedia,
   aComp: number,
   bComp: number,
+  fromDiv: number,
+  toDiv: number,
   graph: LinkReceptacleGraph,
 ): string | undefined {
   for (const comp of graph.components) {
@@ -1828,18 +1904,24 @@ function receptacleFanoutProblem(
       return `${link.name}: ${cable.name} connects ${aComp}×${bComp} receptacles per assembly, ${link.from.group} ${link.from.ports} → ${link.to.group} ${link.to.ports} fans out ${comp.uSize}×${comp.vSize}`;
     }
     for (const mp of comp.multiPairs) {
-      if (bComp > 1 && mp.fromLanesPerReceptacle !== undefined) {
-        const maxLanes = Math.floor(mp.fromLanesPerReceptacle / bComp);
+      if (fromDiv > 1 && mp.fromLanesPerReceptacle !== undefined) {
+        const maxLanes = Math.floor(mp.fromLanesPerReceptacle / fromDiv);
         if (mp.lanes > maxLanes) {
-          return `${link.name}: ${cable.name} carries at most ${maxLanes} lane${maxLanes === 1 ? '' : 's'} per receptacle pair, ${link.from.group} ${link.from.ports} → ${link.to.group} ${link.to.ports} runs ${mp.lanes} parallel links per pair`;
+          return formatLaneCapacityProblem(link, cable, maxLanes, mp.lanes);
         }
       }
-      if (aComp > 1 && mp.toLanesPerReceptacle !== undefined) {
-        const maxLanes = Math.floor(mp.toLanesPerReceptacle / aComp);
+      if (toDiv > 1 && mp.toLanesPerReceptacle !== undefined) {
+        const maxLanes = Math.floor(mp.toLanesPerReceptacle / toDiv);
         if (mp.lanes > maxLanes) {
-          return `${link.name}: ${cable.name} carries at most ${maxLanes} lane${maxLanes === 1 ? '' : 's'} per receptacle pair, ${link.from.group} ${link.from.ports} → ${link.to.group} ${link.to.ports} runs ${mp.lanes} parallel links per pair`;
+          return formatLaneCapacityProblem(link, cable, maxLanes, mp.lanes);
         }
       }
+    }
+    if (fromDiv > 1 && comp.minFromPairCap !== undefined && comp.minFromPairCap < fromDiv) {
+      return formatLaneCapacityProblem(link, cable, 0, 1);
+    }
+    if (toDiv > 1 && comp.minToPairCap !== undefined && comp.minToPairCap < toDiv) {
+      return formatLaneCapacityProblem(link, cable, 0, 1);
     }
   }
   return undefined;
@@ -1879,8 +1961,11 @@ function orientLinkCableWithContext(
   const endErr = (ce: CableEnd, side: LinkSideInfo): string | undefined =>
     direct ? dacEndProblem(link.name, cable, ce, side) : patchEndProblem(lib, link.name, cable, ce, side);
 
-  const baseComp = cablePlugComponent(cable);
-  const symmetric = cable.ends.a.count === cable.ends.b.count && baseComp.a === baseComp.b;
+  const plugInfo = cablePlugInfo(cable);
+  const symmetric =
+    cable.ends.a.count === cable.ends.b.count &&
+    plugInfo.a === plugInfo.b &&
+    plugInfo.aDiv === plugInfo.bDiv;
 
   const aFromErr = endErr(cable.ends.a, sideA);
   const bToErr = endErr(cable.ends.b, sideB);
@@ -1913,8 +1998,12 @@ function orientLinkCableWithContext(
   if (endpointErr) return { ...preferredEndChosen, problem: endpointErr };
 
   const graph = precomputedGraph ?? (getGraph ? getGraph(direct) : buildLinkReceptacleGraph(lib, v, link, direct, hw, rawPairs));
-  const abFanoutErr = abEndOk ? receptacleFanoutProblem(link, cable, baseComp.a, baseComp.b, graph) : undefined;
-  const baFanoutErr = baEndOk ? receptacleFanoutProblem(link, cable, baseComp.b, baseComp.a, graph) : undefined;
+  const abFanoutErr = abEndOk
+    ? receptacleFanoutProblem(link, cable, plugInfo.a, plugInfo.b, plugInfo.aDiv, plugInfo.bDiv, graph)
+    : undefined;
+  const baFanoutErr = baEndOk
+    ? receptacleFanoutProblem(link, cable, plugInfo.b, plugInfo.a, plugInfo.bDiv, plugInfo.aDiv, graph)
+    : undefined;
   const abOk = abEndOk && !abFanoutErr;
   const baOk = baEndOk && !baFanoutErr;
 
@@ -3290,11 +3379,9 @@ export function assignLinkCableInstanceIds(
       }
     }
 
-    const multiPairs: {
-      lanes: number;
-      fromLanesPerReceptacle?: number;
-      toLanesPerReceptacle?: number;
-    }[] = [];
+    let multiPairs: ReceptacleMultiPair[] | undefined;
+    let minFromPairCap: number | undefined;
+    let minToPairCap: number | undefined;
     let uPhys = 0;
     let vPhys = 0;
     const compEdges: number[] = [];
@@ -3304,7 +3391,8 @@ export function assignLinkCableInstanceIds(
     }
     for (let idx = 0; idx < uTail; idx++) {
       const u = qU[idx];
-      uPhys += uDensePhys[u];
+      const pU = uDensePhys[u];
+      uPhys += pU;
       for (let e = uHeadEdge[u]; e !== -1; e = nextEdge[e]) {
         compEdges.push(e);
       }
@@ -3313,11 +3401,23 @@ export function assignLinkCableInstanceIds(
       const lanes = uAdjLanes[u];
       for (let k = 0; k < targets.length; k++) {
         const ln = lanes[k];
+        const v = targets[k];
+        const toLpr = vDenseLpr[v];
+        const pV = vDensePhys[v];
+        const fromCap = fromLpr !== undefined ? fromLpr * pV : undefined;
+        const toCap = toLpr !== undefined ? toLpr * pU : undefined;
+        if (fromCap !== undefined && (minFromPairCap === undefined || fromCap < minFromPairCap)) {
+          minFromPairCap = fromCap;
+        }
+        if (toCap !== undefined && (minToPairCap === undefined || toCap < minToPairCap)) {
+          minToPairCap = toCap;
+        }
         if (ln > 1) {
+          multiPairs ??= [];
           multiPairs.push({
             lanes: ln,
-            fromLanesPerReceptacle: fromLpr,
-            toLanesPerReceptacle: vDenseLpr[targets[k]],
+            fromLanesPerReceptacle: fromCap,
+            toLanesPerReceptacle: toCap,
           });
         }
       }
@@ -3329,7 +3429,9 @@ export function assignLinkCableInstanceIds(
       uPhys,
       vPhys,
       links: compEdges.length,
-      multiPairs,
+      ...(minFromPairCap !== undefined ? { minFromPairCap } : {}),
+      ...(minToPairCap !== undefined ? { minToPairCap } : {}),
+      multiPairs: multiPairs ?? EMPTY_MULTI_PAIRS,
     });
     compEdgeLists.push(compEdges);
   }
@@ -3632,11 +3734,9 @@ export function buildIndexedComponentsFromSlots(
       }
     }
 
-    const multiPairs: {
-      lanes: number;
-      fromLanesPerReceptacle?: number;
-      toLanesPerReceptacle?: number;
-    }[] = [];
+    let multiPairs: ReceptacleMultiPair[] | undefined;
+    let minFromPairCap: number | undefined;
+    let minToPairCap: number | undefined;
     let uPhys = 0;
     let vPhys = 0;
     const startOff = flatWrite;
@@ -3646,7 +3746,8 @@ export function buildIndexedComponentsFromSlots(
     }
     for (let idx = 0; idx < uTail; idx++) {
       const u = qU[idx];
-      uPhys += uDensePhys[u];
+      const pU = uDensePhys[u];
+      uPhys += pU;
       for (let e = uHeadEdge[u]; e !== -1; e = nextEdge[e]) {
         compEdgesFlat[flatWrite++] = e;
       }
@@ -3655,11 +3756,23 @@ export function buildIndexedComponentsFromSlots(
       const lanes = uAdjLanes[u];
       for (let k = 0; k < targets.length; k++) {
         const ln = lanes[k];
+        const v = targets[k];
+        const toLpr = vDenseLpr[v];
+        const pV = vDensePhys[v];
+        const fromCap = fromLpr !== undefined ? fromLpr * pV : undefined;
+        const toCap = toLpr !== undefined ? toLpr * pU : undefined;
+        if (fromCap !== undefined && (minFromPairCap === undefined || fromCap < minFromPairCap)) {
+          minFromPairCap = fromCap;
+        }
+        if (toCap !== undefined && (minToPairCap === undefined || toCap < minToPairCap)) {
+          minToPairCap = toCap;
+        }
         if (ln > 1) {
+          multiPairs ??= [];
           multiPairs.push({
             lanes: ln,
-            fromLanesPerReceptacle: fromLpr,
-            toLanesPerReceptacle: vDenseLpr[targets[k]],
+            fromLanesPerReceptacle: fromCap,
+            toLanesPerReceptacle: toCap,
           });
         }
       }
@@ -3676,7 +3789,9 @@ export function buildIndexedComponentsFromSlots(
       uPhys,
       vPhys,
       links: flatWrite - startOff,
-      multiPairs,
+      ...(minFromPairCap !== undefined ? { minFromPairCap } : {}),
+      ...(minToPairCap !== undefined ? { minToPairCap } : {}),
+      multiPairs: multiPairs ?? EMPTY_MULTI_PAIRS,
     });
     offsetsList.push(flatWrite);
   }

@@ -13,6 +13,7 @@ import {
   assignLinkCableInstanceIds,
   buildIndexedComponentsFromSlots,
   buildStreamingPoolTables,
+  componentShapeKey,
   orientStreamingLinkCable,
   packIndexedComponentsIntoAssemblies,
   resolveEffectivePoolOptic,
@@ -807,10 +808,7 @@ export function* streamTopoConnectionsCsv(
         for (let c = 0; c < idx.components.length; c++) {
           const comp = idx.components[c];
           compTriples.push(comp.uPhys ?? comp.uSize, comp.vPhys ?? comp.vSize, comp.links ?? 1);
-          const shapeKey =
-            comp.multiPairs.length === 0
-              ? `${comp.uSize}x${comp.vSize}`
-              : `${comp.uSize}x${comp.vSize}|${comp.multiPairs.map((m) => `${m.lanes}:${m.fromLanesPerReceptacle ?? ''}:${m.toLanesPerReceptacle ?? ''}`).join(',')}`;
+          const shapeKey = componentShapeKey(comp);
           if (!shapeMap.has(shapeKey)) shapeMap.set(shapeKey, comp);
         }
       }

@@ -469,42 +469,43 @@ topo:
     expect(cableBomToCsv(lib, validBom.cableBom)).toContain('"VendorB AEC, ""800G""",1,dac-link 1,14,14');
   });
   it('orients asymmetric-count same-family cables (mpo8-4x2-shuffle-smf) to maximize links per cable in either link order', () => {
-    const plain = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
-    const shuf = plain.cableMedia.get('mpo8-4x2-shuffle-smf')!;
+    const shuf = lib.cableMedia.get('mpo8-4x2-shuffle-smf')!;
     const shuffleTopo = parseVirtual(`device_set_groups:
   tray:
     role: compute
     count: 16
-    device_type: gpu-tray-1ru-lc-4x400g
+    partitions: [ { key: pod, count: 4 } ]
+    device_type: server-gpu-8u
     ports:
-      fe1: { ports: "fe{1-2}", optic: qsfp56-200g-dr4 }
-      fe2: { ports: "fe{3-4}", optic: qsfp56-200g-dr4 }
+      fe1: { ports: "fe1{a,b}", optic: ${Q} }
+      fe2: { ports: "fe2{a,b}", optic: ${Q} }
   fe_leaf:
     role: fe-leaf
-    count: 1
+    count: 8
+    partitions: [ { key: pod, count: 4 } ]
     device_type: switch-64x800g-osfp
     ports:
-      d1: { ports: "osfp{1-8}{a-d}", optic: ${O} }
-      d2: { ports: "osfp{9-16}{a-d}", optic: ${O} }
+      d1: { ports: "osfp1{a-d}", optic: ${O} }
+      d2: { ports: "osfp1{e-h}", optic: ${O} }
 topo:
-  - { name: tray-to-leaf, from: { group: tray, ports: fe1 }, to: { group: fe_leaf, ports: d1 }, pattern: { type: mesh, per_pair: 2 }, cable: mpo8-4x2-shuffle-smf }
-  - { name: leaf-to-tray, from: { group: fe_leaf, ports: d2 }, to: { group: tray, ports: fe2 }, pattern: { type: mesh, per_pair: 2 }, cable: mpo8-4x2-shuffle-smf }
+  - { name: tray-to-leaf, from: { group: tray, key: "\${pod}", ports: fe1 }, to: { group: fe_leaf, key: "\${pod}", ports: d1 }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-4x2-shuffle-smf }
+  - { name: leaf-to-tray, from: { group: fe_leaf, key: "\${pod}", ports: d2 }, to: { group: tray, key: "\${pod}", ports: fe2 }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-4x2-shuffle-smf }
 `);
     expect(shuffleTopo.problems).toEqual([]);
-    expect(hardwareProblems(plain, shuffleTopo)).toEqual([]);
-    const oAb = orientLinkCable(plain, shuffleTopo, shuffleTopo.links[0], shuf);
-    const oBa = orientLinkCable(plain, shuffleTopo, shuffleTopo.links[1], shuf);
+    expect(hardwareProblems(lib, shuffleTopo)).toEqual([]);
+    const oAb = orientLinkCable(lib, shuffleTopo, shuffleTopo.links[0], shuf);
+    const oBa = orientLinkCable(lib, shuffleTopo, shuffleTopo.links[1], shuf);
     expect([oAb.fromEnd.count, oAb.toEnd.count, oAb.problem]).toEqual([4, 2, undefined]);
     expect([oBa.fromEnd.count, oBa.toEnd.count, oBa.problem]).toEqual([2, 4, undefined]);
 
-    const shufBom = estimateTopoBom(plain, shuffleTopo, {});
+    const shufBom = estimateTopoBom(lib, shuffleTopo, {});
     expect(shufBom.cables.map((c) => [c.link.name, c.perCable, c.qty])).toEqual([
-      ['tray-to-leaf', 4, 8],
-      ['leaf-to-tray', 4, 8],
+      ['tray-to-leaf', 8, 4],
+      ['leaf-to-tray', 8, 4],
     ]);
     expect(shufBom.cableBom.map((r) => [r.link, r.perCable, r.qty, r.derivation])).toEqual([
-      ['tray-to-leaf', 4, 8, 'tray-to-leaf 32 ÷ 4'],
-      ['leaf-to-tray', 4, 8, 'leaf-to-tray 32 ÷ 4'],
+      ['tray-to-leaf', 8, 4, 'tray-to-leaf 32 ÷ 8'],
+      ['leaf-to-tray', 8, 4, 'leaf-to-tray 32 ÷ 8'],
     ]);
   });
   it('excludes cables from compatibleLinkCables on lane-speed-mismatched links without duplicating speed diagnostics', () => {

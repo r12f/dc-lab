@@ -609,13 +609,10 @@ topo:
     expect(selectOptionsOf(t0RevInspHtml, 'Pool up optic')).toEqual(selectOptionsOf(t0InspHtml, 'Pool up optic'));
     expect(resolveEffectivePoolOptic(lib, vRev.groups[1], 'down', hwRev.get('t0'))?.id).toBe('osfp-800g-2xdr4-ihs');
 
-    // `server-t0` offers the exact same compatible MPO patch & shuffle cables in `topo.left-bottom.link-editor` and `topo.bottom.link-bom`
-    // as when `down` explicitly duplicates `optic: osfp-800g-2xdr4-ihs`:
+    // `server-t0` offers the exact same compatible MPO patch cables in `topo.left-bottom.link-editor` and `topo.bottom.link-bom`
+    // as when `down` explicitly duplicates `optic: osfp-800g-2xdr4-ihs` (excluding shuffles that lack 4-lane / 8F capacity per pair):
     const expectedServerT0CableOptions = [
       'no cable',
-      '2x MPO-8F to 2x MPO-8F SMF shuffle (16F, Type B)',
-      '4x MPO-8F to 2x MPO-8F SMF shuffle (16F, Type B)',
-      '4x MPO-8F to 4x MPO-8F SMF shuffle (32F, Type B)',
       'MPO-12F to MPO-12F SMF patch (12F, Type B)',
       'MPO-8F to MPO-8F SMF patch (8F, Type B)',
     ];

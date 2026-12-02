@@ -141,24 +141,45 @@ function referenceReceptacleGraph(
         }
       }
     }
+    let minFromPairCap: number | undefined;
+    let minToPairCap: number | undefined;
     const multiPairs: {
       lanes: number;
       fromLanesPerReceptacle?: number;
       toLanesPerReceptacle?: number;
     }[] = [];
     for (const uKey of compU) {
-      const fromLpr = uMeta.get(uKey)?.lpr;
+      const uInfo = uMeta.get(uKey)!;
+      const fromLpr = uInfo.lpr;
+      const pU = uInfo.physCount;
       for (const [vKey, lanes] of uAdj.get(uKey) ?? []) {
+        const vInfo = vMeta.get(vKey)!;
+        const toLpr = vInfo.lpr;
+        const pV = vInfo.physCount;
+        const fromCap = fromLpr !== undefined ? fromLpr * pV : undefined;
+        const toCap = toLpr !== undefined ? toLpr * pU : undefined;
+        if (fromCap !== undefined && (minFromPairCap === undefined || fromCap < minFromPairCap)) {
+          minFromPairCap = fromCap;
+        }
+        if (toCap !== undefined && (minToPairCap === undefined || toCap < minToPairCap)) {
+          minToPairCap = toCap;
+        }
         if (lanes > 1) {
           multiPairs.push({
             lanes,
-            fromLanesPerReceptacle: fromLpr,
-            toLanesPerReceptacle: vMeta.get(vKey)?.lpr,
+            fromLanesPerReceptacle: fromCap,
+            toLanesPerReceptacle: toCap,
           });
         }
       }
     }
-    components.push({ uSize: compU.length, vSize: compV.length, multiPairs });
+    components.push({
+      uSize: compU.length,
+      vSize: compV.length,
+      ...(minFromPairCap !== undefined ? { minFromPairCap } : {}),
+      ...(minToPairCap !== undefined ? { minToPairCap } : {}),
+      multiPairs,
+    });
   }
 
   return { usedFromReceptacles, usedToReceptacles, components };

@@ -10,7 +10,7 @@ import { PSU_GROUP_ID } from '../device/ports';
 import { computeRackMetrics } from '../design/metrics';
 import { designIssues } from '../design/issues';
 import { parseVirtual, portNumber } from '../topo/virtual';
-import { hardwareProblems, topoHardware } from '../topo/hardware';
+import { compatibleLinkCables, hardwareProblems, orientLinkCable, topoHardware } from '../topo/hardware';
 import { estimateTopoBom } from '../topo/bom';
 import type { Placement } from '../design/types';
 
@@ -425,7 +425,7 @@ topo:
       down: { ports: "osfp{1-18}{a-d}", optic: osfp-800g-2xdr4-ihs }
 topo:
   - { name: compute-be, from: { group: compute, ports: be }, to: { group: be_leaf, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo12-smf }
-  - { name: compute-fe, from: { group: compute, ports: fe }, to: { group: fe_leaf, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo12-4xlc-smf-breakout }
+  - { name: compute-fe, from: { group: compute, ports: fe }, to: { group: fe_leaf, ports: down }, pattern: { type: mesh, per_pair: 1 } }
 `);
       expect(v.problems).toEqual([]);
       const hw = topoHardware(lib, v);
@@ -433,6 +433,8 @@ topo:
       expect(hw.get('compute')!.profile?.id).toBe('fe-200g');
       expect(hw.get('be_leaf')!.profile?.id).toBe('all-2x400g');
       expect(hw.get('fe_leaf')!.profile?.id).toBe('all-4x200g');
+      expect(orientLinkCable(lib, v, v.links[1], lib.cableMedia.get('mpo12-4xlc-smf-breakout')!, hw).problem)
+        .toContain('carries at most 0 lanes per receptacle pair, compute fe → fe_leaf down runs 1 link per pair');
 
       const bom = estimateTopoBom(lib, v, {});
       expect(bom.links).toBe(432);
@@ -447,7 +449,7 @@ topo:
       });
       expect(bom.cableBom.map((r) => [r.link, r.cableId, r.qty])).toEqual([
         ['compute-be', 'mpo12-smf', 288],
-        ['compute-fe', 'mpo12-4xlc-smf-breakout', 72],
+        ['compute-fe', undefined, 0],
       ]);
     });
 
@@ -523,7 +525,7 @@ topo:
       down: { ports: "osfp{1-18}{a-d}", optic: osfp-1600g-2xdr4-ihs }
 topo:
   - { name: compute-be, from: { group: compute, ports: be }, to: { group: be_leaf, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo12-smf }
-  - { name: compute-fe, from: { group: compute, ports: fe }, to: { group: fe_leaf, ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo8-4x2-shuffle-smf }
+  - { name: compute-fe, from: { group: compute, ports: fe }, to: { group: fe_leaf, ports: down }, pattern: { type: mesh, per_pair: 1 } }
 `);
       expect(v.problems).toEqual([]);
       const hw = topoHardware(lib, v);
@@ -531,6 +533,8 @@ topo:
       expect(hw.get('compute')!.profile?.id).toBe('be-2x400g');
       expect(hw.get('be_leaf')!.profile?.id).toBe('all-2x400g');
       expect(hw.get('fe_leaf')!.profile?.id).toBe('all-4x400g');
+      expect(orientLinkCable(lib, v, v.links[1], lib.cableMedia.get('mpo8-4x2-shuffle-smf')!, hw).problem)
+        .toContain('carries at most 0 lanes per receptacle pair, compute fe → fe_leaf down runs 1 link per pair');
 
       const bom = estimateTopoBom(lib, v, {});
       expect(bom.links).toBe(720);
@@ -546,7 +550,7 @@ topo:
       });
       expect(bom.cableBom.map((r) => [r.link, r.cableId, r.qty])).toEqual([
         ['compute-be', 'mpo12-smf', 576],
-        ['compute-fe', 'mpo8-4x2-shuffle-smf', 36],
+        ['compute-fe', undefined, 0],
       ]);
     });
 
@@ -626,7 +630,7 @@ topo:
       down: { ports: "osfp{1-8}{a-d}", optic: osfp-800g-2xdr4-ihs }
 topo:
   - { name: srv-be, from: { group: srv, ports: be }, to: { group: be_leaf, ports: down }, pattern: { type: mesh, per_pair: 2 }, cable: mpo12-smf }
-  - { name: tray-fe, from: { group: tray, ports: fe }, to: { group: fe_leaf, ports: down }, pattern: { type: mesh, per_pair: 2 }, cable: mpo8-4x2-shuffle-smf }
+  - { name: tray-fe, from: { group: tray, ports: fe }, to: { group: fe_leaf, ports: down }, pattern: { type: mesh, per_pair: 2 } }
 `);
       expect(v.problems).toEqual([]);
       const hw = topoHardware(lib, v);
@@ -635,6 +639,7 @@ topo:
       expect(hw.get('tray')!.profile?.id).toBe('fe-200g');
       expect(hw.get('be_leaf')!.profile?.id).toBe('all-2x800g');
       expect(hw.get('fe_leaf')!.profile?.id).toBe('all-4x200g');
+      expect(compatibleLinkCables(lib, v, v.links[1], hw)).toEqual([]);
     });
   });
 });
