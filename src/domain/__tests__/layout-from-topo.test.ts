@@ -11,6 +11,7 @@ import { estimateRackPairLengthM } from '../layout/cross-cables';
 import { computeColoFloorPlans, computeFloorPlan, floorWarnings } from '../layout/floor-plan';
 import {
   evaluatePhysicalTopoMapping,
+  solveMaxWeightAssignment,
   synthesizeDcLayoutFromTopo,
 } from '../layout/from-topo';
 import { infraGroups } from '../layout/infra';
@@ -3426,5 +3427,371 @@ describe('synthesizeDcLayoutFromTopo', () => {
         fourColoRes.mapping,
       ).problems,
     ).toEqual([]);
+  });
+
+  it('maps unmatched switch groups to unclaimed compatible rack designs instead of co-locating into claimed ToR racks and preserves pod colo stamps', () => {
+    const acmeServerRack: RackDesign = {
+      ...newDesign('acme-server-rack', 'Acme Server Rack', 'mgx-48ru', 'SRV'),
+      placements: makePlacements('gpu-tray-1ru-lc-4x800g', [1, 2, 3, 4, 5, 6, 7, 8], 'gpu'),
+    };
+    const acmeTorRack = makeSwitchRackDesign('acme-tor-rack', 'Acme ToR Rack', 'TOR', 4, 'network-42ru-600');
+    const acmeSpineRack = makeSwitchRackDesign('acme-spine-rack', 'Acme Spine Rack', 'SPN', 2, 'network-42ru-600');
+    const rackDesigns = [acmeServerRack, acmeTorRack, acmeSpineRack];
+    const lookup: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
+
+    const closYaml = [
+      'topology: acme-clos',
+      'version: 1',
+      'dc:',
+      '  colo_power_kw: 120',
+      'device_set_groups:',
+      '  server:',
+      '    role: server',
+      '    count: 32',
+      '    device_type: gpu-tray-1ru-lc-4x800g',
+      '    partitions:',
+      '      - { key: su, count: 4 }',
+      '    ports:',
+      '      nic: be{1-4}',
+      '  t0:',
+      '    role: tor',
+      '    count: 16',
+      '    device_type: switch-64x800g-osfp',
+      '    partitions:',
+      '      - { key: su, count: 4 }',
+      '    ports:',
+      '      down: osfp{1-8}',
+      '      up: { ports: "osfp{9-12}", optic: osfp-800g-dr8-ihs }',
+      '  t1:',
+      '    role: leaf',
+      '    count: 4',
+      '    device_type: switch-64x800g-osfp',
+      '    ports:',
+      '      down: { ports: "osfp{1-16}", optic: osfp-800g-dr8-ihs }',
+      'topo:',
+      '  - name: server-t0',
+      '    from: { group: server, key: "${su}", ports: nic }',
+      '    to:   { group: t0,     key: "${su}", ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+      '    cable: dac-800g',
+      '  - name: t0-t1',
+      '    from: { group: t0, ports: up }',
+      '    to:   { group: t1, ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+      '    cable: mpo16-smf',
+    ].join('\n');
+
+    const topo = parseVirtual(closYaml);
+    expect(topo.problems).toEqual([]);
+
+    const res = synthesizeDcLayoutFromTopo({
+      topo,
+      rackDesigns,
+      lib,
+    });
+    expect(res.warnings).toEqual([]);
+    expect(floorWarnings(res.layout)).toEqual([]);
+
+    expect(
+      res.groupPlans.map((p) => ({
+        group: p.group,
+        designId: p.designId,
+        sharedDesign: p.sharedDesign,
+        coLocatedGroups: p.coLocatedGroups,
+        slotsPerRack: p.slotsPerRack,
+        rackCount: p.rackCount,
+        spareSlots: p.spareSlots,
+      })),
+    ).toEqual([
+      {
+        group: 'server',
+        designId: 'acme-server-rack',
+        sharedDesign: false,
+        coLocatedGroups: ['server'],
+        slotsPerRack: 8,
+        rackCount: 4,
+        spareSlots: 0,
+      },
+      {
+        group: 't0',
+        designId: 'acme-tor-rack',
+        sharedDesign: false,
+        coLocatedGroups: ['t0'],
+        slotsPerRack: 4,
+        rackCount: 4,
+        spareSlots: 0,
+      },
+      {
+        group: 't1',
+        designId: 'acme-spine-rack',
+        sharedDesign: false,
+        coLocatedGroups: ['t1'],
+        slotsPerRack: 2,
+        rackCount: 2,
+        spareSlots: 0,
+      },
+    ]);
+
+    // Both pod batches pack 2 stamps (2 SRV + 2 TOR = 112 kW), and the 2 SPN racks (6.4 kW) also fit inside C01 (118.4 <= 120 kW),
+    // requiring only 2 colos instead of 3!
+    expect(
+      res.coloSummaries.map((c) => ({
+        name: c.name,
+        stampCount: c.stampCount,
+        rackCount: c.rackCount,
+        rackPowerKw: c.rackPowerKw,
+        powerBudgetKw: c.powerBudgetKw,
+        sparePowerKw: c.sparePowerKw,
+      })),
+    ).toEqual([
+      { name: 'C01', stampCount: 2, rackCount: 6, rackPowerKw: 118.4, powerBudgetKw: 120, sparePowerKw: 1.6 },
+      { name: 'C02', stampCount: 2, rackCount: 4, rackPowerKw: 112, powerBudgetKw: 120, sparePowerKw: 8 },
+    ]);
+
+    const evalRes = evaluatePhysicalTopoMapping(lib, lookup, res.layout, topo, res.deviceLabels, res.mapping);
+    expect(evalRes.problems).toEqual([]);
+    expect(evalRes.byGroup.get('server')).toHaveLength(32);
+    expect(evalRes.byGroup.get('t0')).toHaveLength(16);
+    expect(evalRes.byGroup.get('t1')).toHaveLength(4);
+
+    // Every server -> t0 link stays strictly intra-colo inside C02 or C03.
+    const coloByRowId = new Map<string, string>();
+    for (const c of res.layout.colos) {
+      for (const r of c.rows) coloByRowId.set(r.id, c.id);
+    }
+    const coloByAssignId = new Map(res.layout.assignments.map((a) => [a.id, coloByRowId.get(a.rowId)!]));
+    const expanded = expandVirtualLinks(topo.groups, topo.links);
+    const srvT0Link = topo.links.find((l) => l.name === 'server-t0')!;
+    const srvMembers = evalRes.byGroup.get('server')!;
+    const t0Members = evalRes.byGroup.get('t0')!;
+    for (const pair of expanded.get(srvT0Link)!) {
+      const srvColo = coloByAssignId.get(srvMembers[pair.fromMemberIdx]!.device.assignmentId);
+      const t0Colo = coloByAssignId.get(t0Members[pair.toMemberIdx]!.device.assignmentId);
+      expect(srvColo).toBeDefined();
+      expect(srvColo).toBe(t0Colo);
+    }
+
+    // Explicit `rack_design` (or `groupRackDesignOverrides`) on `t0` — even when `t1` is declared BEFORE `t0` and rackDesigns are reversed —
+    // still maps `t1` to unclaimed `acme-spine-rack`.
+    const reversedYamlPinned = [
+      'topology: acme-clos-reversed',
+      'version: 1',
+      'dc:',
+      '  colo_power_kw: 120',
+      'device_set_groups:',
+      '  t1:',
+      '    role: leaf',
+      '    count: 4',
+      '    device_type: switch-64x800g-osfp',
+      '    ports:',
+      '      down: { ports: "osfp{1-16}", optic: osfp-800g-dr8-ihs }',
+      '  t0:',
+      '    role: tor',
+      '    count: 16',
+      '    device_type: switch-64x800g-osfp',
+      '    rack_design: acme-tor-rack',
+      '    partitions:',
+      '      - { key: su, count: 4 }',
+      '    ports:',
+      '      down: osfp{1-8}',
+      '      up: { ports: "osfp{9-12}", optic: osfp-800g-dr8-ihs }',
+      '  server:',
+      '    role: server',
+      '    count: 32',
+      '    device_type: gpu-tray-1ru-lc-4x800g',
+      '    partitions:',
+      '      - { key: su, count: 4 }',
+      '    ports:',
+      '      nic: be{1-4}',
+      'topo:',
+      '  - name: server-t0',
+      '    from: { group: server, key: "${su}", ports: nic }',
+      '    to:   { group: t0,     key: "${su}", ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+      '  - name: t0-t1',
+      '    from: { group: t0, ports: up }',
+      '    to:   { group: t1, ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+    ].join('\n');
+
+    const reversedPinnedTopo = parseVirtual(reversedYamlPinned);
+    expect(reversedPinnedTopo.problems).toEqual([]);
+    const reversedPinnedRes = synthesizeDcLayoutFromTopo({
+      topo: reversedPinnedTopo,
+      rackDesigns: [...rackDesigns].reverse(),
+      lib,
+    });
+    expect(
+      Object.fromEntries(reversedPinnedRes.groupPlans.map((p) => [p.group, [p.designId, p.sharedDesign, p.rackCount]])),
+    ).toEqual({
+      server: ['acme-server-rack', false, 4],
+      t0: ['acme-tor-rack', false, 4],
+      t1: ['acme-spine-rack', false, 2],
+    });
+
+    const reversedUnpinnedTopo = parseVirtual(reversedYamlPinned.replace('    rack_design: acme-tor-rack\n', ''));
+    const reversedUnpinnedRes = synthesizeDcLayoutFromTopo({
+      topo: reversedUnpinnedTopo,
+      rackDesigns: [...rackDesigns].reverse(),
+      lib,
+    });
+    expect(
+      Object.fromEntries(reversedUnpinnedRes.groupPlans.map((p) => [p.group, [p.designId, p.sharedDesign, p.rackCount]])),
+    ).toEqual({
+      server: ['acme-server-rack', false, 4],
+      t0: ['acme-tor-rack', false, 4],
+      t1: ['acme-spine-rack', false, 2],
+    });
+
+    const overridePinnedRes = synthesizeDcLayoutFromTopo({
+      topo,
+      rackDesigns,
+      lib,
+      groupRackDesignOverrides: { t0: 'acme-tor-rack' },
+    });
+    expect(
+      Object.fromEntries(overridePinnedRes.groupPlans.map((p) => [p.group, [p.designId, p.sharedDesign, p.rackCount]])),
+    ).toEqual({
+      server: ['acme-server-rack', false, 4],
+      t0: ['acme-tor-rack', false, 4],
+      t1: ['acme-spine-rack', false, 2],
+    });
+  });
+
+  it('optimally matches multi-group deviceType buckets across specificity, converged pod racks, overflow co-location, and brute-force assignment oracle', () => {
+    // 1. Specificity / regret: `t0` (`role: switch`) matches both `Core Switch Rack` and `Leaf Switch Rack` on `'switch'`,
+    //    while `t1` (`role: core`) specifically matches `Core Switch Rack` (even when `Core Switch Rack` is first in `rackDesigns`).
+    const coreSwRack = makeSwitchRackDesign('core-sw', 'Core Switch Rack', 'CSW', 2, 'network-42ru-600');
+    const leafSwRack = makeSwitchRackDesign('leaf-sw', 'Leaf Switch Rack', 'LSW', 4, 'network-42ru-600');
+    const specTopo = parseVirtual(
+      [
+        'topology: role-specificity',
+        'version: 1',
+        'device_set_groups:',
+        '  t0: { role: switch, count: 8, device_type: switch-64x800g-osfp, ports: { up: osfp{1-2} } }',
+        '  t1: { role: core, count: 2, device_type: switch-64x800g-osfp, ports: { down: osfp{1-8} } }',
+        'topo:',
+        '  - { name: t0-t1, from: { group: t0, ports: up }, to: { group: t1, ports: down }, pattern: { type: mesh, per_pair: 1 } }',
+      ].join('\n'),
+    );
+    const specRes = synthesizeDcLayoutFromTopo({
+      topo: specTopo,
+      rackDesigns: [coreSwRack, leafSwRack],
+      lib,
+    });
+    expect(Object.fromEntries(specRes.groupPlans.map((p) => [p.group, [p.designId, p.sharedDesign]]))).toEqual({
+      t0: ['leaf-sw', false],
+      t1: ['core-sw', false],
+    });
+
+    // 2. Converged pod rack (`server + switch`) + dedicated upper rack (`switch`) with neutral rack names:
+    //    `server` claims `pod-rack`, `t0` (directly linked to `server`) claims the switch slots in `pod-rack`, and `t1` takes `upper-rack`.
+    const convergedPod: RackDesign = {
+      ...newDesign('pod-rack', 'Converged Rack', 'server-48ru-800', 'CNV'),
+      placements: [
+        ...makePlacements('server-2u-2s', Array.from({ length: 8 }, (_, i) => 1 + i * 2), 'srv'),
+        ...makePlacements('switch-64x800g-osfp', [41, 45], 'sw'),
+      ],
+    };
+    const upperRack = makeSwitchRackDesign('upper-rack', 'Fabric Rack', 'FAB', 2, 'network-42ru-600');
+    const convTopo = parseVirtual(
+      [
+        'topology: converged-pod',
+        'version: 1',
+        'device_set_groups:',
+        '  t0: { role: tor, count: 4, device_type: switch-64x800g-osfp, ports: { down: osfp{1-8}, up: osfp{9-10} } }',
+        '  t1: { role: leaf, count: 2, device_type: switch-64x800g-osfp, ports: { down: osfp{1-4} } }',
+        '  server: { role: server, count: 16, device_type: server-2u-2s, ports: { nic: p{1-2} } }',
+        'topo:',
+        '  - { name: srv-t0, from: { group: server, ports: nic }, to: { group: t0, ports: down }, pattern: { type: round-robin, per_pair: 1 } }',
+        '  - { name: t0-t1, from: { group: t0, ports: up }, to: { group: t1, ports: down }, pattern: { type: mesh, per_pair: 1 } }',
+      ].join('\n'),
+    );
+    const convRes = synthesizeDcLayoutFromTopo({
+      topo: convTopo,
+      rackDesigns: [upperRack, convergedPod],
+      lib,
+    });
+    expect(Object.fromEntries(convRes.groupPlans.map((p) => [p.group, [p.designId, p.sharedDesign]]))).toEqual({
+      t0: ['pod-rack', true],
+      t1: ['upper-rack', false],
+      server: ['pod-rack', true],
+    });
+
+    // 3. Overflow co-location (`3` switch groups across `2` switch rack designs):
+    //    `t0` (`tor`) and `t2` (`spine`) claim the 2 unclaimed designs first; `t1` (`leaf`) co-locates onto the larger 8-slot rack.
+    const torRack4 = makeSwitchRackDesign('tor-4', 'Acme ToR Rack', 'TOR', 4, 'network-42ru-600');
+    const spineRack8 = makeSwitchRackDesign('spn-8', 'Acme Spine Rack', 'SPN', 8, 'network-48ru-600');
+    const threeTierTopo = parseVirtual(
+      [
+        'topology: three-tier-two-racks',
+        'version: 1',
+        'device_set_groups:',
+        '  t0: { role: tor, count: 8, device_type: switch-64x800g-osfp, ports: { up: osfp{1-4} } }',
+        '  t1: { role: leaf, count: 4, device_type: switch-64x800g-osfp, ports: { down: osfp{1-8}, up: osfp{9-12} } }',
+        '  t2: { role: spine, count: 4, device_type: switch-64x800g-osfp, ports: { down: osfp{1-4} } }',
+        'topo:',
+        '  - { name: t0-t1, from: { group: t0, ports: up }, to: { group: t1, ports: down }, pattern: { type: mesh, per_pair: 1 } }',
+        '  - { name: t1-t2, from: { group: t1, ports: up }, to: { group: t2, ports: down }, pattern: { type: mesh, per_pair: 1 } }',
+      ].join('\n'),
+    );
+    const threeTierRes = synthesizeDcLayoutFromTopo({
+      topo: threeTierTopo,
+      rackDesigns: [torRack4, spineRack8],
+      lib,
+    });
+    expect(Object.fromEntries(threeTierRes.groupPlans.map((p) => [p.group, [p.designId, p.sharedDesign]]))).toEqual({
+      t0: ['tor-4', false],
+      t1: ['spn-8', true],
+      t2: ['spn-8', true],
+    });
+
+    // 4. Brute-force permutation oracle for `solveMaxWeightAssignment` across rectangular & square negative/positive matrices.
+    const bruteMaxAssignmentSum = (w: readonly (readonly number[])[]): number => {
+      const k = w.length;
+      const u = w[0]?.length ?? 0;
+      const target = Math.min(k, u);
+      let best = -Infinity;
+      const usedCols = new Uint8Array(u);
+      const dfs = (row: number, matched: number, sum: number): void => {
+        if (k - row < target - matched) return;
+        if (matched === target) {
+          if (sum > best) best = sum;
+          return;
+        }
+        if (row === k) return;
+        if (k - row > target - matched) {
+          dfs(row + 1, matched, sum);
+        }
+        for (let c = 0; c < u; c++) {
+          if (usedCols[c]) continue;
+          usedCols[c] = 1;
+          dfs(row + 1, matched + 1, sum + w[row]![c]!);
+          usedCols[c] = 0;
+        }
+      };
+      dfs(0, 0, 0);
+      return best;
+    };
+
+    let seed = 0x12345678;
+    const nextRand = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+      return (seed >> 16) % 500;
+    };
+    for (let k = 1; k <= 5; k++) {
+      for (let u = 1; u <= 5; u++) {
+        for (let trial = 0; trial < 12; trial++) {
+          const w = Array.from({ length: k }, () => Array.from({ length: u }, () => nextRand()));
+          const cols = solveMaxWeightAssignment(w);
+          expect(cols).toHaveLength(k);
+          const chosenCols = cols.filter((c) => c >= 0);
+          expect(chosenCols).toHaveLength(Math.min(k, u));
+          expect(new Set(chosenCols).size).toBe(Math.min(k, u));
+          const achieved = cols.reduce((acc, c, r) => (c >= 0 ? acc + w[r]![c]! : acc), 0);
+          expect(achieved).toBe(bruteMaxAssignmentSum(w));
+        }
+      }
+    }
   });
 });

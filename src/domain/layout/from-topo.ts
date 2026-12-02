@@ -206,8 +206,8 @@ function roleSynonyms(role: string): string[] {
   const r = role.toLowerCase();
   if (r === 'tor') return ['tor', 't0'];
   if (r === 'leaf') return ['leaf'];
-  if (r === 'spine') return ['spine'];
-  if (r === 'core') return ['core', 'spine'];
+  if (r === 'spine') return ['spine', 'spn'];
+  if (r === 'core') return ['core', 'spine', 'spn'];
   if (r === 'mgmt' || r === 'oob') return ['mgmt', 'oob', 'management'];
   if (r === 'server') return ['server', 'compute', 'gpu', 'srv', 'node'];
   return [r];
@@ -224,6 +224,7 @@ function scoreCandidateDesign(
   group: VGroup,
   design: RackDesign,
   allGroupNames: ReadonlySet<string>,
+  otherSameDeviceRoles: ReadonlySet<string>,
   matchedProfileId?: string,
 ): number {
   let score = 0;
@@ -236,22 +237,49 @@ function scoreCandidateDesign(
     ...tokenizeIdentifier(design.abbr),
   ]);
 
-  if (abbr === gName) score += 1000;
-  if (tokens.has(gName)) score += 500;
+  const ownNameMatch = Boolean(gName) && (abbr === gName || tokens.has(gName));
+  if (gName && abbr === gName) score += 1000;
+  if (gName && tokens.has(gName)) score += 500;
 
   for (const otherName of allGroupNames) {
-    if (otherName === gName) continue;
+    if (!otherName || otherName === gName) continue;
     if (abbr === otherName || tokens.has(otherName)) {
       score -= 400;
     }
   }
 
-  if (abbr === gRole) score += 120;
-  for (const syn of roleSynonyms(gRole)) {
-    if (tokens.has(syn)) {
+  let ownRoleMatch = false;
+  if (gRole && abbr === gRole) {
+    score += 120;
+    ownRoleMatch = true;
+  }
+  const ownSyns = gRole ? roleSynonyms(gRole) : [];
+  for (const syn of ownSyns) {
+    if (syn && tokens.has(syn)) {
       score += 50;
+      ownRoleMatch = true;
       break;
     }
+  }
+
+  if (!ownNameMatch && !ownRoleMatch && otherSameDeviceRoles.size > 0) {
+    const ownSynSet = new Set(ownSyns);
+    let matchesOtherRole = false;
+    for (const otherRole of otherSameDeviceRoles) {
+      if (!otherRole || otherRole === gRole) continue;
+      if (abbr === otherRole && !ownSynSet.has(otherRole)) {
+        matchesOtherRole = true;
+        break;
+      }
+      for (const syn of roleSynonyms(otherRole)) {
+        if (syn && !ownSynSet.has(syn) && tokens.has(syn)) {
+          matchesOtherRole = true;
+          break;
+        }
+      }
+      if (matchesOtherRole) break;
+    }
+    if (matchesOtherRole) score -= 100;
   }
 
   if (matchedProfileId && group.deviceType) {
@@ -266,6 +294,87 @@ function scoreCandidateDesign(
   }
 
   return score;
+}
+
+/**
+ * Solves maximum-weight 1-to-1 assignment of `K` rows to `U` columns (`K >= 1`, `U >= 1`).
+ * Matches `min(K, U)` rows to distinct columns maximizing total weight; returns column index `0..U-1` per row
+ * (or `-1` for the `K - U` unassigned rows when `K > U`).
+ */
+export function solveMaxWeightAssignment(weights: readonly (readonly number[])[]): number[] {
+  const k = weights.length;
+  const u = weights[0]?.length ?? 0;
+  if (k === 0 || u === 0) return new Array<number>(k).fill(-1);
+  if (k === 1) {
+    let bestCol = 0;
+    let bestW = weights[0][0];
+    for (let j = 1; j < u; j++) {
+      if (weights[0][j] > bestW) {
+        bestW = weights[0][j];
+        bestCol = j;
+      }
+    }
+    return [bestCol];
+  }
+
+  const n = Math.max(k, u);
+  const potU = new Float64Array(n + 1);
+  const potV = new Float64Array(n + 1);
+  const matchCol = new Int32Array(n + 1);
+  const way = new Int32Array(n + 1);
+  const minv = new Float64Array(n + 1);
+  const used = new Uint8Array(n + 1);
+
+  for (let i = 1; i <= n; i++) {
+    matchCol[0] = i;
+    let j0 = 0;
+    minv.fill(Infinity);
+    used.fill(0);
+    do {
+      used[j0] = 1;
+      const i0 = matchCol[j0];
+      let delta = Infinity;
+      let j1 = 0;
+      const rowWeights = i0 <= k ? weights[i0 - 1] : undefined;
+      for (let j = 1; j <= n; j++) {
+        if (used[j]) continue;
+        const cost = rowWeights !== undefined && j <= u ? -rowWeights[j - 1] : 0;
+        const cur = cost - potU[i0] - potV[j];
+        if (cur < minv[j]) {
+          minv[j] = cur;
+          way[j] = j0;
+        }
+        if (minv[j] < delta) {
+          delta = minv[j];
+          j1 = j;
+        }
+      }
+      for (let j = 0; j <= n; j++) {
+        if (used[j]) {
+          potU[matchCol[j]] += delta;
+          potV[j] -= delta;
+        } else {
+          minv[j] -= delta;
+        }
+      }
+      j0 = j1;
+    } while (matchCol[j0] !== 0);
+
+    do {
+      const j1 = way[j0];
+      matchCol[j0] = matchCol[j1];
+      j0 = j1;
+    } while (j0 !== 0);
+  }
+
+  const out = new Array<number>(k).fill(-1);
+  for (let j = 1; j <= u; j++) {
+    const r = matchCol[j];
+    if (r >= 1 && r <= k) {
+      out[r - 1] = j - 1;
+    }
+  }
+  return out;
 }
 
 interface ResolvedGroupSlotSlice {
@@ -4848,9 +4957,44 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
   const designById = new Map(rackDesigns.map((d) => [d.id, d]));
   const topoIndexByGroup = new Map(topo.groups.map((g, idx) => [g.name, idx]));
 
-  // 1. Resolve each VGroup -> target RackDesign.
+  const mountedByDesignAndDev = new Map<string, Placement[]>();
+  const poolKey = (designId: string, deviceType: string) => `${designId}\u0000${deviceType}`;
+  const getMountedPlacements = (design: RackDesign, deviceType: string): Placement[] => {
+    const k = poolKey(design.id, deviceType);
+    let cached = mountedByDesignAndDev.get(k);
+    if (!cached) {
+      cached = rackMountedPlacementsOf(lib, design, deviceType);
+      mountedByDesignAndDev.set(k, cached);
+    }
+    return cached;
+  };
+
+  // 1. Resolve each VGroup -> target RackDesign (explicit bindings first, then unclaimed-aware optimal auto-matching).
   const matchedDesignOfGroup = new Map<string, RackDesign>();
-  for (const g of topo.groups) {
+  const claimedDesignIds = new Set<string>();
+  const slotClaimsByPool = new Map<string, number>();
+  const recordMatch = (group: VGroup, design: RackDesign): void => {
+    matchedDesignOfGroup.set(group.name, design);
+    if (group.count > 0) {
+      claimedDesignIds.add(design.id);
+      if (group.deviceType) {
+        const k = poolKey(design.id, group.deviceType);
+        slotClaimsByPool.set(k, (slotClaimsByPool.get(k) ?? 0) + 1);
+      }
+    }
+  };
+
+  interface PendingAutoBucket {
+    deviceType: string;
+    firstTopoOrder: number;
+    candidates: RackDesign[];
+    groups: VGroup[];
+  }
+  const candidatesByDeviceType = new Map<string, RackDesign[]>();
+  const autoBucketsByDeviceType = new Map<string, PendingAutoBucket>();
+
+  for (let gIdx = 0; gIdx < topo.groups.length; gIdx++) {
+    const g = topo.groups[gIdx];
     const explicitId = options.groupRackDesignOverrides?.[g.name] ?? g.rackDesign;
 
     if (explicitId) {
@@ -4880,11 +5024,11 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
         );
         continue;
       }
-      if (rackMountedPlacementsOf(lib, explicit, g.deviceType).length === 0) {
+      if (getMountedPlacements(explicit, g.deviceType).length === 0) {
         baseWarnings.push(`Group "${g.name}": rack design "${explicit.name}" (${explicit.id}) has 0 rack-mounted "${g.deviceType}" placements.`);
         continue;
       }
-      matchedDesignOfGroup.set(g.name, explicit);
+      recordMatch(g, explicit);
       continue;
     }
 
@@ -4893,14 +5037,19 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
       continue;
     }
 
-    const targetDev = lib.devices.get(g.deviceType);
-    const candidates = rackDesigns.filter((d) => {
-      if (!isItRackDesign(lib, d)) return false;
-      const tpl = lib.racks.get(d.templateId);
-      if (targetDev && tpl && unitSystemProblem(targetDev, tpl)) return false;
-      return rackMountedPlacementsOf(lib, d, g.deviceType!).length > 0;
-    });
+    let candidates = candidatesByDeviceType.get(g.deviceType);
+    if (!candidates) {
+      const targetDev = lib.devices.get(g.deviceType);
+      candidates = rackDesigns.filter((d) => {
+        if (!isItRackDesign(lib, d)) return false;
+        const tpl = lib.racks.get(d.templateId);
+        if (targetDev && tpl && unitSystemProblem(targetDev, tpl)) return false;
+        return getMountedPlacements(d, g.deviceType!).length > 0;
+      });
+      candidatesByDeviceType.set(g.deviceType, candidates);
+    }
     if (!candidates.length) {
+      const targetDev = lib.devices.get(g.deviceType);
       const unitMismatchMatch = targetDev
         ? rackDesigns.find((d) => {
             if (!isItRackDesign(lib, d)) return false;
@@ -4913,7 +5062,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
           })
         : undefined;
       const nonItMatch = rackDesigns.find(
-        (d) => !isItRackDesign(lib, d) && rackMountedPlacementsOf(lib, d, g.deviceType!).length > 0,
+        (d) => !isItRackDesign(lib, d) && getMountedPlacements(d, g.deviceType!).length > 0,
       );
       if (unitMismatchMatch) {
         const tplSys = lib.racks.get(unitMismatchMatch.templateId)?.unitSystem ?? 'incompatible';
@@ -4931,17 +5080,163 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
       continue;
     }
 
-    const profileId = hw.get(g.name)?.profile?.id;
-    let best = candidates[0];
-    let bestScore = scoreCandidateDesign(lib, g, best, allGroupNames, profileId);
-    for (let i = 1; i < candidates.length; i++) {
-      const s = scoreCandidateDesign(lib, g, candidates[i], allGroupNames, profileId);
-      if (s > bestScore) {
-        bestScore = s;
-        best = candidates[i];
+    let bucket = autoBucketsByDeviceType.get(g.deviceType);
+    if (!bucket) {
+      bucket = {
+        deviceType: g.deviceType,
+        firstTopoOrder: gIdx,
+        candidates,
+        groups: [],
+      };
+      autoBucketsByDeviceType.set(g.deviceType, bucket);
+    }
+    bucket.groups.push(g);
+  }
+
+  if (autoBucketsByDeviceType.size > 0) {
+    const rolesByDeviceType = new Map<string, Set<string>>();
+    const groupByName = new Map<string, VGroup>();
+    for (const g of topo.groups) {
+      groupByName.set(g.name, g);
+      if (!g.deviceType) continue;
+      const r = g.role.trim().toLowerCase();
+      if (!r) continue;
+      let set = rolesByDeviceType.get(g.deviceType);
+      if (!set) {
+        set = new Set();
+        rolesByDeviceType.set(g.deviceType, set);
+      }
+      set.add(r);
+    }
+
+    const neighborsByGroup = new Map<string, Set<string>>();
+    for (const l of topo.links) {
+      if (l.from.group === l.to.group) continue;
+      let sf = neighborsByGroup.get(l.from.group);
+      if (!sf) {
+        sf = new Set();
+        neighborsByGroup.set(l.from.group, sf);
+      }
+      sf.add(l.to.group);
+      let st = neighborsByGroup.get(l.to.group);
+      if (!st) {
+        st = new Set();
+        neighborsByGroup.set(l.to.group, st);
+      }
+      st.add(l.from.group);
+    }
+
+    const rawTiers = computeGroupTiers(topo);
+    const isAuxGroupRole = (g: VGroup): boolean => {
+      const r = g.role.trim().toLowerCase();
+      return r === 'mgmt' || r === 'oob';
+    };
+    const minBucketTier = (b: PendingAutoBucket): number =>
+      b.groups.reduce((m, g) => Math.min(m, rawTiers.get(g.name) ?? 0), Infinity);
+
+    const orderedBuckets = [...autoBucketsByDeviceType.values()].sort(
+      (a, b) =>
+        a.candidates.length - b.candidates.length ||
+        (a.groups.every(isAuxGroupRole) ? 1 : 0) - (b.groups.every(isAuxGroupRole) ? 1 : 0) ||
+        minBucketTier(a) - minBucketTier(b) ||
+        a.firstTopoOrder - b.firstTopoOrder,
+    );
+    const emptyRoleSet: ReadonlySet<string> = new Set();
+
+    for (const bucket of orderedBuckets) {
+      const { deviceType, candidates, groups: allBucketGroups } = bucket;
+      const autoGroups = allBucketGroups.filter((g) => g.count > 0);
+      const zeroCountGroups = allBucketGroups.filter((g) => g.count <= 0);
+      const sameDevRoles = rolesByDeviceType.get(deviceType) ?? emptyRoleSet;
+      const unclaimed = candidates.filter((d) => (slotClaimsByPool.get(poolKey(d.id, deviceType)) ?? 0) === 0);
+
+      const peerDesignsFor = (g: VGroup): Set<string> => {
+        const out = new Set<string>();
+        const neighbors = neighborsByGroup.get(g.name);
+        if (!neighbors) return out;
+        for (const nbName of neighbors) {
+          const nbGroup = groupByName.get(nbName);
+          const nbDesign = matchedDesignOfGroup.get(nbName);
+          if (nbGroup && nbDesign && nbGroup.deviceType !== deviceType) {
+            out.add(nbDesign.id);
+          }
+        }
+        return out;
+      };
+
+      let overflowGroups: VGroup[] = [];
+      if (unclaimed.length > 0 && autoGroups.length > 0) {
+        const k = autoGroups.length;
+        const u = unclaimed.length;
+        const m = Math.min(k, u);
+        const usePositionalTie = k <= 50 && u <= 50;
+        const maxTieSum = usePositionalTie ? m * k * u : 0;
+        const peerUnit = maxTieSum + 1;
+        const unclaimedUnit = (m + 1) * peerUnit;
+        const scoreUnit = (m + 1) * unclaimedUnit;
+
+        const weights: number[][] = new Array(k);
+        for (let i = 0; i < k; i++) {
+          const g = autoGroups[i];
+          const profileId = hw.get(g.name)?.profile?.id;
+          const peerDesigns = peerDesignsFor(g);
+          const row = new Array<number>(u);
+          for (let j = 0; j < u; j++) {
+            const d = unclaimed[j];
+            const s = scoreCandidateDesign(lib, g, d, allGroupNames, sameDevRoles, profileId);
+            const unclaimedAny = claimedDesignIds.has(d.id) ? 0 : 1;
+            const peerBonus = peerDesigns.has(d.id) ? 1 : 0;
+            const tieBonus = usePositionalTie ? (k - i) * (u - j) : 0;
+            row[j] = s * scoreUnit + unclaimedAny * unclaimedUnit + peerBonus * peerUnit + tieBonus;
+          }
+          weights[i] = row;
+        }
+
+        const assignedCols = solveMaxWeightAssignment(weights);
+        for (let i = 0; i < k; i++) {
+          const col = assignedCols[i];
+          if (col >= 0) {
+            recordMatch(autoGroups[i], unclaimed[col]);
+          } else {
+            overflowGroups.push(autoGroups[i]);
+          }
+        }
+      } else {
+        overflowGroups = autoGroups;
+      }
+
+      for (const g of [...overflowGroups, ...zeroCountGroups]) {
+        const profileId = hw.get(g.name)?.profile?.id;
+        const peerDesigns = peerDesignsFor(g);
+        let best = candidates[0];
+        let bestScore = scoreCandidateDesign(lib, g, best, allGroupNames, sameDevRoles, profileId);
+        let bestPeer = peerDesigns.has(best.id) ? 1 : 0;
+        let bestClaims = slotClaimsByPool.get(poolKey(best.id, deviceType)) ?? 0;
+        let bestSlots = getMountedPlacements(best, deviceType).length;
+
+        for (let i = 1; i < candidates.length; i++) {
+          const cand = candidates[i];
+          const s = scoreCandidateDesign(lib, g, cand, allGroupNames, sameDevRoles, profileId);
+          const peer = peerDesigns.has(cand.id) ? 1 : 0;
+          const claims = slotClaimsByPool.get(poolKey(cand.id, deviceType)) ?? 0;
+          const slots = getMountedPlacements(cand, deviceType).length;
+          if (
+            s > bestScore ||
+            (s === bestScore &&
+              (claims < bestClaims ||
+                (claims === bestClaims &&
+                  (slots > bestSlots || (slots === bestSlots && peer > bestPeer)))))
+          ) {
+            best = cand;
+            bestScore = s;
+            bestPeer = peer;
+            bestClaims = claims;
+            bestSlots = slots;
+          }
+        }
+        recordMatch(g, best);
       }
     }
-    matchedDesignOfGroup.set(g.name, best);
   }
 
   const mappedGroupSet = new Set(matchedDesignOfGroup.keys());
@@ -4983,7 +5278,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
     const separateOverflowGroups: { group: VGroup; allPositions: number[] }[] = [];
 
     for (const [dt, dtGroups] of byDevType) {
-      const allPositions = rackMountedPlacementsOf(lib, design, dt).map((p) =>
+      const allPositions = getMountedPlacements(design, dt).map((p) =>
         p.mount.kind === 'rack' ? p.mount.position : 1,
       );
       if (dtGroups.length === 1) {
