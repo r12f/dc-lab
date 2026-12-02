@@ -5,6 +5,7 @@ import { displayRackLabel } from '../../domain/layout/assign';
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { applicableCrossCables, crossCableWarnings, crossEndKey, crossEndsReachLimit, crossRackLayout, estimateRackPairLengthM, hasRackPairTrayRoute, planCrossCables, pruneCrossCables, usedCrossEnds } from '../../domain/layout/cross-cables';
 import { isDirectAttach } from '../../domain/optics/cable-types';
+import type { CableMedia } from '../../domain/optics/types';
 import { endpointKey, pickDefaultCable } from '../../domain/design/cable-assign';
 import { canonicalEndpoint, crossRackKeys } from '../../domain/design/cross-rack';
 import { expandPlacements, isUnmountedPlacementInstance } from '../../domain/design/placement';
@@ -77,28 +78,34 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
     [lib, designs, prunedLayout, sideA, sideB, sameRack],
   );
   const layoutWarnings = useMemo(() => crossCableWarnings(lib, designs, prunedLayout), [lib, designs, prunedLayout]);
-  const cables = sameRack ? [] : applicableCrossCables(lib, designs, prunedLayout, selA, selB);
-  const selectedMedia = pickDefaultCable(cables, mediaId, selA.length > 0 && selB.length > 0, (m) =>
-    planCrossCables(lib, designs, prunedLayout, selA, selB, m.id),
-  );
-  const media = selectedMedia?.id ?? '';
+  const bothSidesSelected = selA.length > 0 && selB.length > 0;
+  const cables = sameRack ? [] : applicableCrossCables(lib, designs, prunedLayout, selA, selB, effectiveSides);
   const selReachLimit = useMemo(
     () => crossEndsReachLimit(lib, designs, prunedLayout, [...selA, ...selB]),
     [lib, designs, prunedLayout, selA, selB],
   );
-  const overLengthPreview =
-    selectedMedia?.maxLengthM && pairLengthM !== undefined && pairLengthM > selectedMedia.maxLengthM
-      ? `${selectedMedia.name} length ${pairLengthM} m exceeds max ${selectedMedia.maxLengthM} m`
-      : selectedMedia && !isDirectAttach(selectedMedia.type) && selectedMedia.type !== 'power' && selReachLimit && pairLengthM !== undefined && pairLengthM > selReachLimit.reachM
-        ? `${selectedMedia.name} length ${pairLengthM} m exceeds ${selReachLimit.opticName} max reach ${selReachLimit.reachM} m`
+  const mediaOverLength = (m: CableMedia): string | undefined =>
+    m.maxLengthM && pairLengthM !== undefined && pairLengthM > m.maxLengthM
+      ? `${m.name} length ${pairLengthM} m exceeds max ${m.maxLengthM} m`
+      : !isDirectAttach(m.type) && m.type !== 'power' && selReachLimit && pairLengthM !== undefined && pairLengthM > selReachLimit.reachM
+        ? `${m.name} length ${pairLengthM} m exceeds ${selReachLimit.opticName} max reach ${selReachLimit.reachM} m`
         : undefined;
-  const plan = selA.length && selB.length
+  const selectedMedia = pickDefaultCable(
+    cables,
+    mediaId,
+    bothSidesSelected,
+    (m) => planCrossCables(lib, designs, prunedLayout, selA, selB, m.id),
+    (m) => !mediaOverLength(m),
+  );
+  const media = selectedMedia?.id ?? '';
+  const plan = bothSidesSelected
     ? (sameRack
         ? { cables: [], error: 'Cross-rack cables must connect two different racks' }
         : media
           ? planCrossCables(lib, designs, prunedLayout, selA, selB, media)
           : undefined)
     : (sameRack ? { cables: [], error: 'Cross-rack cables must connect two different racks' } : undefined);
+  const overLengthPreview = plan && !plan.error && selectedMedia ? mediaOverLength(selectedMedia) : undefined;
   const setSide = (side: 'a' | 'b') => {
     if (!selected) return;
     const other = side === 'a' ? 'b' : 'a';
@@ -161,7 +168,7 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
             {`Set B${selected ? ` = ${displayRackLabel(selected, prunedLayout.rows?.find((r) => r.id === selected.rowId))}` : ''}`}
           </Button>
         </div>
-        <SelectField<string> label={`Cable (${cables.length} fit${pairLengthM !== undefined ? ` · ${pairLengthM} m ${pairHasTrayRoute ? 'route' : 'direct fallback'}` : ''})`} value={media}
+        <SelectField<string> label={!sideA && !sideB ? 'Cable' : `Cable (${cables.length} fit${pairLengthM !== undefined ? ` · ${pairLengthM} m ${pairHasTrayRoute ? 'route' : 'direct fallback'}` : ''})`} value={media}
           options={cables.length
             ? cables.map((m) => ({
                 value: m.id,
@@ -171,7 +178,7 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
                     ? `${m.name} (reach ${selReachLimit.reachM} m < ${pairLengthM} m)`
                     : m.name,
               }))
-            : [{ value: '', label: 'No cable fits' }]}
+            : [{ value: '', label: !sideA && !sideB ? 'Select A and B sides' : 'No cable fits' }]}
           disabled={!cables.length}
           onChange={setMediaId} />
         {plan?.error && <p className="warn">{plan.error}</p>}
