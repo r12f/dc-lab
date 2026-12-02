@@ -8,6 +8,7 @@ import { isGenericVariant, ITEM_SCHEMA, type ItemVariant } from '../items/types'
 import { isValidPropertyValue, normalizePropertyDef } from '../properties/properties';
 import type { PropertyDef, PropertyTarget, PropertyType, PropertyValue } from '../properties/types';
 import { TOPOLOGY_SCHEMA } from '../topo/virtual';
+import { normalizeTopology } from '../topo/diagram';
 import { migrateProjectJson } from './migrate';
 import { pruneProjectPropertyValues } from './property-cleanup';
 import { emptyProject, PROJECT_SCHEMA, type Project } from './types';
@@ -108,7 +109,23 @@ export function serializeProject(project: Project): string {
   const devices = project.devices.some((d) => d.ports.some((g) => g.passThroughOf))
     ? project.devices.map(withoutPassThroughTwins)
     : project.devices;
-  return JSON.stringify(devices === project.devices ? project : { ...project, devices }, null, 2);
+  let toposChanged = false;
+  const topologies = project.topologies.map((t) => {
+    const next = normalizeTopology(t);
+    if (next !== t) toposChanged = true;
+    return next;
+  });
+  return JSON.stringify(
+    devices === project.devices && !toposChanged
+      ? project
+      : {
+          ...project,
+          ...(devices !== project.devices ? { devices } : {}),
+          ...(toposChanged ? { topologies } : {}),
+        },
+    null,
+    2,
+  );
 }
 
 /** Serializes a standalone catalog item (`dc-lab/optic@1`, `dc-lab/cable@1`, etc.), including effective custom properties, child vendor `variants`, and their property definitions. */
@@ -314,6 +331,7 @@ export function normalizeProject(raw: Record<string, unknown>): Project {
   p.propertyDefs = (obj.propertyDefs as Project['propertyDefs']) ?? [];
   p.builtinProperties = (obj.builtinProperties as Project['builtinProperties']) ?? {};
   p.builtinProfiles = (obj.builtinProfiles as Project['builtinProfiles']) ?? {};
+  p.topologies = p.topologies.map((t) => normalizeTopology(t));
   return pruneProjectPropertyValues(p);
 }
 
@@ -326,6 +344,7 @@ function mergeById<T extends { id: string }>(base: T[], incoming: T[]): T[] {
 export function mergeProjects(base: Project, incoming: Project): Project {
   const out = { ...base };
   for (const k of LIST_KEYS) (out[k] as { id: string }[]) = mergeById(base[k] as { id: string }[], incoming[k] as { id: string }[]);
+  out.topologies = out.topologies.map((t) => normalizeTopology(t));
   out.hiddenBuiltins = [];
   out.propertyDefs = mergeById(base.propertyDefs, incoming.propertyDefs);
   out.builtinProperties = { ...base.builtinProperties, ...incoming.builtinProperties };

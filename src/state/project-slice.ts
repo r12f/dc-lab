@@ -29,6 +29,8 @@ import type { PropertyDef, PropertyValue } from '../domain/properties/types';
 import { isAllowedPropertyValueForTarget, normalizePropertyDef, withValue } from '../domain/properties/properties';
 import { footprintTiles } from '../domain/rack/side-elements';
 import { normalizeRack, type RackTemplate } from '../domain/rack/types';
+import { normalizeTopology } from '../domain/topo/diagram';
+import type { Topology } from '../domain/topo/virtual';
 import { useTraces } from './traces';
 import { useTopoExport } from './topo-export';
 import type { UiSlice } from './ui-slice';
@@ -279,7 +281,18 @@ function pruneMissingVariantRefs(project: Project, builtin: CatalogSet = BUILTIN
     (opticId) => !lib.optics.get(opticId),
     (cableId) => !lib.cableMedia.get(cableId),
   );
-  return pruneVariantRefs(cleanedSettings, undefined, (vId) => !vId.endsWith(GENERIC_SUFFIX) && !lib.variants.get(vId));
+  const prunedVariants = pruneVariantRefs(
+    cleanedSettings,
+    undefined,
+    (vId) => !vId.endsWith(GENERIC_SUFFIX) && !lib.variants.get(vId),
+  );
+  let toposChanged = false;
+  const topologies = prunedVariants.topologies.map((t) => {
+    const next = normalizeTopology(t);
+    if (next !== t) toposChanged = true;
+    return next;
+  });
+  return toposChanged ? { ...prunedVariants, topologies } : prunedVariants;
 }
 
 /** Reconciles rack-design port/cross-rack endpoints and prunes invalidated or incompatible `crossCables` across DC layouts. */
@@ -631,7 +644,9 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
             ? (pruneDeviceProfileSettings(normalizeDeviceForCategory(item as DeviceDefinition)) as ItemOf<typeof key>)
             : key === 'racks'
               ? (normalizeRack(item as RackTemplate) as ItemOf<typeof key>)
-              : item;
+              : key === 'topologies'
+                ? (normalizeTopology(item as Topology) as ItemOf<typeof key>)
+                : item;
       const list = s.project[key] as { id: string }[];
       const exists = list.some((i) => i.id === normalized.id);
       const nextList = exists ? list.map((i) => (i.id === normalized.id ? normalized : i)) : [...list, normalized];
@@ -701,6 +716,8 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
           finalItem = pruneDeviceProfileSettings(normalizeDeviceForCategory(updated as DeviceDefinition));
         } else if (key === 'racks') {
           finalItem = normalizeRack(updated as RackTemplate);
+        } else if (key === 'topologies') {
+          finalItem = normalizeTopology(updated as Topology, (i as Topology).source);
         }
         if (finalItem !== i) listChanged = true;
         return finalItem;
@@ -763,8 +780,9 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
       let toposChanged = false;
       const topologies = s.project.topologies.map((t) => {
         if (t.id !== topoId || t.source === nextSource) return t;
-        toposChanged = true;
-        return { ...t, source: nextSource };
+        const nextTopo = normalizeTopology({ ...t, source: nextSource }, t.source);
+        if (nextTopo !== t) toposChanged = true;
+        return nextTopo;
       });
       const nextProject: Project = {
         ...s.project,

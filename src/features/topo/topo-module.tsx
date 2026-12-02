@@ -20,7 +20,15 @@ import { Splitter } from '../../ui/splitter';
 import { TOPOLOGY_SCHEMA, parseVirtual, type Problem, type Topology, type VirtualTopo } from '../../domain/topo/virtual';
 import {
   DEFAULT_OPTIONS,
+  diagramViewsEqual,
+  groupNamesFromYamlValue,
   layoutDiagram,
+  normalizeTopology,
+  parseTopoGroupNames,
+  pruneDiagramView,
+  prunePartitionOverrides,
+  reconcileDiagramView,
+  reconcilePartitionOverrides,
   renamePartitionInOptions,
   type DiagramOptions,
   type DiagramView,
@@ -64,19 +72,20 @@ export function clampBomHeight(px: number): number {
 /** BOM settings of a topology that has none (stable, so the estimate is not recomputed every render). */
 const NO_BOM: TopoBomSettings = {};
 const EMPTY_VIEW: DiagramView = {};
+const EMPTY_PARTITION: Record<string, string> = {};
 
 type Obj = { [k: string]: YamlValue };
 const isObj = (v: YamlValue | undefined): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
 
-/** A view with a renamed group's moved / collapsed state under its new name. */
-function renameInView(view: DiagramView | undefined, from: string, to: string): DiagramView | undefined {
-  if (!view) return view;
-  const rename = (k: string) => (k === from ? to : k);
-  return {
-    ...view,
-    ...(view.offsets ? { offsets: Object.fromEntries(Object.entries(view.offsets).map(([k, v]) => [rename(k), v])) } : {}),
-    ...(view.collapsed ? { collapsed: view.collapsed.map(rename) } : {}),
-  };
+function partitionMapsEqual(a: Record<string, string>, b: Record<string, string>): boolean {
+  if (a === b) return true;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) {
+    if (!Object.hasOwn(b, k) || a[k] !== b[k]) return false;
+  }
+  return true;
 }
 
 interface TopoCodePaneProps {
@@ -295,6 +304,7 @@ export function TopoModule() {
   const topologies = useAppStore((s) => s.project.topologies);
   const rackDesigns = useAppStore((s) => s.project.rackDesigns);
   const layouts = useAppStore((s) => s.project.layouts);
+  const projectEpoch = useAppStore((s) => s.projectEpoch);
   const selectedId = useAppStore((s) => s.selected.topo);
   const select = useAppStore((s) => s.select);
   const upsert = useAppStore((s) => s.upsert);
@@ -303,32 +313,21 @@ export function TopoModule() {
   const lib = useLibrary();
   const codeHidden = usePreferences((s) => s.collapsed.topoCode);
   const togglePane = usePreferences((s) => s.togglePane);
-  const [options, setOptions] = useState<DiagramOptions>(DEFAULT_OPTIONS);
+  const [ports, setPorts] = useState(DEFAULT_OPTIONS.ports);
+  const [partitionByTopo, setPartitionByTopo] = useState<Record<string, Record<string, string>>>({});
   const [selection, setSelection] = useState<TopoSelection>();
   const [generateOpen, setGenerateOpen] = useState(false);
-  const lastValidSourceByTopoRef = useRef<Map<string, { lastValid?: string; lastSeen: string }>>(new Map());
+  const lastValidSourceByTopoRef = useRef<
+    Map<string, { lastValid?: string; lastValidGroups?: string; lastSeen: string }>
+  >(new Map());
   useEffect(() => {
     setSelection(undefined);
     setGenerateOpen(false);
   }, [selectedId]);
   const topo = topologies.find((t) => t.id === selectedId);
-  useEffect(() => {
-    const liveIds = new Set(topologies.map((t) => t.id));
-    for (const k of lastValidSourceByTopoRef.current.keys()) {
-      if (!liveIds.has(k)) lastValidSourceByTopoRef.current.delete(k);
-    }
-    if (topo) {
-      const prev = lastValidSourceByTopoRef.current.get(topo.id);
-      if (!prev || prev.lastSeen !== topo.source) {
-        lastValidSourceByTopoRef.current.set(topo.id, {
-          lastValid: parseTopoLinkNames(topo.source) !== undefined ? topo.source : undefined,
-          lastSeen: topo.source,
-        });
-      }
-    }
-  }, [topologies, topo]);
+  const rawSource = topo?.source;
   // Parse off the typing path: the diagram follows the source a frame later on big files.
-  const source = useDeferredValue(topo?.source ?? '');
+  const source = useDeferredValue(rawSource ?? '');
   const virtual = useMemo(() => parseVirtual(source), [source]);
   // Device types, rack_design bindings, and port maps are checked against Devices, Optics & Cables, and Rack Designer.
   const hardware = useMemo(() => topoHardware(lib, virtual), [lib, virtual]);
@@ -337,17 +336,81 @@ export function TopoModule() {
     [virtual, lib, hardware, rackDesigns],
   );
   // The file as a map, for adding blocks and links (undefined while it does not parse).
-  const doc = useMemo(() => {
+  const parsedDoc = useMemo(() => {
+    if (rawSource === undefined) return { doc: undefined, groupNames: undefined };
     try {
-      const d = parseYaml(topo?.source ?? '');
-      return d === undefined || d === null ? {} : isObj(d) ? d : undefined;
+      const d = parseYaml(rawSource);
+      const docObj = d === undefined || d === null ? {} : isObj(d) ? d : undefined;
+      return {
+        doc: docObj,
+        groupNames: groupNamesFromYamlValue(d, false),
+      };
     } catch {
-      return undefined;
+      return { doc: undefined, groupNames: undefined };
     }
-  }, [topo?.source]);
+  }, [rawSource]);
+  const { doc, groupNames: docGroupNames } = parsedDoc;
+  const docGroupSet = useMemo(() => (docGroupNames ? new Set(docGroupNames) : undefined), [docGroupNames]);
+  useEffect(() => {
+    const liveKeys = new Set(topologies.map((t) => `${projectEpoch}:${t.id}`));
+    for (const k of lastValidSourceByTopoRef.current.keys()) {
+      if (!liveKeys.has(k)) lastValidSourceByTopoRef.current.delete(k);
+    }
+    if (topo) {
+      const topoKey = `${projectEpoch}:${topo.id}`;
+      const prev = lastValidSourceByTopoRef.current.get(topoKey);
+      if (!prev || prev.lastSeen !== topo.source) {
+        const prevHadGroups = prev?.lastValidGroups !== undefined;
+        const groupsValid =
+          topo.source === rawSource && docGroupNames !== undefined
+            ? true
+            : parseTopoGroupNames(topo.source, prevHadGroups) !== undefined;
+        lastValidSourceByTopoRef.current.set(topoKey, {
+          lastValid: parseTopoLinkNames(topo.source) !== undefined ? topo.source : prev?.lastValid,
+          lastValidGroups: groupsValid ? topo.source : prev?.lastValidGroups,
+          lastSeen: topo.source,
+        });
+      }
+    }
+    setPartitionByTopo((prev) => {
+      if (Object.keys(prev).length === 0) return prev;
+      const liveByKey = new Map(topologies.map((t) => [`${projectEpoch}:${t.id}`, t]));
+      let changed = false;
+      const next: Record<string, Record<string, string>> = {};
+      for (const [k, map] of Object.entries(prev)) {
+        const t = liveByKey.get(k);
+        if (!t) {
+          changed = true;
+          continue;
+        }
+        const tracked = lastValidSourceByTopoRef.current.get(k);
+        const pruned = reconcilePartitionOverrides(map, t.source, undefined, tracked?.lastValidGroups);
+        if (Object.keys(pruned).length === 0) {
+          changed = true;
+          continue;
+        }
+        if (pruned !== map) changed = true;
+        next[k] = pruned;
+      }
+      return changed ? next : prev;
+    });
+  }, [topologies, topo, projectEpoch, rawSource, docGroupNames]);
   const yamlValid = Boolean(doc);
   const groups = doc && isObj(doc.device_set_groups) ? doc.device_set_groups : {};
-  const view = topo?.view;
+  const topoSessionKey = topo ? `${projectEpoch}:${topo.id}` : undefined;
+  const rawPartition =
+    topoSessionKey && Object.hasOwn(partitionByTopo, topoSessionKey)
+      ? partitionByTopo[topoSessionKey]
+      : EMPTY_PARTITION;
+  const activePartition = useMemo(
+    () => prunePartitionOverrides(rawPartition, docGroupSet),
+    [rawPartition, docGroupSet],
+  );
+  const options = useMemo<DiagramOptions>(
+    () => ({ ports, partition: activePartition }),
+    [ports, activePartition],
+  );
+  const view = useMemo(() => pruneDiagramView(topo?.view, docGroupSet), [topo?.view, docGroupSet]);
   // Each box names its device type as the Devices module does (an id it lacks: as written, flagged in the problems).
   const devices = useMemo(
     () =>
@@ -362,47 +425,77 @@ export function TopoModule() {
   topoRef.current = topo;
   const docRef = useRef(doc);
   docRef.current = doc;
+  const docGroupSetRef = useRef(docGroupSet);
+  docGroupSetRef.current = docGroupSet;
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
 
-  /** A new file text; a renamed group carries its moved / collapsed state, split choice and selection along. */
+  /** A new file text; a renamed group carries its moved / collapsed state, split choice and selection along, while deleted groups are pruned. */
   const setSource = useCallback(
     (next: string, renamed?: { from: string; to: string }, linkEdit?: TopoLinkEditHint) => {
       const curTopo = topoRef.current;
       if (!curTopo) return;
+      const topoKey = `${useAppStore.getState().projectEpoch}:${curTopo.id}`;
+      let groupBaselineForOptions = curTopo.source;
       update('topologies', curTopo.id, (t) => {
-        const tracked = lastValidSourceByTopoRef.current.get(t.id);
+        const tracked = lastValidSourceByTopoRef.current.get(topoKey);
         const baselineSource =
           parseTopoLinkNames(t.source) !== undefined
             ? t.source
             : (tracked && tracked.lastSeen === t.source && tracked.lastValid !== undefined ? tracked.lastValid : t.source);
+        const groupBaselineSource =
+          parseTopoGroupNames(t.source) !== undefined
+            ? t.source
+            : (tracked && tracked.lastSeen === t.source && tracked.lastValidGroups !== undefined
+                ? tracked.lastValidGroups
+                : t.source);
+        groupBaselineForOptions = groupBaselineSource;
         const nextItems = reconcileTopoBomItems(baselineSource, next, t.bom?.items, linkEdit);
+        const nextView = reconcileDiagramView(t.view, next, renamed, groupBaselineSource);
         const nextValid = parseTopoLinkNames(next) !== undefined;
-        lastValidSourceByTopoRef.current.set(t.id, {
+        const prevHadGroups = parseTopoGroupNames(groupBaselineSource) !== undefined;
+        const nextGroupsValid = parseTopoGroupNames(next, prevHadGroups) !== undefined;
+        lastValidSourceByTopoRef.current.set(topoKey, {
           lastValid: nextValid ? next : (parseTopoLinkNames(baselineSource) !== undefined ? baselineSource : undefined),
+          lastValidGroups: nextGroupsValid ? next : (prevHadGroups ? groupBaselineSource : undefined),
           lastSeen: next,
         });
-        const nextBom: TopoBomSettings | undefined = nextItems ? { ...t.bom, items: nextItems } : undefined;
-        const { bom: _prevBom, ...rest } = t;
+        const nextBom: TopoBomSettings | undefined = nextItems
+          ? (t.bom && nextItems === t.bom.items ? t.bom : { ...t.bom, items: nextItems })
+          : undefined;
+        const viewUnchanged =
+          nextView === undefined ? !Object.hasOwn(t, 'view') : diagramViewsEqual(t.view, nextView);
+        const bomUnchanged =
+          nextBom === undefined ? !Object.hasOwn(t, 'bom') : nextBom === t.bom;
+        if (next === t.source && viewUnchanged && bomUnchanged) {
+          return t;
+        }
+        const { bom: _prevBom, view: _prevView, ...rest } = t;
+        void _prevBom;
+        void _prevView;
+        const resolvedView = viewUnchanged ? t.view : nextView;
         return {
           ...rest,
           source: next,
-          ...(renamed ? { view: renameInView(t.view, renamed.from, renamed.to) } : {}),
+          ...(resolvedView ? { view: resolvedView } : {}),
           ...(nextBom ? { bom: nextBom } : {}),
         };
       });
-      if (!renamed) return;
-      setSelection({ kind: 'group', name: renamed.to });
-      setOptions((o) =>
-        renamed.from in o.partition
-          ? {
-              ...o,
-              partition: Object.fromEntries(
-                Object.entries(o.partition).map(([k, v]) => [k === renamed.from ? renamed.to : k, v]),
-              ),
-            }
-          : o,
-      );
+      setPartitionByTopo((prev) => {
+        const cur = Object.hasOwn(prev, topoKey) ? prev[topoKey] : undefined;
+        if (!cur) return prev;
+        const reconciled = reconcilePartitionOverrides(cur, next, renamed, groupBaselineForOptions);
+        if (reconciled === cur) return prev;
+        if (Object.keys(reconciled).length === 0) {
+          const rest = { ...prev };
+          delete rest[topoKey];
+          return rest;
+        }
+        return { ...prev, [topoKey]: reconciled };
+      });
+      if (renamed) {
+        setSelection({ kind: 'group', name: renamed.to });
+      }
     },
     [update],
   );
@@ -440,8 +533,38 @@ export function TopoModule() {
     [setSource],
   );
 
+  const handleOptionsChange = useCallback((next: DiagramOptions) => {
+    setPorts(next.ports);
+    const curTopo = topoRef.current;
+    if (!curTopo) return;
+    const key = `${useAppStore.getState().projectEpoch}:${curTopo.id}`;
+    const cleaned = prunePartitionOverrides(next.partition, docGroupSetRef.current);
+    setPartitionByTopo((prev) => {
+      const cur = Object.hasOwn(prev, key) ? prev[key] : EMPTY_PARTITION;
+      if (partitionMapsEqual(cur, cleaned)) return prev;
+      if (Object.keys(cleaned).length === 0) {
+        if (!Object.hasOwn(prev, key)) return prev;
+        const rest = { ...prev };
+        delete rest[key];
+        return rest;
+      }
+      return { ...prev, [key]: cleaned };
+    });
+  }, []);
+
   const handlePartitionRename = useCallback(
-    (group: string, from: string, to: string) => setOptions((o) => renamePartitionInOptions(o, group, from, to)),
+    (group: string, from: string, to: string) => {
+      const curTopo = topoRef.current;
+      if (!curTopo) return;
+      const key = `${useAppStore.getState().projectEpoch}:${curTopo.id}`;
+      setPartitionByTopo((prev) => {
+        const cur = Object.hasOwn(prev, key) ? prev[key] : undefined;
+        if (!cur) return prev;
+        const nextOpts = renamePartitionInOptions({ ports: true, partition: cur }, group, from, to);
+        if (nextOpts.partition === cur) return prev;
+        return { ...prev, [key]: nextOpts.partition };
+      });
+    },
     [],
   );
 
@@ -467,14 +590,29 @@ export function TopoModule() {
   const handleViewChange = useCallback(
     (vw: DiagramView) => {
       const curTopo = topoRef.current;
-      if (curTopo) update('topologies', curTopo.id, (t) => ({ ...t, view: vw }));
+      if (!curTopo) return;
+      update('topologies', curTopo.id, (t) => {
+        const nextView = reconcileDiagramView(vw, t.source);
+        const viewUnchanged =
+          nextView === undefined ? !Object.hasOwn(t, 'view') : diagramViewsEqual(t.view, nextView);
+        if (viewUnchanged) return t;
+        const { view: _prevView, ...rest } = t;
+        void _prevView;
+        return nextView ? { ...rest, view: nextView } : rest;
+      });
     },
     [update],
   );
 
   const handleResetView = useCallback(() => {
     const curTopo = topoRef.current;
-    if (curTopo) update('topologies', curTopo.id, (t) => ({ ...t, view: undefined }));
+    if (!curTopo) return;
+    update('topologies', curTopo.id, (t) => {
+      if (!Object.hasOwn(t, 'view')) return t;
+      const { view: _prevView, ...rest } = t;
+      void _prevView;
+      return rest;
+    });
   }, [update]);
 
   const handleOpenGenerateLayout = useCallback(() => setGenerateOpen(true), []);
@@ -513,12 +651,21 @@ export function TopoModule() {
   const duplicate = (id: string) => {
     const src = topologies.find((t) => t.id === id);
     if (!src) return;
-    const copy = { ...structuredClone(src), id: uniqueId(`${src.id}-copy`, topologies.map((x) => x.id)), name: `${src.name} (copy)` };
+    const copy = normalizeTopology({
+      ...structuredClone(src),
+      id: uniqueId(`${src.id}-copy`, topologies.map((x) => x.id)),
+      name: `${src.name} (copy)`,
+    });
+    const srcKey = `${projectEpoch}:${src.id}`;
+    const copyKey = `${projectEpoch}:${copy.id}`;
+    setPartitionByTopo((prev) =>
+      Object.hasOwn(prev, srcKey) ? { ...prev, [copyKey]: { ...prev[srcKey] } } : prev,
+    );
     upsert('topologies', copy);
     select('topo', copy.id);
   };
   const problemsText = problems.length ? ` · ${problems.length} problem${problems.length > 1 ? 's' : ''}` : '';
-  const hasViewOverrides = Boolean(view && (Object.keys(view.offsets ?? {}).length || view.collapsed?.length));
+  const hasViewOverrides = Boolean(view);
 
   return (
     <>
@@ -608,7 +755,7 @@ export function TopoModule() {
                 generateDisabledReason={generateDisabledReason}
                 onAdd={add}
                 onGenerateLayout={handleOpenGenerateLayout}
-                onOptionsChange={setOptions}
+                onOptionsChange={handleOptionsChange}
                 onResetView={hasViewOverrides ? handleResetView : undefined}
                 onViewChange={handleViewChange}
                 onSelect={setSelection}
