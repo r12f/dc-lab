@@ -20,6 +20,11 @@ interface FakeDomEvent {
   bubbles: boolean;
   cancelable: boolean;
   defaultPrevented: boolean;
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
   button: number;
   buttons: number;
   detail: number;
@@ -167,7 +172,19 @@ class FakeNode {
 
   dispatch(
     type: string,
-    init: { button?: number; buttons?: number; detail?: number; pointerId?: number; clientX?: number; clientY?: number } = {},
+    init: {
+      key?: string;
+      ctrlKey?: boolean;
+      metaKey?: boolean;
+      shiftKey?: boolean;
+      altKey?: boolean;
+      button?: number;
+      buttons?: number;
+      detail?: number;
+      pointerId?: number;
+      clientX?: number;
+      clientY?: number;
+    } = {},
   ): void {
     if (this instanceof FakeElement && this.disabled) return;
     const chain: FakeNode[] = [];
@@ -180,6 +197,11 @@ class FakeNode {
       bubbles: true,
       cancelable: true,
       defaultPrevented: false,
+      key: init.key ?? '',
+      ctrlKey: Boolean(init.ctrlKey),
+      metaKey: Boolean(init.metaKey),
+      shiftKey: Boolean(init.shiftKey),
+      altKey: Boolean(init.altKey),
       button: init.button ?? 0,
       buttons: init.buttons ?? (type === 'pointermove' ? 1 : 0),
       detail: init.detail ?? (type === 'dblclick' ? 2 : 1),
@@ -859,5 +881,206 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
     expect(getSidebarTraceNames(container)).toEqual([]);
     expect(getCanvasTitle(container)).toBe('New DC layout');
     expect(container.textContent).not.toContain('0 devices · 0 cables · 0 ports');
+  });
+
+  it('hides floor-plan edit and view controls and blocks floor-plan shortcuts while a Topo tracing diagram is open, restoring them on return to the plan', () => {
+    const torRack = buildSwitchRackDesign('tor-rack', 'Tor Rack', 'TOR');
+    const leafRack = buildSwitchRackDesign('leaf-rack', 'Leaf Rack', 'LEAF');
+    const base = newLayout('dc-layout', 'New DC layout');
+    const initialLayout: DcLayout = {
+      ...withColo(base, {
+        rows: [
+          {
+            id: 'row-1',
+            name: 'Row1',
+            tileCount: 12,
+            tileWidthMm: 600,
+            tileDepthMm: 1200,
+            powerBudgetKw: 400,
+            frontFacing: 'west',
+          },
+        ],
+        sequence: ['row-1'],
+      }),
+      assignments: [
+        { id: 'r-1', rowId: 'row-1', startTile: 0, designId: 'tor-rack', label: 'C01-Row1-01' },
+        { id: 'r-3', rowId: 'row-1', startTile: 2, designId: 'leaf-rack', label: 'C01-Row1-03' },
+      ],
+    };
+
+    const container = installFakeDom();
+    const win = container.ownerDocument.defaultView as {
+      dispatch(type: string, init?: Record<string, unknown>): void;
+    };
+
+    useAppStore.getState().setProject({
+      ...emptyProject(),
+      rackDesigns: [torRack, leafRack],
+      layouts: [initialLayout],
+    });
+    // Commit cross-rack cable as a real store update so `past` is non-empty (`Undo` enabled on the floor plan).
+    useAppStore.getState().update('layouts', 'dc-layout', (l) => ({
+      ...l,
+      crossCables: [
+        {
+          id: 'xc-1',
+          mediaId: 'dac-400g-qsfpdd',
+          from: [{ assignmentId: 'r-1', placementId: 'sw-1', portRef: 'qsfpdd/1', connector: 1 }],
+          to: [{ assignmentId: 'r-3', placementId: 'sw-1', portRef: 'qsfpdd/1', connector: 1 }],
+        },
+      ],
+    }));
+    useAppStore.getState().setTab('layout');
+    useAppStore.getState().select('layout', 'dc-layout');
+
+    activeRoot = createRoot(container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<LayoutModule />);
+    });
+
+    const getToolbarButtons = () => {
+      const toolbar = container.queryAll((el) => el.classList.contains('canvas-toolbar'))[0];
+      return (toolbar?.queryAll((el) => el.tagName === 'BUTTON') ?? []).map((b) => [b.textContent.trim(), b.disabled] as const);
+    };
+
+    // 1. Switch to Tracing (floor plan still visible before opening a trace): floor-plan edit & view controls are present.
+    act(() => {
+      clickButtonByText(container, 'Tracing');
+    });
+    selectRackOnPlan(container, 'C01-Row1-01');
+    act(() => {
+      clickButtonByText(container, 'Set A = C01-Row1-01');
+    });
+    selectRackOnPlan(container, 'C01-Row1-03');
+    act(() => {
+      clickButtonByText(container, 'Set B = C01-Row1-03');
+    });
+
+    expect(getToolbarButtons()).toEqual([
+      ['+ Add ▾', false],
+      ['Duplicate', false],
+      ['Delete', false],
+      ['Undo', false],
+      ['Export SVG', false],
+      ['Layout', false],
+      ['Cabling', false],
+      ['Tracing', false],
+      ['View 4/4 ▾', false],
+      ['⟲', false],
+      ['⟳ 90°', false],
+      ['−', false],
+      ['41%', false],
+      ['+', false],
+      ['⤢', false],
+    ]);
+
+    // 2. Click `⌖ Trace` to open `New DC layout — C01-Row1-01 → C01-Row1-03` on the canvas (hiding the floor plan).
+    act(() => {
+      clickButtonByText(container, '⌖ Trace');
+    });
+    expect(getCanvasTitle(container)).toBe('New DC layout — C01-Row1-01 → C01-Row1-03');
+    expect(getSidebarTraceNames(container)).toEqual(['C01-Row1-01 → C01-Row1-03']);
+
+    // Floor-plan edit actions (`+ Add ▾`, `Duplicate`, `Delete`, `Undo`) and floor-plan view controls (`View 4/4 ▾`, `⟲`, `⟳ 90°`) are hidden.
+    expect(getToolbarButtons()).toEqual([
+      ['Export SVG', false],
+      ['Hide pass-through', false],
+      ['↺ Reset layout', true],
+      ['Layout', false],
+      ['Cabling', false],
+      ['Tracing', false],
+      ['−', false],
+      ['100%', false],
+      ['+', false],
+      ['⤢', false],
+    ]);
+
+    // `Set A` and `Set B` do not offer the hidden floor plan's stale selection (`C01-Row1-03`), while `⇄` and `⌖ Trace` stay active.
+    const setABtn = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim().startsWith('Set A'))[0]!;
+    const setBBtn = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim().startsWith('Set B'))[0]!;
+    const swapBtn = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '⇄')[0]!;
+    const traceBtn = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '⌖ Trace')[0]!;
+    expect(setABtn.textContent.trim()).toBe('Set A');
+    expect(setABtn.disabled).toBe(true);
+    expect(setBBtn.textContent.trim()).toBe('Set B');
+    expect(setBBtn.disabled).toBe(true);
+    expect(swapBtn.disabled).toBe(false);
+    expect(traceBtn.disabled).toBe(false);
+
+    // 3. Arrange a trace block and press `Delete`, `Ctrl+D`, `Meta+D`, `Ctrl+Z`, and `Ctrl+Y`: hidden floor plan and trace stay untouched.
+    act(() => {
+      useTraces.getState().setOffset('trace', 'r-1@0', { dx: 48, dy: 24 });
+    });
+    expect(
+      container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '↺ Reset layout')[0]?.disabled,
+    ).toBe(false);
+
+    const pastBeforeKeys = useAppStore.getState().past.length;
+    act(() => {
+      win.dispatch('keydown', { key: 'Delete' });
+      win.dispatch('keydown', { key: 'd', ctrlKey: true });
+      win.dispatch('keydown', { key: 'd', metaKey: true });
+      win.dispatch('keydown', { key: 'z', ctrlKey: true });
+      win.dispatch('keydown', { key: 'y', ctrlKey: true });
+    });
+
+    const liveLayoutDuringTrace = useAppStore.getState().project.layouts[0]!;
+    expect(liveLayoutDuringTrace.assignments.map((a) => a.label)).toEqual(['C01-Row1-01', 'C01-Row1-03']);
+    expect(liveLayoutDuringTrace.crossCables).toHaveLength(1);
+    expect(useAppStore.getState().past.length).toBe(pastBeforeKeys);
+    expect(useTraces.getState().traces).toHaveLength(1);
+    expect(useTraces.getState().openId).toBe('trace');
+    expect(useTraces.getState().offsets.trace).toEqual({ 'r-1@0': { dx: 48, dy: 24 } });
+    expect(getCanvasTitle(container)).toBe('New DC layout — C01-Row1-01 → C01-Row1-03');
+    expect(getSidebarTraceNames(container)).toEqual(['C01-Row1-01 → C01-Row1-03']);
+
+    // `↺ Reset layout` resets the trace block positions cleanly while keeping the trace open.
+    act(() => {
+      clickButtonByText(container, '↺ Reset layout');
+    });
+    expect(useTraces.getState().offsets.trace).toEqual({});
+
+    // 4. Click the active trace in `Traces` to return to the floor plan: floor-plan controls, selection, and shortcuts are restored.
+    act(() => {
+      const traceRow = container.queryAll((el) => el.classList.contains('palette-item'))[0]!;
+      traceRow.dispatch('click');
+    });
+    expect(useTraces.getState().openId).toBeUndefined();
+    expect(getCanvasTitle(container)).toBe('New DC layout');
+    expect(getToolbarButtons()).toEqual([
+      ['+ Add ▾', false],
+      ['Duplicate', false],
+      ['Delete', false],
+      ['Undo', false],
+      ['Export SVG', false],
+      ['Layout', false],
+      ['Cabling', false],
+      ['Tracing', false],
+      ['View 4/4 ▾', false],
+      ['⟲', false],
+      ['⟳ 90°', false],
+      ['−', false],
+      ['41%', false],
+      ['+', false],
+      ['⤢', false],
+    ]);
+
+    // `Ctrl+D` now duplicates `C01-Row1-03` on the visible floor plan without wiping the trace, and `Delete` removes the copy.
+    act(() => {
+      win.dispatch('keydown', { key: 'd', ctrlKey: true });
+    });
+    expect(useAppStore.getState().project.layouts[0]!.assignments.map((a) => a.label)).toEqual([
+      'C01-Row1-01',
+      'C01-Row1-03',
+      'C01-Row1-04',
+    ]);
+    act(() => {
+      win.dispatch('keydown', { key: 'Delete' });
+    });
+    expect(useAppStore.getState().project.layouts[0]!.assignments.map((a) => a.label)).toEqual([
+      'C01-Row1-01',
+      'C01-Row1-03',
+    ]);
+    expect(getSidebarTraceNames(container)).toEqual(['C01-Row1-01 → C01-Row1-03']);
   });
 });

@@ -141,9 +141,14 @@ export function LayoutModule() {
     [layouts],
   );
   const activePicked = picked && rackDesigns.some((d) => d.id === picked) ? picked : undefined;
+  const layoutTraces = useMemo(
+    () => (layout ? reconcileLayoutTraces(lib, designs, layout, allTraces) : []),
+    [lib, designs, layout, allTraces],
+  );
+  const shownTrace = tracing ? layoutTraces.find((t) => t.id === traceId) : undefined;
   const sel: LayoutSelection | undefined = (() => {
     const raw = active.sel;
-    if (!layout || !activeColo || dcOverview || !raw) return undefined;
+    if (!layout || !activeColo || dcOverview || shownTrace || !raw) return undefined;
     if (raw.kind === 'assignment') {
       const ids = raw.ids.filter((id) => activeColoRackIds?.has(id));
       return ids.length ? { kind: 'assignment', ids } : undefined;
@@ -227,25 +232,20 @@ export function LayoutModule() {
     [layout, setSel, openTrace],
   );
 
-  const layoutTraces = useMemo(
-    () => (layout ? reconcileLayoutTraces(lib, designs, layout, allTraces) : []),
-    [lib, designs, layout, allTraces],
-  );
   const crossSides = useMemo(
     () => (cabling ? [sides.a, sides.b] : tracing ? [traceSides.a?.assignmentId, traceSides.b?.assignmentId] : undefined),
     [cabling, tracing, sides.a, sides.b, traceSides.a?.assignmentId, traceSides.b?.assignmentId],
   );
-  const shownTrace = tracing ? layoutTraces.find((t) => t.id === traceId) : undefined;
   const dcOverviewMetrics = useMemo(
     () => (layout && dcOverview ? computeDcMetrics(lib, designs, layout) : undefined),
     [layout, dcOverview, lib, designs],
   );
   const editor = useLayoutEditor(lib, designs, layout, activeColo?.id);
   const dcShortcutTarget = useMemo(
-    () => (dcOverview ? { ids: selectedColoIds, onSelect: setSelectedColoIds } : undefined),
-    [dcOverview, selectedColoIds, setSelectedColoIds],
+    () => (dcOverview && !shownTrace ? { ids: selectedColoIds, onSelect: setSelectedColoIds } : undefined),
+    [dcOverview, shownTrace, selectedColoIds, setSelectedColoIds],
   );
-  useLayoutShortcuts(editor, sel, setSel, Boolean(layout), dcShortcutTarget);
+  useLayoutShortcuts(editor, sel, setSel, Boolean(layout && !shownTrace), dcShortcutTarget, Boolean(shownTrace));
 
   const create = () => {
     const l = newLayout(uniqueId(slugify('dc layout'), layouts.map((x) => x.id)), 'New DC layout');
@@ -306,11 +306,13 @@ export function LayoutModule() {
 
   const fitKey = !layout
     ? undefined
-    : dcOverview
-      ? `${layout.id}:dc:${layout.colos.length}:${layout.viewRotation ?? 0}`
-      : activeColo
-        ? `${layout.id}:${activeColo.id}:${activeColo.room.widthMm}x${activeColo.room.depthMm}:${layout.viewRotation ?? 0}:${shownTrace?.id ?? ''}`
-        : `${layout.id}:empty`;
+    : shownTrace
+      ? `${layout.id}:trace:${shownTrace.id}`
+      : dcOverview
+        ? `${layout.id}:dc:${layout.colos.length}:${layout.viewRotation ?? 0}`
+        : activeColo
+          ? `${layout.id}:${activeColo.id}:${activeColo.room.widthMm}x${activeColo.room.depthMm}:${layout.viewRotation ?? 0}`
+          : `${layout.id}:empty`;
 
   const exportName = !layout
     ? ''
@@ -355,9 +357,11 @@ export function LayoutModule() {
           <CanvasFrame title={canvasTitle}
             exportName={exportName}
             fitKey={fitKey}
-            toolbar={<LayoutToolbar layout={layout} coloId={activeColo?.id} editor={editor}
-              dcOverview={dcOverview} selectedColoIds={selectedColoIds} onSelectColos={setSelectedColoIds}
-              selection={sel} onSelect={setSel} />}
+            toolbar={!shownTrace && (
+              <LayoutToolbar layout={layout} coloId={activeColo?.id} editor={editor}
+                dcOverview={dcOverview} selectedColoIds={selectedColoIds} onSelectColos={setSelectedColoIds}
+                selection={sel} onSelect={setSel} />
+            )}
             viewControls={<>
               {shownTrace && (
                 <Button variant={hidePass ? 'primary' : 'default'} aria-pressed={hidePass}
@@ -373,9 +377,11 @@ export function LayoutModule() {
                 { value: 'cabling', label: 'Cabling', title: 'Cabling: cross-rack cables between racks (A / B sides in the right panel)' },
                 { value: 'tracing', label: 'Tracing', title: 'Topo tracing: trace what is connected from an A side, optionally to a B side' },
               ]} />
-              <CheckMenu label="View" items={LAYOUT_VIEW_ITEMS} hidden={hiddenView} onChange={setHiddenView} noBulk compact
-                title="Show or hide trays, floating trays, row labels and cable traces (drawing only; cables keep following hidden trays)" />
-              <LayoutViewControls editor={editor} />
+              {!shownTrace && (
+                <CheckMenu label="View" items={LAYOUT_VIEW_ITEMS} hidden={hiddenView} onChange={setHiddenView} noBulk compact
+                  title="Show or hide trays, floating trays, row labels and cable traces (drawing only; cables keep following hidden trays)" />
+              )}
+              {!shownTrace && <LayoutViewControls editor={editor} />}
             </>}>
             {(ref) => shownTrace ? (
               <TraceView ref={ref} lib={lib} designs={designs} layout={layout} trace={shownTrace} />

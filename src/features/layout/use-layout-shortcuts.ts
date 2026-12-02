@@ -10,15 +10,17 @@ export interface DcColoShortcutTarget {
   onSelect(ids: string[]): void;
 }
 
-/** Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo & redo, Ctrl+D duplicates and Delete removes the selected colos/racks/rows/aisles/trays/facilities (not while typing). */
+/** Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo & redo, Ctrl+D duplicates and Delete removes the selected colos/racks/rows/aisles/trays/facilities (not while typing or viewing a trace). */
 export function useLayoutShortcuts(
   editor: LayoutEditor,
   sel: LayoutSelection | undefined,
   setSel: (s: LayoutSelection | undefined) => void,
   active: boolean,
   dcColoSelection?: DcColoShortcutTarget,
+  disabled = false,
 ) {
   useEffect(() => {
+    if (disabled) return;
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (
@@ -77,5 +79,5 @@ export function useLayoutShortcuts(
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [editor, sel, setSel, active, dcColoSelection]);
+  }, [editor, sel, setSel, active, dcColoSelection, disabled]);
 }
