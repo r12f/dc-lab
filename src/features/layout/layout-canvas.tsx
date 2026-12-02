@@ -210,8 +210,8 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, coloId, editor
           nextCableWarnings.set(a.designId, rackDesignCableWarnings(lib, d));
           nextWidths.set(a.designId, tileWidthOf(lib, d));
         }
+        if (assignmentRole(lib, designs, a) === 'it') itDesigns.add(a.designId);
       }
-      if (assignmentRole(lib, designs, a) === 'it') itDesigns.add(a.designId);
     }
     const nextItDesignIndex = new Map([...itDesigns].sort().map((id, idx) => [id, idx]));
     const nextRowPower = new Map<string, number>();

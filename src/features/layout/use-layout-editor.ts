@@ -17,6 +17,7 @@ import {
   type Wall,
 } from '../../domain/layout/types';
 import { addDoor, clampDoor } from '../../domain/layout/doors';
+import { addColo as addColoTo, duplicateColos as duplicateColosIn, moveColo as moveColoIn, moveColos as moveColosIn, removeColos as removeColosIn } from '../../domain/layout/colos';
 import { rotateBy } from '../../domain/layout/view-rotation';
 import { addAisleAfter, addFacilityNear, addFloatingTray, addRowAfter, addTrayOver, type InsertAnchor } from '../../domain/layout/insert';
 import { assignmentProblem, type DesignLookup } from '../../domain/layout/tiles';
@@ -36,6 +37,8 @@ type Element = Row | Aisle | CableTray | Facility | Door;
 /** Commands on one DC layout (and its active colo). */
 export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcLayout | undefined, coloId?: string) {
   const update = useAppStore((s) => s.update);
+  const undo = useAppStore((s) => s.undo);
+  const redo = useAppStore((s) => s.redo);
   const mutate = (fn: (l: DcLayout) => DcLayout) => layout && update('layouts', layout.id, fn);
   const activeColoId = layout ? findColo(layout, coloId)?.id : undefined;
 
@@ -240,29 +243,75 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
   /** Replaces the layout's cross-rack cables. */
   const setCrossCables = (crossCables: DcLayout['crossCables']) => mutate((l) => ({ ...l, crossCables }));
   const setRoom = (room: Colo['room']) => mutateActiveColo((c) => resizeColoRoom(c, room));
+  const setColoRoomById = (id: string, room: Colo['room']) =>
+    mutate((l) => updateColo(l, id, (c) => resizeColoRoom(c, room)));
   const setWhitespace = (whitespace: Rect) => mutateActiveColo((c) => ({ ...c, whitespace }));
-  const rename = (name: string) => mutate((l) => ({ ...l, name }));
+  const rename = (name: string) => mutate((l) => (l.name === name ? l : { ...l, name }));
+  const addColo = () => add((l) => addColoTo(l));
+  const duplicateColos = (ids: readonly string[]): string[] => {
+    if (!layout) return [];
+    const r = duplicateColosIn(layout, ids);
+    if (r.ids.length) mutate(() => r.layout);
+    return r.ids;
+  };
+  const removeColos = (ids: readonly string[]) => mutate((l) => removeColosIn(l, ids));
+  const moveColo = (id: string, x: number, y: number) => mutate((l) => moveColoIn(l, id, x, y));
+  const moveColos = (moves: ReadonlyArray<{ id: string; x: number; y: number }>) =>
+    mutate((l) => moveColosIn(l, moves));
+  const renameColoById = (id: string, name: string) => mutate((l) => renameColoIn(l, id, name));
   const renameColo = (name: string) =>
     mutate((l) => {
       const target = findColo(l, activeColoId);
       return target ? renameColoIn(l, target.id, name) : l;
     });
+  const setColosPowerBudget = (ids: readonly string[], powerBudgetKw: number | undefined) =>
+    mutate((l) => {
+      const idSet = new Set(ids);
+      let changed = false;
+      const colos = l.colos.map((c) => {
+        if (!idSet.has(c.id)) return c;
+        if (powerBudgetKw === undefined) {
+          if (c.powerBudgetKw === undefined) return c;
+          changed = true;
+          const { powerBudgetKw: _dropped, ...rest } = c;
+          void _dropped;
+          return rest;
+        }
+        if (c.powerBudgetKw === powerBudgetKw) return c;
+        changed = true;
+        return { ...c, powerBudgetKw };
+      });
+      return changed ? { ...l, colos } : l;
+    });
+  const setColoPowerBudgetById = (id: string, powerBudgetKw: number | undefined) =>
+    setColosPowerBudget([id], powerBudgetKw);
   const setColoPowerBudget = (powerBudgetKw: number | undefined) =>
     mutateActiveColo((c) => {
       if (powerBudgetKw === undefined) {
+        if (c.powerBudgetKw === undefined) return c;
         const { powerBudgetKw: _dropped, ...rest } = c;
         void _dropped;
         return rest;
       }
-      return { ...c, powerBudgetKw };
+      return c.powerBudgetKw === powerBudgetKw ? c : { ...c, powerBudgetKw };
     });
+  const setColoPosition = (id: string, pos: Partial<Pick<Colo, 'x' | 'y'>>) =>
+    mutate((l) =>
+      updateColo(l, id, (c) => {
+        const nx = pos.x ?? c.x;
+        const ny = pos.y ?? c.y;
+        return nx === c.x && ny === c.y ? c : { ...c, x: nx, y: ny };
+      }),
+    );
   /** Turns the view 90° clockwise (+90) or counter-clockwise (-90); the plan data is unchanged. */
   const rotateView = (step: 90 | -90) => mutate((l) => ({ ...l, viewRotation: rotateBy(l.viewRotation, step) }));
 
   return useMemo(() => ({
     addRow, addAisle, addCrossAisle, addTray, addFloating, moveFloatingTray, addFacility, updateElement, updateElements, duplicate, removeElement, removeElements, reorder, setSequence, moveTray, moveFacility,
-    assign, assignTiles, duplicateRacks, unassign, unassignAll, moveRacks, changeDesign, relabel, setServes, setRoom, setWhitespace, rename, renameColo, setColoPowerBudget, setFacilityLinks, rotateView, addDoor: addDoorTo, moveDoor, setCrossCables, pickBomItem, setSiAdjustable,
-  }), [lib, designs, layout, activeColoId, update]);
+    assign, assignTiles, duplicateRacks, unassign, unassignAll, moveRacks, changeDesign, relabel, setServes, setRoom, setColoRoomById, setWhitespace, rename,
+    addColo, duplicateColos, removeColos, moveColo, moveColos, renameColo, renameColoById, setColoPowerBudget, setColoPowerBudgetById, setColosPowerBudget, setColoPosition,
+    setFacilityLinks, rotateView, addDoor: addDoorTo, moveDoor, setCrossCables, pickBomItem, setSiAdjustable, undo, redo,
+  }), [lib, designs, layout, activeColoId, update, undo, redo]);
 }
 
 export type LayoutEditor = ReturnType<typeof useLayoutEditor>;

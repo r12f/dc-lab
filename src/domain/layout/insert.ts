@@ -1,5 +1,8 @@
 import { uniqueId } from '../ids';
+import { addColo, COLO_GAP_MM, nextColoId, nextColoName } from './colos';
 import { clampFloatingTrayY, clampToRoom } from './geometry';
+
+export { addColo, COLO_GAP_MM, nextColoId, nextColoName };
 import { newAisle, newCrossAisle, newFacility, newFloatingTray, newRow, newTray, nextFacilityName } from './factory';
 import { computeFloorPlan } from './floor-plan';
 import {

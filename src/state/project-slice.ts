@@ -539,8 +539,41 @@ export function cascadeCatalogRemoval(
   return nextProject;
 }
 
+const MAX_UNDO_HISTORY = 50;
+
+function pushPast(past: readonly Project[], current: Project): Project[] {
+  return past.length >= MAX_UNDO_HISTORY
+    ? [...past.slice(past.length - MAX_UNDO_HISTORY + 1), current]
+    : [...past, current];
+}
+
+function reconcileSelectedAfterHistory(
+  selected: UiSlice['selected'] | undefined,
+  nextProject: Project,
+): Partial<Pick<UiSlice, 'selected'>> {
+  if (!selected) return {};
+  const layout =
+    selected.layout && nextProject.layouts.some((l) => l.id === selected.layout)
+      ? selected.layout
+      : nextProject.layouts[0]?.id;
+  const designer =
+    selected.designer && nextProject.rackDesigns.some((d) => d.id === selected.designer)
+      ? selected.designer
+      : undefined;
+  const topo =
+    selected.topo && nextProject.topologies.some((t) => t.id === selected.topo)
+      ? selected.topo
+      : undefined;
+  if (layout === selected.layout && designer === selected.designer && topo === selected.topo) return {};
+  return { selected: { ...selected, layout, designer, topo } };
+}
+
 export interface ProjectSlice {
   project: Project;
+  /** Undo snapshots prior to `project` (reset on `setProject`). */
+  past: Project[];
+  /** Redo snapshots following `undo` (cleared on new mutations or `setProject`). */
+  future: Project[];
   /** Monotonic counter incremented whenever `setProject` replaces the active project (`New`, `Open`, `Reload`). */
   projectEpoch: number;
   /** Per-layout generation counter incremented when a layout is created or deleted so recreated IDs never inherit stale UI state. */
@@ -551,6 +584,8 @@ export interface ProjectSlice {
   upsert<K extends ListKey>(key: K, item: ItemOf<K>): void;
   update<K extends ListKey>(key: K, id: string, fn: (item: ItemOf<K>) => ItemOf<K>): void;
   remove(key: ListKey, id: string): void;
+  undo(): void;
+  redo(): void;
   upsertPropertyDef(def: PropertyDef): void;
   removePropertyDef(id: string): void;
   /** Sets a custom property value on a built-in device/rack (stored in the project). */
@@ -561,6 +596,8 @@ export interface ProjectSlice {
 
 export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlice, 'selected'>>, [], [], ProjectSlice> = (set, get) => ({
   project: emptyProject(),
+  past: [],
+  future: [],
   projectEpoch: 0,
   layoutEpochs: {},
   setProject: (project) => {
@@ -569,6 +606,8 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
     useTopoExport.getState().cancel();
     set((s) => ({
       project: nextProject,
+      past: [],
+      future: [],
       projectEpoch: s.projectEpoch + 1,
       layoutEpochs: {},
       ...(s.selected
@@ -587,10 +626,19 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
     }));
   },
   importProject: (incoming) => {
-    set((s) => ({ project: syncLayoutCrossCables(pruneMissingVariantRefs(mergeProjects(s.project, incoming))) }));
+    set((s) => ({
+      project: syncLayoutCrossCables(pruneMissingVariantRefs(mergeProjects(s.project, incoming))),
+      past: pushPast(s.past, s.project),
+      future: [],
+    }));
     syncSessionTraces(get().project);
   },
-  renameProject: (name) => set((s) => ({ project: { ...s.project, name } })),
+  renameProject: (name) =>
+    set((s) =>
+      s.project.name === name
+        ? s
+        : { project: { ...s.project, name }, past: pushPast(s.past, s.project), future: [] },
+    ),
   upsert: (key, item) => {
     set((s) => {
       const normalized =
@@ -646,6 +694,8 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
       };
       return {
         project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject,
+        past: pushPast(s.past, s.project),
+        future: [],
         ...(key === 'layouts' && !exists ? { layoutEpochs: nextLayoutEpoch(s.layoutEpochs, normalized.id) } : {}),
       };
     });
@@ -655,20 +705,24 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
     set((s) => {
       const list = s.project[key] as { id: string }[];
       let strippedPassiveCable = false;
+      let listChanged = false;
       const nextList = list.map((i) => {
         if (i.id !== id) return i;
         const updated = (fn as (x: unknown) => { id: string })(i);
+        let finalItem: { id: string } = updated;
         if (key === 'cableMedia') {
           const norm = normalizeCableForType(updated as CableMedia);
           if (!isActiveCable(norm.type)) strippedPassiveCable = true;
-          return norm;
+          finalItem = norm;
+        } else if (key === 'devices') {
+          finalItem = pruneDeviceProfileSettings(normalizeDeviceForCategory(updated as DeviceDefinition));
+        } else if (key === 'racks') {
+          finalItem = normalizeRack(updated as RackTemplate);
         }
-        return key === 'devices'
-          ? pruneDeviceProfileSettings(normalizeDeviceForCategory(updated as DeviceDefinition))
-          : key === 'racks'
-            ? normalizeRack(updated as RackTemplate)
-            : updated;
+        if (finalItem !== i) listChanged = true;
+        return finalItem;
       });
+      if (!listChanged) return s;
       let variants = s.project.variants;
       if (
         strippedPassiveCable &&
@@ -686,7 +740,11 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
         [key]: nextList,
         ...(variants !== s.project.variants ? { variants } : {}),
       };
-      return { project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject };
+      return {
+        project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject,
+        past: pushPast(s.past, s.project),
+        future: [],
+      };
     });
     syncSessionTraces(get().project);
   },
@@ -694,20 +752,48 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
     if (key === 'layouts') useTraces.getState().removeLayout(id);
     set((s) => {
       const nextProject = cascadeCatalogRemoval(s.project, key, id);
+      const historyPatch = nextProject !== s.project ? { past: pushPast(s.past, s.project), future: [] as Project[] } : {};
       if (key === 'layouts') {
         return {
           project: nextProject,
+          ...historyPatch,
           layoutEpochs: nextLayoutEpoch(s.layoutEpochs, id),
           ...(s.selected && s.selected.layout === id ? { selected: { ...s.selected, layout: undefined } } : {}),
         };
       }
       if (key === 'rackDesigns' && s.selected?.designer === id) {
-        return { project: nextProject, selected: { ...s.selected, designer: undefined } };
+        return { project: nextProject, ...historyPatch, selected: { ...s.selected, designer: undefined } };
       }
       if (key === 'topologies' && s.selected?.topo === id) {
-        return { project: nextProject, selected: { ...s.selected, topo: undefined } };
+        return { project: nextProject, ...historyPatch, selected: { ...s.selected, topo: undefined } };
       }
-      return { project: nextProject };
+      return { project: nextProject, ...historyPatch };
+    });
+    syncSessionTraces(get().project);
+  },
+  undo: () => {
+    set((s) => {
+      if (s.past.length === 0) return s;
+      const prev = s.past[s.past.length - 1]!;
+      return {
+        project: prev,
+        past: s.past.slice(0, -1),
+        future: [s.project, ...s.future],
+        ...reconcileSelectedAfterHistory(s.selected, prev),
+      };
+    });
+    syncSessionTraces(get().project);
+  },
+  redo: () => {
+    set((s) => {
+      if (s.future.length === 0) return s;
+      const [next, ...restFuture] = s.future;
+      return {
+        project: next!,
+        past: pushPast(s.past, s.project),
+        future: restFuture,
+        ...reconcileSelectedAfterHistory(s.selected, next!),
+      };
     });
     syncSessionTraces(get().project);
   },
@@ -721,7 +807,7 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
         def.id,
         (v) => isValidPropertyValue(def, v),
       );
-      return { project: nextProject };
+      return { project: nextProject, past: pushPast(s.past, s.project), future: [] };
     }),
   removePropertyDef: (id) =>
     set((s) => ({
@@ -729,6 +815,8 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
         { ...s.project, propertyDefs: s.project.propertyDefs.filter((d) => d.id !== id) },
         id,
       ),
+      past: pushPast(s.past, s.project),
+      future: [],
     })),
   setBuiltinProperty: (itemId, propertyId, value) =>
     set((s) => {
@@ -752,6 +840,8 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
           ...s.project,
           builtinProperties: nextBuiltin,
         },
+        past: pushPast(s.past, s.project),
+        future: [],
       };
     }),
   setBuiltinProfiles: (deviceId, profiles) => {
@@ -763,7 +853,11 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
           ? { ...profiles, breakoutProfiles: pruneDeviceProfileSettings({ ...builtinDev, ...profiles }, true).breakoutProfiles }
           : profiles;
       } else delete next[deviceId];
-      return { project: syncLayoutCrossCables({ ...s.project, builtinProfiles: next }) };
+      return {
+        project: syncLayoutCrossCables({ ...s.project, builtinProfiles: next }),
+        past: pushPast(s.past, s.project),
+        future: [],
+      };
     });
     syncSessionTraces(get().project);
   },

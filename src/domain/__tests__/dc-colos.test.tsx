@@ -950,9 +950,12 @@ describe('DC Layout colos (dc-lab/layout@2): migration, multi-colo geometry/cabl
         activeRoot!.render(<LayoutModule />);
       });
 
-      // 1. Sidebar tree shows `Campus West` (`2 racks`) with `C01` (`1 racks`) and `C02` (`1 racks`) sub-items
+      // 1. Sidebar tree shows `Campus West` (`2 racks`) with `C01` (`1 racks`) and `C02` (`1 racks`) sub-items;
+      //    selecting the DC node opens the DC overview, and clicking `C01` opens `Campus West › C01`.
       const subItems = container.queryAll((el) => el.classList.contains('sidebar-subitem'));
       expect(subItems.map((el) => el.textContent)).toEqual(['C011 racks', 'C021 racks']);
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+      clickColoInSidebar('C01');
       expect(container.textContent).toContain('Campus West › C01');
 
       // 2. Cabling across colos: pick Side A in C01, switch to C02, pick Side B in C02, assign cross-colo cable

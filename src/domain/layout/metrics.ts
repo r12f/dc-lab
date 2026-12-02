@@ -24,6 +24,7 @@ import {
 import { cableAssemblyPowerW, cablePowerWPerEnd, deviceTypicalW, variantLabel, withItemSpecs } from '../items/variants';
 import type { BomLine } from '../bom/types';
 import type { DcLayout } from './types';
+import { coloOverlaps } from './colos';
 import { displayRackLabel, displayRowName, duplicateColoRowNames, duplicateLayoutNames } from './assign';
 import { assignmentProblem, tileWidthOf, type DesignLookup } from './tiles';
 import { computeFacilityLoads, facilityDevice } from './facility-load';
@@ -37,11 +38,13 @@ export interface ColoMetrics {
   rackCount: number;
   tilesUsed: number;
   totalTiles: number;
+  emptyRows: number;
   typicalW: number;
   maxW: number;
   weightKg: number;
   powerBudgetKw?: number;
   budgetW?: number;
+  spareW?: number;
   hasProblem?: boolean;
 }
 
@@ -101,9 +104,18 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
   }
   const EPS = 1e-9;
   const { duplicateRackLabels } = duplicateLayoutNames(layout);
+  const overlaps = coloOverlaps(layout);
   const reportedDupRacks = new Set<string>();
   const multiColo = layout.colos.length > 1;
-  const m: DcMetrics = { rackCount: 0, typicalW: 0, maxW: 0, weightKg: 0, colos: [], rows: [], warnings: [] };
+  const m: DcMetrics = {
+    rackCount: 0,
+    typicalW: 0,
+    maxW: 0,
+    weightKg: 0,
+    colos: [],
+    rows: [],
+    warnings: [...overlaps.warnings],
+  };
 
   for (const colo of layout.colos) {
     const coloName = colo.name.trim() || colo.id;
@@ -113,9 +125,11 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
       rackCount: 0,
       tilesUsed: 0,
       totalTiles: 0,
+      emptyRows: 0,
       typicalW: 0,
       maxW: 0,
       weightKg: 0,
+      ...(overlaps.ids.has(colo.id) ? { hasProblem: true } : {}),
       ...(colo.powerBudgetKw !== undefined
         ? { powerBudgetKw: colo.powerBudgetKw, budgetW: colo.powerBudgetKw * 1000 }
         : {}),
@@ -126,6 +140,7 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
     for (const row of colo.rows) {
       cm.totalTiles += row.tileCount;
       const inRow = index.byRow.get(row.id) ?? [];
+      if (inRow.length === 0) cm.emptyRows++;
       const r: RowMetrics = {
         rowId: row.id,
         coloId: colo.id,
@@ -216,9 +231,12 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
       m.rows.push(r);
     }
 
-    if (cm.budgetW !== undefined && cm.typicalW > cm.budgetW) {
-      cm.hasProblem = true;
-      m.warnings.push(`${coloName}: ${(cm.typicalW / 1000).toFixed(1)} kW exceeds ${colo.powerBudgetKw} kW budget`);
+    if (cm.budgetW !== undefined) {
+      cm.spareW = cm.budgetW - cm.typicalW;
+      if (cm.typicalW > cm.budgetW) {
+        cm.hasProblem = true;
+        m.warnings.push(`${coloName}: ${(cm.typicalW / 1000).toFixed(1)} kW exceeds ${colo.powerBudgetKw} kW budget`);
+      }
     }
 
     let facilityTypicalW = 0;
