@@ -1,8 +1,11 @@
 import type { Library } from '../library/library';
 import type { CableEndpoint, Placement, RackDesign } from '../design/types';
 import type { CableMedia } from '../optics/types';
-import { isDirectAttach } from '../optics/cable-types';
+import { isDirectAttach, isFiber } from '../optics/cable-types';
+import { defaultFibers } from '../optics/connectors';
+import { fiberMap } from '../optics/fiber-map';
 import { minEndpointReach, type EndpointReachLimit, type PortLeg } from '../ports/legs';
+import { directAttachPlugGbps } from '../ports/optic-match';
 import { cablePowerWPerEnd } from '../items/variants';
 import { bomItem } from '../design/bom-items';
 import { isBusbarFedDevice } from '../design/metrics';
@@ -182,6 +185,54 @@ function endFitsCross(
   return endFits(media, side, endpointLeg(lib, design, toEndpoint(e)));
 }
 
+export interface CrossCableOrientation {
+  readonly fromSide: 'a' | 'b';
+  readonly toSide: 'a' | 'b';
+}
+
+const DEFAULT_CROSS_ORIENTATION: CrossCableOrientation = { fromSide: 'a', toSide: 'b' };
+const REVERSE_CROSS_ORIENTATION: CrossCableOrientation = { fromSide: 'b', toSide: 'a' };
+
+function crossCableEndsDiffer(media: CableMedia): boolean {
+  return (
+    media.ends.a.count !== media.ends.b.count ||
+    media.ends.a.connector !== media.ends.b.connector ||
+    media.ends.a.gender !== media.ends.b.gender ||
+    media.ends.a.fibers !== media.ends.b.fibers ||
+    (isDirectAttach(media.type) && directAttachPlugGbps(media, 'a') !== directAttachPlugGbps(media, 'b'))
+  );
+}
+
+function resolveCrossCableOrientation(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  c: Pick<CrossRackCable, 'mediaId' | 'from' | 'to'>,
+  assignmentById?: ReadonlyMap<string, RackAssignment>,
+): CrossCableOrientation | undefined {
+  const media = lib.cableMedia.get(c.mediaId);
+  if (!media || !c.from.length || !c.to.length) return undefined;
+  const sideFits = (side: 'a' | 'b', ends: readonly CrossRackEnd[]) =>
+    ends.length <= media.ends[side].count &&
+    ends.every((e) => endFitsCross(lib, designs, layout, media, side, e, assignmentById));
+  if (sideFits('a', c.from) && sideFits('b', c.to)) return DEFAULT_CROSS_ORIENTATION;
+  if (crossCableEndsDiffer(media) && sideFits('b', c.from) && sideFits('a', c.to)) {
+    return REVERSE_CROSS_ORIENTATION;
+  }
+  return undefined;
+}
+
+/** Resolved `(fromSide, toSide)` cable-end orientation of a cross-rack cable (`a -> b` by default, `b -> a` when only reverse fits). */
+export function crossCableEndOrientation(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  c: Pick<CrossRackCable, 'mediaId' | 'from' | 'to'>,
+  assignmentById?: ReadonlyMap<string, RackAssignment>,
+): CrossCableOrientation {
+  return resolveCrossCableOrientation(lib, designs, layout, c, assignmentById) ?? DEFAULT_CROSS_ORIENTATION;
+}
+
 function rackCrossLegs(
   lib: Library,
   designs: DesignLookup,
@@ -248,10 +299,19 @@ export function applicableCrossCables(
   return pred ? all.filter((m) => pred(m, 'a') || pred(m, 'b')) : [];
 }
 
-/** Fibers of one cable: its stated fiber count, else connectors × fibers per connector of its A end. */
+/** Fibers of one cable: its stated fiber count, else its connected fiber count across A and B ends (0 on non-fiber cables). */
 export function cableFibers(media: CableMedia | undefined): number {
   if (!media) return 0;
-  return media.fiberCount ?? media.ends.a.count * (media.ends.a.fibers ?? 0);
+  if (media.fiberCount !== undefined) return media.fiberCount;
+  if (media.type !== undefined && !isFiber(media.type)) return 0;
+  const endTotal = (e: CableMedia['ends']['a'] | undefined) =>
+    e ? e.count * (e.fibers ?? defaultFibers(e.connector) ?? 0) : 0;
+  const a = media.ends?.a;
+  const b = media.ends?.b;
+  const totalA = endTotal(a);
+  const totalB = endTotal(b);
+  if (!a || !b || !totalA || !totalB) return totalA || totalB;
+  return fiberMap({ ...media, type: media.type ?? 'fiber-sm', mapping: media.mapping ?? 'straight' }).links.length;
 }
 
 // ------------------------------------------------------------------------------------------------ routing
@@ -580,7 +640,8 @@ export function crossTraces(
 /**
  * Drops cross-rack cables whose racks or placed devices are gone, whose ends are no longer marked cross-rack or
  * collide with in-rack cables, whose ends do not span two distinct racks without duplicate endpoints, or (when `lib`
- * is supplied) whose cable media no longer physically fits the configured ports (`Module Type` / `Speed / breakout`).
+ * is supplied) whose cable media no longer physically fits the configured ports or connector counts in either
+ * orientation (`A -> B` or `B -> A`).
  */
 export function pruneCrossCables(designs: DesignLookup, layout: DcLayout, lib?: Library): DcLayout {
   if (!layout.crossCables?.length) return layout;
@@ -645,10 +706,7 @@ export function pruneCrossCables(designs: DesignLookup, layout: DcLayout, lib?: 
     }
     if (!valid) { changed = true; continue; }
     if (lib) {
-      const media = lib.cableMedia.get(c.mediaId);
-      if (!media) { changed = true; continue; }
-      const fit = (side: 'a' | 'b', ends: CrossRackEnd[]) => ends.every((e) => endFitsCross(lib, designs, layout, media, side, e, assignmentById));
-      if (!((fit('a', normFrom) && fit('b', normTo)) || (fit('a', normTo) && fit('b', normFrom)))) {
+      if (!resolveCrossCableOrientation(lib, designs, layout, { mediaId: c.mediaId, from: normFrom, to: normTo }, assignmentById)) {
         changed = true;
         continue;
       }
@@ -866,8 +924,12 @@ export function crossCablePowerSplitByAssignment(
         addDelta(e.assignmentId, sideEndW, isBusbarEnd(e) ? sideEndW : 0);
       }
     };
-    addSide(c.from, media.ends.a.count);
-    addSide(c.to, media.ends.b.count);
+    const orient =
+      media.ends.a.count !== media.ends.b.count
+        ? crossCableEndOrientation(lib, designs, pruned, c, assignmentById)
+        : DEFAULT_CROSS_ORIENTATION;
+    addSide(c.from, media.ends[orient.fromSide].count);
+    addSide(c.to, media.ends[orient.toSide].count);
   }
   const usage = crossWiredPortUsage(lib, designs, pruned, true, lengths);
   for (const [assignmentId, byPlug] of usage.plugs) {

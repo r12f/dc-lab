@@ -637,16 +637,38 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
   update: (key, id, fn) => {
     set((s) => {
       const list = s.project[key] as { id: string }[];
+      let strippedPassiveCable = false;
       const nextList = list.map((i) => {
         if (i.id !== id) return i;
         const updated = (fn as (x: unknown) => { id: string })(i);
+        if (key === 'cableMedia') {
+          const norm = normalizeCableForType(updated as CableMedia);
+          if (!isActiveCable(norm.type)) strippedPassiveCable = true;
+          return norm;
+        }
         return key === 'devices'
           ? pruneDeviceProfileSettings(normalizeDeviceForCategory(updated as DeviceDefinition))
           : key === 'racks'
             ? normalizeRack(updated as RackTemplate)
             : updated;
       });
-      const nextProject = { ...s.project, [key]: nextList };
+      let variants = s.project.variants;
+      if (
+        strippedPassiveCable &&
+        variants.some((v) => v.target === 'cable' && v.itemId === id && v.specs?.typicalW !== undefined)
+      ) {
+        variants = variants.map((v) => {
+          if (v.target !== 'cable' || v.itemId !== id || v.specs?.typicalW === undefined) return v;
+          const { typicalW: _tw, ...restSpecs } = v.specs;
+          void _tw;
+          return { ...v, specs: Object.keys(restSpecs).length ? restSpecs : undefined };
+        });
+      }
+      const nextProject = {
+        ...s.project,
+        [key]: nextList,
+        ...(variants !== s.project.variants ? { variants } : {}),
+      };
       return { project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject };
     });
     syncSessionTraces(get().project);
