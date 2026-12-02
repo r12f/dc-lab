@@ -1743,4 +1743,93 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       g.IS_REACT_ACT_ENVIRONMENT = prevAct;
     }
   });
+
+  it('renders dedicated ToR and Spine rack plans without Shared badge in GenerateLayoutDialog when t1 role does not substring-match Spine', () => {
+    const srvRack = {
+      ...newDesign('acme-server-rack', 'Acme Server Rack', 'mgx-48ru', 'SRV'),
+      placements: Array.from({ length: 8 }, (_, i) =>
+        newPlacement(`gpu${i + 1}`, 'gpu-tray-1ru-lc-4x800g', `GPU${i + 1}`, { kind: 'rack', position: i + 1, face: 'front' }),
+      ),
+    };
+    const torRack = {
+      ...newDesign('acme-tor-rack', 'Acme ToR Rack', 'network-42ru-600', 'TOR'),
+      placements: Array.from({ length: 4 }, (_, i) =>
+        newPlacement(`tor${i + 1}`, 'switch-64x800g-osfp', `TOR${i + 1}`, { kind: 'rack', position: 1 + i * 2, face: 'front' }),
+      ),
+    };
+    const spineRack = {
+      ...newDesign('acme-spine-rack', 'Acme Spine Rack', 'network-42ru-600', 'SPN'),
+      placements: Array.from({ length: 2 }, (_, i) =>
+        newPlacement(`spn${i + 1}`, 'switch-64x800g-osfp', `SPN${i + 1}`, { kind: 'rack', position: 1 + i * 2, face: 'front' }),
+      ),
+    };
+
+    const source = [
+      'topology: clos-pod',
+      'version: 1',
+      'dc:',
+      '  colo_power_kw: 120',
+      'device_set_groups:',
+      '  server:',
+      '    role: server',
+      '    count: 32',
+      '    device_type: gpu-tray-1ru-lc-4x800g',
+      '    partitions:',
+      '      - { key: su, count: 4 }',
+      '    ports:',
+      '      nic: be{1-4}',
+      '  t0:',
+      '    role: tor',
+      '    count: 16',
+      '    device_type: switch-64x800g-osfp',
+      '    partitions:',
+      '      - { key: su, count: 4 }',
+      '    ports:',
+      '      down: osfp{1-8}',
+      '      up: { ports: "osfp{9-12}", optic: osfp-800g-dr8-ihs }',
+      '  t1:',
+      '    role: leaf',
+      '    count: 4',
+      '    device_type: switch-64x800g-osfp',
+      '    ports:',
+      '      down: { ports: "osfp{1-16}", optic: osfp-800g-dr8-ihs }',
+      'topo:',
+      '  - name: server-t0',
+      '    from: { group: server, key: "${su}", ports: nic }',
+      '    to:   { group: t0,     key: "${su}", ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+      '    cable: dac-800g',
+      '  - name: t0-t1',
+      '    from: { group: t0, ports: up }',
+      '    to:   { group: t1, ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+      '    cable: mpo16-smf',
+    ].join('\n');
+
+    const virtual = parseVirtual(source);
+    expect(virtual.problems).toEqual([]);
+    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+
+    const html = renderToStaticMarkup(
+      <GenerateLayoutDialog
+        topo={{ id: 'clos-pod', name: 'Clos Pod', source }}
+        virtual={virtual}
+        lib={lib}
+        rackDesigns={[srvRack, torRack, spineRack]}
+        existingLayouts={[]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    );
+
+    expect(html).not.toContain('Shared (');
+    expect(html).toContain('Acme Server Rack');
+    expect(html).toContain('Acme ToR Rack');
+    expect(html).toContain('Acme Spine Rack');
+    expect(html).toContain('32 → 4 racks');
+    expect(html).toContain('16 → 4 racks');
+    expect(html).toContain('4 → 2 racks');
+    expect(html).toContain('118.4 / 120 kW');
+    expect(html).toContain('112 / 120 kW');
+  });
 });
