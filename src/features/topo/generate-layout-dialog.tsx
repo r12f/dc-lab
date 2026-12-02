@@ -89,14 +89,28 @@ export function buildGeneratedLayoutCommit(opts: BuildGeneratedLayoutCommitOptio
   };
 
   const eff = synthesis.effectiveDcSpec;
+  const yamlDc = opts.virtual.dc;
+  const specDc = opts.dcSpec;
   let nextSource = opts.topo.source;
   if (opts.writeBackDeviceLabels !== false && synthesis.layout.assignments.length > 0) {
-    nextSource = setDcField(nextSource, 'colos', eff.colos);
-    nextSource = setDcField(nextSource, 'colo_power_kw', eff.coloPowerKw);
-    nextSource = setDcField(nextSource, 'row_blocks', eff.rowBlocks);
-    nextSource = setDcField(nextSource, 'rows_per_block', eff.rowsPerBlock);
-    nextSource = setDcField(nextSource, 'tiles_per_row', eff.tilesPerRow);
-    nextSource = setDcField(nextSource, 'row_power_kw', eff.rowPowerKw);
+    if (eff.colos !== undefined || yamlDc?.colos !== undefined) {
+      nextSource = setDcField(nextSource, 'colos', eff.colos);
+    }
+    if (eff.coloPowerKw !== undefined || yamlDc?.coloPowerKw !== undefined) {
+      nextSource = setDcField(nextSource, 'colo_power_kw', eff.coloPowerKw);
+    }
+    if (yamlDc?.rowBlocks !== undefined || specDc?.rowBlocks !== undefined) {
+      nextSource = setDcField(nextSource, 'row_blocks', eff.rowBlocks);
+    }
+    if (yamlDc?.rowsPerBlock !== undefined || specDc?.rowsPerBlock !== undefined) {
+      nextSource = setDcField(nextSource, 'rows_per_block', eff.rowsPerBlock);
+    }
+    if (yamlDc?.tilesPerRow !== undefined || specDc?.tilesPerRow !== undefined) {
+      nextSource = setDcField(nextSource, 'tiles_per_row', eff.tilesPerRow);
+    }
+    if (yamlDc?.rowPowerKw !== undefined || specDc?.rowPowerKw !== undefined) {
+      nextSource = setDcField(nextSource, 'row_power_kw', eff.rowPowerKw);
+    }
     nextSource = setPhysicalTopoSections(nextSource, {
       deviceLabels: synthesis.deviceLabels,
       mapping: synthesis.mapping,
@@ -140,13 +154,12 @@ export function GenerateLayoutDialog({
       }),
     [virtual, rackDesigns, lib],
   );
-  const initialDefaults = initialSynthesis.effectiveDcSpec;
   const initialInputColos = virtual.dc?.colos;
   const initialInputColoPowerKw = virtual.dc?.coloPowerKw;
-  const initialInputRowBlocks = virtual.dc?.rowBlocks ?? initialDefaults.rowBlocks;
-  const initialInputRowsPerBlock = virtual.dc?.rowsPerBlock ?? initialDefaults.rowsPerBlock;
-  const initialInputTilesPerRow = virtual.dc?.tilesPerRow ?? initialDefaults.tilesPerRow;
-  const initialInputRowPowerKw = virtual.dc?.rowPowerKw ?? initialDefaults.rowPowerKw;
+  const initialInputRowBlocks = virtual.dc?.rowBlocks;
+  const initialInputRowsPerBlock = virtual.dc?.rowsPerBlock;
+  const initialInputTilesPerRow = virtual.dc?.tilesPerRow;
+  const initialInputRowPowerKw = virtual.dc?.rowPowerKw;
 
   const [layoutName, setLayoutName] = useState(topo.name);
   const [writeBackDeviceLabels, setWriteBackDeviceLabels] = useState(true);
@@ -155,10 +168,18 @@ export function GenerateLayoutDialog({
   const [coloPowerKwRaw, setColoPowerKwRaw] = useState(() =>
     initialInputColoPowerKw !== undefined ? String(initialInputColoPowerKw) : '',
   );
-  const [rowBlocksRaw, setRowBlocksRaw] = useState(() => String(initialInputRowBlocks));
-  const [rowsPerBlockRaw, setRowsPerBlockRaw] = useState(() => String(initialInputRowsPerBlock));
-  const [tilesPerRowRaw, setTilesPerRowRaw] = useState(() => String(initialInputTilesPerRow));
-  const [rowPowerKwRaw, setRowPowerKwRaw] = useState(() => String(initialInputRowPowerKw));
+  const [rowBlocksRaw, setRowBlocksRaw] = useState(() =>
+    initialInputRowBlocks !== undefined ? String(initialInputRowBlocks) : '',
+  );
+  const [rowsPerBlockRaw, setRowsPerBlockRaw] = useState(() =>
+    initialInputRowsPerBlock !== undefined ? String(initialInputRowsPerBlock) : '',
+  );
+  const [tilesPerRowRaw, setTilesPerRowRaw] = useState(() =>
+    initialInputTilesPerRow !== undefined ? String(initialInputTilesPerRow) : '',
+  );
+  const [rowPowerKwRaw, setRowPowerKwRaw] = useState(() =>
+    initialInputRowPowerKw !== undefined ? String(initialInputRowPowerKw) : '',
+  );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
