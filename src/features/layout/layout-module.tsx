@@ -73,7 +73,8 @@ export function LayoutModule() {
 
   const layout = layouts.find((l) => l.id === selectedId);
   const activeColo = layout ? findColo(layout, coloByLayout[layout.id]) : undefined;
-  const dcOverview = Boolean(layout && mode === 'plan' && (!coloSubSelected || !activeColo));
+  if (!activeColo && coloSubSelected) setColoSubSelected(false);
+  const dcOverview = Boolean(layout && (!activeColo || (mode === 'plan' && !coloSubSelected)));
   const layoutGen = layout && Object.hasOwn(layoutEpochs, layout.id) ? layoutEpochs[layout.id] : 0;
   const layoutSessionKey = layout ? `${projectEpoch}:${layout.id}:${layoutGen}` : `${projectEpoch}:`;
 
@@ -186,12 +187,17 @@ export function LayoutModule() {
     [layoutSessionKey],
   );
   const setSelectedColoIds = useCallback(
-    (coloIds: string[]) =>
+    (coloIds: string[]) => {
       setScoped((cur) => ({
         ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, coloIds: [], traceSides: {}, sides: {} }),
         coloIds,
-      })),
-    [layoutSessionKey],
+      }));
+      if (mode !== 'plan' && coloIds.length === 1 && layout) {
+        setColoByLayout((prev) => ({ ...prev, [layout.id]: coloIds[0]! }));
+        setColoSubSelected(true);
+      }
+    },
+    [layout, layoutSessionKey, mode],
   );
   const setTraceSides = useCallback(
     (next: TraceSides) =>
@@ -239,7 +245,7 @@ export function LayoutModule() {
     () => (dcOverview ? { ids: selectedColoIds, onSelect: setSelectedColoIds } : undefined),
     [dcOverview, selectedColoIds, setSelectedColoIds],
   );
-  useLayoutShortcuts(editor, sel, setSel, Boolean(layout && (dcOverview || activeColo)), dcShortcutTarget);
+  useLayoutShortcuts(editor, sel, setSel, Boolean(layout), dcShortcutTarget);
 
   const create = () => {
     const l = newLayout(uniqueId(slugify('dc layout'), layouts.map((x) => x.id)), 'New DC layout');
@@ -345,7 +351,7 @@ export function LayoutModule() {
         />
       }
       canvas={
-        layout && (dcOverview || activeColo) ? (
+        layout ? (
           <CanvasFrame title={canvasTitle}
             exportName={exportName}
             fitKey={fitKey}
@@ -362,7 +368,7 @@ export function LayoutModule() {
                 <Button disabled={!Object.keys(traceOffsets[shownTrace.id] ?? {}).length}
                   title="Put every dragged block back in its automatic place" onClick={() => resetOffsets(shownTrace.id)}>↺ Reset layout</Button>
               )}
-              <Segmented label="View mode" value={mode} onChange={(m) => { setMode(m); if (m !== 'plan') setColoSubSelected(true); openTrace(undefined); }} options={[
+              <Segmented label="View mode" value={mode} onChange={(m) => { setMode(m); if (m !== 'plan' && activeColo) setColoSubSelected(true); openTrace(undefined); }} options={[
                 { value: 'plan', label: 'Layout', title: 'Layout: edit colos on the DC plan or rows, aisles, trays and racks inside a colo' },
                 { value: 'cabling', label: 'Cabling', title: 'Cabling: cross-rack cables between racks (A / B sides in the right panel)' },
                 { value: 'tracing', label: 'Tracing', title: 'Topo tracing: trace what is connected from an A side, optionally to a B side' },
