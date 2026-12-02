@@ -18,7 +18,7 @@ import { pruneCrossCables } from '../domain/layout/cross-cables';
 import { normalizeFacilityForKind } from '../domain/layout/facility-load';
 import { removeAssignments } from '../domain/layout/remove';
 import type { DesignLookup } from '../domain/layout/tiles';
-import type { Facility } from '../domain/layout/types';
+import type { DcLayout, Facility } from '../domain/layout/types';
 import { Library, type CatalogSet } from '../domain/library/library';
 import { isActiveCable, normalizeCableForType } from '../domain/optics/cable-types';
 import type { CableMedia } from '../domain/optics/types';
@@ -550,10 +550,14 @@ function pushPast(past: readonly Project[], current: Project): Project[] {
 function reconcileSelectedAfterHistory(
   selected: UiSlice['selected'] | undefined,
   nextProject: Project,
+  prevProject: Project,
 ): Partial<Pick<UiSlice, 'selected'>> {
   if (!selected) return {};
-  const layout =
-    selected.layout && nextProject.layouts.some((l) => l.id === selected.layout)
+  const prevLayoutIds = new Set(prevProject.layouts.map((l) => l.id));
+  const addedLayout = nextProject.layouts.find((l) => !prevLayoutIds.has(l.id));
+  const layout = addedLayout
+    ? addedLayout.id
+    : selected.layout && nextProject.layouts.some((l) => l.id === selected.layout)
       ? selected.layout
       : nextProject.layouts[0]?.id;
   const designer =
@@ -566,6 +570,23 @@ function reconcileSelectedAfterHistory(
       : undefined;
   if (layout === selected.layout && designer === selected.designer && topo === selected.topo) return {};
   return { selected: { ...selected, layout, designer, topo } };
+}
+
+function reconcileLayoutEpochsAfterHistory(
+  epochs: Record<string, number>,
+  prevProject: Project,
+  nextProject: Project,
+): Record<string, number> {
+  const prevIds = new Set(prevProject.layouts.map((l) => l.id));
+  const nextIds = new Set(nextProject.layouts.map((l) => l.id));
+  let out = epochs;
+  for (const id of prevIds) {
+    if (!nextIds.has(id)) out = nextLayoutEpoch(out, id);
+  }
+  for (const id of nextIds) {
+    if (!prevIds.has(id)) out = nextLayoutEpoch(out, id);
+  }
+  return out;
 }
 
 export interface ProjectSlice {
@@ -584,6 +605,8 @@ export interface ProjectSlice {
   upsert<K extends ListKey>(key: K, item: ItemOf<K>): void;
   update<K extends ListKey>(key: K, id: string, fn: (item: ItemOf<K>) => ItemOf<K>): void;
   remove(key: ListKey, id: string): void;
+  /** Atomically commits a synthesized or replaced `DcLayout` together with its topology YAML write-back as one undoable step. */
+  commitGeneratedLayout(layout: DcLayout, topoId: string, nextSource: string): void;
   undo(): void;
   redo(): void;
   upsertPropertyDef(def: PropertyDef): void;
@@ -771,15 +794,44 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
     });
     syncSessionTraces(get().project);
   },
+  commitGeneratedLayout: (layout, topoId, nextSource) => {
+    set((s) => {
+      const exists = s.project.layouts.some((l) => l.id === layout.id);
+      const layouts = exists
+        ? s.project.layouts.map((l) => (l.id === layout.id ? layout : l))
+        : [...s.project.layouts, layout];
+      let toposChanged = false;
+      const topologies = s.project.topologies.map((t) => {
+        if (t.id !== topoId || t.source === nextSource) return t;
+        toposChanged = true;
+        return { ...t, source: nextSource };
+      });
+      const nextProject: Project = {
+        ...s.project,
+        layouts,
+        ...(toposChanged ? { topologies } : {}),
+      };
+      return {
+        project: nextProject,
+        past: pushPast(s.past, s.project),
+        future: [],
+        layoutEpochs: nextLayoutEpoch(s.layoutEpochs, layout.id),
+        ...(s.selected ? { selected: { ...s.selected, layout: layout.id } } : {}),
+      };
+    });
+    syncSessionTraces(get().project);
+  },
   undo: () => {
     set((s) => {
       if (s.past.length === 0) return s;
       const prev = s.past[s.past.length - 1]!;
+      const layoutEpochs = reconcileLayoutEpochsAfterHistory(s.layoutEpochs, s.project, prev);
       return {
         project: prev,
         past: s.past.slice(0, -1),
         future: [s.project, ...s.future],
-        ...reconcileSelectedAfterHistory(s.selected, prev),
+        ...(layoutEpochs !== s.layoutEpochs ? { layoutEpochs } : {}),
+        ...reconcileSelectedAfterHistory(s.selected, prev, s.project),
       };
     });
     syncSessionTraces(get().project);
@@ -788,11 +840,13 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
     set((s) => {
       if (s.future.length === 0) return s;
       const [next, ...restFuture] = s.future;
+      const layoutEpochs = reconcileLayoutEpochsAfterHistory(s.layoutEpochs, s.project, next!);
       return {
         project: next!,
         past: pushPast(s.past, s.project),
         future: restFuture,
-        ...reconcileSelectedAfterHistory(s.selected, next!),
+        ...(layoutEpochs !== s.layoutEpochs ? { layoutEpochs } : {}),
+        ...reconcileSelectedAfterHistory(s.selected, next!, s.project),
       };
     });
     syncSessionTraces(get().project);
