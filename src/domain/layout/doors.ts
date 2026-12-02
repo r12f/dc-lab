@@ -52,6 +52,18 @@ export function nearestWallSpot(
   return { wall, offsetMm: snap(along - width / 2) };
 }
 
+/** Next free `"Door N"` name within a colo. */
+export function nextDoorName(doors: readonly Pick<Door, 'name'>[]): string {
+  const used = new Set<string>();
+  for (const d of doors) {
+    const t = d.name.trim();
+    if (t) used.add(t);
+  }
+  let n = doors.length + 1;
+  while (used.has(`Door ${n}`)) n++;
+  return `Door ${n}`;
+}
+
 /** Adds a 1.2 m entry door centred on the south wall, or next to the selected door on the same wall. */
 export function addDoor(l: DcLayout, nextTo?: string, coloId?: string): { layout: DcLayout; id: string } {
   const target = (coloId ? findColo(l, coloId) : undefined) ?? (nextTo ? coloOfElement(l, nextTo) : undefined) ?? l.colos[0];
@@ -59,10 +71,10 @@ export function addDoor(l: DcLayout, nextTo?: string, coloId?: string): { layout
   if (!target) return { id, layout: l };
   const ref = target.doors.find((d) => d.id === nextTo);
   const base: Door = ref
-    ? { id, name: `Door ${target.doors.length + 1}`, wall: ref.wall, offsetMm: ref.offsetMm + ref.widthMm + 1000, widthMm: ref.widthMm, kind: 'exit' }
+    ? { id, name: nextDoorName(target.doors), wall: ref.wall, offsetMm: ref.offsetMm + ref.widthMm + 1000, widthMm: ref.widthMm, kind: 'exit' }
     : {
         id,
-        name: target.doors.length ? `Door ${target.doors.length + 1}` : 'Entry',
+        name: target.doors.length ? nextDoorName(target.doors) : 'Entry',
         wall: 'south',
         offsetMm: snap(target.room.widthMm / 2 - 600),
         widthMm: 1200,

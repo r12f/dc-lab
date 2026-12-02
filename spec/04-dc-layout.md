@@ -125,7 +125,7 @@ A layout (`schema: "dc-lab/layout@2"`) models a whole data center (`DC › colo 
   - **Duplicate**: row copies (with their racks: automatic labels updated to the new row, hand-set labels sequentially suffixed so floor labels stay unique, and intra-selection Power/CDU `serves` + `crossCables` remapped to the copied racks while dropping references outside the duplicated rows) and aisle copies are appended at the **east end**
     of the sequence, in the originals' west-to-east order, so duplicating a row + aisle pattern repeats it;
     a tray copy goes over the next aisle east that has no tray of that kind; a facility copy is
-    offset 200 mm.
+    offset 200 mm; a door copy preserves its kind, opening direction, wall, and width beside the original on the same wall with a unique sequential name in its colo.
   - **Drag** a row (by its header) or an aisle sideways to **reorder** it in the sequence, or down / up into
     another row block; the plan re-packs live while dragging (cross aisles are not dragged). **Drag** a tray onto
     another aisle or cross aisle to move it there (the inspector also sets its offset). **Drag an aisle's east edge** (a cross
