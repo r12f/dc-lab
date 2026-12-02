@@ -19,12 +19,37 @@ Design the virtual topology first, then describe the physical facts, then map on
 ```yaml
 topology: <name>
 version: 1
-dc: { id: <dc id>, row_blocks?, rows_per_block?, tiles_per_row?, row_power_kw? } # optional
+dc: { id: <dc id>, colos?, colo_power_kw?, row_blocks?, rows_per_block?, tiles_per_row?, row_power_kw? } # optional
 scope: { ... }                 # optional
 device_set_groups: { ... }
 topo: [ ... ]
 device_labels: [ ... ]
 mapping: [ ... ]
+```
+
+### `dc`
+
+Optional top-level data center and per-colo specification, written in key order `id, colos, colo_power_kw, row_blocks, rows_per_block, tiles_per_row, row_power_kw`. Every colo in the DC has the same size (`row_blocks`, `rows_per_block`, `tiles_per_row`, and `row_power_kw` describe **one** colo).
+
+| Field | Meaning |
+|---|---|
+| `id` | optional: DC identifier (used by `{dc.id}` in `id_format`; defaults to `topology` name) |
+| `colos` | optional: number of fixed-size colos in the DC (positive integer `>= 1`). Without `colos`, the DC has as many colos as needed (`Generate Layout` decides). |
+| `colo_power_kw` | optional: power limit per colo in kW (positive number `> 0`). Without `colo_power_kw`, a colo has no colo-level power limit. |
+| `row_blocks` | optional: row blocks per colo (positive integer `>= 1`) |
+| `rows_per_block` | optional: rows per row block in one colo (positive integer `>= 1`) |
+| `tiles_per_row` | optional: rack tiles per row in one colo (positive integer `>= 1`) |
+| `row_power_kw` | optional: row power budget in kW per row in one colo (positive number `> 0`) |
+
+```yaml
+dc:
+  id: dc1
+  colos: 4
+  colo_power_kw: 30000
+  row_blocks: 4
+  rows_per_block: 10
+  tiles_per_row: 40
+  row_power_kw: 750
 ```
 
 ## Notation
@@ -293,8 +318,9 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
 - **Sidebar**: the project's topologies (+ New starts from the full example below, ⧉ duplicate, ✕ delete), and the
   selected one's `Topology name` (`topo.left-top.meta`). Under the list (divider draggable), the **inspector** (`topo.left-bottom`):
   - when nothing is selected in the diagram, **DC spec** (`topo.left-bottom.dc-spec`): edits top-level `dc:` in place
-    (`DC id`, `Row blocks`, `Rows / block`, `Tiles / row`, `Row power (kW)`) and shows derived hall totals (rows, rack
-    tiles, and hall power budget) when configured;
+    (`DC id`, `Colos`, `Colo power (kW)`, `Row blocks`, `Rows / block`, `Tiles / row`, `Row power (kW)`) and shows a
+    derived per-colo + DC total summary (e.g. `4 colos × 40 rows × 40 tiles · 30,000 kW per colo · 120,000 kW DC`) when
+    configured;
   - a device set group: name, role, count, `id_format`, category (switch, server, …: the current device type's, else every
     category), device type (the Devices module's types of that category with a port that is not power; the
     category only narrows the list, the file keeps `device_type: <id>`; the matched breakout profile under it), `rack_design`
@@ -525,7 +551,7 @@ mapping:
 A virtual topology can also synthesize an optimized `DC Layout` and populate its own `device_labels` and `mapping` sections automatically:
 
 1. **Floorplan & rack-design hints in YAML**:
-   - Optional top-level `dc:` keys (`id`, `row_blocks`, `rows_per_block`, `tiles_per_row`, `row_power_kw`) constrain hall geometry and row power budgets; unset fields are auto-derived from the rack count and peak rack power.
+   - Optional top-level `dc:` keys (`id`, `colos`, `colo_power_kw`, `row_blocks`, `rows_per_block`, `tiles_per_row`, `row_power_kw`) describe the DC's colo count, per-colo power limit, and per-colo row geometry / row power budgets (every colo has the same size; without `colos` `Generate Layout` uses as many colos as needed, without `colo_power_kw` a colo has no power limit, and unset row fields are auto-derived from the rack count and peak rack power).
    - Optional per-group `rack_design: <design-id>` pins a `device_set_group` to a specific `RackDesign` in the project (multiple groups may share a single multi-tier `RackDesign`); when omitted, the best matching `RackDesign` for the group's `device_type` is selected automatically.
 2. **`Generate Layout` dialog (`Topo Builder` canvas toolbar)**:
    - Previews total racks (IT racks plus auto-inserted CDU / power sidecars), hall dimensions, average cross-rack cable length, per-group `RackDesign` matches (including shared multi-tier racks and unused spare device slots), and capacity warnings.

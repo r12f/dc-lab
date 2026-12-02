@@ -877,7 +877,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         tilesPerRow: 2,
         rowPowerKw: 200,
       });
-      expect(formatDcSpecSummary(overflowParsed.dc)).toBe('4 rows · 8 rack tiles · 800 kW hall power budget');
+      expect(formatDcSpecSummary(overflowParsed.dc)).toBe('4 rows × 2 tiles per colo · 800 kW per colo');
 
       // 3. Clearing `Row blocks` and `Tiles / row` auto-sizes both instead of falling back to YAML `dc:`.
       const setInputValue = (inp: FakeElement, next: string) => {

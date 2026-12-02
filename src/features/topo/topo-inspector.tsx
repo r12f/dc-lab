@@ -17,6 +17,7 @@ import {
   setPartitionSizes,
   setPartitionSplit,
   topoDoc,
+  type DcField,
   type PartitionSizesEntries,
 } from '../../domain/topo/edit';
 import { expandSizesMap } from '../../domain/topo/partitions';
@@ -362,29 +363,37 @@ function acceptOptionalPositiveNumber(raw: string): boolean {
   return raw.trim() === '' || parseOptionalPositiveNumber(raw) !== undefined;
 }
 
-/** Derived hall totals note for `DcSpecPanel` when `dc` dimensions and/or power are configured. */
+function formatKw(kw: number): string {
+  const rounded = Math.abs(kw - Math.round(kw)) < 1e-9 ? Math.round(kw) : kw;
+  return Number.isInteger(rounded)
+    ? rounded.toLocaleString('en-US')
+    : rounded.toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
+/** Derived per-colo and DC total summary note for `DcSpecPanel` when `dc` dimensions and/or power are configured. */
 export function formatDcSpecSummary(dc: VirtualTopo['dc']): string | undefined {
   if (!dc) return undefined;
-  const { rowBlocks, rowsPerBlock, tilesPerRow, rowPowerKw } = dc;
-  const totalRows =
+  const { colos, coloPowerKw, rowBlocks, rowsPerBlock, tilesPerRow, rowPowerKw } = dc;
+  const rowsPerColo =
     rowBlocks !== undefined && rowsPerBlock !== undefined ? rowBlocks * rowsPerBlock : undefined;
   const parts: string[] = [];
-  if (totalRows !== undefined) {
-    parts.push(`${totalRows.toLocaleString('en-US')} ${totalRows === 1 ? 'row' : 'rows'}`);
+  if (rowsPerColo !== undefined) {
+    const dims: string[] = [];
+    if (colos !== undefined) {
+      dims.push(`${colos.toLocaleString('en-US')} ${colos === 1 ? 'colo' : 'colos'}`);
+    }
+    dims.push(`${rowsPerColo.toLocaleString('en-US')} ${rowsPerColo === 1 ? 'row' : 'rows'}`);
     if (tilesPerRow !== undefined) {
-      const totalTiles = totalRows * tilesPerRow;
-      parts.push(`${totalTiles.toLocaleString('en-US')} rack ${totalTiles === 1 ? 'tile' : 'tiles'}`);
+      dims.push(`${tilesPerRow.toLocaleString('en-US')} ${tilesPerRow === 1 ? 'tile' : 'tiles'}`);
     }
-    if (rowPowerKw !== undefined) {
-      const totalKw = totalRows * rowPowerKw;
-      const kwText = Number.isInteger(totalKw)
-        ? totalKw.toLocaleString('en-US')
-        : totalKw.toLocaleString('en-US', { maximumFractionDigits: 2 });
-      parts.push(`${kwText} kW hall power budget`);
-    }
+    const dimText = dims.join(' × ');
+    parts.push(colos === undefined ? `${dimText} per colo` : dimText);
   } else {
+    if (colos !== undefined) {
+      parts.push(`${colos.toLocaleString('en-US')} ${colos === 1 ? 'colo' : 'colos'}`);
+    }
     if (rowBlocks !== undefined) {
-      parts.push(`${rowBlocks.toLocaleString('en-US')} ${rowBlocks === 1 ? 'row block' : 'row blocks'}`);
+      parts.push(`${rowBlocks.toLocaleString('en-US')} ${rowBlocks === 1 ? 'row block' : 'row blocks'}/colo`);
     }
     if (rowsPerBlock !== undefined) {
       parts.push(`${rowsPerBlock.toLocaleString('en-US')} rows/block`);
@@ -393,7 +402,15 @@ export function formatDcSpecSummary(dc: VirtualTopo['dc']): string | undefined {
       parts.push(`${tilesPerRow.toLocaleString('en-US')} tiles/row`);
     }
     if (rowPowerKw !== undefined) {
-      parts.push(`${rowPowerKw} kW/row`);
+      parts.push(`${formatKw(rowPowerKw)} kW/row`);
+    }
+  }
+  const perColoKw =
+    coloPowerKw ?? (rowsPerColo !== undefined && rowPowerKw !== undefined ? rowsPerColo * rowPowerKw : undefined);
+  if (perColoKw !== undefined) {
+    parts.push(`${formatKw(perColoKw)} kW per colo`);
+    if (colos !== undefined) {
+      parts.push(`${formatKw(colos * perColoKw)} kW DC`);
     }
   }
   return parts.length > 0 ? parts.join(' · ') : undefined;
@@ -563,18 +580,29 @@ export const TopoInspector = memo(function TopoInspector(props: Props) {
 });
 
 function DcSpecPanel({ topoName, source, virtual, onSource, doc }: Props & { doc: Obj }) {
-  const liveDcText = (key: 'id' | 'row_blocks' | 'rows_per_block' | 'tiles_per_row' | 'row_power_kw'): string => {
+  const liveDcText = (key: DcField): string => {
     const raw = isObj(doc.dc) ? doc.dc[key] : undefined;
     return raw === undefined || raw === null || typeof raw === 'object' ? '' : String(raw);
   };
 
   const summary = formatDcSpecSummary({
     id: liveDcText('id').trim() || undefined,
+    colos: parseOptionalPositiveInt(liveDcText('colos')),
+    coloPowerKw: parseOptionalPositiveNumber(liveDcText('colo_power_kw')),
     rowBlocks: parseOptionalPositiveInt(liveDcText('row_blocks')),
     rowsPerBlock: parseOptionalPositiveInt(liveDcText('rows_per_block')),
     tilesPerRow: parseOptionalPositiveInt(liveDcText('tiles_per_row')),
     rowPowerKw: parseOptionalPositiveNumber(liveDcText('row_power_kw')),
   });
+
+  const normalizePosInt = (v: string): string => {
+    const n = parseOptionalPositiveInt(v);
+    return n === undefined ? '' : String(n);
+  };
+  const normalizePosNum = (v: string): string => {
+    const n = parseOptionalPositiveNumber(v);
+    return n === undefined ? '' : String(n);
+  };
 
   return (
     <div className="topo-insp">
@@ -594,23 +622,49 @@ function DcSpecPanel({ topoName, source, virtual, onSource, doc }: Props & { doc
         />
       </Field>
       <div className="row2">
+        <Field label="Colos">
+          <Draft
+            label="Colos"
+            title="Colos in the DC (dc.colos in YAML)"
+            placeholder="—"
+            value={liveDcText('colos')}
+            accept={acceptOptionalPositiveInt}
+            normalize={normalizePosInt}
+            onCommit={(v) => onSource(setDcField(source, 'colos', parseOptionalPositiveInt(v)))}
+          />
+        </Field>
+        <Field label="Colo power (kW)">
+          <Draft
+            label="Colo power (kW)"
+            title="Colo power budget in kW (dc.colo_power_kw in YAML)"
+            placeholder="—"
+            value={liveDcText('colo_power_kw')}
+            accept={acceptOptionalPositiveNumber}
+            normalize={normalizePosNum}
+            onCommit={(v) => onSource(setDcField(source, 'colo_power_kw', parseOptionalPositiveNumber(v)))}
+          />
+        </Field>
+      </div>
+      <div className="row2">
         <Field label="Row blocks">
           <Draft
             label="Row blocks"
-            title="Row blocks (dc.row_blocks in YAML)"
+            title="Row blocks per colo (dc.row_blocks in YAML)"
             placeholder="—"
             value={liveDcText('row_blocks')}
             accept={acceptOptionalPositiveInt}
+            normalize={normalizePosInt}
             onCommit={(v) => onSource(setDcField(source, 'row_blocks', parseOptionalPositiveInt(v)))}
           />
         </Field>
         <Field label="Rows / block">
           <Draft
             label="Rows / block"
-            title="Rows per block (dc.rows_per_block in YAML)"
+            title="Rows per block in each colo (dc.rows_per_block in YAML)"
             placeholder="—"
             value={liveDcText('rows_per_block')}
             accept={acceptOptionalPositiveInt}
+            normalize={normalizePosInt}
             onCommit={(v) => onSource(setDcField(source, 'rows_per_block', parseOptionalPositiveInt(v)))}
           />
         </Field>
@@ -619,27 +673,29 @@ function DcSpecPanel({ topoName, source, virtual, onSource, doc }: Props & { doc
         <Field label="Tiles / row">
           <Draft
             label="Tiles / row"
-            title="Tiles per row (dc.tiles_per_row in YAML)"
+            title="Tiles per row in each colo (dc.tiles_per_row in YAML)"
             placeholder="—"
             value={liveDcText('tiles_per_row')}
             accept={acceptOptionalPositiveInt}
+            normalize={normalizePosInt}
             onCommit={(v) => onSource(setDcField(source, 'tiles_per_row', parseOptionalPositiveInt(v)))}
           />
         </Field>
         <Field label="Row power (kW)">
           <Draft
             label="Row power (kW)"
-            title="Row power budget in kW (dc.row_power_kw in YAML)"
+            title="Row power budget in kW in each colo (dc.row_power_kw in YAML)"
             placeholder="—"
             value={liveDcText('row_power_kw')}
             accept={acceptOptionalPositiveNumber}
+            normalize={normalizePosNum}
             onCommit={(v) => onSource(setDcField(source, 'row_power_kw', parseOptionalPositiveNumber(v)))}
           />
         </Field>
       </div>
       {summary && (
-        <p className="muted topo-insp-note" aria-label="DC hall summary">
-          {`Hall summary: ${summary}`}
+        <p className="muted topo-insp-note" aria-label="DC summary">
+          {summary}
         </p>
       )}
     </div>

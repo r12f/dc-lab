@@ -18,7 +18,14 @@ const scalarStr = (v: YamlValue | undefined): string =>
 /** Top-level keys of a topology file, in the order it writes them. */
 export const TOP_KEYS = ['topology', 'version', 'dc', 'device_set_groups', 'topo', 'device_labels', 'mapping'];
 
-export type DcField = 'id' | 'row_blocks' | 'rows_per_block' | 'tiles_per_row' | 'row_power_kw';
+export type DcField =
+  | 'id'
+  | 'colos'
+  | 'colo_power_kw'
+  | 'row_blocks'
+  | 'rows_per_block'
+  | 'tiles_per_row'
+  | 'row_power_kw';
 
 export type LabelMatchClause = Record<string, string | string[]>;
 
@@ -57,7 +64,7 @@ const linksOf = (d: Obj): YamlValue[] => (Array.isArray(d.topo) ? d.topo : []);
 const mappingOf = (d: Obj): YamlValue[] => (Array.isArray(d.mapping) ? d.mapping : []);
 const SIDES = ['from', 'to'] as const;
 
-const DC_EDIT_ORDER = [...TOP_KEYS, ...DC_KEYS];
+export const DC_EDIT_ORDER = [...TOP_KEYS, ...DC_KEYS];
 
 function normalizeDcFieldValue(field: DcField, value: string | number | undefined): string | number | undefined {
   if (value === undefined) return undefined;
@@ -75,13 +82,13 @@ function normalizeDcFieldValue(field: DcField, value: string | number | undefine
 }
 
 /**
- * Sets (or removes when blank/undefined) a field of the top-level `dc` map (`id`, `row_blocks`, `rows_per_block`,
- * `tiles_per_row`, `row_power_kw`), removing `dc:` altogether when all keys become empty.
+ * Sets (or removes when blank/undefined) a field of the top-level `dc` map (`id`, `colos`, `colo_power_kw`,
+ * `row_blocks`, `rows_per_block`, `tiles_per_row`, `row_power_kw`), removing `dc:` altogether when all keys become empty.
  */
 export function setDcField(src: string, field: DcField, value: string | number | undefined): string {
   const normalized = normalizeDcFieldValue(field, value);
+  const dc = topoDoc(src).dc;
   if (normalized === undefined) {
-    const dc = topoDoc(src).dc;
     if (dc === undefined) return src;
     if (!isObj(dc)) return setYamlIn(src, ['dc'], undefined, { order: TOP_KEYS });
     const restKeys = Object.keys(dc).filter((k) => k !== field);
@@ -91,7 +98,26 @@ export function setDcField(src: string, field: DcField, value: string | number |
     if (!Object.hasOwn(dc, field)) return src;
     return setYamlIn(src, ['dc', field], undefined, { order: DC_EDIT_ORDER });
   }
-  return setYamlIn(src, ['dc', field], normalized, { order: DC_EDIT_ORDER });
+  const out = setYamlIn(src, ['dc', field], normalized, { order: DC_EDIT_ORDER });
+  if (isObj(dc) && !Object.hasOwn(dc, field) && out.split(/\r?\n/).length === src.split(/\r?\n/).length) {
+    const nextDc = topoDoc(out).dc;
+    if (isObj(nextDc)) {
+      const keys = Object.keys(nextDc);
+      const rank = (k: string) => {
+        const idx = DC_KEYS.indexOf(k);
+        return idx < 0 ? Infinity : idx;
+      };
+      const outOfOrder = keys.some((k, i) => i > 0 && rank(k) < rank(keys[i - 1]));
+      if (outOfOrder) {
+        const ordered: Obj = {};
+        for (const k of [...keys].sort((a, b) => rank(a) - rank(b))) {
+          ordered[k] = nextDc[k];
+        }
+        return setYamlIn(src, ['dc'], ordered, { order: TOP_KEYS, depth: 0 });
+      }
+    }
+  }
+  return out;
 }
 
 /** Sets (or removes when blank/undefined) the top-level `dc.id` of a topology file. */
