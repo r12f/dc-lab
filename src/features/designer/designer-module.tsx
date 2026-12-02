@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useAppStore } from '../../state/store';
+import { reservedRackDesignIds } from '../../state/use-catalog-editor';
 import { useLibrary } from '../../state/use-library';
 import { newDesign } from '../../domain/design/factory';
 import { slugify, uniqueId } from '../../domain/ids';
@@ -48,15 +49,18 @@ export function DesignerModule() {
   const issueCount = design ? designIssues(lib, design).count : 0;
 
   const create = (name: string, templateId: string, abbr: string) => {
-    const d = newDesign(uniqueId(slugify(name), designs.map((x) => x.id)), name, templateId, abbr);
+    const taken = reservedRackDesignIds(useAppStore.getState().project, designs.map((x) => x.id));
+    const d = newDesign(uniqueId(slugify(name), taken), name, templateId, abbr);
     upsert('rackDesigns', d);
     select('designer', d.id);
     setCreating(false);
   };
   const duplicate = (id: string) => {
-    const src = designs.find((d) => d.id === id);
+    const project = useAppStore.getState().project;
+    const src = project.rackDesigns.find((d) => d.id === id) ?? designs.find((d) => d.id === id);
     if (!src) return;
-    const copy = { ...structuredClone(src), id: uniqueId(`${src.id}-copy`, designs.map((x) => x.id)), name: `${src.name} (copy)` };
+    const taken = reservedRackDesignIds(project, designs.map((x) => x.id));
+    const copy = { ...structuredClone(src), id: uniqueId(slugify(`${src.id}-copy`), taken), name: `${src.name} (copy)` };
     upsert('rackDesigns', copy);
     select('designer', copy.id);
   };
@@ -110,7 +114,16 @@ export function DesignerModule() {
           onSelect={(id) => { select('designer', id); setPlacementId(undefined); }}
           onNew={() => setCreating(true)}
           onDuplicate={duplicate}
-          onDelete={(id) => { remove('rackDesigns', id); select('designer', undefined); }}
+          onDelete={(id) => {
+            remove('rackDesigns', id);
+            select('designer', undefined);
+            setFilterBy((m) => {
+              if (!Object.hasOwn(m, id)) return m;
+              const { [id]: _drop, ...rest } = m;
+              void _drop;
+              return rest;
+            });
+          }}
           emptyText="Create a rack design from a template."
           header={creating && <NewDesignForm lib={lib} onCreate={create} onCancel={() => setCreating(false)} />}
           lower={design && <DevicePalette lib={lib} rack={lib.racks.get(design.templateId)} onAdd={(id) => {

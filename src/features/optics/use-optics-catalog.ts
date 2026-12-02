@@ -3,7 +3,7 @@ import type { ItemCollection, Library } from '../../domain/library/library';
 import { slugify, uniqueId } from '../../domain/ids';
 import type { PropertyValue } from '../../domain/properties/types';
 import { useAppStore } from '../../state/store';
-import { duplicateCatalogItemVariants } from '../../state/use-catalog-editor';
+import { duplicateCatalogItemVariants, reservedCatalogIds } from '../../state/use-catalog-editor';
 import { fromKey, toKey, type CatalogRef, type OpticsCatalog } from './catalog-ref';
 
 const STORE_KEY = { optic: 'optics', cable: 'cableMedia' } as const;
@@ -23,17 +23,20 @@ export function useOpticsCatalog(lib: Library) {
   const choose = (r: CatalogRef | undefined) => select('optics', r && toKey(r));
   const save = (catalog: OpticsCatalog, item: CatalogItem) => upsert(STORE_KEY[catalog], item as never);
   const create = (catalog: OpticsCatalog, baseId: string, build: (id: string) => CatalogItem) => {
-    const item = build(uniqueId(slugify(baseId), collection(catalog).ids()));
+    const taken = reservedCatalogIds(useAppStore.getState().project, STORE_KEY[catalog], collection(catalog).ids());
+    const item = build(uniqueId(slugify(baseId), taken));
     save(catalog, item);
     choose({ catalog, id: item.id });
   };
   const duplicate = (r: CatalogRef) => {
     const src = collection(r.catalog).get(r.id);
     if (!src) return;
+    const project = useAppStore.getState().project;
     const cloned = structuredClone(src) as CatalogItem & { properties?: Record<string, PropertyValue> };
     const srcProps = cloned.properties;
     delete cloned.properties;
-    const copy = { ...cloned, id: uniqueId(slugify(`${src.id}-copy`), collection(r.catalog).ids()), name: `${src.name} (copy)` };
+    const taken = reservedCatalogIds(project, STORE_KEY[r.catalog], collection(r.catalog).ids());
+    const copy = { ...cloned, id: uniqueId(slugify(`${src.id}-copy`), taken), name: `${src.name} (copy)` };
     save(r.catalog, copy);
     duplicateCatalogItemVariants(
       useAppStore.getState().project,

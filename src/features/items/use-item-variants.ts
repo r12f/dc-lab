@@ -49,15 +49,20 @@ export function useItemVariants(lib: Library) {
     return isGenericVariant(v);
   };
 
+  const takenVariantIds = () => [
+    ...lib.variants.ids(),
+    ...useAppStore.getState().project.variants.map((x) => x.id),
+  ];
+
   const add = (target: ItemTarget, itemId: string): string => {
-    const id = uniqueId(slugify(`${itemId}-item`), lib.variants.ids());
+    const id = uniqueId(slugify(`${itemId}-item`), takenVariantIds());
     save({ id, name: id, target, itemId, vendor: '', model: '', properties: {} });
     return id;
   };
   const canDuplicate = (v: ItemVariant) => !isGenericVariant(v);
   const duplicate = (v: ItemVariant): string => {
     if (!canDuplicate(v)) return v.id;
-    const id = uniqueId(slugify(`${v.itemId}-item`), lib.variants.ids());
+    const id = uniqueId(slugify(`${v.itemId}-item`), takenVariantIds());
     save({ ...structuredClone(v), id, model: v.model ? `${v.model} (copy)` : '' });
     return id;
   };
