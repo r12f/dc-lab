@@ -4,13 +4,14 @@ import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, CableRoute, Placement, RackDesign } from '../../domain/design/types';
 import type { DeviceDefinition, PortFace, PortGroup } from '../../domain/device/types';
 import { applicableCables, deviceFaceSeenFrom, endpointKey, endpointLeg, pickDefaultCable, planCable, splitSelection, usedConnectors } from '../../domain/design/cable-assign';
-import { estimateLengthM } from '../../domain/design/cabling';
+import { cableRunEndOrientation, estimateLengthM } from '../../domain/design/cabling';
 import { endpointLabel } from '../../domain/design/connectors';
 import { designIssues } from '../../domain/design/issues';
 import { expandPlacements, isUnmountedPlacement, isUnmountedPlacementInstance } from '../../domain/design/placement';
 import { resolvePlacedPort } from '../../domain/design/optics';
 import { cableGroupsOnFace, drawOrder, faceRows, formatPortRef, groupCols, portCell, portName } from '../../domain/device/ports';
-import { isDirectAttach, isFiberShuffle } from '../../domain/optics/cable-types';
+import { isDirectAttach } from '../../domain/optics/cable-types';
+import { cableConnectorPairs } from '../../domain/optics/fiber-map';
 import { minEndpointReach, portLegs, type PortLeg } from '../../domain/ports/legs';
 import { groupTitle } from '../devices/drawing/group-title';
 import { unitsIn } from '../../domain/units';
@@ -25,7 +26,7 @@ import type { DesignEditor } from './use-design-editor';
 import type { SideName } from '../../domain/rack/side-elements';
 import { memoByDesign } from '../../domain/design/memo';
 import { deviceShown, isUnfiltered, runShown, type ViewFilter } from '../../domain/design/device-filter';
-import { crossRackKeys, toggleCrossRack } from '../../domain/design/cross-rack';
+import { canonicalEndpoint, crossRackKeys, toggleCrossRack } from '../../domain/design/cross-rack';
 import { focusedRuns, routeCablingLines, type CablingFace, type CablingLine, type LegAnchor } from './cabling-lines';
 
 interface Props {
@@ -288,13 +289,17 @@ export function computeCablingLayout(
   const lines = routeCablingLines(
     shownCables,
     anchors,
-    endpointKey,
+    (ep) => endpointKey(canonicalEndpoint(lib, design, ep)),
     channels,
     BAND_Y,
-    (r) => {
-      const m = lib.cableMedia.get(r.mediaId);
-      return !!m && isFiberShuffle(m);
-    },
+    undefined,
+    (r) =>
+      cableConnectorPairs(
+        lib.cableMedia.get(r.mediaId),
+        r.from.length,
+        r.to.length,
+        cableRunEndOrientation(lib, design, r).fromSide,
+      ),
   );
   // Tall enough for every device and every routed line (lines below the last device turn in the gap under it).
   const height = Math.max(y, SECTION_H + 30, ...devices.map((d) => d.y + d.h + ROW_GAP),

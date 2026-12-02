@@ -60,6 +60,131 @@ export function fiberMap(c: CableMedia): FiberSummary {
   return { links, unusedA: totalA - links.length, unusedB: totalB - links.length, pairs };
 }
 
+/**
+ * Connector pairs `(i, j)` (`0`-based) between `n` A-side connectors and `m` B-side connectors:
+ * - `shuffle = true`: all-to-all mesh (`[0..n-1] × [0..m-1]`);
+ * - `shuffle = false`: straight in-order interval overlap (`1:1` when `n === m`, `1:k` / `k:1` when one count divides
+ *   the other, and ordered proportional overlap such as `8` pairs for `4 × 6` when neither divides the other).
+ */
+export function cablePairs(n: number, m: number, shuffle = false): [number, number][] {
+  const out: [number, number][] = [];
+  if (n <= 0 || m <= 0) return out;
+  if (shuffle) {
+    for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) out.push([i, j]);
+    return out;
+  }
+  for (let i = 0; i < n; i++) {
+    const jStart = Math.floor((i * m) / n);
+    const jEnd = Math.floor(((i + 1) * m - 1) / n);
+    for (let j = jStart; j <= jEnd; j++) out.push([i, j]);
+  }
+  return out;
+}
+
+interface CachedNativePairs {
+  readonly type: CableMedia['type'];
+  readonly mapping: CableMedia['mapping'];
+  readonly aCount: number;
+  readonly aConnector: string;
+  readonly aFibers: number | undefined;
+  readonly bCount: number;
+  readonly bConnector: string;
+  readonly bFibers: number | undefined;
+  readonly forward: readonly [number, number][];
+  readonly reverse: readonly [number, number][];
+}
+
+const nativePairsCache = new WeakMap<CableMedia, CachedNativePairs>();
+
+function getNativeStraightPairs(c: CableMedia): CachedNativePairs {
+  const { a, b } = c.ends;
+  const cur = nativePairsCache.get(c);
+  if (
+    cur &&
+    cur.type === c.type &&
+    cur.mapping === c.mapping &&
+    cur.aCount === a.count &&
+    cur.aConnector === a.connector &&
+    cur.aFibers === a.fibers &&
+    cur.bCount === b.count &&
+    cur.bConnector === b.connector &&
+    cur.bFibers === b.fibers
+  ) {
+    return cur;
+  }
+  let forward: [number, number][];
+  if (isFiber(c.type)) {
+    const fm = fiberMap(c);
+    if (fm.links.length > 0) {
+      forward = [];
+      for (let i = 0; i < fm.pairs.length; i++) {
+        const row = fm.pairs[i];
+        for (let j = 0; j < row.length; j++) {
+          if (row[j] > 0) forward.push([i, j]);
+        }
+      }
+    } else {
+      forward = cablePairs(a.count, b.count, false);
+    }
+  } else {
+    forward = cablePairs(a.count, b.count, false);
+  }
+  const reverse: [number, number][] = forward.map(([i, j]) => [j, i]);
+  reverse.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  const next: CachedNativePairs = {
+    type: c.type,
+    mapping: c.mapping,
+    aCount: a.count,
+    aConnector: a.connector,
+    aFibers: a.fibers,
+    bCount: b.count,
+    bConnector: b.connector,
+    bFibers: b.fibers,
+    forward,
+    reverse,
+  };
+  nativePairsCache.set(c, next);
+  return next;
+}
+
+/**
+ * Connected `(fromIndex, toIndex)` (`0`-based) connector pairs for a cable run or cross-rack cable with `n` `from`
+ * endpoints and `m` `to` endpoints oriented with `fromSide` (`'a'` = `ends.a -> ends.b`, `'b'` = reversed `ends.b -> ends.a`):
+ * - optical shuffle cables (`isFiberShuffle`): all-to-all mesh (`n × m`);
+ * - straight cables within the matched cable ends' connector counts: connected `(A, B)` pairs from `fiberMap(media)`
+ *   (or straight lane pairs for non-fiber / zero-fiber media), transposed when `fromSide === 'b'` and restricted to
+ *   `[0..n-1] × [0..m-1]` so conversion trunks (`4x MPO-12F` to `6x MPO-8F`), asymmetric unused-fiber trunks, and
+ *   partially populated trunks match `Optics & Cables` (`optics.canvas.viewport`) 1:1;
+ * - unknown media or over-count faulty runs (`n > maxFrom || m > maxTo`): straight `cablePairs(n, m, false)`.
+ */
+export function cableConnectorPairs(
+  media: CableMedia | undefined,
+  n: number,
+  m: number,
+  fromSide: 'a' | 'b' = 'a',
+): [number, number][] {
+  if (n <= 0 || m <= 0) return [];
+  if (!media) return cablePairs(n, m, false);
+  if (isFiberShuffle(media)) return cablePairs(n, m, true);
+  const toSide = fromSide === 'a' ? 'b' : 'a';
+  const maxFrom = media.ends[fromSide].count;
+  const maxTo = media.ends[toSide].count;
+  if (maxFrom <= 0 || maxTo <= 0 || n > maxFrom || m > maxTo) {
+    return cablePairs(n, m, false);
+  }
+  const native = getNativeStraightPairs(media);
+  const pairs = fromSide === 'a' ? native.forward : native.reverse;
+  if (n === maxFrom && m === maxTo) {
+    return pairs.map(([i, j]): [number, number] => [i, j]);
+  }
+  const out: [number, number][] = [];
+  for (let k = 0; k < pairs.length; k++) {
+    const [i, j] = pairs[k];
+    if (i < n && j < m) out.push([i, j]);
+  }
+  return out;
+}
+
 /** Short description of an end, e.g. "4x MPO-8 (male)". */
 export function describeEnd(e: CableEnd): string {
   return `${e.count}x ${genderedConnector(e.connector, e.gender)}`;

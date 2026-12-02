@@ -120,6 +120,8 @@ export interface ResolvedCableAssembly {
   readonly mediaId: string;
   readonly from: readonly CableEndpoint[];
   readonly to: readonly CableEndpoint[];
+  /** Cable end (`'a'` by default, `'b'` when an asymmetric cable is oriented in reverse) attached to `from`. */
+  readonly fromSide?: 'a' | 'b';
 }
 
 const EMPTY_ASSEMBLIES: readonly ResolvedCableAssembly[] = [];
@@ -463,6 +465,7 @@ function getCompatibleCablesIndex(lib: Library, design: RackDesign): CompatibleC
           mediaId: run.mediaId,
           from: run.from,
           to: run.to,
+          fromSide: boundRes.orient.fromSide,
         },
       ]);
     }
@@ -1005,6 +1008,7 @@ function getCompatibleCablesIndex(lib: Library, design: RackDesign): CompatibleC
                 mediaId: run.mediaId,
                 from: fromPerCable[qIdx],
                 to: toPerCable[qIdx],
+                fromSide: chosen.orient.fromSide,
               });
             }
             assembliesByRun.set(run, runAssemblies);
