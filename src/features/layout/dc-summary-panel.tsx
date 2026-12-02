@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useMemo } from 'react';
 import { displayRackLabel, displayRowName } from '../../domain/layout/assign';
 import { formatTiles } from '../../domain/layout/tiles';
 import type { Library } from '../../domain/library/library';
@@ -11,6 +11,7 @@ import { buildAssignmentIndex, infraGroups } from '../../domain/layout/infra';
 import { formatPower, formatWeight } from '../../domain/units';
 import { Section } from '../../ui/fields';
 import { StatGrid, WarningList } from '../../ui/stat-grid';
+import { formatColoKw } from './dc-canvas';
 import type { LayoutEditor } from './use-layout-editor';
 import type { BomLine } from '../../domain/bom/types';
 
@@ -65,9 +66,37 @@ function dcBomTree(lib: Library, designs: DesignLookup, layout: DcLayout): BomNo
   };
 }
 
-export function DcSummaryPanel({ lib, designs, layout, editor }: { lib: Library; designs: DesignLookup; layout: DcLayout; editor?: LayoutEditor }) {
-  const m = computeDcMetrics(lib, designs, layout);
-  const { rowById, coloByRowId } = buildRowMaps(layout);
+export interface DcSummaryPanelProps {
+  lib: Library;
+  designs: DesignLookup;
+  layout: DcLayout;
+  metrics?: ReturnType<typeof computeDcMetrics>;
+  editor?: LayoutEditor;
+  selectedColoIds?: readonly string[];
+  onSelectColo?(coloId: string): void;
+  onOpenColo?(coloId: string): void;
+}
+
+export function DcSummaryPanel({
+  lib,
+  designs,
+  layout,
+  metrics: metricsProp,
+  editor,
+  selectedColoIds,
+  onSelectColo,
+  onOpenColo,
+}: DcSummaryPanelProps) {
+  const m = useMemo(
+    () => metricsProp ?? computeDcMetrics(lib, designs, layout),
+    [metricsProp, lib, designs, layout],
+  );
+  const { rowById, coloByRowId } = useMemo(() => buildRowMaps(layout), [layout]);
+  const bomRoot = useMemo(() => dcBomTree(lib, designs, layout), [lib, designs, layout]);
+  const selectedSet = useMemo(
+    () => (selectedColoIds?.length ? new Set(selectedColoIds) : undefined),
+    [selectedColoIds],
+  );
   const multiColo = layout.colos.length > 1;
   return (
     <>
@@ -80,19 +109,38 @@ export function DcSummaryPanel({ lib, designs, layout, editor }: { lib: Library;
         ]} />
         {m.colos.length > 0 && (
           <div className="inspector-table-scroll">
-            <table className="table">
-              <thead><tr><th>Colo</th><th className="num">Racks</th><th className="num">Tiles</th><th className="num">IT power / budget</th></tr></thead>
+            <table className="table" data-per-colo-table="">
+              <thead>
+                <tr>
+                  <th>Colo</th>
+                  <th className="num">Racks</th>
+                  <th className="num">IT kW</th>
+                  <th className="num">Budget kW</th>
+                  <th className="num">Spare kW</th>
+                  <th className="num">Tiles</th>
+                  <th className="num">Empty rows</th>
+                </tr>
+              </thead>
               <tbody>
                 {m.colos.map((c) => {
                   const over = c.budgetW !== undefined && c.typicalW > c.budgetW;
+                  const active = Boolean(selectedSet?.has(c.coloId));
+                  const rowCls = [over || c.hasProblem ? 'warn' : '', active ? 'active' : ''].filter(Boolean).join(' ');
                   return (
-                    <tr key={c.coloId} className={over || c.hasProblem ? 'warn' : ''}>
+                    <tr
+                      key={c.coloId}
+                      className={rowCls || undefined}
+                      style={onSelectColo ? { cursor: 'pointer' } : undefined}
+                      onClick={onSelectColo ? () => onSelectColo(c.coloId) : undefined}
+                      onDoubleClick={onOpenColo ? () => onOpenColo(c.coloId) : undefined}
+                    >
                       <td>{c.name}</td>
                       <td className="num">{c.rackCount}</td>
+                      <td className="num">{formatColoKw(c.typicalW / 1000)}</td>
+                      <td className="num">{c.powerBudgetKw !== undefined ? formatColoKw(c.powerBudgetKw) : '—'}</td>
+                      <td className="num">{c.spareW !== undefined ? formatColoKw(c.spareW / 1000) : '—'}</td>
                       <td className="num">{`${formatTiles(c.tilesUsed)} / ${c.totalTiles}`}</td>
-                      <td className="num">
-                        {c.budgetW !== undefined ? `${formatPower(c.typicalW)} / ${formatPower(c.budgetW)}` : formatPower(c.typicalW)}
-                      </td>
+                      <td className="num">{c.emptyRows}</td>
                     </tr>
                   );
                 })}
@@ -100,31 +148,33 @@ export function DcSummaryPanel({ lib, designs, layout, editor }: { lib: Library;
             </table>
           </div>
         )}
-        <div className="inspector-table-scroll">
-          <table className="table">
-            <thead><tr><th>Row</th><th className="num">Tiles</th><th className="num">Power / budget</th><th className="num">PDU draw</th></tr></thead>
-            <tbody>
-              {m.rows.map((r) => {
-                const row = rowById.get(r.rowId);
-                const colo = coloByRowId.get(r.rowId);
-                const rowDisplay = row ? displayRowName(row) : r.rowId;
-                return (
-                  <tr key={r.rowId} className={r.typicalW > r.budgetW || r.hasProblem ? 'warn' : ''}>
-                    <td>{multiColo && colo ? `${colo.name.trim() || colo.id} · ${rowDisplay}` : rowDisplay}</td>
-                    <td className="num">{`${formatTiles(r.tilesUsed)} / ${row?.tileCount ?? 0}`}</td>
-                    <td className="num">{`${formatPower(r.typicalW)} / ${formatPower(r.budgetW)}`}</td>
-                    <td className="num" title="Max power drawn from PDUs (power racks excluded)">{r.pduCount ? `${r.demandKw.toFixed(1)} kW / ${r.pduCount} PDU` : '—'}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        {m.rows.length > 0 && (
+          <div className="inspector-table-scroll">
+            <table className="table">
+              <thead><tr><th>Row</th><th className="num">Tiles</th><th className="num">Power / budget</th><th className="num">PDU draw</th></tr></thead>
+              <tbody>
+                {m.rows.map((r) => {
+                  const row = rowById.get(r.rowId);
+                  const colo = coloByRowId.get(r.rowId);
+                  const rowDisplay = row ? displayRowName(row) : r.rowId;
+                  return (
+                    <tr key={r.rowId} className={r.typicalW > r.budgetW || r.hasProblem ? 'warn' : ''}>
+                      <td>{multiColo && colo ? `${colo.name.trim() || colo.id} · ${rowDisplay}` : rowDisplay}</td>
+                      <td className="num">{`${formatTiles(r.tilesUsed)} / ${row?.tileCount ?? 0}`}</td>
+                      <td className="num">{`${formatPower(r.typicalW)} / ${formatPower(r.budgetW)}`}</td>
+                      <td className="num" title="Max power drawn from PDUs (power racks excluded)">{r.pduCount ? `${r.demandKw.toFixed(1)} kW / ${r.pduCount} PDU` : '—'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
         <InfraTable lib={lib} designs={designs} layout={layout} />
         <WarningList warnings={m.warnings} />
       </Section>
       <Section title="DC BOM">
-        <BomTreeTable filename={layout.id} root={dcBomTree(lib, designs, layout)}
+        <BomTreeTable filename={layout.id} root={bomRoot}
           itemsOf={(id) => lib.variants.of(id)} onPick={editor?.pickBomItem} onSiAdjustable={editor?.setSiAdjustable} />
       </Section>
     </>

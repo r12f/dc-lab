@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '../../ui/button';
+import { useAppStore } from '../../state/store';
 import type { LayoutEditor } from './use-layout-editor';
 import { isElementSelection, type ElementKind, type LayoutSelection } from './selection';
 import type { DcLayout } from '../../domain/layout/types';
@@ -9,6 +10,9 @@ interface Props {
   layout: DcLayout;
   coloId?: string;
   editor: LayoutEditor;
+  dcOverview?: boolean;
+  selectedColoIds?: readonly string[];
+  onSelectColos?(ids: string[]): void;
   selection?: LayoutSelection;
   onSelect(sel: LayoutSelection | undefined): void;
 }
@@ -20,8 +24,68 @@ interface AddMenuItem {
   run(): void;
 }
 
-/** Canvas title-bar edit actions: "+ Add ▾" (rows, aisles, trays, facilities, doors), duplicate, delete. */
-export function LayoutToolbar({ layout, coloId, editor, selection, onSelect }: Props) {
+function UndoButton({ editor }: { editor: LayoutEditor }) {
+  const canUndo = useAppStore((s) => s.past.length > 0);
+  return (
+    <Button disabled={!canUndo} title="Undo (Ctrl+Z)" onClick={() => editor.undo()}>
+      Undo
+    </Button>
+  );
+}
+
+/** Canvas title-bar edit actions: DC overview (`+ Colo`, Duplicate, Delete, Undo) or floor plan (`+ Add ▾`, Duplicate, Delete, Undo). */
+export function LayoutToolbar({
+  layout,
+  coloId,
+  editor,
+  dcOverview = false,
+  selectedColoIds,
+  onSelectColos,
+  selection,
+  onSelect,
+}: Props) {
+  if (dcOverview) {
+    const coloCount = selectedColoIds?.length ?? 0;
+    return (
+      <div className="toolbar-group">
+        <Button
+          variant="primary"
+          title="Add an empty colo east of the rightmost colo"
+          onClick={() => {
+            const id = editor.addColo();
+            if (id) onSelectColos?.([id]);
+          }}
+        >
+          + Colo
+        </Button>
+        <Button
+          disabled={!coloCount}
+          title="Ctrl+D"
+          onClick={() => {
+            if (!selectedColoIds?.length) return;
+            const ids = editor.duplicateColos(selectedColoIds);
+            if (ids.length) onSelectColos?.(ids);
+          }}
+        >
+          {`Duplicate${coloCount > 1 ? ` (${coloCount})` : ''}`}
+        </Button>
+        <Button
+          variant="danger"
+          disabled={!coloCount}
+          title="Delete"
+          onClick={() => {
+            if (!selectedColoIds?.length) return;
+            editor.removeColos(selectedColoIds);
+            onSelectColos?.([]);
+          }}
+        >
+          Delete
+        </Button>
+        <UndoButton editor={editor} />
+      </div>
+    );
+  }
+
   const elements = isElementSelection(selection) ? selection : undefined;
   const racks = selection?.kind === 'assignment' ? selection.ids : undefined;
   const n = elements?.ids.length ?? racks?.length ?? 0;
@@ -67,6 +131,7 @@ export function LayoutToolbar({ layout, coloId, editor, selection, onSelect }: P
           else if (racks) editor.unassignAll(racks);
           onSelect(undefined);
         }}>Delete</Button>
+      <UndoButton editor={editor} />
     </div>
   );
 }

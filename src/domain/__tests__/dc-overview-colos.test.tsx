@@ -1,0 +1,977 @@
+import { act } from 'react';
+import type { Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SHIPPED_CATALOG } from './catalog-fixture';
+import { Library } from '../library/library';
+import { emptyProject, type Project } from '../project/types';
+import { newDesign } from '../design/factory';
+import { newPlacement } from '../design/placement';
+import { toggleCrossRack } from '../design/cross-rack';
+import type { RackDesign } from '../design/types';
+import { newColo, newFacility, newLayout, newRow } from '../layout/factory';
+import { assignTiles } from '../layout/assign';
+import {
+  addColo,
+  COLO_GAP_MM,
+  coloOverlaps,
+  duplicateColo,
+  moveColo,
+  removeColo,
+} from '../layout/colos';
+import { floorWarnings } from '../layout/floor-plan';
+import {
+  coloPairTraces,
+  estimateRackPairLengthM,
+  planCrossCables,
+} from '../layout/cross-cables';
+import { buildDcBomGroups, computeDcMetrics } from '../layout/metrics';
+import type { Colo, DcLayout } from '../layout/types';
+import { useTraces } from '../../state/traces';
+
+interface FakeDomEvent {
+  type: string;
+  bubbles: boolean;
+  cancelable: boolean;
+  defaultPrevented: boolean;
+  button: number;
+  buttons: number;
+  pointerId: number;
+  clientX: number;
+  clientY: number;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  key: string;
+  target: FakeNode | null;
+  srcElement: FakeNode | null;
+  currentTarget: FakeNode | null;
+  preventDefault(): void;
+  stopPropagation(): void;
+}
+
+type Listener = (ev: FakeDomEvent) => void;
+
+class FakeStyle {
+  private props = new Map<string, string>();
+  [key: string]: unknown;
+  setProperty(name: string, value: string): void {
+    this.props.set(name, String(value));
+    this[name] = String(value);
+  }
+  getPropertyValue(name: string): string {
+    return this.props.get(name) ?? (typeof this[name] === 'string' ? (this[name] as string) : '');
+  }
+  removeProperty(name: string): void {
+    this.props.delete(name);
+    delete this[name];
+  }
+}
+
+class FakeClassList {
+  constructor(private readonly owner: FakeElement) {}
+  private tokens(): string[] {
+    return (this.owner.getAttribute('class') ?? '').split(/\s+/).filter(Boolean);
+  }
+  contains(cls: string): boolean {
+    return this.tokens().includes(cls);
+  }
+}
+
+class FakeNode {
+  nodeType = 1;
+  nodeName = 'DIV';
+  parentNode: FakeNode | null = null;
+  childNodes: FakeNode[] = [];
+  ownerDocument: FakeDocument | null = null;
+  protected captureListeners = new Map<string, Set<Listener>>();
+  protected bubbleListeners = new Map<string, Set<Listener>>();
+
+  get parentElement(): FakeElement | null {
+    return this.parentNode instanceof FakeElement ? this.parentNode : null;
+  }
+  get firstChild(): FakeNode | null {
+    return this.childNodes[0] ?? null;
+  }
+  get nextSibling(): FakeNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx >= 0 && idx + 1 < this.parentNode.childNodes.length ? this.parentNode.childNodes[idx + 1]! : null;
+  }
+  appendChild<T extends FakeNode>(child: T): T {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  insertBefore<T extends FakeNode>(child: T, refNode: FakeNode | null): T {
+    if (!refNode) return this.appendChild(child);
+    const idx = this.childNodes.indexOf(refNode);
+    if (idx < 0) return this.appendChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.splice(idx, 0, child);
+    return child;
+  }
+  removeChild<T extends FakeNode>(child: T): T {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  addEventListener(type: string, fn: Listener, options?: boolean | { capture?: boolean }): void {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    const map = capture ? this.captureListeners : this.bubbleListeners;
+    let set = map.get(type);
+    if (!set) {
+      set = new Set();
+      map.set(type, set);
+    }
+    set.add(fn);
+  }
+  removeEventListener(type: string, fn: Listener, options?: boolean | { capture?: boolean }): void {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+    const map = capture ? this.captureListeners : this.bubbleListeners;
+    map.get(type)?.delete(fn);
+  }
+  dispatch(type: string, extra: Partial<FakeDomEvent> = {}): FakeDomEvent {
+    let stopped = false;
+    const ev: FakeDomEvent = {
+      type,
+      bubbles: extra.bubbles ?? true,
+      cancelable: extra.cancelable ?? true,
+      defaultPrevented: false,
+      button: extra.button ?? 0,
+      buttons: extra.buttons ?? 1,
+      pointerId: extra.pointerId ?? 1,
+      clientX: extra.clientX ?? 0,
+      clientY: extra.clientY ?? 0,
+      ctrlKey: extra.ctrlKey ?? false,
+      metaKey: extra.metaKey ?? false,
+      shiftKey: extra.shiftKey ?? false,
+      altKey: extra.altKey ?? false,
+      key: extra.key ?? '',
+      target: this,
+      srcElement: this,
+      currentTarget: this,
+      preventDefault() {
+        ev.defaultPrevented = true;
+      },
+      stopPropagation() {
+        stopped = true;
+      },
+    };
+    const chain: FakeNode[] = [];
+    for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) chain.push(cur);
+    for (let i = chain.length - 1; i >= 0 && !stopped; i--) {
+      ev.currentTarget = chain[i]!;
+      for (const fn of [...(chain[i]!.captureListeners.get(type) ?? [])]) fn(ev);
+    }
+    for (let i = 0; i < chain.length && !stopped; i++) {
+      ev.currentTarget = chain[i]!;
+      for (const fn of [...(chain[i]!.bubbleListeners.get(type) ?? [])]) fn(ev);
+      if (!ev.bubbles) break;
+    }
+    return ev;
+  }
+  get textContent(): string {
+    return this.childNodes.map((c) => c.textContent).join('');
+  }
+  set textContent(val: string) {
+    for (const c of this.childNodes) c.parentNode = null;
+    this.childNodes = val ? [new FakeText(val, this.ownerDocument)] : [];
+  }
+}
+
+class FakeText extends FakeNode {
+  override nodeType = 3;
+  override nodeName = '#text';
+  data: string;
+  constructor(text: string, doc: FakeDocument | null) {
+    super();
+    this.data = text;
+    this.ownerDocument = doc;
+  }
+  override get textContent(): string {
+    return this.data;
+  }
+  override set textContent(val: string) {
+    this.data = val;
+  }
+}
+
+class FakeElement extends FakeNode {
+  tagName: string;
+  namespaceURI: string;
+  style = new FakeStyle();
+  classList = new FakeClassList(this);
+  attrs = new Map<string, string>();
+  disabled = false;
+  checked = false;
+  selected = false;
+  defaultSelected = false;
+  type = 'text';
+  oninput: null = null;
+  onchange: null = null;
+  private _value = '';
+
+  constructor(tag: string, doc: FakeDocument, ns = 'http://www.w3.org/1999/xhtml') {
+    super();
+    this.namespaceURI = ns;
+    this.tagName = ns === 'http://www.w3.org/1999/xhtml' ? tag.toUpperCase() : tag;
+    this.nodeName = this.tagName;
+    this.ownerDocument = doc;
+  }
+  get className(): string {
+    return this.attrs.get('class') ?? '';
+  }
+  set className(v: string) {
+    this.attrs.set('class', String(v));
+  }
+  get value(): string {
+    return this._value;
+  }
+  set value(v: string) {
+    this._value = String(v);
+  }
+  get options(): FakeElement[] {
+    return this.queryAll((el) => el.tagName === 'OPTION');
+  }
+  setAttribute(name: string, val: string): void {
+    this.attrs.set(name, String(val));
+    if (name === 'disabled') this.disabled = true;
+    if (name === 'value') this._value = String(val);
+    if (name === 'type') this.type = String(val);
+  }
+  removeAttribute(name: string): void {
+    this.attrs.delete(name);
+    if (name === 'disabled') this.disabled = false;
+  }
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+  getAttributeNames(): string[] {
+    return [...this.attrs.keys()];
+  }
+  get attributes(): Array<{ name: string; value: string }> {
+    return [...this.attrs.entries()].map(([name, value]) => ({ name, value }));
+  }
+  hasAttribute(name: string): boolean {
+    return this.attrs.has(name);
+  }
+  focus(): void {
+    if (this.ownerDocument) this.ownerDocument.activeElement = this;
+    this.dispatch('focusin', { bubbles: true });
+  }
+  blur(): void {
+    if (this.ownerDocument?.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body;
+    this.dispatch('focusout', { bubbles: true });
+  }
+  getBoundingClientRect() {
+    return { x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 600, width: 900, height: 600, toJSON: () => ({}) };
+  }
+  getScreenCTM() {
+    return null;
+  }
+  querySelector(selector: string): FakeElement | null {
+    const attrValMatch = /^\[([\w-]+)="([^"]*)"\]$/.exec(selector);
+    if (attrValMatch) {
+      return this.queryAll((el) => el.getAttribute(attrValMatch[1]!) === attrValMatch[2]!)[0] ?? null;
+    }
+    const attrMatch = /^\[([\w-]+)\]$/.exec(selector);
+    if (attrMatch) {
+      return this.queryAll((el) => el.getAttribute(attrMatch[1]!) !== null)[0] ?? null;
+    }
+    const tag = selector.toLowerCase();
+    return this.queryAll((el) => el.tagName.toLowerCase() === tag)[0] ?? null;
+  }
+  setPointerCapture(): void {}
+  releasePointerCapture(): void {}
+  closest(tag: string): FakeElement | null {
+    const want = tag.toLowerCase();
+    for (let cur: FakeElement | null = this; cur; cur = cur.parentElement) {
+      if (cur.tagName.toLowerCase() === want) return cur;
+    }
+    return null;
+  }
+  queryAll(pred: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const walk = (n: FakeNode) => {
+      for (const c of n.childNodes) {
+        if (c instanceof FakeElement) {
+          if (pred(c)) out.push(c);
+          walk(c);
+        }
+      }
+    };
+    walk(this);
+    return out;
+  }
+}
+
+class FakeIFrameElement extends FakeElement {}
+
+class FakeDocument extends FakeNode {
+  override nodeType = 9;
+  override nodeName = '#document';
+  documentElement: FakeElement;
+  body: FakeElement;
+  activeElement: FakeElement | null = null;
+  oninput: null = null;
+  defaultView: FakeNode & Record<string, unknown>;
+
+  constructor() {
+    super();
+    this.ownerDocument = this;
+    this.documentElement = new FakeElement('html', this);
+    this.body = new FakeElement('body', this);
+    this.documentElement.appendChild(this.body);
+    this.appendChild(this.documentElement);
+    this.activeElement = this.body;
+    const view = new FakeNode() as FakeNode & Record<string, unknown>;
+    view.document = this;
+    view.HTMLIFrameElement = FakeIFrameElement;
+    this.defaultView = view;
+  }
+  createElement(tag: string): FakeElement {
+    return new FakeElement(tag, this);
+  }
+  createElementNS(ns: string, tag: string): FakeElement {
+    return new FakeElement(tag, this, ns);
+  }
+  createTextNode(text: string): FakeText {
+    return new FakeText(text, this);
+  }
+}
+
+let activeRoot: Root | null = null;
+let resetStoreFn: (() => void) | null = null;
+const savedGlobals = new Map<string, unknown>();
+
+function installFakeDom(): { doc: FakeDocument; win: FakeNode & Record<string, unknown>; container: FakeElement } {
+  const doc = new FakeDocument();
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      mem.delete(k);
+    },
+    clear: () => {
+      mem.clear();
+    },
+  };
+  const g = globalThis as Record<string, unknown>;
+  for (const k of [
+    'window',
+    'document',
+    'localStorage',
+    'HTMLElement',
+    'HTMLInputElement',
+    'HTMLSelectElement',
+    'Element',
+    'Node',
+    'SVGElement',
+    'HTMLIFrameElement',
+    'IS_REACT_ACT_ENVIRONMENT',
+  ]) {
+    if (!savedGlobals.has(k)) savedGlobals.set(k, g[k]);
+  }
+  const win = doc.defaultView;
+  win.localStorage = storage;
+  win.HTMLInputElement = FakeElement;
+  win.HTMLSelectElement = FakeElement;
+  win.confirm = () => true;
+  win.alert = () => {};
+  win.requestAnimationFrame = (cb: () => void) => setTimeout(cb, 0);
+  win.cancelAnimationFrame = (id: ReturnType<typeof setTimeout>) => clearTimeout(id);
+
+  g.window = win;
+  g.document = doc;
+  g.localStorage = storage;
+  g.HTMLElement = FakeElement;
+  g.HTMLInputElement = FakeElement;
+  g.HTMLSelectElement = FakeElement;
+  g.Element = FakeElement;
+  g.Node = FakeNode;
+  g.SVGElement = FakeElement;
+  g.HTMLIFrameElement = FakeIFrameElement;
+  g.IS_REACT_ACT_ENVIRONMENT = true;
+  return { doc, win, container };
+}
+
+afterEach(async () => {
+  if (activeRoot) {
+    await act(async () => {
+      activeRoot?.unmount();
+    });
+    activeRoot = null;
+  }
+  await new Promise((r) => setTimeout(r, 0));
+  if (resetStoreFn) {
+    resetStoreFn();
+    resetStoreFn = null;
+  }
+  useTraces.getState().clear();
+  const g = globalThis as Record<string, unknown>;
+  for (const [k, v] of savedGlobals.entries()) {
+    if (v === undefined) delete g[k];
+    else g[k] = v;
+  }
+  savedGlobals.clear();
+});
+
+function makeOpticalSwitchRack(id: string, name: string, abbr: string): RackDesign {
+  let d = newDesign(id, name, 'network-42ru-600', abbr);
+  d.placements.push(
+    newPlacement('srv1', 'gpu-tray-1ru-lc-4x800g', 'SRV1', { kind: 'rack', position: 1, face: 'front' }),
+    newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 20, face: 'front' }),
+  );
+  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const toggled = toggleCrossRack(
+    d,
+    [
+      { placementId: 'sw1', portRef: 'osfp/1', connector: 1 },
+      { placementId: 'sw1', portRef: 'osfp/2', connector: 1 },
+      { placementId: 'sw1', portRef: 'osfp/3', connector: 1 },
+      { placementId: 'sw1', portRef: 'osfp/4', connector: 1 },
+    ],
+    lib,
+  );
+  return { ...d, crossRack: toggled.crossRack };
+}
+
+function makeCduSidecarDesign(id: string): RackDesign {
+  const cduDev = SHIPPED_CATALOG.devices.find((d) => d.category === 'cdu' && (d.cooling?.capacityKw ?? 0) > 0)!;
+  const cduRackTpl = SHIPPED_CATALOG.racks.find((r) => r.kind === 'cdu')!;
+  const d = newDesign(id, 'CDU Sidecar', cduRackTpl.id, 'CDU');
+  d.placements.push(newPlacement('cdu1', cduDev.id, 'CDU1', { kind: 'rack', position: 1, face: 'front' }));
+  return d;
+}
+
+describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-colo lines, and per-colo summary', () => {
+  it('adds, moves, duplicates, and deletes colos while keeping all IDs/labels unique, remapping/dropping cables, and keeping serves consistent', () => {
+    const swRack = makeOpticalSwitchRack('sw-rack', 'Switch Rack', 'SWR');
+    const cduDesign = makeCduSidecarDesign('cdu-sidecar');
+    const floorPdu = SHIPPED_CATALOG.devices.find((d) => d.category === 'dc-pdu')!;
+    const floorCooler = SHIPPED_CATALOG.devices.find((d) => d.category === 'chiller' || d.category === 'cdu')!;
+    const aocCable = SHIPPED_CATALOG.cableMedia.find(
+      (c) => c.id === 'aoc-800g' || (c.type === 'aoc' && c.ends.a.connector === 'OSFP'),
+    )!;
+
+    const project: Project = {
+      ...emptyProject(),
+      rackDesigns: [swRack, cduDesign],
+    };
+    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const designMap = new Map(project.rackDesigns.map((d) => [d.id, d]));
+    const designs = (id: string) => designMap.get(id);
+
+    // Build a 2-colo DC where C02 is eastmost (x = 30,000, room 20,000 × 16,000) and C01 is last in array?
+    // Test `addColo` specifically when last colo has custom room size (12,000 × 10,000) and C01 is eastmost (x = 40,000).
+    const baseForAdd: DcLayout = {
+      ...newLayout('dc-add', 'Campus Add'),
+      colos: [
+        { ...newColo('colo-1', 'C01', 40_000, 2_000), room: { widthMm: 20_000, depthMm: 16_000 } },
+        {
+          ...newColo('colo-2', 'C02', 0, 0),
+          room: { widthMm: 12_000, depthMm: 10_000 },
+          whitespace: { x: 3000, y: 2000, widthMm: 14_000, depthMm: 12_000 }, // oversized legacy whitespace
+        },
+      ],
+    };
+    const added = addColo(baseForAdd);
+    const c3Added = added.layout.colos.find((c) => c.id === added.id)!;
+    expect(c3Added.id).toBe('colo-3');
+    expect(c3Added.name).toBe('C03');
+    // Uses last colo's room size (12,000 × 10,000) and places east of the rightmost colo (40,000 + 20,000 + 3,000 = 63,000)
+    expect(c3Added.room).toEqual({ widthMm: 12_000, depthMm: 10_000 });
+    expect(c3Added.x).toBe(40_000 + 20_000 + COLO_GAP_MM);
+    expect(c3Added.y).toBe(2_000);
+    expect(floorWarnings(c3Added)).toEqual([]);
+
+    // Move colo snaps to 100 mm; overlapping colos emit a warning while edge-touching colos do not
+    const movedSnapped = moveColo(added.layout, c3Added.id, 12_049, 460);
+    expect(movedSnapped.colos.find((c) => c.id === c3Added.id)).toMatchObject({ x: 12_000, y: 500 });
+    // At x = 12,000, C02 (0..12,000) touches C03 (12,000..24,000) on the edge without overlapping
+    expect(coloOverlaps(movedSnapped).warnings).toEqual([]);
+    const movedOverlapping = moveColo(movedSnapped, c3Added.id, 11_900, 500);
+    expect(coloOverlaps(movedOverlapping).warnings).toEqual(['C02 overlaps C03']);
+    expect(floorWarnings(movedOverlapping)).toContain('C02 overlaps C03');
+    expect(computeDcMetrics(lib, designs, movedOverlapping).warnings).toContain('C02 overlaps C03');
+
+    // Rich 2-colo DC for duplicate & delete invariants
+    const colo1: Colo = {
+      ...newColo('colo-1', 'C01', 0, 0),
+      powerBudgetKw: 50,
+      rows: [
+        { ...newRow('r1', 'R01'), tileCount: 12, frontFacing: 'west' },
+        { ...newRow('r2', 'R02'), tileCount: 12, frontFacing: 'east' },
+      ],
+      aisles: [
+        { id: 'a-hot', kind: 'hot', widthMm: 1200 },
+        { id: 'a-cold', kind: 'cold', widthMm: 1200 },
+      ],
+      sequence: ['a-cold', 'r1', 'a-hot', 'r2'],
+      trays: [
+        { id: 't-over', kind: 'data', overId: 'a-hot', widthMm: 600 },
+        { id: 't-float', kind: 'data', floating: true, fromId: 'r1', toId: 'r2', y: 4000, widthMm: 300 },
+      ],
+      facilities: [
+        { ...newFacility('pdu-1', 'pdu', 400, 400, 'PDU 1'), deviceId: floorPdu.id, rowIds: ['r1', 'r2'] },
+        { ...newFacility('cool-1', 'cooling', 2000, 400, 'CRAH 1'), deviceId: floorCooler.id, aisleIds: ['a-hot'] },
+      ],
+      doors: [{ id: 'door-1', name: 'Main Entry', wall: 'south', offsetMm: 9400, widthMm: 1200, kind: 'entry' }],
+    };
+    const colo2: Colo = {
+      ...newColo('colo-2', 'C02', 23_000, 0),
+      powerBudgetKw: 50,
+      rows: [{ ...newRow('r-c2', 'R01'), tileCount: 10 }],
+      aisles: [{ id: 'a-c2', kind: 'hot', widthMm: 1200 }],
+      sequence: ['r-c2', 'a-c2'],
+      trays: [{ id: 't-c2', kind: 'data', overId: 'a-c2', widthMm: 600 }],
+      facilities: [],
+      doors: [],
+    };
+
+    let dc: DcLayout = {
+      ...newLayout('dc-dup', 'Campus Dup'),
+      colos: [colo1, colo2],
+      assignments: [
+        // Sidecar placed BEFORE the IT racks in `assignments` to test order-independent `serves` remapping
+        { id: 'cdu-mix', rowId: 'r1', startTile: 0, designId: cduDesign.id, label: 'C01-R01-01', serves: ['it-auto', 'it-c2'] },
+        { id: 'cdu-ext-only', rowId: 'r1', startTile: 1, designId: cduDesign.id, label: 'C01-R01-02', serves: ['it-c2'] },
+        { id: 'cdu-none', rowId: 'r1', startTile: 2, designId: cduDesign.id, label: 'C01-R01-03', serves: [] },
+        { id: 'it-auto', rowId: 'r1', startTile: 3, designId: swRack.id, label: 'C01-R01-04' },
+        { id: 'it-legacy', rowId: 'r1', startTile: 5, designId: swRack.id, label: 'R01-06' },
+        { id: 'it-custom', rowId: 'r2', startTile: 0, designId: swRack.id, label: 'Core-SW' },
+        { id: 'it-c2', rowId: 'r-c2', startTile: 0, designId: swRack.id, label: 'C02-R01-01' },
+        { id: 'cdu-c2', rowId: 'r-c2', startTile: 2, designId: cduDesign.id, label: 'C02-R01-03', serves: ['it-auto', 'it-c2'] },
+      ],
+    };
+
+    const intraPlan = planCrossCables(
+      lib,
+      designs,
+      dc,
+      [{ assignmentId: 'it-auto', placementId: 'sw1', portRef: 'osfp/1' }],
+      [{ assignmentId: 'it-custom', placementId: 'sw1', portRef: 'osfp/1' }],
+      aocCable.id,
+    );
+    expect(intraPlan.error).toBeUndefined();
+    const crossPlan = planCrossCables(
+      lib,
+      designs,
+      dc,
+      [{ assignmentId: 'it-auto', placementId: 'sw1', portRef: 'osfp/2' }],
+      [{ assignmentId: 'it-c2', placementId: 'sw1', portRef: 'osfp/1' }],
+      aocCable.id,
+    );
+    expect(crossPlan.error).toBeUndefined();
+
+    dc = {
+      ...dc,
+      crossCables: [
+        { id: 'xc-intra', ...intraPlan.cables[0]! },
+        { id: 'xc-cross', ...crossPlan.cables[0]! },
+      ],
+    };
+
+    // Duplicate C01 -> creates C03
+    const dup = duplicateColo(dc, 'colo-1');
+    expect(dup.id).toBe('colo-3');
+    const c3 = dup.layout.colos.find((c) => c.id === 'colo-3')!;
+    expect(c3.name).toBe('C03');
+    expect(c3.x).toBe(23_000 + 20_000 + COLO_GAP_MM);
+    expect(c3.powerBudgetKw).toBe(50);
+    expect(floorWarnings(dup.layout)).toEqual([]);
+
+    // Every entity ID and rack label across the entire DC is unique
+    const everyId = [
+      ...dup.layout.colos.map((c) => c.id),
+      ...dup.layout.colos.flatMap((c) => [
+        ...c.rows.map((x) => x.id),
+        ...c.aisles.map((x) => x.id),
+        ...c.trays.map((x) => x.id),
+        ...c.facilities.map((x) => x.id),
+        ...c.doors.map((x) => x.id),
+      ]),
+      ...dup.layout.assignments.map((a) => a.id),
+      ...(dup.layout.crossCables ?? []).map((c) => c.id),
+    ];
+    expect(new Set(everyId).size).toBe(everyId.length);
+
+    const everyLabel = dup.layout.assignments.map((a) => a.label);
+    expect(new Set(everyLabel).size).toBe(everyLabel.length);
+
+    const c3RowIds = new Set(c3.rows.map((r) => r.id));
+    const c3AisleIds = new Set(c3.aisles.map((a) => a.id));
+    expect(c3.facilities.find((f) => f.kind === 'pdu')!.rowIds?.every((id) => c3RowIds.has(id))).toBe(true);
+    expect(c3.facilities.find((f) => f.kind === 'cooling')!.aisleIds?.every((id) => c3AisleIds.has(id))).toBe(true);
+
+    const c3Racks = dup.layout.assignments.filter((a) => c3RowIds.has(a.rowId));
+    expect(c3Racks.map((a) => a.label)).toEqual([
+      'C03-R01-01',
+      'C03-R01-02',
+      'C03-R01-03',
+      'C03-R01-04',
+      'C03-R01-06',
+      'Core-SW 2',
+    ]);
+
+    const c3ItAuto = c3Racks.find((a) => a.label === 'C03-R01-04')!;
+    const c3ItCustom = c3Racks.find((a) => a.label === 'Core-SW 2')!;
+    const c3CduMix = c3Racks.find((a) => a.label === 'C03-R01-01')!;
+    const c3CduExtOnly = c3Racks.find((a) => a.label === 'C03-R01-02')!;
+    const c3CduNone = c3Racks.find((a) => a.label === 'C03-R01-03')!;
+
+    // `serves` inside C03 remapped to C03's IT rack, external C02 ref dropped, external-only reverted to `undefined`, `[]` preserved
+    expect(c3CduMix.serves).toEqual([c3ItAuto.id]);
+    expect(c3CduExtOnly.serves).toBeUndefined();
+    expect(c3CduNone.serves).toEqual([]);
+
+    // Cables: `xc-intra` remapped onto C03 (`it-auto` copy <-> `it-custom` copy), `xc-cross` leaving C01 dropped from C03
+    expect(dup.layout.crossCables).toHaveLength(3);
+    const c3Cables = (dup.layout.crossCables ?? []).filter(
+      (c) => c.id !== 'xc-intra' && c.id !== 'xc-cross',
+    );
+    expect(c3Cables).toHaveLength(1);
+    expect(c3Cables[0]!.from[0]!.assignmentId).toBe(c3ItAuto.id);
+    expect(c3Cables[0]!.to[0]!.assignmentId).toBe(c3ItCustom.id);
+
+    // Delete C01 -> drops C01 racks, drops both `xc-intra` and `xc-cross`, and prunes `it-auto` from C02's `cdu-c2.serves`
+    const afterDeleteC1 = removeColo(dup.layout, 'colo-1');
+    expect(afterDeleteC1.colos.map((c) => c.name)).toEqual(['C02', 'C03']);
+    expect(afterDeleteC1.assignments.some((a) => a.id === 'it-auto')).toBe(false);
+    expect(afterDeleteC1.crossCables?.map((c) => c.id)).toEqual([c3Cables[0]!.id]);
+    expect(afterDeleteC1.assignments.find((a) => a.id === 'cdu-c2')?.serves).toEqual(['it-c2']);
+  });
+
+  it('renders a 3-colo DC overview with power/rack/tile/spare/empty-row figures, cross-colo badges, drag/inspector move length updates, alert warnings, double-click open, and undo/redo', async () => {
+    const { win, container } = installFakeDom();
+    const [{ createRoot }, { useAppStore }, { LayoutModule }] = await Promise.all([
+      import('react-dom/client'),
+      import('../../state/store'),
+      import('../../features/layout/layout-module'),
+    ]);
+    resetStoreFn = () => useAppStore.getState().setProject(emptyProject());
+
+    const swRack = makeOpticalSwitchRack('net-rack', 'Net Rack', 'NET');
+    const aocCable = SHIPPED_CATALOG.cableMedia.find(
+      (c) => c.id === 'aoc-800g' || (c.type === 'aoc' && c.ends.a.connector === 'OSFP'),
+    )!;
+    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const designs = (id: string) => (id === swRack.id ? swRack : undefined);
+
+    // 3-colo DC:
+    // - C01 at (0, 0): 1 rack in R01 (10 tiles), budget 20 kW -> under budget, 0 empty rows
+    // - C02 at (23000, 0): 2 racks in R01 (10 tiles), budget 10 kW -> 2 * 7.8 kW = 15.6 kW > 10 kW (OVER BUDGET!)
+    // - C03 at (46000, 0): 1 rack in R01 (8 tiles) + 1 empty row R02 (8 tiles -> 16 total tiles, 1 empty row), budget 25 kW
+    const c1: Colo = {
+      ...newColo('colo-1', 'C01', 0, 0),
+      powerBudgetKw: 20,
+      rows: [{ ...newRow('r1', 'R01'), tileCount: 10 }],
+      sequence: ['r1'],
+    };
+    const c2: Colo = {
+      ...newColo('colo-2', 'C02', 23_000, 0),
+      powerBudgetKw: 10,
+      rows: [{ ...newRow('r2', 'R01'), tileCount: 10 }],
+      sequence: ['r2'],
+    };
+    const c3: Colo = {
+      ...newColo('colo-3', 'C03', 46_000, 0),
+      powerBudgetKw: 25,
+      rows: [
+        { ...newRow('r3a', 'R01'), tileCount: 8 },
+        { ...newRow('r3b', 'R02'), tileCount: 8 },
+      ],
+      sequence: ['r3a', 'r3b'],
+    };
+
+    let dc: DcLayout = {
+      ...newLayout('dc-three', 'Metro Campus'),
+      colos: [c1, c2, c3],
+    };
+    dc = assignTiles(lib, designs, dc, [{ rowId: 'r1', tile: 0 }], swRack.id).layout;
+    dc = assignTiles(
+      lib,
+      designs,
+      dc,
+      [
+        { rowId: 'r2', tile: 0 },
+        { rowId: 'r2', tile: 2 },
+      ],
+      swRack.id,
+    ).layout;
+    dc = assignTiles(lib, designs, dc, [{ rowId: 'r3a', tile: 0 }], swRack.id).layout;
+
+    const rC1 = dc.assignments.find((a) => a.rowId === 'r1')!;
+    const [rC2a, rC2b] = dc.assignments.filter((a) => a.rowId === 'r2');
+    const rC3 = dc.assignments.find((a) => a.rowId === 'r3a')!;
+
+    // Wire 2 cross-colo cables C01 <-> C02, 1 cable C02 <-> C03, and 1 cable C01 <-> C03 (detours around C02)
+    const plan12 = planCrossCables(
+      lib,
+      designs,
+      dc,
+      [
+        { assignmentId: rC1.id, placementId: 'sw1', portRef: 'osfp/1' },
+        { assignmentId: rC1.id, placementId: 'sw1', portRef: 'osfp/2' },
+      ],
+      [
+        { assignmentId: rC2a!.id, placementId: 'sw1', portRef: 'osfp/1' },
+        { assignmentId: rC2a!.id, placementId: 'sw1', portRef: 'osfp/2' },
+      ],
+      aocCable.id,
+    );
+    const plan23 = planCrossCables(
+      lib,
+      designs,
+      dc,
+      [{ assignmentId: rC2b!.id, placementId: 'sw1', portRef: 'osfp/1' }],
+      [{ assignmentId: rC3.id, placementId: 'sw1', portRef: 'osfp/1' }],
+      aocCable.id,
+    );
+    const plan13 = planCrossCables(
+      lib,
+      designs,
+      dc,
+      [{ assignmentId: rC1.id, placementId: 'sw1', portRef: 'osfp/3' }],
+      [{ assignmentId: rC3.id, placementId: 'sw1', portRef: 'osfp/2' }],
+      aocCable.id,
+    );
+    expect(plan12.error).toBeUndefined();
+    expect(plan23.error).toBeUndefined();
+    expect(plan13.error).toBeUndefined();
+
+    dc = {
+      ...dc,
+      crossCables: [
+        ...plan12.cables.map((c, i) => ({ id: `xc-12-${i + 1}`, ...c })),
+        { id: 'xc-23', ...plan23.cables[0]! },
+        { id: 'xc-13', ...plan13.cables[0]! },
+      ],
+    };
+
+    const initialPairs = coloPairTraces(lib, designs, dc);
+    expect(initialPairs.map((p) => [p.key, p.cables])).toEqual([
+      ['colo-1|colo-2', 2],
+      ['colo-2|colo-3', 1],
+      ['colo-1|colo-3', 1],
+    ]);
+    // C01 <-> C03 detours cleanly north of C02 (corridor y < 0)
+    expect(initialPairs.find((p) => p.key === 'colo-1|colo-3')!.points.some((pt) => pt.y < 0)).toBe(true);
+
+    const initialLen12 = estimateRackPairLengthM(lib, designs, dc, rC1.id, rC2a!.id)!;
+
+    useAppStore.getState().setProject({
+      ...emptyProject('Three-Colo Project'),
+      rackDesigns: [swRack],
+      layouts: [dc],
+    });
+    useAppStore.getState().setTab('layout');
+    useAppStore.getState().select('layout', dc.id);
+
+    activeRoot = createRoot(container as unknown as Element);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const clickBtn = (text: string) => {
+      const btn = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === text)[0];
+      expect(btn, `Expected button "${text}"`).toBeDefined();
+      expect(btn!.disabled).toBe(false);
+      btn!.dispatch('click');
+    };
+
+    try {
+      act(() => {
+        activeRoot!.render(<LayoutModule />);
+      });
+
+      // 1. DC plan lists all 3 colos with power / rack / tile figures, alert on over-budget C02, and cross-colo badges
+      const dcSvg = container.querySelector('[data-dc-plan]');
+      expect(dcSvg).not.toBeNull();
+      const c1Group = container.querySelector('[data-colo-id="colo-1"]')!;
+      const c2Group = container.querySelector('[data-colo-id="colo-2"]')!;
+      const c3Group = container.querySelector('[data-colo-id="colo-3"]')!;
+      expect(c1Group.getAttribute('data-colo-alert')).toBeNull();
+      expect(c2Group.getAttribute('data-colo-alert')).toBe('true');
+      expect(c3Group.getAttribute('data-colo-alert')).toBeNull();
+
+      expect(c1Group.textContent).toContain('C01');
+      expect(c1Group.textContent).toContain('/ 20 kW');
+      expect(c1Group.textContent).toContain('1 rack · 1/10 tiles');
+
+      expect(c2Group.textContent).toContain('⚠ C02');
+      expect(c2Group.textContent).toContain('/ 10 kW');
+      expect(c2Group.textContent).toContain('2 racks · 2/10 tiles');
+
+      expect(c3Group.textContent).toContain('C03');
+      expect(c3Group.textContent).toContain('/ 25 kW');
+      expect(c3Group.textContent).toContain('1 rack · 1/16 tiles');
+
+      expect(container.querySelector('[data-colo-cable-badge="colo-1|colo-2"]')?.textContent).toBe('2');
+      expect(container.querySelector('[data-colo-cable-badge="colo-1|colo-3"]')?.textContent).toBe('1');
+      expect(container.querySelector('[data-colo-cable-badge="colo-2|colo-3"]')?.textContent).toBe('1');
+
+      // Per-colo summary table has exact columns and figures, with `.warn` on C02 and warning in DC totals
+      const perColoTable = container.querySelector('[data-per-colo-table]')!;
+      const headers = perColoTable.queryAll((el) => el.tagName === 'TH').map((th) => th.textContent);
+      expect(headers).toEqual(['Colo', 'Racks', 'IT kW', 'Budget kW', 'Spare kW', 'Tiles', 'Empty rows']);
+      const rows = perColoTable
+        .queryAll((el) => el.tagName === 'TR')
+        .slice(1)
+        .map((tr) => ({
+          cls: tr.className,
+          cells: tr.queryAll((td) => td.tagName === 'TD').map((td) => td.textContent),
+        }));
+      const expectedMetrics = computeDcMetrics(lib, designs, dc);
+      expect(rows[0]!.cls).toBe('');
+      expect(rows[0]!.cells[0]).toBe('C01');
+      expect(rows[0]!.cells[1]).toBe('1');
+      expect(rows[0]!.cells[5]).toBe('1 / 10');
+      expect(rows[0]!.cells[6]).toBe('0');
+
+      expect(rows[1]!.cls).toContain('warn');
+      expect(rows[1]!.cells[0]).toBe('C02');
+      expect(rows[1]!.cells[1]).toBe('2');
+      expect(rows[1]!.cells[3]).toBe('10');
+      expect(Number(rows[1]!.cells[4])).toBeLessThan(0);
+      expect(rows[1]!.cells[5]).toBe('2 / 10');
+      expect(rows[1]!.cells[6]).toBe('0');
+
+      expect(rows[2]!.cls).toBe('');
+      expect(rows[2]!.cells[0]).toBe('C03');
+      expect(rows[2]!.cells[5]).toBe('1 / 16');
+      expect(rows[2]!.cells[6]).toBe('1');
+      expect(expectedMetrics.warnings.some((w) => w.includes('exceeds 10 kW budget'))).toBe(true);
+      expect(container.textContent).toContain('exceeds 10 kW budget');
+
+      // 2. Select C02 and move it south by 10,000 mm via Colo inspector `Y mm` -> cross-colo cable length increases by +10 m!
+      act(() => {
+        c2Group.dispatch('pointerdown', { button: 0, clientX: 0, clientY: 0 });
+        dcSvg!.dispatch('pointerup', { button: 0, clientX: 0, clientY: 0 });
+      });
+
+      const nativeValueSetter = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!;
+      const findInspectorInput = (labelText: string): FakeElement => {
+        const lbl = container.queryAll(
+          (el) => el.tagName === 'LABEL' && (el.firstChild?.textContent ?? '') === labelText,
+        )[0];
+        expect(lbl, `Expected inspector field "${labelText}"`).toBeDefined();
+        return lbl!.queryAll((el) => el.tagName === 'INPUT')[0]!;
+      };
+
+      const yInput = findInspectorInput('Y mm');
+      expect(yInput.value).toBe('0');
+      act(() => {
+        yInput.focus();
+        nativeValueSetter.call(yInput, '10000');
+        yInput.dispatch('input');
+        yInput.dispatch('change');
+        yInput.blur();
+      });
+
+      const afterMove = useAppStore.getState().project.layouts[0]!;
+      expect(afterMove.colos.find((c) => c.id === 'colo-2')?.y).toBe(10_000);
+      const movedLen12 = estimateRackPairLengthM(lib, designs, afterMove, rC1.id, rC2a!.id)!;
+      expect(movedLen12).toBe(initialLen12 + 10);
+      const movedBom = buildDcBomGroups(lib, designs, afterMove);
+      expect(movedBom.dc.crossRack.some((l) => l.item.endsWith(` ${movedLen12} m`) && l.qty === 2)).toBe(true);
+
+      // Pointer-drag C02 east on `DcCanvas` -> commits 1 undoable snapped move
+      const prevX = afterMove.colos.find((c) => c.id === 'colo-2')!.x;
+      act(() => {
+        c2Group.dispatch('pointerdown', { button: 0, clientX: 0, clientY: 0 });
+        dcSvg!.dispatch('pointermove', { buttons: 1, clientX: 60, clientY: 0 });
+        dcSvg!.dispatch('pointerup', { button: 0, clientX: 60, clientY: 0 });
+      });
+      const afterDrag = useAppStore.getState().project.layouts[0]!;
+      const draggedX = afterDrag.colos.find((c) => c.id === 'colo-2')!.x;
+      expect(draggedX).toBeGreaterThan(prevX);
+      expect(draggedX % 100).toBe(0);
+
+      // Undo the drag via toolbar `Undo`
+      act(() => {
+        clickBtn('Undo');
+      });
+      expect(useAppStore.getState().project.layouts[0]!.colos.find((c) => c.id === 'colo-2')!.x).toBe(prevX);
+
+      // 3. Toolbar `+ Colo`, `Duplicate`, `Delete`, and `Ctrl+Z` / `Ctrl+Y` undo/redo
+      act(() => {
+        clickBtn('+ Colo');
+      });
+      expect(useAppStore.getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual([
+        'C01',
+        'C02',
+        'C03',
+        'C04',
+      ]);
+      act(() => {
+        win.dispatch('keydown', { key: 'z', ctrlKey: true });
+      });
+      expect(useAppStore.getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual(['C01', 'C02', 'C03']);
+
+      // Select C01, click toolbar `Duplicate` -> creates C04 with 1 rack, then `Delete` -> removes C04, then `Undo` -> restores C04
+      act(() => {
+        container.querySelector('[data-colo-id="colo-1"]')!.dispatch('pointerdown', { button: 0, clientX: 0, clientY: 0 });
+        container.querySelector('[data-dc-plan]')!.dispatch('pointerup', { button: 0, clientX: 0, clientY: 0 });
+      });
+      act(() => {
+        clickBtn('Duplicate');
+      });
+      expect(useAppStore.getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual([
+        'C01',
+        'C02',
+        'C03',
+        'C04',
+      ]);
+      expect(useAppStore.getState().project.layouts[0]!.assignments).toHaveLength(5);
+
+      act(() => {
+        clickBtn('Delete');
+      });
+      expect(useAppStore.getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual(['C01', 'C02', 'C03']);
+      expect(useAppStore.getState().project.layouts[0]!.assignments).toHaveLength(4);
+
+      act(() => {
+        win.dispatch('keydown', { key: 'z', ctrlKey: true });
+      });
+      expect(useAppStore.getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual([
+        'C01',
+        'C02',
+        'C03',
+        'C04',
+      ]);
+      expect(useAppStore.getState().project.layouts[0]!.assignments).toHaveLength(5);
+
+      // 4. Double-clicking C03 on the DC plan opens C03's floor plan; clicking the DC node in the sidebar returns to the DC plan
+      act(() => {
+        container.querySelector('[data-colo-id="colo-3"]')!.dispatch('dblclick', { button: 0 });
+      });
+      expect(container.querySelector('[data-dc-plan]')).toBeNull();
+      expect(container.textContent).toContain('Metro Campus › C03');
+
+      const dcSidebarNode = container.queryAll(
+        (el) =>
+          el.classList.contains('sidebar-item') &&
+          !el.classList.contains('sidebar-subitem') &&
+          el.textContent.includes('Metro Campus'),
+      )[0]!;
+      act(() => {
+        dcSidebarNode.dispatch('click');
+      });
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+
+      expect(errSpy).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+});

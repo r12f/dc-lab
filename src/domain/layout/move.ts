@@ -1,5 +1,8 @@
 import type { Library } from '../library/library';
+import { coloNameProblem, moveColo, moveColos } from './colos';
 import { buildRowMaps, coloOfRow, findColo, type Colo, type DcLayout, type RackAssignment, type Row } from './types';
+
+export { coloNameProblem, moveColo, moveColos };
 import { rowOrder } from './floor-plan';
 import { assignmentProblem, type DesignLookup } from './tiles';
 import {

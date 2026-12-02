@@ -56,7 +56,7 @@ A layout (`schema: "dc-lab/layout@2"`) models a whole data center (`DC › colo 
 - A cross aisle is never a row's rear (hot) aisle for cooling loads; the hot-aisle lists leave cross aisles out.
 - New rows and aisles are appended at the east end of the active colo's sequence, so adding row, aisle, row… builds a
   hot/cold aisle sequence. A new tray goes over the selected aisle, else the first aisle in that colo.
-- Warnings (evaluated per colo; prefixed with `<colo name>:` when a DC has multiple colos): the rack area extending outside the room; a row block wider than the rack area; a row longer than the rack
+- Warnings (evaluated per colo; prefixed with `<colo name>:` when a DC has multiple colos): overlapping colos on the DC plan (`<colo A> overlaps <colo B>`); the rack area extending outside the room; a row block wider than the rack area; a row longer than the rack
   area (one block) or blocks and cross aisles deeper than it; a facility overlapping the rack area or extending outside
   the room; a door extending outside its wall; a tray over nothing or a floating tray extending outside the room.
   Resizing a colo's room re-clamps wall-mounted doors, floor facilities, and floating trays to that room's bounds.
@@ -87,18 +87,23 @@ A layout (`schema: "dc-lab/layout@2"`) models a whole data center (`DC › colo 
 
 - Per rack: label and typical power drawn on the canvas; full summary in a hover tooltip, shown after ~0.6 s of hovering, placed beside the rack (right when there is room, else left, else below / above), never over it and never taking clicks, so the rack and its neighbours stay clickable.
 - Per row: tiles used, power vs. budget — drawn on the canvas above each row and in the inspector.
-- Per colo: racks, tiles used / total, IT power used vs. `powerBudgetKw` (when set; warns when exceeded).
+- Per colo: racks, tiles used / total, empty rows, IT power used vs. `powerBudgetKw` and spare kW (when `powerBudgetKw` is set; warns when exceeded).
 - DC totals: racks, typical/max power, weight summed across all colos; DC BOM = sum of rack BOMs, floor facility items, and cross-rack cables across all colos.
 
 ## UI
 
-- Sidebar (`layout.left.tree`): tree of DC layouts with each DC's colos nested underneath (`DC › C01, C02…`, each showing its rack count) and a text filter (DC name, colo names, row names, rack labels); New, Duplicate, Delete act on DC layouts. Selecting a colo opens the floor-plan editor on that colo; Cabling and Tracing A/B picks persist across colo switches inside the same DC so cables and traces can join racks in different colos.
-- Canvas:
+- Sidebar (`layout.left.tree`): tree of DC layouts with each DC's colos nested underneath (`DC › C01, C02…`, each showing its rack count) and a text filter (DC name, colo names, row names, rack labels); New, Duplicate, Delete act on DC layouts. Selecting a DC node opens the **DC overview** plan; selecting a colo (or double-clicking a colo on the DC plan) opens the floor-plan editor on that colo; Cabling and Tracing A/B picks persist across colo switches inside the same DC so cables and traces can join racks in different colos.
+- **DC view** (`DcCanvas` in `layout.canvas.viewport`, `DcInspector` in `layout.right.inspector`, `DcSummaryPanel` in `layout.right.bom-metrics`):
+  - **DC plan**: draws every colo as its room rectangle at `(x, y)` with its rows lightly inside (populated rows shaded) and an upright label card showing `name`, IT power used / `powerBudgetKw` (kW), rack count, and `used/total tiles`. A colo over `powerBudgetKw` or overlapping another colo is drawn in alert colour. Supports zoom, pan, 90° view rotation, and **Export SVG** like the floor plan. Single-click selects a colo (Ctrl/Shift-click multi-selects); double-click opens that colo's floor plan.
+  - **Edit colos** (`layout.canvas.actions` & keyboard shortcuts): drag selected colo(s) on the DC plan to move `(x, y)` (snapped to 100 mm; overlapping colos emit a warning in **DC totals** and highlight in alert colour). Toolbar **+ Colo** adds a new empty colo with the last colo's room size placed east of the rightmost colo; **Duplicate** (Ctrl+D) copies the selected colo(s) — cloning rows, aisles, trays, facilities (with row/aisle links remapped), doors, and racks with DC-unique IDs and relabelled racks, remapping `serves` and `crossCables` inside the copy while dropping cables leaving it; **Delete** (Del) removes the selected colo(s), their racks, and every cross-rack cable or `serves` link touching them. **Undo** (`Ctrl+Z`, redo `Ctrl+Shift+Z` / `Ctrl+Y`) works across all edits.
+  - **Cross-colo cables on the DC plan**: cross-rack cables spanning two colos are drawn on the DC plan as one aggregated line per colo pair with a cable-count badge (hover: cable count, fiber count, and length), using the layout trace palette (alert colour when exceeding `maxLengthM` or optical `reachM`; hidden with the **View** menu's **Cables** checkbox).
+  - **Inspector & per-colo summary**: the right panel at DC level shows **Layout** (`Name`), **Colo** inspector (`Colo name`, `Colo power budget kW`, `X mm`, `Y mm`, room dimensions, `Open floor plan` / `Duplicate` / `Delete`), **DC totals** with a per-colo summary table (`Colo`, `Racks`, `IT kW`, `Budget kW`, `Spare kW`, `Tiles`, `Empty rows`), row/PDU/sidecar rollups and warnings, and **DC BOM**.
+- Floor-plan canvas (when a colo is open):
   - room, rack area (dashed outline), facilities (PDU amber, cooling cyan, other grey), aisles (blue
     cold / red hot), vertical rows of tiles with a front-side marker, assigned racks, trays on top
     (semi-transparent, so the aisle stays visible under them).
   - Title bar: edit actions — **+ Add ▾** (one menu: Row, Aisle, Cross aisle, Tray, Floating tray, PDU, Cooling,
-    Door), **Duplicate** (Ctrl+D), **Delete** (Del) — for selected elements and racks, then **Export SVG** — a separator — view controls: **⟲ / ⟳ 90°**
+    Door), **Duplicate** (Ctrl+D), **Delete** (Del), **Undo** (Ctrl+Z) — for selected elements and racks, then **Export SVG** — a separator — view controls: **⟲ / ⟳ 90°**
     rotation, zoom, maximize.
   - **Add after the selection**: + Row / + Aisle insert right after the selected row or aisle (the
     easternmost when several; a selected tile/rack counts as its row, a tray as its aisle), else at the
@@ -199,8 +204,8 @@ cabling mode the A / B racks get an ink outline and an ink badge with the letter
 
 **BOM**: the DC BOM is a tree in two groups: **In-rack items** — everything the racks hold, summed over all colos in the layout, items as picked per rack design in the Rack Designer (read-only here; port-attached `portcable:*` lines aggregate raw unwired plug counts across racks for all cable media types — dividing by the matched cable end's connector count and pairing `A`-side and `B`-side ends on asymmetric cables — and deduct cross-rack-wired ports on their matched side before `Math.ceil` rounding so `DC BOM` quantities and `Total W` match `DC totals` and row power) — and **DC items**, whose items are picked here: **Facility Items** (every facility with an item across all colos — floor PDU, cooling unit…; one line per item type, key = item type id, notes list the facilities) and **Cross-rack cables**. It adds every cross-rack cable (`cross-rack` note), one line per cable type and length:
 - **Same-colo rack pair**: length = up out of each rack into the trays (rack height at both ends) + the trace's tray route on the colo's floor plan + 1 m slack, rounded up to 0.5 m.
-- **Cross-colo rack pair** (racks in different colos): length = rack height at both ends + Manhattan distance (`|Δx| + |Δy|`) between the two racks' centres on the DC plan (`colo.x + inRoomCenterX`, `colo.y + inRoomCenterY`) + 1 m slack, rounded up to 0.5 m (cross-colo cables do not require tray routing and are not drawn on an individual colo's floor plan).
-- **Length / reach checks**: both same-colo and cross-colo cables exceeding a cable's `maxLengthM` or an endpoint transceiver / pigtail / CPO / NPO engine's `reachM` surface a warning in **DC totals** and **Cross-rack cabling** (and draw same-colo traces in alert colour).
+- **Cross-colo rack pair** (racks in different colos): length = rack height at both ends + Manhattan distance (`|Δx| + |Δy|`) between the two racks' centres on the DC plan (`colo.x + inRoomCenterX`, `colo.y + inRoomCenterY`) + 1 m slack, rounded up to 0.5 m (cross-colo cables do not require tray routing and are drawn on the DC plan as one aggregated line + count badge per colo pair rather than on an individual colo's floor plan).
+- **Length / reach checks**: both same-colo and cross-colo cables exceeding a cable's `maxLengthM` or an endpoint transceiver / pigtail / CPO / NPO engine's `reachM` surface a warning in **DC totals** and **Cross-rack cabling** (and draw same-colo and DC-plan traces in alert colour).
 Each line's Vendor / Model (PN) is a picker like the Rack Designer BOM: the item picked per cable type and length (`layout.bomItems`, key `<cable id>@<length m>`), else Generic; each DC item line (`Facility Items` and `Cross-rack cables`) also has an **SI may adjust** checkbox persisted in `layout.bomSiAdjustable`.
 
 **View menu** (toolbar, before rotation): checkboxes for Trays, Floating trays, Row labels and Cables. Drawing only:

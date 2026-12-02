@@ -1,3 +1,4 @@
+import { coloOverlaps } from './colos';
 import { wallLength } from './doors';
 import { newColo } from './factory';
 import { rectOutsideRoom } from './geometry';
@@ -224,11 +225,11 @@ function coloFloorWarnings(c: Colo): string[] {
   return out;
 }
 
-/** Arrangement problems: overflowing the room or rack area, facilities intruding into it, trays over nothing. */
+/** Arrangement problems: overlapping colos, overflowing the room or rack area, facilities intruding into it, trays over nothing. */
 export function floorWarnings(src: Colo | DcLayout): string[] {
   if (!isDcLayout(src)) return coloFloorWarnings(src);
   if (src.colos.length <= 1) return src.colos[0] ? coloFloorWarnings(src.colos[0]) : [];
-  const out: string[] = [];
+  const out = [...coloOverlaps(src).warnings];
   for (const c of src.colos) {
     for (const w of coloFloorWarnings(c)) out.push(`${c.name || c.id}: ${w}`);
   }

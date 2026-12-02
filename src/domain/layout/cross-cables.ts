@@ -1266,3 +1266,152 @@ export function crossCableWarnings(
 
 /** Pair key of a cross-rack cable (same as its trace). */
 export const crossPairKey = (c: CrossRackCable) => [c.from[0]?.assignmentId, c.to[0]?.assignmentId].sort().join('|');
+
+export interface ColoPairTrace {
+  /** Ordered pair key `<coloA.id>|<coloB.id>`. */
+  key: string;
+  a: Colo;
+  b: Colo;
+  /** Polyline points in DC plan coordinates (mm). */
+  points: Pt[];
+  cables: number;
+  fibers: number;
+  rackPairs: number;
+  minLengthM: number;
+  maxLengthM: number;
+  hasOverLength?: boolean;
+}
+
+function segmentHitsBoxInterior(p0: Pt, p1: Pt, box: Box): boolean {
+  const xMin = box.x + 1;
+  const xMax = box.x + box.widthMm - 1;
+  const yMin = box.y + 1;
+  const yMax = box.y + box.depthMm - 1;
+  if (xMin >= xMax || yMin >= yMax) return false;
+  const dx = p1.x - p0.x;
+  const dy = p1.y - p0.y;
+  let t0 = 0;
+  let t1 = 1;
+  const checks: readonly [number, number][] = [
+    [-dx, p0.x - xMin],
+    [dx, xMax - p0.x],
+    [-dy, p0.y - yMin],
+    [dy, yMax - p0.y],
+  ];
+  for (const [p, q] of checks) {
+    if (Math.abs(p) < 1e-9) {
+      if (q < 0) return false;
+      continue;
+    }
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+  }
+  return t0 <= t1;
+}
+
+function routeColoPairPoints(a: Colo, b: Colo, allColos: readonly Colo[], detourSlot: { count: number }): Pt[] {
+  const boxA: Box = { x: a.x, y: a.y, widthMm: a.room.widthMm, depthMm: a.room.depthMm };
+  const boxB: Box = { x: b.x, y: b.y, widthMm: b.room.widthMm, depthMm: b.room.depthMm };
+  const centerA: Pt = { x: boxA.x + boxA.widthMm / 2, y: boxA.y + boxA.depthMm / 2 };
+  const centerB: Pt = { x: boxB.x + boxB.widthMm / 2, y: boxB.y + boxB.depthMm / 2 };
+  const direct = clipStart(clipStart([centerA, centerB], boxA).reverse(), boxB).reverse();
+  const p0 = direct[0] ?? centerA;
+  const p1 = direct[direct.length - 1] ?? centerB;
+  const blocked = allColos.some(
+    (other) =>
+      other.id !== a.id &&
+      other.id !== b.id &&
+      segmentHitsBoxInterior(p0, p1, { x: other.x, y: other.y, widthMm: other.room.widthMm, depthMm: other.room.depthMm }),
+  );
+  if (!blocked) return [p0, p1];
+
+  const lane = detourSlot.count++;
+  if (Math.abs(centerB.x - centerA.x) >= Math.abs(centerB.y - centerA.y)) {
+    const xLo = Math.min(boxA.x, boxB.x);
+    const xHi = Math.max(boxA.x + boxA.widthMm, boxB.x + boxB.widthMm);
+    let minY = Math.min(boxA.y, boxB.y);
+    for (const c of allColos) {
+      if (c.x < xHi && c.x + c.room.widthMm > xLo && c.y < minY) minY = c.y;
+    }
+    const corridorY = minY - 900 - lane * 550;
+    return [
+      { x: centerA.x, y: boxA.y },
+      { x: centerA.x, y: corridorY },
+      { x: centerB.x, y: corridorY },
+      { x: centerB.x, y: boxB.y },
+    ];
+  }
+  const yLo = Math.min(boxA.y, boxB.y);
+  const yHi = Math.max(boxA.y + boxA.depthMm, boxB.y + boxB.depthMm);
+  let minX = Math.min(boxA.x, boxB.x);
+  for (const c of allColos) {
+    if (c.y < yHi && c.y + c.room.depthMm > yLo && c.x < minX) minX = c.x;
+  }
+  const corridorX = minX - 900 - lane * 550;
+  return [
+    { x: boxA.x, y: centerA.y },
+    { x: corridorX, y: centerA.y },
+    { x: corridorX, y: centerB.y },
+    { x: boxB.x, y: centerB.y },
+  ];
+}
+
+/**
+ * Aggregated cross-colo cable lines for the DC plan: one `ColoPairTrace` per colo pair that has at least one valid
+ * cross-colo cable between racks in the two colos.
+ */
+export function coloPairTraces(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  plans?: FloorPlanInput,
+): ColoPairTrace[] {
+  if (layout.colos.length < 2 || !layout.crossCables?.length) return [];
+  const traces = crossTraces(lib, designs, layout, plans);
+  const crossColo = traces.filter((t) => t.coloId === undefined);
+  if (!crossColo.length) return [];
+
+  const { coloByRowId } = buildRowMaps(layout);
+  const coloIndex = new Map(layout.colos.map((c, idx) => [c.id, idx]));
+  const byPair = new Map<string, Omit<ColoPairTrace, 'points'>>();
+
+  for (const t of crossColo) {
+    const ca = coloByRowId.get(t.a.rowId);
+    const cb = coloByRowId.get(t.b.rowId);
+    if (!ca || !cb || ca.id === cb.id) continue;
+    const [first, second] = (coloIndex.get(ca.id) ?? 0) <= (coloIndex.get(cb.id) ?? 0) ? [ca, cb] : [cb, ca];
+    const key = `${first.id}|${second.id}`;
+    let cur = byPair.get(key);
+    if (!cur) {
+      cur = {
+        key,
+        a: first,
+        b: second,
+        cables: 0,
+        fibers: 0,
+        rackPairs: 0,
+        minLengthM: t.lengthM,
+        maxLengthM: t.lengthM,
+      };
+      byPair.set(key, cur);
+    }
+    cur.cables += t.cables;
+    cur.fibers += t.fibers;
+    cur.rackPairs += 1;
+    if (t.lengthM < cur.minLengthM) cur.minLengthM = t.lengthM;
+    if (t.lengthM > cur.maxLengthM) cur.maxLengthM = t.lengthM;
+    if (t.hasOverLength) cur.hasOverLength = true;
+  }
+
+  const detourSlot = { count: 0 };
+  return [...byPair.values()].map((entry) => ({
+    ...entry,
+    points: routeColoPairPoints(entry.a, entry.b, layout.colos, detourSlot),
+  }));
+}

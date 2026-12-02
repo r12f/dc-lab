@@ -1,5 +1,8 @@
 import { pruneFacilityLinks } from './facility-load';
+import { removeColo, removeColos } from './colos';
 import type { Colo, DcLayout } from './types';
+
+export { removeColo, removeColos };
 
 export type LayoutListName = 'rows' | 'aisles' | 'trays' | 'facilities' | 'doors';
 

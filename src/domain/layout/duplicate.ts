@@ -1,5 +1,8 @@
 import { autoRackLabelKind, nextSequentialLabel, rackLabel } from './assign';
 import { addDoor } from './doors';
+import { addColo, duplicateColo, duplicateColos } from './colos';
+
+export { addColo, duplicateColo, duplicateColos };
 import { FACILITY_PREFIX, nextFacilityName } from './factory';
 import { clampFloatingTrayY, clampToRoom } from './geometry';
 import { uniqueId } from '../ids';

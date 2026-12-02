@@ -117,6 +117,7 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .table tbody tr:hover { background: var(--surface-hover); }
 .table .num { text-align: right; }
 .table tr.group td { font-weight: 600; background: var(--surface-panel-alt); }
+.table tr.active td { background: color-mix(in srgb, var(--accent) 16%, transparent); font-weight: 600; }
 .bom-tree td:first-child { white-space: nowrap; }
 .table tr.warn td { color: var(--danger); }
 .subtabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); }
