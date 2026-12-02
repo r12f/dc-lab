@@ -90,6 +90,8 @@ export interface VLink {
 }
 export interface DcSpec {
   id?: string;
+  colos?: number;
+  coloPowerKw?: number;
   rowBlocks?: number;
   rowsPerBlock?: number;
   tilesPerRow?: number;
@@ -142,7 +144,15 @@ export function expandPorts(pat: string): string[] {
 }
 
 /** Keys of the optional top-level `dc` map. */
-export const DC_KEYS = ['id', 'row_blocks', 'rows_per_block', 'tiles_per_row', 'row_power_kw'];
+export const DC_KEYS = [
+  'id',
+  'colos',
+  'colo_power_kw',
+  'row_blocks',
+  'rows_per_block',
+  'tiles_per_row',
+  'row_power_kw',
+];
 /** Keys of a device set group, in the order the file writes them. */
 export const GROUP_KEYS = ['role', 'count', 'id_format', 'partitions', 'device_type', 'rack_design', 'row_position', 'ports'];
 /** Keys of a partition: equal sets (`count`, a set's size derived) or uneven `sizes`. */
@@ -192,7 +202,7 @@ export function parseVirtual(source: string): VirtualTopo {
     else {
       problems.push(...extraKeys('dc', doc.dc, DC_KEYS));
       const dcId = str(doc.dc.id);
-      const readPosInt = (key: 'row_blocks' | 'rows_per_block' | 'tiles_per_row'): number | undefined => {
+      const readPosInt = (key: 'colos' | 'row_blocks' | 'rows_per_block' | 'tiles_per_row'): number | undefined => {
         const raw = doc.dc && isObj(doc.dc) ? doc.dc[key] : undefined;
         if (raw === undefined) return undefined;
         const parsed = posInt(raw);
@@ -201,18 +211,25 @@ export function parseVirtual(source: string): VirtualTopo {
         }
         return parsed;
       };
+      const readPosNum = (key: 'colo_power_kw' | 'row_power_kw'): number | undefined => {
+        const raw = doc.dc && isObj(doc.dc) ? doc.dc[key] : undefined;
+        if (raw === undefined) return undefined;
+        const parsed = posNum(raw);
+        if (parsed === undefined) {
+          problems.push({ message: `dc.${key}: must be a positive number (> 0)` });
+        }
+        return parsed;
+      };
+      const colos = readPosInt('colos');
+      const coloPowerKw = readPosNum('colo_power_kw');
       const rowBlocks = readPosInt('row_blocks');
       const rowsPerBlock = readPosInt('rows_per_block');
       const tilesPerRow = readPosInt('tiles_per_row');
-      let rowPowerKw: number | undefined;
-      if (doc.dc.row_power_kw !== undefined) {
-        rowPowerKw = posNum(doc.dc.row_power_kw);
-        if (rowPowerKw === undefined) {
-          problems.push({ message: 'dc.row_power_kw: must be a positive number (> 0)' });
-        }
-      }
+      const rowPowerKw = readPosNum('row_power_kw');
       dc = {
         ...(dcId !== undefined ? { id: dcId } : {}),
+        ...(colos !== undefined ? { colos } : {}),
+        ...(coloPowerKw !== undefined ? { coloPowerKw } : {}),
         ...(rowBlocks !== undefined ? { rowBlocks } : {}),
         ...(rowsPerBlock !== undefined ? { rowsPerBlock } : {}),
         ...(tilesPerRow !== undefined ? { tilesPerRow } : {}),

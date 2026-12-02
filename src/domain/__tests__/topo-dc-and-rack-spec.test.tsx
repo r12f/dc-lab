@@ -6,6 +6,7 @@ import { DESIGN_SCHEMA, type RackDesign } from '../design/types';
 import { Library } from '../library/library';
 import { emptyProject, type Project } from '../project/types';
 import {
+  DC_EDIT_ORDER,
   deleteGroup,
   renameGroup,
   renamePartition,
@@ -75,15 +76,24 @@ function makeDesign(overrides: Partial<RackDesign> & Pick<RackDesign, 'id' | 'na
 }
 
 describe('Topo Builder dc floorplan spec, group rack_design, physical YAML writer, and UI', () => {
-  it('parses and validates dc.{id,row_blocks,rows_per_block,tiles_per_row,row_power_kw} while keeping all fields optional', () => {
-    expect(DC_KEYS).toEqual(['id', 'row_blocks', 'rows_per_block', 'tiles_per_row', 'row_power_kw']);
+  it('parses and validates dc.{id,colos,colo_power_kw,row_blocks,rows_per_block,tiles_per_row,row_power_kw} while keeping all fields optional', () => {
+    expect(DC_KEYS).toEqual([
+      'id',
+      'colos',
+      'colo_power_kw',
+      'row_blocks',
+      'rows_per_block',
+      'tiles_per_row',
+      'row_power_kw',
+    ]);
+    expect(DC_EDIT_ORDER.slice(-DC_KEYS.length)).toEqual(DC_KEYS);
 
-    // Existing file with no `dc:` or only `dc: { id }` remains 100% valid:
+    // Existing file with no `dc:` or without `colos` / `colo_power_kw` parses to the exact same `DcSpec` as before:
     const noDc = parseVirtual(COMMENTED_TOPO);
     expect(noDc.problems).toEqual([]);
     expect(noDc.dc).toBeUndefined();
 
-    const fullDcYaml = `topology: hall-1
+    const legacyDcYaml = `topology: hall-1
 dc:
   id: dc-west-1
   row_blocks: 2
@@ -93,24 +103,61 @@ dc:
 device_set_groups:
   a: { role: tor, count: 1, ports: { p: e1 } }
 `;
-    const parsed = parseVirtual(fullDcYaml);
-    expect(parsed.problems).toEqual([]);
-    const expectedDc: DcSpec = {
+    const legacyParsed = parseVirtual(legacyDcYaml);
+    expect(legacyParsed.problems).toEqual([]);
+    expect(legacyParsed.dc).toEqual({
       id: 'dc-west-1',
       rowBlocks: 2,
       rowsPerBlock: 4,
       tilesPerRow: 16,
       rowPowerKw: 240.5,
+    });
+    expect(Object.hasOwn(legacyParsed.dc!, 'colos')).toBe(false);
+    expect(Object.hasOwn(legacyParsed.dc!, 'coloPowerKw')).toBe(false);
+
+    const fullDcYaml = `topology: dc-campus
+dc:
+  id: dc-west-1
+  colos: 4
+  colo_power_kw: 30000
+  row_blocks: 4
+  rows_per_block: 10
+  tiles_per_row: 40
+  row_power_kw: 750.5
+device_set_groups:
+  a: { role: tor, count: 1, ports: { p: e1 } }
+`;
+    const parsed = parseVirtual(fullDcYaml);
+    expect(parsed.problems).toEqual([]);
+    const expectedDc: DcSpec = {
+      id: 'dc-west-1',
+      colos: 4,
+      coloPowerKw: 30000,
+      rowBlocks: 4,
+      rowsPerBlock: 10,
+      tilesPerRow: 40,
+      rowPowerKw: 750.5,
     };
     expect(parsed.dc).toEqual(expectedDc);
 
-    // Integer `row_power_kw` and quoted numeric strings also parse cleanly:
-    const intPower = parseVirtual(`dc: { row_blocks: "3", rows_per_block: 2, tiles_per_row: 12, row_power_kw: 180 }\ndevice_set_groups:\n  a: { role: tor, count: 1, ports: { p: e1 } }\n`);
+    // Fractional `colo_power_kw`, integer `row_power_kw`, and quoted numeric strings also parse cleanly:
+    const intPower = parseVirtual(
+      `dc: { colos: "2", colo_power_kw: "12500.75", row_blocks: "3", rows_per_block: 2, tiles_per_row: 12, row_power_kw: 180 }\ndevice_set_groups:\n  a: { role: tor, count: 1, ports: { p: e1 } }\n`,
+    );
     expect(intPower.problems).toEqual([]);
-    expect(intPower.dc).toEqual({ rowBlocks: 3, rowsPerBlock: 2, tilesPerRow: 12, rowPowerKw: 180 });
+    expect(intPower.dc).toEqual({
+      colos: 2,
+      coloPowerKw: 12500.75,
+      rowBlocks: 3,
+      rowsPerBlock: 2,
+      tilesPerRow: 12,
+      rowPowerKw: 180,
+    });
 
-    // Invalid counts (`0`, negative, float, string, blank) and invalid `row_power_kw` (`0`, negative, non-numeric) report clear Problems:
+    // Invalid counts (`0`, negative, float, string, blank, null, bool, collection) and invalid power budgets report clear Problems:
     const invalidDc = parseVirtual(`dc:
+  colos: 0
+  colo_power_kw: 0
   row_blocks: 0
   rows_per_block: 1.5
   tiles_per_row: -4
@@ -119,22 +166,24 @@ device_set_groups:
   a: { role: tor, count: 1, ports: { p: e1 } }
 `);
     expect(invalidDc.problems.map((p) => p.message)).toEqual([
+      'dc.colos: must be a positive integer (>= 1)',
+      'dc.colo_power_kw: must be a positive number (> 0)',
       'dc.row_blocks: must be a positive integer (>= 1)',
       'dc.rows_per_block: must be a positive integer (>= 1)',
       'dc.tiles_per_row: must be a positive integer (>= 1)',
       'dc.row_power_kw: must be a positive number (> 0)',
     ]);
 
-    const invalidDcStrings = parseVirtual(`dc:
-  row_blocks: many
-  row_power_kw: -12.5
-device_set_groups:
-  a: { role: tor, count: 1, ports: { p: e1 } }
-`);
-    expect(invalidDcStrings.problems.map((p) => p.message)).toEqual([
-      'dc.row_blocks: must be a positive integer (>= 1)',
-      'dc.row_power_kw: must be a positive number (> 0)',
-    ]);
+    for (const badColos of ['-2', '1.5', 'many', '""', 'null', 'true', '[2]', '{ n: 2 }']) {
+      const res = parseVirtual(`dc:\n  colos: ${badColos}\ndevice_set_groups:\n  a: { role: tor, count: 1, ports: { p: e1 } }\n`);
+      expect(res.problems.map((p) => p.message)).toEqual(['dc.colos: must be a positive integer (>= 1)']);
+      expect(res.dc?.colos).toBeUndefined();
+    }
+    for (const badColoKw of ['-12.5', 'lots', '""', 'null', 'false', '[30000]', '{ kw: 30000 }']) {
+      const res = parseVirtual(`dc:\n  colo_power_kw: ${badColoKw}\ndevice_set_groups:\n  a: { role: tor, count: 1, ports: { p: e1 } }\n`);
+      expect(res.problems.map((p) => p.message)).toEqual(['dc.colo_power_kw: must be a positive number (> 0)']);
+      expect(res.dc?.coloPowerKw).toBeUndefined();
+    }
   });
 
   it('parses group.rack_design and validates rack-mounted device placements (allowing shared multi-tier racks)', () => {
@@ -358,19 +407,23 @@ device_set_groups:
   it('round-trips setDcField, setGroupField(["rack_design"]), and setPhysicalTopoSections without disturbing comments or formatting', () => {
     // 1. `setDcField` inserts in `DC_KEYS` order, updates in place, and removes `dc:` when all keys become empty:
     let s = setDcField(COMMENTED_TOPO, 'tiles_per_row', 16);
+    s = setDcField(s, 'row_power_kw', 195.5);
+    s = setDcField(s, 'colo_power_kw', 30000);
     s = setDcField(s, 'id', 'dc-hall-a');
     s = setDcField(s, 'row_blocks', 2);
+    s = setDcField(s, 'colos', 4);
     s = setDcField(s, 'rows_per_block', 4);
-    s = setDcField(s, 'row_power_kw', 195.5);
 
     expect(s.indexOf('dc:')).toBeGreaterThan(s.indexOf('version: 1'));
     expect(s.indexOf('dc:')).toBeLessThan(s.indexOf('device_set_groups:'));
     const dcSection = s.slice(s.indexOf('dc:'), s.indexOf('device_set_groups:'));
     expect(dcSection).toBe(
-      `dc:\n  id: dc-hall-a\n  row_blocks: 2\n  rows_per_block: 4\n  tiles_per_row: 16\n  row_power_kw: 195.5\n`,
+      `dc:\n  id: dc-hall-a\n  colos: 4\n  colo_power_kw: 30000\n  row_blocks: 2\n  rows_per_block: 4\n  tiles_per_row: 16\n  row_power_kw: 195.5\n`,
     );
     expect(parseVirtual(s).dc).toEqual({
       id: 'dc-hall-a',
+      colos: 4,
+      coloPowerKw: 30000,
       rowBlocks: 2,
       rowsPerBlock: 4,
       tilesPerRow: 16,
@@ -379,12 +432,23 @@ device_set_groups:
 
     // Clearing all `dc` fields one by one removes `dc:` completely and restores `COMMENTED_TOPO` verbatim:
     s = setDcField(s, 'id', '');
+    s = setDcField(s, 'colos', '');
+    s = setDcField(s, 'colo_power_kw', undefined);
     s = setDcField(s, 'row_blocks', undefined);
     s = setDcField(s, 'rows_per_block', '');
     s = setDcField(s, 'tiles_per_row', undefined);
     expect(parseVirtual(s).dc).toEqual({ rowPowerKw: 195.5 });
     s = setDcField(s, 'row_power_kw', undefined);
     expect(s).toBe(COMMENTED_TOPO);
+
+    // Flow `dc: { ... }` maps also insert and clear `colos` / `colo_power_kw` in `DC_KEYS` order:
+    const flowBase = `topology: pod-flow\ndc: { id: dc1, row_blocks: 4, tiles_per_row: 40 }\ndevice_set_groups:\n  a: { role: tor, count: 1, ports: { p: e1 } }\n`;
+    let flowEdited = setDcField(flowBase, 'colo_power_kw', 30000);
+    flowEdited = setDcField(flowEdited, 'colos', 4);
+    expect(flowEdited).toContain('dc: { id: dc1, colos: 4, colo_power_kw: 30000, row_blocks: 4, tiles_per_row: 40 }\n');
+    flowEdited = setDcField(flowEdited, 'colos', undefined);
+    flowEdited = setDcField(flowEdited, 'colo_power_kw', '');
+    expect(flowEdited).toBe(flowBase);
 
     // 2. `setGroupField` inserts `rack_design` and `row_position` in `GROUP_KEYS` order (`device_type` -> `rack_design` -> `row_position` -> `ports`), trims strings, and restores verbatim when cleared:
     const withRack = setGroupField(COMMENTED_TOPO, 'server', ['rack_design'], 'gpu-rack-16');
@@ -530,10 +594,12 @@ device_set_groups:
     const prevSelected = initial.selected;
     try {
       let topoSrc = setDcField(COMMENTED_TOPO, 'id', 'dc-north');
-      topoSrc = setDcField(topoSrc, 'row_blocks', 2);
-      topoSrc = setDcField(topoSrc, 'rows_per_block', 6);
-      topoSrc = setDcField(topoSrc, 'tiles_per_row', 14);
-      topoSrc = setDcField(topoSrc, 'row_power_kw', 250);
+      topoSrc = setDcField(topoSrc, 'colos', 4);
+      topoSrc = setDcField(topoSrc, 'colo_power_kw', 30000);
+      topoSrc = setDcField(topoSrc, 'row_blocks', 4);
+      topoSrc = setDcField(topoSrc, 'rows_per_block', 10);
+      topoSrc = setDcField(topoSrc, 'tiles_per_row', 40);
+      topoSrc = setDcField(topoSrc, 'row_power_kw', 750);
 
       const nextProject: Project = {
         ...emptyProject(),
@@ -557,26 +623,66 @@ device_set_groups:
       expect(metaMatch).not.toBeNull();
       expect(metaMatch![1]).toContain('aria-label="Topology name"');
       expect(metaMatch![1]).not.toContain('DC id');
+      expect(metaMatch![1]).not.toContain('Colos');
       expect(metaMatch![1]).not.toContain('Row blocks');
       expect(moduleHtml).not.toContain('topo-dc-grid');
 
-      // `topo.left-bottom.dc-spec` (`TopoInspector` when `selection === undefined`) renders `DC spec` + derived summary:
+      // `topo.left-bottom.dc-spec` (`TopoInspector` when `selection === undefined`) renders `DC spec` inputs in `DC_KEYS` order + derived summary:
       expect(moduleHtml).toContain('<h3>DC spec</h3>');
-      expect(moduleHtml).toContain('aria-label="DC id"');
-      expect(moduleHtml).toContain('value="dc-north"');
-      expect(moduleHtml).toContain('aria-label="Row blocks"');
-      expect(moduleHtml).toContain('value="2"');
-      expect(moduleHtml).toContain('aria-label="Rows / block"');
-      expect(moduleHtml).toContain('value="6"');
-      expect(moduleHtml).toContain('aria-label="Tiles / row"');
-      expect(moduleHtml).toContain('value="14"');
-      expect(moduleHtml).toContain('aria-label="Row power (kW)"');
-      expect(moduleHtml).toContain('value="250"');
-      expect(moduleHtml).toContain('Hall summary: 12 rows · 168 rack tiles · 3,000 kW hall power budget');
+      const dcIdIdx = moduleHtml.indexOf('aria-label="DC id"');
+      const colosIdx = moduleHtml.indexOf('aria-label="Colos"');
+      const coloPowerIdx = moduleHtml.indexOf('aria-label="Colo power (kW)"');
+      const rowBlocksIdx = moduleHtml.indexOf('aria-label="Row blocks"');
+      const rowsPerBlockIdx = moduleHtml.indexOf('aria-label="Rows / block"');
+      const tilesPerRowIdx = moduleHtml.indexOf('aria-label="Tiles / row"');
+      const rowPowerIdx = moduleHtml.indexOf('aria-label="Row power (kW)"');
+      expect(dcIdIdx).toBeGreaterThan(-1);
+      expect(colosIdx).toBeGreaterThan(dcIdIdx);
+      expect(coloPowerIdx).toBeGreaterThan(colosIdx);
+      expect(rowBlocksIdx).toBeGreaterThan(coloPowerIdx);
+      expect(rowsPerBlockIdx).toBeGreaterThan(rowBlocksIdx);
+      expect(tilesPerRowIdx).toBeGreaterThan(rowsPerBlockIdx);
+      expect(rowPowerIdx).toBeGreaterThan(tilesPerRowIdx);
+      expect(moduleHtml).toMatch(/aria-label="DC id"[^>]*value="dc-north"/);
+      expect(moduleHtml).toMatch(/aria-label="Colos"[^>]*value="4"/);
+      expect(moduleHtml).toMatch(/aria-label="Colo power \(kW\)"[^>]*value="30000"/);
+      expect(moduleHtml).toMatch(/aria-label="Row blocks"[^>]*value="4"/);
+      expect(moduleHtml).toMatch(/aria-label="Rows \/ block"[^>]*value="10"/);
+      expect(moduleHtml).toMatch(/aria-label="Tiles \/ row"[^>]*value="40"/);
+      expect(moduleHtml).toMatch(/aria-label="Row power \(kW\)"[^>]*value="750"/);
+      expect(moduleHtml).toMatch(
+        /aria-label="DC summary"[^>]*>4 colos × 40 rows × 40 tiles · 30,000 kW per colo · 120,000 kW DC<\/p>/,
+      );
       expect(formatDcSpecSummary(undefined)).toBeUndefined();
       expect(formatDcSpecSummary({ id: 'dc-only' })).toBeUndefined();
+      expect(
+        formatDcSpecSummary({
+          colos: 4,
+          coloPowerKw: 30000,
+          rowBlocks: 4,
+          rowsPerBlock: 10,
+          tilesPerRow: 40,
+        }),
+      ).toBe('4 colos × 40 rows × 40 tiles · 30,000 kW per colo · 120,000 kW DC');
+      expect(
+        formatDcSpecSummary({
+          colos: 1,
+          coloPowerKw: 15000,
+          rowBlocks: 1,
+          rowsPerBlock: 1,
+          tilesPerRow: 1,
+        }),
+      ).toBe('1 colo × 1 row × 1 tile · 15,000 kW per colo · 15,000 kW DC');
+      expect(formatDcSpecSummary({ colos: 4, coloPowerKw: 30000 })).toBe(
+        '4 colos · 30,000 kW per colo · 120,000 kW DC',
+      );
+      expect(formatDcSpecSummary({ coloPowerKw: 30000 })).toBe('30,000 kW per colo');
+      expect(formatDcSpecSummary({ colos: 4 })).toBe('4 colos');
+      expect(
+        formatDcSpecSummary({ rowBlocks: 2, rowsPerBlock: 6, tilesPerRow: 14, rowPowerKw: 250 }),
+      ).toBe('12 rows × 14 tiles per colo · 3,000 kW per colo');
       expect(formatDcSpecSummary({ rowBlocks: 3, tilesPerRow: 16, rowPowerKw: 180.5 })).toBe(
-        '3 row blocks · 16 tiles/row · 180.5 kW/row',
+        '3 row blocks/colo · 16 tiles/row · 180.5 kW/row',
       );
 
       // Render `TopoInspector` (`GroupPanel`) for `t0` and verify `Rack design` options + deselect button:
@@ -992,20 +1098,50 @@ device_set_groups:
         });
       };
 
+      // Editing out of order still writes keys in `DC_KEYS` order (`id, colos, colo_power_kw, row_blocks, rows_per_block, tiles_per_row, row_power_kw`):
+      commitDraft('Row blocks', '4');
+      commitDraft('Rows / block', '10');
+      commitDraft('Tiles / row', '40');
+      commitDraft('Row power (kW)', '750');
+      commitDraft('Colo power (kW)', '30000');
       commitDraft('DC id', 'dc-south-1');
-      commitDraft('Row blocks', '3');
-      commitDraft('Rows / block', '4');
-      commitDraft('Tiles / row', '16');
-      commitDraft('Row power (kW)', '220.5');
+      commitDraft('Colos', '4');
 
+      expect(liveSource.slice(liveSource.indexOf('dc:'), liveSource.indexOf('device_set_groups:'))).toBe(
+        `dc:\n  id: dc-south-1\n  colos: 4\n  colo_power_kw: 30000\n  row_blocks: 4\n  rows_per_block: 10\n  tiles_per_row: 40\n  row_power_kw: 750\n`,
+      );
       expect(parseVirtual(liveSource).dc).toEqual({
         id: 'dc-south-1',
-        rowBlocks: 3,
-        rowsPerBlock: 4,
-        tilesPerRow: 16,
-        rowPowerKw: 220.5,
+        colos: 4,
+        coloPowerKw: 30000,
+        rowBlocks: 4,
+        rowsPerBlock: 10,
+        tilesPerRow: 40,
+        rowPowerKw: 750,
       });
-      expect(container.textContent).toContain('Hall summary: 12 rows · 192 rack tiles · 2,646 kW hall power budget');
+      const summaryEl = () => container.queryAll((el) => el.getAttribute('aria-label') === 'DC summary')[0]!;
+      expect(summaryEl().textContent).toBe('4 colos × 40 rows × 40 tiles · 30,000 kW per colo · 120,000 kW DC');
+
+      // Invalid `Colos` / `Colo power (kW)` inputs revert on blur without mutating YAML:
+      commitDraft('Colos', '0');
+      commitDraft('Colo power (kW)', '-10');
+      expect(container.queryAll((el) => el.getAttribute('aria-label') === 'Colos')[0]!.value).toBe('4');
+      expect(container.queryAll((el) => el.getAttribute('aria-label') === 'Colo power (kW)')[0]!.value).toBe('30000');
+
+      // Clearing `Colos` and `Colo power (kW)` removes those keys cleanly while keeping the remaining `dc:` keys in order:
+      commitDraft('Colos', '');
+      commitDraft('Colo power (kW)', '   ');
+      expect(liveSource.slice(liveSource.indexOf('dc:'), liveSource.indexOf('device_set_groups:'))).toBe(
+        `dc:\n  id: dc-south-1\n  row_blocks: 4\n  rows_per_block: 10\n  tiles_per_row: 40\n  row_power_kw: 750\n`,
+      );
+      expect(parseVirtual(liveSource).dc).toEqual({
+        id: 'dc-south-1',
+        rowBlocks: 4,
+        rowsPerBlock: 10,
+        tilesPerRow: 40,
+        rowPowerKw: 750,
+      });
+      expect(summaryEl().textContent).toBe('40 rows × 40 tiles per colo · 30,000 kW per colo');
 
       // 2. Selecting a group switches `TopoInspector` to `GroupPanel`, round-trips `Row position` edits losslessly, and clicking `Deselect` (`✕`) returns to `DC spec`:
       const beforeGroupEdits = liveSource;
