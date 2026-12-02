@@ -10,6 +10,7 @@ import { Sidebar, type SidebarItem } from '../../ui/sidebar';
 import { CanvasFrame, EmptyCanvas } from '../../ui/canvas-frame';
 import { DcCanvas } from './dc-canvas';
 import { coloDrawingWidthPx, LayoutCanvas } from './layout-canvas';
+import { LOD_ZOOM_THRESHOLD } from './row-drawing';
 import { DcInspector, LayoutInspector } from './layout-inspector';
 import { LayoutToolbar, LayoutViewControls } from './layout-toolbar';
 import { useLayoutShortcuts } from './use-layout-shortcuts';
@@ -489,6 +490,24 @@ export function LayoutModule() {
             exportName={exportName}
             fitKey={fitKey}
             drawingWidthPx={drawingWidthPx}
+            renderExportSvg={(zoom) =>
+              !shownTrace && !dcOverview && activeColo && zoom <= LOD_ZOOM_THRESHOLD ? (
+                <LayoutCanvas
+                  lib={lib}
+                  designs={designs}
+                  layout={layout}
+                  derived={derived}
+                  zoom={1}
+                  forExport
+                  coloId={activeColo.id}
+                  editor={editor}
+                  selection={sel}
+                  onSelect={setSel}
+                  crossSides={crossSides}
+                  hidden={hiddenView as ReadonlySet<LayoutViewItem>}
+                />
+              ) : undefined
+            }
             toolbar={!shownTrace && (
               <LayoutToolbar layout={layout} coloId={activeColo?.id} editor={editor}
                 dcOverview={dcOverview} selectedColoIds={selectedColoIds} onSelectColos={setSelectedColoIds}

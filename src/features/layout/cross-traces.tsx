@@ -28,10 +28,12 @@ const summary = (ts: CrossTrace[]) => {
  * other's. Traces sharing a tray are drawn on top of each other; each shared run shows a badge with the number of
  * traces on it. Hover a line or a badge for the pairs, cable and fiber counts.
  */
-export function CrossTraces({ lib, designs, layout, coloId, plan, highlight, onHover }: {
+export function CrossTraces({ lib, designs, layout, coloId, plan, highlight, forExport, onHover }: {
   lib: Library; designs: DesignLookup; layout: DcLayout; coloId?: string; plan: FloorPlan;
   /** Racks whose traces are drawn strong (the A / B sides). */
   highlight?: string[];
+  /** Omits interactive-only `[data-export="skip"]` hit targets when rendering standalone SVG markup. */
+  forExport?: boolean;
   onHover(text: string | undefined, e?: { clientX: number; clientY: number }): void;
 }) {
   const allTraces = useMemo(() => crossTraces(lib, designs, layout, plan), [lib, designs, layout, plan]);
@@ -71,7 +73,7 @@ export function CrossTraces({ lib, designs, layout, coloId, plan, highlight, onH
           {[points[0], points[points.length - 1]].map((p, i) => <circle key={i} cx={p.x} cy={p.y} r={60} fill={color} stroke={paint.paper} strokeWidth={15} />)}
         </g>
       ))}
-      {drawn.map(({ t, points }) => (
+      {!forExport && drawn.map(({ t, points }) => (
         <polyline key={`h${t.key}`} data-export="skip" points={str(points)} fill="none" stroke="transparent" strokeWidth={80}
           {...hover(t.key, `${t.a.label} ↔ ${t.b.label}: ${summary([t])}${t.unrouted ? ' · ⚠ no connected data tray route' : ''}${t.hasOverLength ? ' · ⚠ exceeds max length' : ''}`)} />
       ))}

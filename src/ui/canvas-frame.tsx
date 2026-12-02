@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { exportSvg } from '../io/export-svg';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { exportSvg, exportSvgMarkup } from '../io/export-svg';
 import { Button } from './button';
 import { useMaximize } from '../state/maximize';
 
@@ -16,6 +17,11 @@ interface Props {
   fitKey?: string;
   /** Optional drawing width in px (at 100 % zoom) so `fitZoom` can resolve synchronously before mounting large SVGs. */
   drawingWidthPx?: number;
+  /**
+   * Optional 100 %-zoom `<svg>` element builder invoked on "Export SVG" when the live canvas `<svg>` omits detail at
+   * the current `zoom` (e.g. low-zoom floor-plan LOD). Returning `undefined` exports `svgRef.current` directly.
+   */
+  renderExportSvg?(zoom: number): ReactElement | undefined;
   children(svgRef: RefObject<SVGSVGElement | null>, zoom: number): ReactNode;
 }
 
@@ -38,7 +44,7 @@ export function stepZoom(zoom: number, dir: 1 | -1): number {
  * Canvas area with a toolbar: zoom (− / % / +, Ctrl+wheel), "Export SVG" and maximize. Zoom uses CSS `zoom` on
  * the drawing, so the scroll area grows with it and pointer mapping (getScreenCTM) stays correct.
  */
-export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, drawingWidthPx, children }: Props) {
+export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, drawingWidthPx, renderExportSvg, children }: Props) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const maximized = useMaximize((s) => s.maximized);
   const setMaximized = useMaximize((s) => s.setMaximized);
@@ -84,7 +90,14 @@ export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, 
         <h2>{title}</h2>
         <div className="spacer" />
         {toolbar}
-        <Button onClick={() => svgRef.current && exportSvg(svgRef.current, exportName)}>Export SVG</Button>
+        <Button onClick={() => {
+          const fullZoomElement = renderExportSvg?.(zoom);
+          if (fullZoomElement) {
+            exportSvgMarkup(renderToStaticMarkup(fullZoomElement), exportName, svgRef.current);
+            return;
+          }
+          if (svgRef.current) exportSvg(svgRef.current, exportName);
+        }}>Export SVG</Button>
         {/* View controls (filters, zoom, maximize) follow. */}
         <span className="toolbar-sep" />
         {viewControls}

@@ -62,6 +62,8 @@ interface Props {
   derived?: LayoutDerived;
   /** Current CSS zoom factor of `CanvasFrame` (switches to compact row `<path>` LOD when `<= LOD_ZOOM_THRESHOLD`). */
   zoom?: number;
+  /** Forces full 100 %-zoom floor-plan detail and omits `[data-export="skip"]` handles for standalone SVG export. */
+  forExport?: boolean;
   coloId?: string;
   editor: LayoutEditor;
   selection?: LayoutSelection;
@@ -168,6 +170,7 @@ const AislesLayer = memo(function AislesLayer({
   rotation,
   selectedIds,
   draggingId,
+  forExport,
   onStartDrag,
 }: {
   plan: FloorPlan;
@@ -175,6 +178,7 @@ const AislesLayer = memo(function AislesLayer({
   rotation: 0 | 90 | 180 | 270;
   selectedIds: ReadonlySet<string>;
   draggingId?: string;
+  forExport?: boolean;
   onStartDrag(kind: DragKind, id: string, e: PointerEvent<SVGElement>): void;
 }) {
   return (
@@ -192,21 +196,23 @@ const AislesLayer = memo(function AislesLayer({
               onPointerDown={(e) => onStartDrag('aisle', a.id, e)}
             />
             {/* Width handle: drag the east edge (cross aisle: south edge) to resize; the plan re-packs live. */}
-            <rect
-              data-export="skip"
-              className="resize-handle"
-              x={b.cross ? b.rect.x : b.rect.x + b.rect.widthMm - HANDLE_MM / 2}
-              y={b.cross ? b.rect.y + b.rect.depthMm - HANDLE_MM / 2 : b.rect.y}
-              width={b.cross ? b.rect.widthMm : HANDLE_MM}
-              height={b.cross ? HANDLE_MM : b.rect.depthMm}
-              fill={paint.selection}
-              fillOpacity={0}
-              style={{ cursor: axisResizeCursor(rotation, b.cross ? 'y' : 'x') }}
-              onClick={(e) => e.stopPropagation()}
-              onPointerDown={(e) => onStartDrag('aisle-width', a.id, e)}
-            >
-              <title>{`Drag to change the width (${a.widthMm} mm)`}</title>
-            </rect>
+            {!forExport && (
+              <rect
+                data-export="skip"
+                className="resize-handle"
+                x={b.cross ? b.rect.x : b.rect.x + b.rect.widthMm - HANDLE_MM / 2}
+                y={b.cross ? b.rect.y + b.rect.depthMm - HANDLE_MM / 2 : b.rect.y}
+                width={b.cross ? b.rect.widthMm : HANDLE_MM}
+                height={b.cross ? HANDLE_MM : b.rect.depthMm}
+                fill={paint.selection}
+                fillOpacity={0}
+                style={{ cursor: axisResizeCursor(rotation, b.cross ? 'y' : 'x') }}
+                onClick={(e) => e.stopPropagation()}
+                onPointerDown={(e) => onStartDrag('aisle-width', a.id, e)}
+              >
+                <title>{`Drag to change the width (${a.widthMm} mm)`}</title>
+              </rect>
+            )}
           </g>
         );
       })}
@@ -268,6 +274,7 @@ export function LayoutCanvas({
   layout: stored,
   derived: derivedProp,
   zoom,
+  forExport = false,
   coloId,
   editor,
   selection,
@@ -314,7 +321,7 @@ export function LayoutCanvas({
   const rotation = layout.viewRotation ?? 0;
   const view = viewSize(rotation, widthMm, depthMm);
   const pxPerMm = PX_PER_MM;
-  const lowZoom = zoom !== undefined && zoom <= LOD_ZOOM_THRESHOLD;
+  const lowZoom = !forExport && zoom !== undefined && zoom <= LOD_ZOOM_THRESHOLD;
 
   const prevInfraServedRef = useRef<{
     served: { infraId: string; role: 'power' | 'cdu' | 'chiller' | 'it'; ids: ReadonlySet<string> };
@@ -538,6 +545,7 @@ export function LayoutCanvas({
               rotation={rotation}
               selectedIds={selectedAisleIds}
               draggingId={drag.dragging?.id}
+              forExport={forExport}
               onStartDrag={handleElementDrag}
             />
             {plan.bands.filter((b) => b.kind === 'row').map((b) => {
@@ -598,6 +606,7 @@ export function LayoutCanvas({
                 coloId={colo.id}
                 plan={plan}
                 highlight={highlightIds}
+                forExport={forExport}
                 onHover={handleTraceHover}
               />
             )}
