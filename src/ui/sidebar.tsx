@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { Button } from './button';
 import { Splitter } from './splitter';
 import { DEFAULT_SIDEBAR_LIST_HEIGHT, usePreferences } from '../state/preferences';
-import { buildTree, countItems, matchesFilter, type SidebarItem, type TreeNode } from './sidebar-tree';
+import { buildTree, countItems, filterSidebarItems, type SidebarItem, type TreeNode } from './sidebar-tree';
 
 export type { SidebarItem } from './sidebar-tree';
 
@@ -50,6 +50,8 @@ interface TreeProps {
   selectedPath: ReadonlySet<string>;
   /** Explicit open/closed overrides for items with children. */
   itemOpen: ReadonlyMap<string, boolean>;
+  /** Parent item ids matched only via nested child items (auto-expanded while filtered). */
+  narrowedIds: ReadonlySet<string>;
   forceOpen: boolean;
   onToggle(key: string, currentlyOpen: boolean, ancestorKeys: readonly string[]): void;
   onExpand(id: string, currentlyOpen: boolean): void;
@@ -99,6 +101,7 @@ function Tree(props: TreeProps) {
     defaultExpandItems,
     selectedPath,
     itemOpen,
+    narrowedIds,
     forceOpen,
     onExpand,
     onSelect,
@@ -126,7 +129,7 @@ function Tree(props: TreeProps) {
           (activeSubId && i.children?.some((c) => c.id === activeSubId)),
         );
         const baseOpen = defaultExpandItems || hasSelectedChild;
-        const open = forceOpen || (defaultExpandItems ? (itemOpen.get(i.id) ?? true) : ((itemOpen.get(i.id) ?? false) || baseOpen));
+        const open = narrowedIds.has(i.id) || (itemOpen.get(i.id) ?? baseOpen);
         return (
           <ItemRow
             key={i.id}
@@ -183,7 +186,7 @@ export function Sidebar(props: Props) {
   const [filter, setFilter] = useState('');
   const [folderOpen, setFolderOpen] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const [itemOpen, setItemOpen] = useState<ReadonlyMap<string, boolean>>(() => new Map());
-  const visible = items.filter((i) => matchesFilter(i, filter));
+  const { items: visible, narrowedIds, hasFilter } = filterSidebarItems(items, filter);
   const selected = items.flatMap((i) => [i, ...(i.children ?? [])]).find((i) => i.id === selectedId);
   const selectedOwner = items.find((i) => i.id === selectedId || i.children?.some((c) => c.id === selectedId));
   const selectedPathKeys = (selectedOwner?.path ?? []).map((_, n, p) => `/${p.slice(0, n + 1).join('/')}`);
@@ -282,7 +285,8 @@ export function Sidebar(props: Props) {
               {visible.length === 0 && <p className="muted pad">{items.length ? 'No matches.' : emptyText ?? 'Nothing here yet.'}</p>}
               <Tree node={tree} depth={0} ancestorKeys={[]} selectedId={selectedId} activeSubId={activeSubId}
                 folderOpen={activeFolderOpen} defaultCollapsed={defaultCollapsed} defaultExpandItems={defaultExpandItems}
-                selectedPath={selectedPath} itemOpen={activeItemOpen} forceOpen={!!filter} onToggle={toggle} onExpand={expand} onSelect={onSelect} />
+                selectedPath={selectedPath} itemOpen={activeItemOpen} narrowedIds={narrowedIds} forceOpen={hasFilter}
+                onToggle={toggle} onExpand={expand} onSelect={onSelect} />
             </div>
           </>
         );
