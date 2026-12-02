@@ -1,5 +1,5 @@
 import { autoRackLabelKind, nextSequentialLabel, rackLabel, sequentialLabelAllocator } from './assign';
-import { addDoor } from './doors';
+import { clampDoor } from './doors';
 import { addColo, duplicateColo, duplicateColos } from './colos';
 
 export { addColo, duplicateColo, duplicateColos };
@@ -11,8 +11,10 @@ import {
   updateColo,
   type Aisle,
   type CableTray,
+  type Colo,
   type CrossRackCable,
   type DcLayout,
+  type Door,
   type Facility,
   type RackAssignment,
   type Row,
@@ -47,13 +49,91 @@ function nextDuplicateFacilityName(facilities: readonly Facility[], src: Facilit
  *   several rows/aisles are copied in their west-to-east order, so a selected block repeats as a block;
  * - tray: copy over the nearest aisle to the east that has no tray of the same kind (else same aisle); floating tray
  *   copies shift 1.2 m south and clamp inside the room;
- * - facility: copy offset 200 mm south-east.
+ * - facility: copy offset 200 mm south-east;
+ * - door: copy (keeping `kind`, `swing`, `wall`, and `widthMm`, with a unique sequential name in its colo) placed
+ *   beside the original on the same wall and clamped to the wall.
  */
 export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string[]): { layout: DcLayout; ids: string[] } {
   let next = l;
   const created: string[] = [];
   const uniqueIds = [...new Set(ids)];
   if (!uniqueIds.length) return { layout: l, ids: [] };
+
+  if (kind === 'door') {
+    const allocDoorId = uniqueIdAllocator(
+      (function* () {
+        for (const c of l.colos) for (const d of c.doors) yield d.id;
+      })(),
+    );
+    const doorIndex = new Map<string, { colo: Colo; door: Door }>();
+    for (const c of l.colos) {
+      for (const d of c.doors) {
+        if (!doorIndex.has(d.id)) doorIndex.set(d.id, { colo: c, door: d });
+      }
+    }
+    const coloAlloc = new Map<
+      string,
+      {
+        allocName: (rawName: string) => string;
+        added: Door[];
+      }
+    >();
+    const getColoDoorState = (colo: Colo) => {
+      let st = coloAlloc.get(colo.id);
+      if (!st) {
+        const used = new Set<string>();
+        for (const d of colo.doors) {
+          const t = d.name.trim();
+          if (t) used.add(t);
+        }
+        const allocSeq = sequentialLabelAllocator(used);
+        let defaultCursor = colo.doors.length + 1;
+        const added: Door[] = [];
+        st = {
+          added,
+          allocName: (rawName: string) => {
+            const trimmed = rawName.trim();
+            if (trimmed) return allocSeq(trimmed);
+            let n = Math.max(colo.doors.length + added.length + 1, defaultCursor);
+            while (used.has(`Door ${n}`)) n++;
+            const fallback = `Door ${n}`;
+            used.add(fallback);
+            defaultCursor = n + 1;
+            return fallback;
+          },
+        };
+        coloAlloc.set(colo.id, st);
+      }
+      return st;
+    };
+
+    for (const id of uniqueIds) {
+      const hit = doorIndex.get(id);
+      if (!hit) continue;
+      const { colo, door: src } = hit;
+      const st = getColoDoorState(colo);
+      const copy = clampDoor(colo, {
+        ...src,
+        id: allocDoorId('door'),
+        name: st.allocName(src.name),
+        offsetMm: src.offsetMm + src.widthMm + 1000,
+      });
+      st.added.push(copy);
+      created.push(copy.id);
+    }
+
+    if (!created.length) return { layout: l, ids: [] };
+    return {
+      ids: created,
+      layout: {
+        ...l,
+        colos: l.colos.map((c) => {
+          const st = coloAlloc.get(c.id);
+          return st && st.added.length ? { ...c, doors: [...c.doors, ...st.added] } : c;
+        }),
+      },
+    };
+  }
 
   let ordered = uniqueIds;
   if (kind === 'row' || kind === 'aisle') {
@@ -193,11 +273,7 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
       const copy: CableTray = { ...src, id: allocTrayId!('tray'), overId: free ?? src.overId };
       next = updateColo(next, colo.id, (c) => ({ ...c, trays: [...c.trays, copy] }));
       created.push(copy.id);
-    } else if (kind === 'door') {
-      const r = addDoor(next, id);
-      next = r.layout;
-      created.push(r.id);
-    } else {
+    } else if (kind === 'facility') {
       const colo = coloOfElement(next, id);
       const src = colo?.facilities.find((f) => f.id === id);
       if (!colo || !src) continue;
@@ -209,6 +285,9 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
       };
       next = updateColo(next, colo.id, (c) => ({ ...c, facilities: [...c.facilities, copy] }));
       created.push(copy.id);
+    } else {
+      const _exhaustive: never = kind;
+      return _exhaustive;
     }
   }
 
