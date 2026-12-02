@@ -71,12 +71,16 @@ export function LayoutModule() {
   const [coloSubSelected, setColoSubSelected] = useState(false);
   const rackDesigns = useAppStore((s) => s.project.rackDesigns);
 
+  const coloSessionKey = useCallback(
+    (layoutId: string) => `${projectEpoch}:${layoutId}:${Object.hasOwn(layoutEpochs, layoutId) ? layoutEpochs[layoutId] : 0}`,
+    [projectEpoch, layoutEpochs],
+  );
   const layout = layouts.find((l) => l.id === selectedId);
-  const activeColo = layout ? findColo(layout, coloByLayout[layout.id]) : undefined;
+  const layoutSessionKey = layout ? coloSessionKey(layout.id) : `${projectEpoch}:`;
+  const rememberedColoId = layout && Object.hasOwn(coloByLayout, layoutSessionKey) ? coloByLayout[layoutSessionKey] : undefined;
+  const activeColo = layout ? findColo(layout, rememberedColoId) : undefined;
   if (!activeColo && coloSubSelected) setColoSubSelected(false);
   const dcOverview = Boolean(layout && (!activeColo || (mode === 'plan' && !coloSubSelected)));
-  const layoutGen = layout && Object.hasOwn(layoutEpochs, layout.id) ? layoutEpochs[layout.id] : 0;
-  const layoutSessionKey = layout ? `${projectEpoch}:${layout.id}:${layoutGen}` : `${projectEpoch}:`;
 
   const [scoped, setScoped] = useState<{
     key: string;
@@ -198,7 +202,7 @@ export function LayoutModule() {
         coloIds,
       }));
       if (mode !== 'plan' && coloIds.length === 1 && layout) {
-        setColoByLayout((prev) => ({ ...prev, [layout.id]: coloIds[0]! }));
+        setColoByLayout((prev) => ({ ...prev, [layoutSessionKey]: coloIds[0]! }));
         setColoSubSelected(true);
       }
     },
@@ -224,12 +228,16 @@ export function LayoutModule() {
   const openColoFloorPlan = useCallback(
     (coloId: string) => {
       if (!layout) return;
-      setColoByLayout((prev) => ({ ...prev, [layout.id]: coloId }));
+      setColoByLayout((prev) => ({ ...prev, [layoutSessionKey]: coloId }));
       setColoSubSelected(true);
-      setSel(undefined);
+      setScoped((cur) => ({
+        ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, coloIds: [], traceSides: {}, sides: {} }),
+        coloIds: [coloId],
+        sel: undefined,
+      }));
       openTrace(undefined);
     },
-    [layout, setSel, openTrace],
+    [layout, layoutSessionKey, openTrace],
   );
 
   const crossSides = useMemo(
@@ -251,6 +259,7 @@ export function LayoutModule() {
     const l = newLayout(uniqueId(slugify('dc layout'), layouts.map((x) => x.id)), 'New DC layout');
     upsert('layouts', l);
     setColoSubSelected(false);
+    setMode('plan');
     select('layout', l.id);
     openTrace(undefined);
   };
@@ -269,6 +278,7 @@ export function LayoutModule() {
     const copy = { ...structuredClone(src), id: uniqueId(`${src.id}-copy`, layouts.map((x) => x.id)), name: `${src.name} (copy)` };
     upsert('layouts', copy);
     setColoSubSelected(false);
+    setMode('plan');
     select('layout', copy.id);
     openTrace(undefined);
   };
@@ -277,23 +287,46 @@ export function LayoutModule() {
     const parsedColo = parseColoSidebarId(id);
     if (parsedColo) {
       if (parsedColo.layoutId !== selectedId) select('layout', parsedColo.layoutId);
+      const targetKey = coloSessionKey(parsedColo.layoutId);
       const prevColoId = activeColo?.id;
-      setColoByLayout((prev) => ({ ...prev, [parsedColo.layoutId]: parsedColo.coloId }));
+      setColoByLayout((prev) => ({ ...prev, [targetKey]: parsedColo.coloId }));
       setColoSubSelected(true);
-      if (parsedColo.layoutId === selectedId && prevColoId !== parsedColo.coloId) {
-        setSel(undefined);
-      }
+      setScoped((cur) => ({
+        ...(cur.key === targetKey ? cur : { key: targetKey, coloIds: [], traceSides: {}, sides: {} }),
+        coloIds: [parsedColo.coloId],
+        ...(parsedColo.layoutId === selectedId && prevColoId !== parsedColo.coloId ? { sel: undefined } : {}),
+      }));
       openTrace(undefined);
       return;
     }
     setColoSubSelected(false);
+    setMode('plan');
     select('layout', id);
     openTrace(undefined);
   };
 
+  const handleModeChange = (nextMode: 'plan' | 'cabling' | 'tracing') => {
+    setMode(nextMode);
+    if (nextMode !== 'plan' && layout && activeColo) {
+      if (dcOverview && selectedColoIds.length > 0) {
+        const targetColoId =
+          selectedColoIds.length === 1
+            ? selectedColoIds[0]!
+            : rememberedColoId && selectedColoIds.includes(rememberedColoId)
+              ? rememberedColoId
+              : selectedColoIds[0]!;
+        setColoByLayout((prev) => ({ ...prev, [layoutSessionKey]: targetColoId }));
+        if (activeColo.id !== targetColoId) {
+          setSel(undefined);
+        }
+      }
+      setColoSubSelected(true);
+    }
+    openTrace(undefined);
+  };
+
   const activeColoSidebarId = layout && activeColo ? encodeColoSidebarId(layout.id, activeColo.id) : undefined;
-  const sidebarSelectedId = coloSubSelected && activeColoSidebarId ? activeColoSidebarId : selectedId;
-  const sidebarActiveSubId = !dcOverview ? activeColoSidebarId : undefined;
+  const sidebarSelectedId = !dcOverview && activeColoSidebarId ? activeColoSidebarId : selectedId;
   const canvasTitle = !layout
     ? ''
     : shownTrace
@@ -333,7 +366,6 @@ export function LayoutModule() {
           filterable
           defaultExpandItems
           selectedId={sidebarSelectedId}
-          activeSubId={sidebarActiveSubId}
           onSelect={handleSidebarSelect}
           onNew={create}
           onDuplicate={duplicate}
@@ -343,6 +375,7 @@ export function LayoutModule() {
             if (parseColoSidebarId(id)) return;
             remove('layouts', id);
             setColoSubSelected(false);
+            setMode('plan');
             if (selectedId === id) select('layout', undefined);
           }}
           canDelete={(id) => !parseColoSidebarId(id)}
@@ -372,7 +405,7 @@ export function LayoutModule() {
                 <Button disabled={!Object.keys(traceOffsets[shownTrace.id] ?? {}).length}
                   title="Put every dragged block back in its automatic place" onClick={() => resetOffsets(shownTrace.id)}>↺ Reset layout</Button>
               )}
-              <Segmented label="View mode" value={mode} onChange={(m) => { setMode(m); if (m !== 'plan' && activeColo) setColoSubSelected(true); openTrace(undefined); }} options={[
+              <Segmented label="View mode" value={mode} onChange={handleModeChange} options={[
                 { value: 'plan', label: 'Layout', title: 'Layout: edit colos on the DC plan or rows, aisles, trays and racks inside a colo' },
                 { value: 'cabling', label: 'Cabling', title: 'Cabling: cross-rack cables between racks (A / B sides in the right panel)' },
                 { value: 'tracing', label: 'Tracing', title: 'Topo tracing: trace what is connected from an A side, optionally to a B side' },

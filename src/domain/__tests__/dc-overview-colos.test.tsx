@@ -1434,4 +1434,241 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
       errSpy.mockRestore();
     }
   }, 20_000);
+
+  it('opens the selected colo when switching from the DC overview plan to Cabling or Tracing and returns cleanly to the DC plan from the sidebar without dual-active rows', async () => {
+    const { container } = installFakeDom();
+    const [{ createRoot }, { useAppStore }, { LayoutModule }] = await Promise.all([
+      import('react-dom/client'),
+      import('../../state/store'),
+      import('../../features/layout/layout-module'),
+    ]);
+    resetStoreFn = () => useAppStore.getState().setProject(emptyProject());
+
+    const swRack = makeOpticalSwitchRack('net-rack', 'Net Rack', 'NET');
+    const aocCable = SHIPPED_CATALOG.cableMedia.find(
+      (c) => c.id === 'aoc-800g' || (c.type === 'aoc' && c.ends.a.connector === 'OSFP'),
+    )!;
+    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const designs = (id: string) => (id === swRack.id ? swRack : undefined);
+
+    useAppStore.getState().setProject({
+      ...emptyProject('Multi-Colo Mode & Sidebar Project'),
+      rackDesigns: [swRack],
+      layouts: [],
+    });
+    useAppStore.getState().setTab('layout');
+
+    activeRoot = createRoot(container as unknown as Element);
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const clickBtn = (text: string) => {
+      const btn = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === text)[0];
+      expect(btn, `Expected button "${text}"`).toBeDefined();
+      expect(btn!.disabled).toBe(false);
+      btn!.dispatch('click');
+    };
+
+    const getCanvasTitle = (): string | undefined => {
+      const toolbar = container.queryAll((el) => el.classList.contains('canvas-toolbar'))[0];
+      return toolbar?.queryAll((el) => el.tagName === 'H2')[0]?.textContent;
+    };
+
+    const getActiveSidebarLabels = (): string[] =>
+      container
+        .queryAll((el) => el.classList.contains('sidebar-item') && el.classList.contains('active'))
+        .map((el) => {
+          const name = el.queryAll((c) => c.classList.contains('sidebar-item-name'))[0]?.textContent ?? '';
+          return el.classList.contains('sidebar-subitem') ? `sub:${name}` : `dc:${name}`;
+        });
+
+    const clickTopDcInSidebar = (dcName: string) => {
+      const row = container.queryAll(
+        (el) =>
+          el.classList.contains('sidebar-item') &&
+          !el.classList.contains('sidebar-subitem') &&
+          el.textContent.includes(dcName),
+      )[0];
+      expect(row, `Expected DC sidebar row "${dcName}"`).toBeDefined();
+      row!.dispatch('click');
+    };
+
+    const clickColoInSidebar = (coloName: string) => {
+      const row = container.queryAll(
+        (el) => el.classList.contains('sidebar-subitem') && el.textContent.includes(coloName),
+      )[0];
+      expect(row, `Expected colo sidebar row "${coloName}"`).toBeDefined();
+      row!.dispatch('click');
+    };
+
+    const findInspectorInput = (labelText: string): FakeElement => {
+      const lbl = container.queryAll(
+        (el) => el.tagName === 'LABEL' && (el.firstChild?.textContent ?? '') === labelText,
+      )[0];
+      expect(lbl, `Expected inspector field "${labelText}"`).toBeDefined();
+      return lbl!.queryAll((el) => el.tagName === 'INPUT')[0]!;
+    };
+
+    try {
+      act(() => {
+        activeRoot!.render(<LayoutModule />);
+      });
+
+      // 1. Click `+ New` in the sidebar -> creates `New DC layout` (`C01`) on the DC overview plan,
+      //    then click `+ Colo` -> `C02` is added and selected (`Colo name = "C02"`).
+      act(() => {
+        clickBtn('+ New');
+      });
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+      expect(getCanvasTitle()).toBe('New DC layout');
+      expect(getActiveSidebarLabels()).toEqual(['dc:New DC layout']);
+
+      act(() => {
+        clickBtn('+ Colo');
+      });
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+      expect(findInspectorInput('Colo name').value).toBe('C02');
+      expect(getActiveSidebarLabels()).toEqual(['dc:New DC layout']);
+
+      // 2. Switch to `Cabling` while `C02` is selected on the DC overview plan:
+      //    opens `New DC layout › C02` (not `C01`) and highlights only `C02` in the sidebar.
+      act(() => {
+        clickBtn('Cabling');
+      });
+      expect(container.querySelector('[data-dc-plan]')).toBeNull();
+      expect(getCanvasTitle()).toBe('New DC layout › C02');
+      expect(container.textContent).toContain('Cross-rack cabling');
+      expect(getActiveSidebarLabels()).toEqual(['sub:C02']);
+
+      // 3. Click the top-level `New DC layout` row in the sidebar:
+      //    returns to the DC overview plan (`Layout` mode) with ONLY `New DC layout` active in the sidebar.
+      act(() => {
+        clickTopDcInSidebar('New DC layout');
+      });
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+      expect(getCanvasTitle()).toBe('New DC layout');
+      expect(findInspectorInput('Colo name').value).toBe('C02');
+      expect(getActiveSidebarLabels()).toEqual(['dc:New DC layout']);
+
+      // 4. Populate 3 colos (`C01`, `C02`, `C03`) with racks and a cross-colo cable (`C02 <-> C03`),
+      //    select `C03` on the DC overview plan, switch to `Tracing`, run `⌖ Trace`, and return via the sidebar DC row.
+      let wiredDc: DcLayout = {
+        ...newLayout('dc-layout', 'New DC layout'),
+        colos: [
+          { ...newColo('colo-1', 'C01', 0, 0), rows: [{ ...newRow('r1', 'R01'), tileCount: 6 }], sequence: ['r1'] },
+          { ...newColo('colo-2', 'C02', 23_000, 0), rows: [{ ...newRow('r2', 'R01'), tileCount: 6 }], sequence: ['r2'] },
+          { ...newColo('colo-3', 'C03', 46_000, 0), rows: [{ ...newRow('r3', 'R01'), tileCount: 6 }], sequence: ['r3'] },
+        ],
+      };
+      wiredDc = assignTiles(lib, designs, wiredDc, [{ rowId: 'r1', tile: 0 }], swRack.id).layout;
+      wiredDc = assignTiles(lib, designs, wiredDc, [{ rowId: 'r2', tile: 0 }], swRack.id).layout;
+      wiredDc = assignTiles(lib, designs, wiredDc, [{ rowId: 'r3', tile: 0 }], swRack.id).layout;
+      const rkC2 = wiredDc.assignments.find((a) => a.rowId === 'r2')!;
+      const rkC3 = wiredDc.assignments.find((a) => a.rowId === 'r3')!;
+      const planned = planCrossCables(
+        lib,
+        designs,
+        wiredDc,
+        [{ assignmentId: rkC2.id, placementId: 'sw1', portRef: 'osfp/1' }],
+        [{ assignmentId: rkC3.id, placementId: 'sw1', portRef: 'osfp/1' }],
+        aocCable.id,
+      );
+      expect(planned.error).toBeUndefined();
+      wiredDc = { ...wiredDc, crossCables: [{ id: 'xc-23', ...planned.cables[0]! }] };
+
+      act(() => {
+        useAppStore.getState().update('layouts', 'dc-layout', () => wiredDc);
+      });
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+
+      // Click `C03` on `DcCanvas`, then switch to `Tracing` -> opens `New DC layout › C03` with `C03-R01-01` on canvas
+      act(() => {
+        container.querySelector('[data-colo-id="colo-3"]')!.dispatch('pointerdown', { button: 0, clientX: 0, clientY: 0 });
+        container.querySelector('[data-dc-plan]')!.dispatch('pointerup', { button: 0, clientX: 0, clientY: 0 });
+      });
+      expect(findInspectorInput('Colo name').value).toBe('C03');
+
+      act(() => {
+        clickBtn('Tracing');
+      });
+      expect(container.querySelector('[data-dc-plan]')).toBeNull();
+      expect(getCanvasTitle()).toBe('New DC layout › C03');
+      expect(getActiveSidebarLabels()).toEqual(['sub:C03']);
+
+      const c3RackText = container.queryAll((el) => el.tagName === 'text' && el.textContent === 'C03-R01-01')[0];
+      expect(c3RackText).toBeDefined();
+      act(() => {
+        c3RackText!.dispatch('pointerdown', { button: 0, clientX: 10, clientY: 10 });
+        c3RackText!.closest('svg')!.dispatch('pointerup', { button: 0, clientX: 10, clientY: 10 });
+      });
+      act(() => {
+        clickBtn('Set A = C03-R01-01');
+      });
+      act(() => {
+        clickBtn('⌖ Trace');
+      });
+      expect(getCanvasTitle()).toBe('New DC layout — C03-R01-01 → all');
+      expect(getActiveSidebarLabels()).toEqual(['sub:C03']);
+
+      // Clicking the top-level DC row in the sidebar closes the open trace diagram and returns to the DC overview plan
+      act(() => {
+        clickTopDcInSidebar('New DC layout');
+      });
+      expect(useTraces.getState().openId).toBeUndefined();
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+      expect(getCanvasTitle()).toBe('New DC layout');
+      expect(getActiveSidebarLabels()).toEqual(['dc:New DC layout']);
+
+      // 5. Open `C01` via the sidebar subitem (`Layout` mode), switch `Layout -> Cabling` (stays in `C01`, not `C03`),
+      //    set `Side A = C01-R01-01`, return to the DC overview plan via the sidebar DC row, select `C02` in the
+      //    per-colo table, and switch back to `Cabling`: opens `C02` with `Side A = C01-R01-01` preserved!
+      act(() => {
+        clickColoInSidebar('C01');
+      });
+      expect(getCanvasTitle()).toBe('New DC layout › C01');
+      expect(getActiveSidebarLabels()).toEqual(['sub:C01']);
+
+      act(() => {
+        clickBtn('Cabling');
+      });
+      expect(getCanvasTitle()).toBe('New DC layout › C01');
+      expect(getActiveSidebarLabels()).toEqual(['sub:C01']);
+
+      const c1RackText = container.queryAll((el) => el.tagName === 'text' && el.textContent === 'C01-R01-01')[0]!;
+      act(() => {
+        c1RackText.dispatch('pointerdown', { button: 0, clientX: 10, clientY: 10 });
+        c1RackText.closest('svg')!.dispatch('pointerup', { button: 0, clientX: 10, clientY: 10 });
+      });
+      act(() => {
+        clickBtn('Set A = C01-R01-01');
+      });
+      expect(container.textContent).toContain('C01-R01-01 · Net Rack');
+
+      act(() => {
+        clickTopDcInSidebar('New DC layout');
+      });
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+      expect(getActiveSidebarLabels()).toEqual(['dc:New DC layout']);
+
+      const c2SummaryRow = container
+        .querySelector('[data-per-colo-table]')!
+        .queryAll((el) => el.tagName === 'TR')
+        .find((tr) => tr.textContent.startsWith('C02'))!;
+      act(() => {
+        c2SummaryRow.dispatch('click');
+      });
+      expect(findInspectorInput('Colo name').value).toBe('C02');
+
+      act(() => {
+        clickBtn('Cabling');
+      });
+      expect(container.querySelector('[data-dc-plan]')).toBeNull();
+      expect(getCanvasTitle()).toBe('New DC layout › C02');
+      expect(getActiveSidebarLabels()).toEqual(['sub:C02']);
+      expect(container.textContent).toContain('C01-R01-01 · Net Rack');
+
+      expect(errSpy).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
 });

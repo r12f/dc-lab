@@ -585,6 +585,12 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
     });
 
     expect(useAppStore.getState().selected.layout).toBe('dc-layout');
+    expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+    expect(getCanvasTitle(container)).toBe('New DC layout');
+
+    act(() => {
+      clickButtonByText(container, 'Tracing');
+    });
     expect(getSidebarTraceNames(container)).toEqual([]);
     expect(container.textContent).toContain('No traces yet: set A (and B) in the right panel and press Trace.');
     expect(getCanvasTitle(container)).toBe('New DC layout');
@@ -719,12 +725,21 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
     });
     expect(getCanvasTitle(container)).toBe('Hall 2 — Row1-01 → all');
 
-    // 2. Switch to `dc-layout` in the sidebar: open trace closes (`New DC layout` floor plan shown) and A/B sides start unset.
+    // 2. Switch to `dc-layout` in the sidebar: open trace closes (`New DC layout` DC plan shown), then enter `Tracing`.
     act(() => {
-      const item1 = container.queryAll((el) => el.classList.contains('sidebar-item') && el.textContent.includes('New DC layout'))[0];
+      const item1 = container.queryAll(
+        (el) =>
+          el.classList.contains('sidebar-item') &&
+          !el.classList.contains('sidebar-subitem') &&
+          el.textContent.includes('New DC layout'),
+      )[0];
       item1.dispatch('click');
     });
     expect(getCanvasTitle(container)).toBe('New DC layout');
+    expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+    act(() => {
+      clickButtonByText(container, 'Tracing');
+    });
     expect(getSidebarTraceNames(container)).toEqual([]);
 
     // Run a trace on `dc-layout` as well.
@@ -738,9 +753,19 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
     expect(useTraces.getState().traces).toHaveLength(2);
     expect(getCanvasTitle(container)).toBe('New DC layout — Row1-01 → all');
 
-    // 3. Delete `dc-layout` via Sidebar Delete (`✕`), then click `+ New` (which recreates ID `"dc-layout"`!).
+    // 3. Select top-level `dc-layout` in the sidebar, delete it via Sidebar Delete (`✕`), then click `+ New` (which recreates ID `"dc-layout"`!).
+    act(() => {
+      const item1 = container.queryAll(
+        (el) =>
+          el.classList.contains('sidebar-item') &&
+          !el.classList.contains('sidebar-subitem') &&
+          el.textContent.includes('New DC layout'),
+      )[0];
+      item1.dispatch('click');
+    });
     act(() => {
       const delBtn = container.queryAll((el) => el.tagName === 'BUTTON' && el.getAttribute('aria-label') === 'Delete')[0];
+      expect(delBtn.disabled).toBe(false);
       delBtn.dispatch('click');
     });
     // `dc-layout`'s trace is gone, while `dc-layout-2`'s trace remains intact!
@@ -751,14 +776,23 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
       clickButtonByText(container, '+ New');
     });
     expect(useAppStore.getState().selected.layout).toBe('dc-layout');
-    expect(getSidebarTraceNames(container)).toEqual([]);
     expect(getCanvasTitle(container)).toBe('New DC layout');
+    act(() => {
+      clickButtonByText(container, 'Tracing');
+    });
+    expect(getSidebarTraceNames(container)).toEqual([]);
     expect(container.textContent).not.toContain('0 devices · 0 cables · 0 ports');
 
-    // 4. Switch to `dc-layout-2`, set A = Row1-01, then delete rack `r` inside `dc-layout-2` -> A side unsets and Trace disables.
+    // 4. Switch to `dc-layout-2`'s colo in the sidebar (keeping Tracing active), set A = Row1-01, then delete rack `r` -> A side unsets and Trace disables.
     act(() => {
-      const item2 = container.queryAll((el) => el.classList.contains('sidebar-item') && el.textContent.includes('Hall 2'))[0];
-      item2.dispatch('click');
+      const hall2Item = container.queryAll(
+        (el) =>
+          el.classList.contains('sidebar-item') &&
+          !el.classList.contains('sidebar-subitem') &&
+          el.textContent.includes('Hall 2'),
+      )[0];
+      const hall2Colo = hall2Item.nextSibling as typeof hall2Item;
+      hall2Colo.dispatch('click');
     });
     expect(getSidebarTraceNames(container)).toEqual(['Row1-01 → all']);
     expect(getCanvasTitle(container)).toBe('Hall 2');
