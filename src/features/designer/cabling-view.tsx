@@ -4,7 +4,7 @@ import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, CableRoute, Placement, RackDesign } from '../../domain/design/types';
 import type { DeviceDefinition, PortFace, PortGroup } from '../../domain/device/types';
 import { applicableCables, deviceFaceSeenFrom, endpointKey, endpointLeg, pickDefaultCable, planCable, splitSelection, usedConnectors } from '../../domain/design/cable-assign';
-import { estimateLengthM } from '../../domain/design/cabling';
+import { cableRunEndOrientation, estimateLengthM } from '../../domain/design/cabling';
 import { endpointLabel } from '../../domain/design/connectors';
 import { designIssues } from '../../domain/design/issues';
 import { expandPlacements, isUnmountedPlacement, isUnmountedPlacementInstance } from '../../domain/design/placement';
@@ -294,6 +294,12 @@ export function computeCablingLayout(
     (r) => {
       const m = lib.cableMedia.get(r.mediaId);
       return !!m && isFiberShuffle(m);
+    },
+    (r) => {
+      const m = lib.cableMedia.get(r.mediaId);
+      if (!m) return undefined;
+      const o = m.ends.a.count !== m.ends.b.count ? cableRunEndOrientation(lib, design, r) : undefined;
+      return [m.ends[o?.fromSide ?? 'a'].count, m.ends[o?.toSide ?? 'b'].count];
     },
   );
   // Tall enough for every device and every routed line (lines below the last device turn in the gap under it).

@@ -1,7 +1,7 @@
 import type { Library } from '../library/library';
 import type { CableEndpoint, Placement, RackDesign } from '../design/types';
 import type { CableMedia } from '../optics/types';
-import { isDirectAttach, isFiber } from '../optics/cable-types';
+import { isDirectAttach, isFiber, isFiberShuffle } from '../optics/cable-types';
 import { defaultFibers } from '../optics/connectors';
 import { fiberMap } from '../optics/fiber-map';
 import { minEndpointReach, type EndpointReachLimit, type PortLeg } from '../ports/legs';
@@ -109,6 +109,17 @@ export interface CrossPlan {
   error?: string;
 }
 
+function gcd(a: number, b: number): number {
+  let x = Math.abs(Math.trunc(a));
+  let y = Math.abs(Math.trunc(b));
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x || 1;
+}
+
 /**
  * Cables over the selected cross-rack connectors: A ends taken the cable's A count at a time, B ends its B count
  * at a time, paired in order; tried reversed when the cable's A end fits the B side.
@@ -151,9 +162,35 @@ export function planCrossCables(
   const build = (x: CrossRackEnd[], y: CrossRackEnd[], xLabel: 'A' | 'B', yLabel: 'A' | 'B'): CrossPlan => {
     const na = media.ends.a.count;
     const nb = media.ends.b.count;
-    // Fewer connectors than one cable has on both sides: one cable, its other legs stay spare (a 20-leg trunk on
-    // 16 switch ports).
-    if (x.length <= na && y.length <= nb) return { cables: [{ mediaId, from: x, to: y }] };
+    // Multi-connector straight trunks (`na > 1 && nb > 1`, non-shuffle) may land on fewer connectors than one cable's
+    // ends with the other legs staying spare when A/B counts match the trunk's end-connector ratio (16 ports per side on
+    // a 20-leg trunk, or 8 MMC-16 + 16 MPO-8 on a 10x20 trunk) or when the aggregated trunk end (`min(na, nb)`) is fully
+    // populated on an asymmetric-connector trunk while breakout legs stay spare (10 MMC-16 + 16 MPO-8 on a 10x20 trunk).
+    if (x.length <= na && y.length <= nb) {
+      if (x.length === na && y.length === nb) {
+        return { cables: [{ mediaId, from: x, to: y }] };
+      }
+      if (!isFiberShuffle(media) && na > 1 && nb > 1) {
+        const fullAggregatedTrunkEnd =
+          media.ends.a.connector !== media.ends.b.connector &&
+          ((na < nb && x.length === na) || (nb < na && y.length === nb));
+        if (x.length * nb === y.length * na || fullAggregatedTrunkEnd) {
+          return { cables: [{ mediaId, from: x, to: y }] };
+        }
+        const aLen = xLabel === 'A' ? x.length : y.length;
+        const bLen = xLabel === 'A' ? y.length : x.length;
+        if (na === nb) {
+          return { cables: [], error: `${aLen} connector(s) on A but ${bLen} on B` };
+        }
+        const g = gcd(na, nb);
+        const aRatio = (xLabel === 'A' ? na : nb) / g;
+        const bRatio = (xLabel === 'A' ? nb : na) / g;
+        return {
+          cables: [],
+          error: `${aLen} connector(s) on A but ${bLen} on B (${aRatio}:${bRatio} cable)`,
+        };
+      }
+    }
     if (x.length % na) return { cables: [], error: `${x.length} ${xLabel} connectors is not a multiple of ${na} (cable A end)` };
     if (y.length % nb) return { cables: [], error: `${y.length} ${yLabel} connectors is not a multiple of ${nb} (cable B end)` };
     if (x.length / na !== y.length / nb) {

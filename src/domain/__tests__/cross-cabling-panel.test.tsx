@@ -11,6 +11,7 @@ import { toggleCrossRack } from '../design/cross-rack';
 import type { RackDesign } from '../design/types';
 import { assignTiles } from '../layout/assign';
 import { applicableCrossCables, estimateRackPairLengthM } from '../layout/cross-cables';
+import { traceTopology } from '../layout/topo-trace';
 import { newLayout, withColo } from '../layout/factory';
 import { addAisleAfter, addRowAfter, addTrayOver } from '../layout/insert';
 import type { CrossRackCable, DcLayout } from '../layout/types';
@@ -565,6 +566,204 @@ describe('cross cabling panel', () => {
       await clickPort(1, '1');
       expect(cableSelect().value).toBe('aoc-800g');
       expect(warns()).toEqual([]);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      for (const k of keys) {
+        const v = saved.get(k);
+        if (v === undefined) delete g[k];
+        else g[k] = v;
+      }
+    }
+  });
+
+  it('keeps 1:1 cables selected and surfaces mismatch warnings on unequal A/B MPO-8 switch and patch-housing selections in CrossCablingPanel', async () => {
+    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+
+    let mpoRack = newDesign('mpo-rack', 'MPO Spine Rack', 'network-48ru-600', 'MPO');
+    mpoRack.placements.push(
+      newPlacement('pp1', 'fiber-housing-2ru-96xmpo8', 'PP1', { kind: 'rack', position: 44, face: 'front' }),
+      {
+        ...newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 40, face: 'front' }),
+        breakoutProfileId: 'all-2x400g',
+      },
+    );
+    mpoRack = {
+      ...mpoRack,
+      crossRack: toggleCrossRack(
+        mpoRack,
+        [
+          ...[1, 2, 3, 4].map((i) => ({ placementId: 'pp1', portRef: `rc1/${i}`, connector: 1 })),
+          { placementId: 'sw1', portRef: 'osfp/1', connector: 1 },
+          { placementId: 'sw1', portRef: 'osfp/1', connector: 2 },
+          { placementId: 'sw1', portRef: 'osfp/2', connector: 1 },
+          { placementId: 'sw1', portRef: 'osfp/2', connector: 2 },
+        ],
+        lib,
+      ).crossRack,
+    };
+
+    const designs = (id: string) => (id === mpoRack.id ? mpoRack : undefined);
+    const r1 = addRowAfter(newLayout('dc-mpo', 'MPO Hall'));
+    const a1 = addAisleAfter(r1.layout, r1.id!);
+    const t1 = addTrayOver(a1.layout, a1.id!);
+    const r2 = addRowAfter(t1.layout, a1.id!);
+    let liveLayout = assignTiles(
+      lib,
+      designs,
+      r2.layout,
+      [
+        { rowId: r1.id!, tile: 0 },
+        { rowId: r2.id!, tile: 0 },
+      ],
+      mpoRack.id,
+    ).layout;
+    const [rackA, rackB] = liveLayout.assignments;
+
+    const { FakeDocument, FakeElement, FakeIFrameElement } = createFakeDom();
+    const g = globalThis as Record<string, unknown>;
+    const saved = new Map<string, unknown>();
+    const keys = [
+      'IS_REACT_ACT_ENVIRONMENT',
+      'document',
+      'window',
+      'PointerEvent',
+      'HTMLElement',
+      'HTMLInputElement',
+      'HTMLSelectElement',
+      'HTMLDetailsElement',
+      'HTMLIFrameElement',
+    ];
+    for (const k of keys) saved.set(k, g[k]);
+
+    const doc = new FakeDocument();
+    class FakePointerEvent {}
+    g.IS_REACT_ACT_ENVIRONMENT = true;
+    g.document = doc;
+    g.window = doc.defaultView;
+    g.PointerEvent = FakePointerEvent;
+    (doc.defaultView as Record<string, unknown>).PointerEvent = FakePointerEvent;
+    g.HTMLElement = FakeElement;
+    g.HTMLInputElement = FakeElement;
+    g.HTMLSelectElement = FakeElement;
+    g.HTMLDetailsElement = FakeElement;
+    g.HTMLIFrameElement = FakeIFrameElement;
+
+    const { createRoot } = await import('react-dom/client');
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    const root = createRoot(host as unknown as Element);
+
+    try {
+      let sides: CrossSides = { a: rackA.id, b: rackB.id };
+      const renderPanel = () => {
+        root.render(
+          <CrossCablingPanel
+            lib={lib}
+            designs={designs}
+            layout={liveLayout}
+            sides={sides}
+            onSides={(next) => {
+              sides = next;
+              renderPanel();
+            }}
+            onChange={(crossCables: CrossRackCable[]) => {
+              liveLayout = { ...liveLayout, crossCables };
+              renderPanel();
+            }}
+          />,
+        );
+      };
+
+      const cableSelect = () => host.queryAll((el) => el.tagName === 'SELECT')[0]!;
+      const warns = () =>
+        host.queryAll((el) => el.className.split(/\s+/).includes('warn')).map((el) => el.textContent);
+      const assignBtn = () =>
+        host.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.startsWith('Assign'))[0]!;
+      const sideCols = () => host.queryAll((el) => el.className.split(/\s+/).includes('cross-side'));
+      const clickDevicePort = async (sideIdx: 0 | 1, deviceLabel: string, portLabel: string) => {
+        const dev = sideCols()[sideIdx]!.queryAll(
+          (el) =>
+            el.className.split(/\s+/).includes('cross-device') &&
+            el.queryAll((c) => c.className.includes('cross-device-name') && c.textContent === deviceLabel).length > 0,
+        )[0];
+        expect(dev, `missing device ${deviceLabel} on side ${sideIdx}`).toBeDefined();
+        const btn = dev.queryAll(
+          (el) => el.tagName === 'BUTTON' && el.className.includes('cross-port') && el.textContent === portLabel,
+        )[0];
+        expect(btn, `missing port ${portLabel} on ${deviceLabel} side ${sideIdx}`).toBeDefined();
+        await act(async () => {
+          btn.dispatch('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 50, clientY: 50 });
+          doc.defaultView.dispatchEvent('pointerup', { pointerId: 1, pointerType: 'mouse', clientX: 50, clientY: 50 });
+        });
+      };
+
+      await act(async () => {
+        renderPanel();
+      });
+
+      // Scenario A: SW1 Front MPO-8 — select 2 connectors (`1A`, `1B`) on A side and 1 connector (`1A`) on B side.
+      // Auto-pick stays on a 1:1 patch cable (never switching to 2x2 or 4x2 shuffle), disables Assign, and warns.
+      await clickDevicePort(0, 'SW1', '1A');
+      await clickDevicePort(0, 'SW1', '1B');
+      await clickDevicePort(1, 'SW1', '1A');
+
+      expect(['mpo12-smf', 'mpo8-smf']).toContain(cableSelect().value);
+      expect(warns()).toEqual(['2 cable(s) on A but 1 on B']);
+      expect(assignBtn().textContent).toBe('Assign');
+      expect(assignBtn().disabled).toBe(true);
+
+      // Explicitly selecting 2x2 shuffle also warns and keeps Assign disabled until B has 2 connectors.
+      await act(async () => {
+        cableSelect().value = 'mpo8-2x2-shuffle-smf';
+        cableSelect().dispatch('change');
+      });
+      expect(warns()).toEqual(['1 B connectors is not a multiple of 2 (cable B end)']);
+      expect(assignBtn().disabled).toBe(true);
+
+      await clickDevicePort(1, 'SW1', '1B');
+      expect(warns()).toEqual([]);
+      expect(assignBtn().textContent).toBe('Assign 1 cable');
+      expect(assignBtn().disabled).toBe(false);
+
+      // Clear both sides and reset Cable to auto-pick for Scenario B.
+      for (const sideIdx of [0, 1] as const) {
+        const clr = sideCols()[sideIdx]!.queryAll((el) => el.tagName === 'BUTTON' && el.textContent === 'clear 2')[0]!;
+        await act(async () => {
+          clr.dispatch('click');
+        });
+      }
+      await act(async () => {
+        cableSelect().value = '';
+        cableSelect().dispatch('change');
+      });
+
+      // Scenario B: PP1 Rear MPO-8 — select 3 connectors (`1A`, `1B`, `1C`) on A side and 2 (`1A`, `1B`) on B side.
+      await clickDevicePort(0, 'PP1', '1A');
+      await clickDevicePort(0, 'PP1', '1B');
+      await clickDevicePort(0, 'PP1', '1C');
+      await clickDevicePort(1, 'PP1', '1A');
+      await clickDevicePort(1, 'PP1', '1B');
+
+      expect(cableSelect().value).toBe('mpo8-160f-trunk-smf');
+      expect(warns()).toEqual(['3 connector(s) on A but 2 on B']);
+      expect(assignBtn().textContent).toBe('Assign');
+      expect(assignBtn().disabled).toBe(true);
+
+      // Selecting the 3rd connector (`1C`) on B side clears the warning, enables `Assign 1 cable`, and traces 3 1:1 links.
+      await clickDevicePort(1, 'PP1', '1C');
+      expect(warns()).toEqual([]);
+      expect(assignBtn().textContent).toBe('Assign 1 cable');
+      expect(assignBtn().disabled).toBe(false);
+
+      await act(async () => {
+        assignBtn().dispatch('click');
+      });
+      expect(liveLayout.crossCables).toHaveLength(1);
+      const traced = traceTopology(lib, designs, liveLayout, { assignmentId: rackA.id });
+      expect(traced.links).toHaveLength(3);
     } finally {
       await act(async () => {
         root.unmount();

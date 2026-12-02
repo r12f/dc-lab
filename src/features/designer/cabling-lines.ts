@@ -46,10 +46,12 @@ export function routeCablingLines(
   channels: Record<CablingFace, FaceChannels>,
   bandY: number,
   isShuffle?: (run: CableRun) => boolean,
+  endCounts?: (run: CableRun) => readonly [number, number] | undefined,
 ): CablingLine[] {
   const turn = (a: LegAnchor) => (a.exitY !== undefined ? a.exitY : a.y - a.gapAbove <= a.gapBelow - a.y ? a.gapAbove : a.gapBelow);
   const placed = runs.map((run) => {
-    const pairs = cablePairs(run.from.length, run.to.length, isShuffle?.(run) ?? false)
+    const counts = endCounts?.(run);
+    const pairs = cablePairs(run.from.length, run.to.length, isShuffle?.(run) ?? false, counts?.[0], counts?.[1])
       .map(([i, j]) => {
         const fa = run.from[i];
         const tb = run.to[j];
