@@ -49,6 +49,14 @@ function parsePositiveNumberDraft(raw: string): { ok: boolean; value?: number } 
   return Number.isFinite(n) && n > 0 ? { ok: true, value: n } : { ok: false };
 }
 
+function formatPreviewKw(kw: number): string {
+  return (Math.round(kw * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
+function formatPreviewTiles(tiles: number): string {
+  return (Math.round(tiles * 100) / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
 /**
  * Builds the `DcLayout` and updated topology YAML source (`dc:` + `device_labels:` + `mapping:`),
  * preserving an existing layout's `id` when `layoutName.trim()` matches an existing layout.
@@ -83,6 +91,8 @@ export function buildGeneratedLayoutCommit(opts: BuildGeneratedLayoutCommitOptio
   const eff = synthesis.effectiveDcSpec;
   let nextSource = opts.topo.source;
   if (opts.writeBackDeviceLabels !== false && synthesis.layout.assignments.length > 0) {
+    nextSource = setDcField(nextSource, 'colos', eff.colos);
+    nextSource = setDcField(nextSource, 'colo_power_kw', eff.coloPowerKw);
     nextSource = setDcField(nextSource, 'row_blocks', eff.rowBlocks);
     nextSource = setDcField(nextSource, 'rows_per_block', eff.rowsPerBlock);
     nextSource = setDcField(nextSource, 'tiles_per_row', eff.tilesPerRow);
@@ -131,6 +141,8 @@ export function GenerateLayoutDialog({
     [virtual, rackDesigns, lib],
   );
   const initialDefaults = initialSynthesis.effectiveDcSpec;
+  const initialInputColos = virtual.dc?.colos;
+  const initialInputColoPowerKw = virtual.dc?.coloPowerKw;
   const initialInputRowBlocks = virtual.dc?.rowBlocks ?? initialDefaults.rowBlocks;
   const initialInputRowsPerBlock = virtual.dc?.rowsPerBlock ?? initialDefaults.rowsPerBlock;
   const initialInputTilesPerRow = virtual.dc?.tilesPerRow ?? initialDefaults.tilesPerRow;
@@ -139,6 +151,10 @@ export function GenerateLayoutDialog({
   const [layoutName, setLayoutName] = useState(topo.name);
   const [writeBackDeviceLabels, setWriteBackDeviceLabels] = useState(true);
   const [confirmedOverwriteId, setConfirmedOverwriteId] = useState<string | undefined>(undefined);
+  const [colosRaw, setColosRaw] = useState(() => (initialInputColos !== undefined ? String(initialInputColos) : ''));
+  const [coloPowerKwRaw, setColoPowerKwRaw] = useState(() =>
+    initialInputColoPowerKw !== undefined ? String(initialInputColoPowerKw) : '',
+  );
   const [rowBlocksRaw, setRowBlocksRaw] = useState(() => String(initialInputRowBlocks));
   const [rowsPerBlockRaw, setRowsPerBlockRaw] = useState(() => String(initialInputRowsPerBlock));
   const [tilesPerRowRaw, setTilesPerRowRaw] = useState(() => String(initialInputTilesPerRow));
@@ -155,16 +171,25 @@ export function GenerateLayoutDialog({
     return () => window.removeEventListener('keydown', onKey);
   }, [onCancel]);
 
+  const parsedColos = parsePositiveIntDraft(colosRaw);
+  const parsedColoPowerKw = parsePositiveNumberDraft(coloPowerKwRaw);
   const parsedRowBlocks = parsePositiveIntDraft(rowBlocksRaw);
   const parsedRowsPerBlock = parsePositiveIntDraft(rowsPerBlockRaw);
   const parsedTilesPerRow = parsePositiveIntDraft(tilesPerRowRaw);
   const parsedRowPowerKw = parsePositiveNumberDraft(rowPowerKwRaw);
   const dcInputsValid =
-    parsedRowBlocks.ok && parsedRowsPerBlock.ok && parsedTilesPerRow.ok && parsedRowPowerKw.ok;
+    parsedColos.ok &&
+    parsedColoPowerKw.ok &&
+    parsedRowBlocks.ok &&
+    parsedRowsPerBlock.ok &&
+    parsedTilesPerRow.ok &&
+    parsedRowPowerKw.ok;
 
   const dcSpec: DcFloorplanSpec = useMemo(
     () => ({
       ...(virtual.dc?.id !== undefined ? { id: virtual.dc.id } : {}),
+      ...(parsedColos.value !== undefined ? { colos: parsedColos.value } : {}),
+      ...(parsedColoPowerKw.value !== undefined ? { coloPowerKw: parsedColoPowerKw.value } : {}),
       ...(parsedRowBlocks.value !== undefined ? { rowBlocks: parsedRowBlocks.value } : {}),
       ...(parsedRowsPerBlock.value !== undefined ? { rowsPerBlock: parsedRowsPerBlock.value } : {}),
       ...(parsedTilesPerRow.value !== undefined ? { tilesPerRow: parsedTilesPerRow.value } : {}),
@@ -172,6 +197,8 @@ export function GenerateLayoutDialog({
     }),
     [
       virtual.dc?.id,
+      parsedColos.value,
+      parsedColoPowerKw.value,
       parsedRowBlocks.value,
       parsedRowsPerBlock.value,
       parsedTilesPerRow.value,
@@ -195,6 +222,8 @@ export function GenerateLayoutDialog({
     }
     const matchesInitial =
       dcSpec.id === virtual.dc?.id &&
+      dcSpec.colos === initialInputColos &&
+      dcSpec.coloPowerKw === initialInputColoPowerKw &&
       dcSpec.rowBlocks === initialInputRowBlocks &&
       dcSpec.rowsPerBlock === initialInputRowsPerBlock &&
       dcSpec.tilesPerRow === initialInputTilesPerRow &&
@@ -212,6 +241,8 @@ export function GenerateLayoutDialog({
   }, [
     dcInputsValid,
     initialSynthesis,
+    initialInputColos,
+    initialInputColoPowerKw,
     initialInputRowBlocks,
     initialInputRowsPerBlock,
     initialInputTilesPerRow,
@@ -262,6 +293,44 @@ export function GenerateLayoutDialog({
   const previewColo = preview.layout.colos[0];
   const roomW = ((previewColo?.room.widthMm ?? 0) / 1000).toFixed(1);
   const roomD = ((previewColo?.room.depthMm ?? 0) / 1000).toFixed(1);
+  const rowsPerColo = preview.effectiveDcSpec.rowBlocks * preview.effectiveDcSpec.rowsPerBlock;
+  const hallSizeValue =
+    preview.layout.colos.length > 1
+      ? `${preview.layout.colos.length} colos × ${roomW} × ${roomD} m (${rowsPerColo} rows · ${preview.effectiveDcSpec.tilesPerRow} tiles/row)`
+      : `${roomW} × ${roomD} m (${rowsPerColo} rows · ${preview.effectiveDcSpec.tilesPerRow} tiles/row)`;
+
+  const coloTotals = useMemo(() => {
+    let stamps = 0;
+    let racks = 0;
+    let typicalW = 0;
+    let budgetW = 0;
+    let hasBudget = false;
+    let tilesUsed = 0;
+    let totalTiles = 0;
+    let emptyRows = 0;
+    for (const c of preview.coloSummaries) {
+      stamps += c.stampCount;
+      racks += c.rackCount;
+      typicalW += c.typicalW;
+      if (c.powerBudgetKw !== undefined) {
+        hasBudget = true;
+        budgetW += c.powerBudgetKw * 1000;
+      }
+      tilesUsed += c.tilesUsed;
+      totalTiles += c.totalTiles;
+      emptyRows += c.emptyRows;
+    }
+    return {
+      stamps,
+      racks,
+      rackPowerKw: typicalW / 1000,
+      powerBudgetKw: hasBudget ? budgetW / 1000 : undefined,
+      sparePowerKw: hasBudget ? (budgetW - typicalW) / 1000 : undefined,
+      tilesUsed,
+      totalTiles,
+      emptyRows,
+    };
+  }, [preview.coloSummaries]);
 
   return (
     <div
@@ -309,6 +378,26 @@ export function GenerateLayoutDialog({
             <p className="muted" style={{ margin: '0 0 8px' }}>
               Leave any field blank to auto-size it from rack count, power, and floorplan aspect ratio.
             </p>
+            <div className="row2" style={{ marginBottom: 6 }}>
+              <Field label="Colos">
+                <input
+                  aria-label="Dialog colos"
+                  inputMode="numeric"
+                  placeholder="auto"
+                  value={colosRaw}
+                  onChange={(e) => setColosRaw(e.target.value)}
+                />
+              </Field>
+              <Field label="Colo power (kW)">
+                <input
+                  aria-label="Dialog colo power (kW)"
+                  inputMode="decimal"
+                  placeholder="no limit"
+                  value={coloPowerKwRaw}
+                  onChange={(e) => setColoPowerKwRaw(e.target.value)}
+                />
+              </Field>
+            </div>
             <div className="row4">
               <Field label="Row blocks">
                 <input
@@ -349,7 +438,7 @@ export function GenerateLayoutDialog({
             </div>
             {!dcInputsValid && (
               <p className="warn">
-                Row blocks, Rows / block, and Tiles / row must be positive integers; Row power (kW) must be positive.
+                Colos, Row blocks, Rows / block, and Tiles / row must be positive integers; Colo power (kW) and Row power (kW) must be positive.
               </p>
             )}
           </Section>
@@ -365,12 +454,70 @@ export function GenerateLayoutDialog({
                 },
                 {
                   label: 'Hall size',
-                  value: `${roomW} × ${roomD} m (${preview.effectiveDcSpec.rowBlocks * preview.effectiveDcSpec.rowsPerBlock} rows · ${preview.effectiveDcSpec.tilesPerRow} tiles/row)`,
+                  value: hallSizeValue,
                 },
                 { label: 'Avg cable length', value: `${preview.averageCableLengthM.toFixed(1)} m` },
                 { label: 'Cross-rack cables', value: preview.cableStats.crossRackCables.toLocaleString('en-US') },
               ]}
             />
+            <div className="inspector-table-scroll">
+              <table className="table" aria-label="Per-colo layout preview">
+                <thead>
+                  <tr>
+                    <th>Colo</th>
+                    <th className="num">Stamps</th>
+                    <th className="num">Racks</th>
+                    <th className="num">Rack power / budget</th>
+                    <th className="num">Spare kW</th>
+                    <th className="num">Tiles used / total</th>
+                    <th className="num">Empty rows</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {preview.coloSummaries.map((c) => {
+                    const overPower = c.powerBudgetKw !== undefined && c.typicalW > c.powerBudgetKw * 1000 + 1e-6;
+                    return (
+                      <tr key={c.coloId} className={overPower ? 'warn' : ''}>
+                        <td>
+                          <b>{c.name}</b>
+                        </td>
+                        <td className="num">{c.stampCount.toLocaleString('en-US')}</td>
+                        <td className="num">{c.rackCount.toLocaleString('en-US')}</td>
+                        <td className="num">
+                          {c.powerBudgetKw !== undefined
+                            ? `${formatPreviewKw(c.rackPowerKw)} / ${formatPreviewKw(c.powerBudgetKw)} kW`
+                            : `${formatPreviewKw(c.rackPowerKw)} kW`}
+                        </td>
+                        <td className="num">
+                          {c.sparePowerKw !== undefined ? `${formatPreviewKw(c.sparePowerKw)} kW` : '—'}
+                        </td>
+                        <td className="num">{`${formatPreviewTiles(c.tilesUsed)} / ${c.totalTiles.toLocaleString('en-US')}`}</td>
+                        <td className="num">{c.emptyRows.toLocaleString('en-US')}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td>
+                      {`Total (${preview.coloSummaries.length.toLocaleString('en-US')} ${preview.coloSummaries.length === 1 ? 'colo' : 'colos'})`}
+                    </td>
+                    <td className="num">{coloTotals.stamps.toLocaleString('en-US')}</td>
+                    <td className="num">{coloTotals.racks.toLocaleString('en-US')}</td>
+                    <td className="num">
+                      {coloTotals.powerBudgetKw !== undefined
+                        ? `${formatPreviewKw(coloTotals.rackPowerKw)} / ${formatPreviewKw(coloTotals.powerBudgetKw)} kW`
+                        : `${formatPreviewKw(coloTotals.rackPowerKw)} kW`}
+                    </td>
+                    <td className="num">
+                      {coloTotals.sparePowerKw !== undefined ? `${formatPreviewKw(coloTotals.sparePowerKw)} kW` : '—'}
+                    </td>
+                    <td className="num">{`${formatPreviewTiles(coloTotals.tilesUsed)} / ${coloTotals.totalTiles.toLocaleString('en-US')}`}</td>
+                    <td className="num">{coloTotals.emptyRows.toLocaleString('en-US')}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
             <div className="table-scroll">
               <table className="table">
                 <thead>

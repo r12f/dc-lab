@@ -8,7 +8,7 @@ import { setPhysicalTopoSections } from '../topo/edit';
 import { parseVirtual } from '../topo/virtual';
 import { rackLabel } from '../layout/assign';
 import { estimateRackPairLengthM } from '../layout/cross-cables';
-import { computeFloorPlan, floorWarnings } from '../layout/floor-plan';
+import { computeColoFloorPlans, computeFloorPlan, floorWarnings } from '../layout/floor-plan';
 import {
   evaluatePhysicalTopoMapping,
   synthesizeDcLayoutFromTopo,
@@ -3117,4 +3117,314 @@ describe('synthesizeDcLayoutFromTopo', () => {
     expect(r3Eval.byGroup.get('t0')).toHaveLength(16);
     expect(r3Eval.byGroup.get('mgmt')).toHaveLength(14);
   }, 20_000);
+
+  it('spreads the 512-SU reference topology across power-bounded colos with one stamp template, west-contiguous rows, central upper tiers, and zero mapping or metrics warnings', () => {
+    const { project: railProject } = parseOpenedFile(RAIL_512SU_RAW);
+    const railLib = new Library(
+      SHIPPED_CATALOG,
+      railProject,
+      railProject.hiddenBuiltins,
+      railProject.builtinProperties,
+      railProject.builtinProfiles,
+    );
+    const designs: DesignLookup = (id) => railProject.rackDesigns.find((d) => d.id === id);
+
+    const refYaml = [
+      'topology: rail-32plane-512su-8x100g',
+      'version: 1',
+      'dc:',
+      '  id: dc1',
+      '  colo_power_kw: 30000',
+      '  row_blocks: 2',
+      '  rows_per_block: 20',
+      '  tiles_per_row: 40',
+      '  row_power_kw: 2750',
+      '',
+      'device_set_groups:',
+      '  server:',
+      '    role: server',
+      '    count: 129024',
+      '    device_type: gpu-tray-1ru-lc-4x800g',
+      '    id_format: "{dc.id}-su{su:3}-srv{set.device.index:3}"',
+      '    partitions:',
+      '      - { key: su, count: 512 }',
+      '    ports:',
+      '      nic: { ports: "be{1-4}{a-h}", optic: osfp-800g-2xdr4 }',
+      '  t0:',
+      '    role: tor',
+      '    count: 16384',
+      '    device_type: switch-64x800g-osfp',
+      '    id_format: "{dc.id}-su{su:3}-pl{plane:2}-t0"',
+      '    partitions:',
+      '      - { key: su, count: 512 }',
+      '      - { key: plane, count: 32, per: su }',
+      '    ports:',
+      '      down: { ports: [ "osfp{1-31}{a-h}", "osfp32{a-d}" ], optic: osfp-800g-2xdr4-ihs }',
+      '      up:   { ports: "osfp{33-64}{a-h}", optic: osfp-800g-2xdr4-ihs }',
+      '  t1:',
+      '    role: leaf',
+      '    count: 8192',
+      '    device_type: switch-64x800g-osfp',
+      '    id_format: "{dc.id}-pl{plane:2}-t1-{set.device.index:3}"',
+      '    partitions:',
+      '      - { key: plane, count: 32 }',
+      '    ports:',
+      '      down: { ports: "osfp{1-64}{a-h}", optic: osfp-800g-2xdr4-ihs }',
+      'topo:',
+      '  - name: server-t0',
+      '    from: { group: server, key: "${su}", ports: nic }',
+      '    to:   { group: t0, key: "${su}", ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+      '    cable: mpo8-4x4-shuffle-smf',
+      '  - name: t0-t1',
+      '    from: { group: t0, key: "${plane}", ports: up }',
+      '    to:   { group: t1, key: "${plane}", ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+      '    cable: mpo8-4x4-shuffle-smf',
+    ].join('\n');
+
+    const vt = parseVirtual(refYaml);
+    expect(vt.problems).toEqual([]);
+
+    const tCold0 = performance.now();
+    const res = synthesizeDcLayoutFromTopo({
+      topo: vt,
+      rackDesigns: railProject.rackDesigns,
+      lib: railLib,
+    });
+    const coldMs = performance.now() - tCold0;
+
+    const tWarm0 = performance.now();
+    const warmRes = synthesizeDcLayoutFromTopo({
+      topo: vt,
+      rackDesigns: railProject.rackDesigns,
+      lib: railLib,
+    });
+    const warmMs = performance.now() - tWarm0;
+    expect(warmMs).toBeLessThan(300);
+    expect(coldMs).toBeLessThan(2_000);
+    expect(warmRes.cableStats).toEqual(res.cableStats);
+
+    // 1. Minimum colo count = 31 (17 SUs = 28,857.5 kW <= 30,000 kW; 18 SUs = 30,555 kW > 30,000 kW; 30 * 17 = 510 < 512).
+    expect(res.warnings).toEqual([]);
+    expect(res.layout.colos).toHaveLength(31);
+    expect(res.effectiveDcSpec).toEqual({
+      id: 'dc1',
+      colos: 31,
+      coloPowerKw: 30_000,
+      rowBlocks: 2,
+      rowsPerBlock: 20,
+      tilesPerRow: 40,
+      rowPowerKw: 2750,
+    });
+
+    // 2. Near-square 6x6 row-major grid separated by a 3,000 mm corridor; identical colo geometry; C01..C31 naming.
+    const room0 = res.layout.colos[0]!.room;
+    const pitchX = room0.widthMm + 3_000;
+    const pitchY = room0.depthMm + 3_000;
+    res.layout.colos.forEach((colo, idx) => {
+      expect(colo.name).toBe(`C${String(idx + 1).padStart(2, '0')}`);
+      expect(colo.room).toEqual(room0);
+      expect(colo.rows).toHaveLength(40);
+      expect(colo.rows.every((r) => r.tileCount === 40)).toBe(true);
+      expect(colo.x).toBe((idx % 6) * pitchX);
+      expect(colo.y).toBe(Math.floor(idx / 6) * pitchY);
+      expect(colo.powerBudgetKw).toBe(30_000);
+    });
+
+    // 3. Every colo respects `<= 30,000 kW`, populated rows start at index 0 (west) and run contiguously,
+    //    empty rows sit at the east end, and every SU stamp row uses the exact same `(startTile, designId)` template.
+    const byRowId = new Map<string, RackAssignment[]>();
+    for (const a of res.layout.assignments) {
+      let arr = byRowId.get(a.rowId);
+      if (!arr) {
+        arr = [];
+        byRowId.set(a.rowId, arr);
+      }
+      arr.push(a);
+    }
+
+    let totalStamps = 0;
+    let suRowCount = 0;
+    let canonicalSuSig: string | undefined;
+
+    for (let cIdx = 0; cIdx < res.layout.colos.length; cIdx++) {
+      const colo = res.layout.colos[cIdx]!;
+      const summary = res.coloSummaries[cIdx]!;
+      expect(summary.name).toBe(colo.name);
+      expect(summary.typicalW).toBeLessThanOrEqual(30_000_000);
+      expect(summary.rackPowerKw).toBeLessThanOrEqual(30_000);
+      expect(summary.sparePowerKw).toBeGreaterThanOrEqual(0);
+      expect(summary.populatedRows + summary.emptyRows).toBe(40);
+      totalStamps += summary.stampCount;
+
+      let seenEmpty = false;
+      for (let rIdx = 0; rIdx < colo.rows.length; rIdx++) {
+        const row = colo.rows[rIdx]!;
+        const inRow = (byRowId.get(row.id) ?? []).slice().sort((a, b) => a.startTile - b.startTile);
+        if (inRow.length === 0) {
+          seenEmpty = true;
+          continue;
+        }
+        // No populated row may appear after an empty row (populated rows run contiguously from west end).
+        expect(seenEmpty).toBe(false);
+        for (const a of inRow) {
+          expect(a.label.startsWith(`${colo.name}-${row.name}-`)).toBe(true);
+        }
+        if (inRow.some((a) => a.designId === 'nvl72-800g-compute-rack')) {
+          suRowCount += 1;
+          const sig = JSON.stringify(inRow.map((a) => [a.startTile, a.designId]));
+          if (canonicalSuSig === undefined) canonicalSuSig = sig;
+          else expect(sig).toBe(canonicalSuSig);
+        }
+      }
+    }
+    expect(totalStamps).toBe(512);
+    expect(suRowCount).toBe(512);
+
+    // 4. Prototype comparison: central upper-tier placement strictly beats spreading upper-tier rows over peer colos.
+    const spreadRes = synthesizeDcLayoutFromTopo({
+      topo: vt,
+      rackDesigns: railProject.rackDesigns,
+      lib: railLib,
+      upperTierPlacement: 'spread',
+    });
+    expect(res.cableStats.crossRackCables).toBe(520_192);
+    expect(spreadRes.cableStats.crossRackCables).toBe(520_192);
+    expect(res.cableStats.totalCrossRackLengthM).toBeLessThan(spreadRes.cableStats.totalCrossRackLengthM);
+    expect(res.cableStats.maxCrossRackLengthM).toBeLessThan(spreadRes.cableStats.maxCrossRackLengthM);
+
+    // Verify fast analytical cross-colo / intra-colo cable lengths match `estimateRackPairLengthM`.
+    const coloPlans = computeColoFloorPlans(res.layout);
+    const firstRack = res.layout.assignments[0]!;
+    const crossColoRack = res.layout.assignments[5_000]!;
+    expect(estimateRackPairLengthM(railLib, designs, res.layout, firstRack.id, crossColoRack.id, coloPlans)).toBeGreaterThan(100);
+
+    // 5. `evaluatePhysicalTopoMapping` reports `[]` problems across all 129,024 servers + 16,384 T0 + 8,192 T1.
+    const evalRes = evaluatePhysicalTopoMapping(
+      railLib,
+      designs,
+      res.layout,
+      vt,
+      res.deviceLabels,
+      res.mapping,
+    );
+    expect(evalRes.problems).toEqual([]);
+    expect(evalRes.byGroup.get('server')).toHaveLength(129_024);
+    expect(evalRes.byGroup.get('t0')).toHaveLength(16_384);
+    expect(evalRes.byGroup.get('t1')).toHaveLength(8_192);
+
+    // 6. `floorWarnings` and `computeDcMetrics` report `[]` warnings across all 31 colos.
+    expect(floorWarnings(res.layout)).toEqual([]);
+    const fullMetrics = computeDcMetrics(railLib, designs, res.layout);
+    expect(fullMetrics.warnings).toEqual([]);
+    expect(fullMetrics.colos).toHaveLength(31);
+
+    // 7. `dc.colos: 2` on the reference topology adds colos (31) and emits the `needs 31 colos, 2 configured` warning.
+    const underSizedRes = synthesizeDcLayoutFromTopo({
+      topo: vt,
+      rackDesigns: railProject.rackDesigns,
+      lib: railLib,
+      dcSpec: {
+        id: 'dc1',
+        colos: 2,
+        coloPowerKw: 30_000,
+        rowBlocks: 2,
+        rowsPerBlock: 20,
+        tilesPerRow: 40,
+        rowPowerKw: 2750,
+      },
+    });
+    expect(underSizedRes.layout.colos).toHaveLength(31);
+    expect(underSizedRes.effectiveDcSpec.colos).toBe(31);
+    expect(underSizedRes.warnings.some((w) => w.includes('needs 31 colos, 2 configured'))).toBe(true);
+  }, 25_000);
+
+  it('respects configured excess colos without error and preserves single-colo layout positions when colos and colo_power_kw are omitted', () => {
+    const srvRack = makeServerRackDesign('srv-mc', 'Compute Rack', 16);
+    const torRack = makeSwitchRackDesign('tor-mc', 'Leaf Rack', 'TOR', 4);
+    const rackDesigns = [srvRack, torRack];
+    const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
+
+    const baseYaml = [
+      'topology: compat-check',
+      'version: 1',
+      'dc:',
+      '  id: dc1',
+      '  row_blocks: 1',
+      '  rows_per_block: 4',
+      '  tiles_per_row: 8',
+      '  row_power_kw: 500',
+      'device_set_groups:',
+      '  server:',
+      '    role: server',
+      '    count: 64',
+      '    device_type: server-2u-2s',
+      '    rack_design: srv-mc',
+      '    partitions:',
+      '      - { key: su, count: 2 }',
+      '    ports:',
+      '      nic: p{1-4}',
+      '  t0:',
+      '    role: tor',
+      '    count: 8',
+      '    device_type: switch-64x800g-osfp',
+      '    rack_design: tor-mc',
+      '    partitions:',
+      '      - { key: su, count: 2 }',
+      '    ports:',
+      '      down: osfp{1-32}',
+      'topo:',
+      '  - name: server-t0',
+      '    from: { group: server, key: "${su}", ports: nic }',
+      '    to:   { group: t0,     key: "${su}", ports: down }',
+      '    pattern: { type: mesh, per_pair: 1 }',
+    ].join('\n');
+
+    const baseTopo = parseVirtual(baseYaml);
+    expect(baseTopo.problems).toEqual([]);
+    const singleRes = synthesizeDcLayoutFromTopo({ topo: baseTopo, rackDesigns, lib });
+    expect(singleRes.layout.colos).toHaveLength(1);
+    expect(singleRes.layout.colos[0]!.name).toBe('C01');
+    expect(singleRes.effectiveDcSpec.colos).toBeUndefined();
+    expect(singleRes.effectiveDcSpec.coloPowerKw).toBeUndefined();
+    expect(singleRes.coloSummaries).toHaveLength(1);
+    expect(singleRes.coloSummaries[0]!.stampCount).toBe(2);
+    expect(singleRes.coloSummaries[0]!.emptyRows).toBe(2);
+
+    // Configuring `colos: 4` with `coloPowerKw: 60` (1 SU fits per colo; C03 and C04 stay empty) produces 4 identical-sized colos with zero warnings.
+    const oneSuW = singleRes.coloSummaries[0]!.typicalW / 2;
+    const budgetKw = Math.ceil((oneSuW * 1.2) / 1000);
+    const fourColoRes = synthesizeDcLayoutFromTopo({
+      topo: baseTopo,
+      rackDesigns,
+      lib,
+      dcSpec: {
+        id: 'dc1',
+        colos: 4,
+        coloPowerKw: budgetKw,
+        rowBlocks: 1,
+        rowsPerBlock: 4,
+        tilesPerRow: 8,
+        rowPowerKw: 500,
+      },
+    });
+    expect(fourColoRes.warnings).toEqual([]);
+    expect(fourColoRes.layout.colos.map((c) => c.name)).toEqual(['C01', 'C02', 'C03', 'C04']);
+    expect(fourColoRes.coloSummaries.map((s) => s.stampCount)).toEqual([1, 1, 0, 0]);
+    expect(fourColoRes.coloSummaries.map((s) => s.emptyRows)).toEqual([3, 3, 4, 4]);
+    expect(fourColoRes.coloSummaries[2]!.sparePowerKw).toBe(budgetKw);
+    expect(floorWarnings(fourColoRes.layout)).toEqual([]);
+    expect(computeDcMetrics(lib, designs, fourColoRes.layout).warnings).toEqual([]);
+    expect(
+      evaluatePhysicalTopoMapping(
+        lib,
+        designs,
+        fourColoRes.layout,
+        baseTopo,
+        fourColoRes.deviceLabels,
+        fourColoRes.mapping,
+      ).problems,
+    ).toEqual([]);
+  });
 });

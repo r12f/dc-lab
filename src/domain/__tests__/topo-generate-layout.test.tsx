@@ -838,10 +838,17 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       const findInputByAria = (aria: string): FakeElement =>
         container.queryAll((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === aria)[0]!;
 
+      const colosInput = findInputByAria('Dialog colos');
+      const coloPowerKwInput = findInputByAria('Dialog colo power (kW)');
       const rowBlocksInput = findInputByAria('Dialog row blocks');
       const rowsPerBlockInput = findInputByAria('Dialog rows per block');
       const tilesPerRowInput = findInputByAria('Dialog tiles per row');
       const rowPowerKwInput = findInputByAria('Dialog row power (kW)');
+
+      expect(colosInput.getAttribute('placeholder')).toBe('auto');
+      expect(coloPowerKwInput.getAttribute('placeholder')).toBe('no limit');
+      expect(colosInput.value).toBe('');
+      expect(coloPowerKwInput.value).toBe('');
 
       for (const inp of [rowBlocksInput, rowsPerBlockInput, tilesPerRowInput, rowPowerKwInput]) {
         expect(inp.getAttribute('placeholder')).toBe('auto');
@@ -926,6 +933,41 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       expect(allClearedParsed.problems).toEqual([]);
       expect(allClearedParsed.dc?.rowPowerKw).toBe(400);
       expect(allClearedParsed.dc?.tilesPerRow).toBe(8);
+
+      // 4b. Setting `Colo power (kW)` and `Colos` splits the 2 SUs across colos in the per-colo preview table and writes `colos` + `colo_power_kw` back to YAML.
+      confirmedCommit = undefined;
+      setInputValue(coloPowerKwInput, '25');
+      setInputValue(colosInput, '3');
+      setInputValue(rowBlocksInput, '1');
+      setInputValue(rowsPerBlockInput, '2');
+      setInputValue(tilesPerRowInput, '4');
+      setInputValue(rowPowerKwInput, '200');
+
+      const previewTable = container.queryAll(
+        (el) => el.tagName === 'TABLE' && el.getAttribute('aria-label') === 'Per-colo layout preview',
+      )[0]!;
+      expect(previewTable).toBeDefined();
+      expect(previewTable.textContent).toContain('C01');
+      expect(previewTable.textContent).toContain('C02');
+      expect(previewTable.textContent).toContain('C03');
+      expect(previewTable.textContent).toContain('Total (3 colos)');
+
+      act(() => {
+        findGenerateBtn().dispatchEvent(new FakeEvent('click', { bubbles: true, cancelable: true }));
+      });
+      expect(confirmedCommit).toBeDefined();
+      expect(confirmedCommit!.layout.colos.map((c) => c.name)).toEqual(['C01', 'C02', 'C03']);
+      const multiColoParsed = parseVirtual(confirmedCommit!.nextSource);
+      expect(multiColoParsed.problems).toEqual([]);
+      expect(multiColoParsed.dc).toEqual({
+        id: 'hall-a',
+        colos: 3,
+        coloPowerKw: 25,
+        rowBlocks: 1,
+        rowsPerBlock: 2,
+        tilesPerRow: 4,
+        rowPowerKw: 200,
+      });
     } finally {
       synthSpy.mockRestore();
       act(() => {
