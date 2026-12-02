@@ -13,7 +13,7 @@ import { isUnmountedPlacement } from './placement';
 import { placedDevice, repeatCount } from './sizing';
 import { isDirectAttach } from '../optics/cable-types';
 import type { CableMedia } from '../optics/types';
-import { cableConnector, cablesPerPort, directAttachEndCount, directAttachMatchedSide, isEnginePort, portCableFits } from '../ports/optic-match';
+import { cableConnector, cablesPerPort, isEnginePort, portCableEndCount, portCableFits, portCableMatchedSide } from '../ports/optic-match';
 
 /** Effective setting of one port of a placed device (instance > profile). */
 export function resolvePlacedPort(lib: Library, device: DeviceDefinition, placement: Placement, portRef: string): ResolvedPort | undefined {
@@ -27,13 +27,13 @@ export function resolvePlacedPort(lib: Library, device: DeviceDefinition, placem
 export type PortCableEndKind = 'a' | 'b' | 'sym' | 'passive';
 
 export interface PortCableSidePlugs {
-  /** Unwired plugs on Side A of an asymmetric direct-attach cable. */
+  /** Unwired plugs on Side A of an asymmetric port-attached cable. */
   aPlugs: number;
-  /** Unwired plugs on Side B of an asymmetric direct-attach cable. */
+  /** Unwired plugs on Side B of an asymmetric port-attached cable. */
   bPlugs: number;
-  /** Unwired plugs on a symmetric direct-attach cable (`1 <-> 1`). */
+  /** Unwired plugs on a symmetric port-attached cable (`ends.a` and `ends.b` interchangeable). */
   symPlugs: number;
-  /** Unwired passive optical patch/trunk cables (`!isDirectAttach`, `0 W`). */
+  /** Legacy/fallback unwired 1:1 cables when `CableMedia` is absent. */
   passiveCables: number;
 }
 
@@ -136,14 +136,14 @@ function unwiredPortCableShare(
   wiredLegs: number,
 ): { unwiredPlugs: number; cablesPerPlug: number; endKind: PortCableEndKind } {
   const media = r.cableId ? lib.cableMedia.get(r.cableId) : undefined;
-  if (!r.optic && media && isDirectAttach(media.type)) {
-    const unwiredPlugs = Math.max(0, copies - wiredLegs);
-    const endKind = directAttachMatchedSide(media, r.group, r.mode);
-    const cablesPerPlug = 1 / directAttachEndCount(media, r.group, r.mode);
-    return { unwiredPlugs, cablesPerPlug, endKind };
+  const legsPerCopy = !r.optic && media && isDirectAttach(media.type) ? 1 : cablesPerPort(r.group, r.optic);
+  const unwiredPlugs = Math.max(0, copies * legsPerCopy - wiredLegs);
+  if (!media) {
+    return { unwiredPlugs, cablesPerPlug: 1, endKind: 'passive' };
   }
-  const unwiredPlugs = Math.max(0, copies * cablesPerPort(r.group, r.optic) - wiredLegs);
-  return { unwiredPlugs, cablesPerPlug: 1, endKind: 'passive' };
+  const endKind = portCableMatchedSide(media, r.group, r.optic, r.reach, r.mode);
+  const cablesPerPlug = 1 / portCableEndCount(media, r.group, r.optic, r.reach, r.mode);
+  return { unwiredPlugs, cablesPerPlug, endKind };
 }
 
 function wiredLegsByPort(lib: Library, design: RackDesign | undefined, placementId: string): ReadonlyMap<string, number> {

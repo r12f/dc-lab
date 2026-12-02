@@ -93,6 +93,92 @@ export function directAttachEndCount(media: CableMedia, group: PortGroup, mode: 
   return 1;
 }
 
+/**
+ * Which end of `media` attaches to a port with `(group, optic, reach, mode)`:
+ * - `'a'` or `'b'` when the cable's two ends are asymmetric (different connectors, genders, per-plug speeds, or
+ *   connector counts);
+ * - `'sym'` when both ends are interchangeable (`ends.a.count === ends.b.count` and both fit identically).
+ */
+export function portCableMatchedSide(
+  media: CableMedia,
+  group: PortGroup,
+  optic?: OpticDefinition,
+  reach?: string,
+  mode?: string,
+): 'a' | 'b' | 'sym' {
+  if (!optic && isDirectAttach(media.type)) {
+    return directAttachMatchedSide(media, group, mode ?? `1x${group.speedGbps}G`);
+  }
+  const connector = cableConnector(group, optic, reach);
+  const gender = expectedCableGender(group, optic);
+  const fits = (e: CableMedia['ends']['a']) =>
+    !connector || (connectorsMate(e.connector, connector) && genderFits(e.gender, gender, e.connector));
+  const aFits = fits(media.ends.a);
+  const bFits = fits(media.ends.b);
+  if (aFits && !bFits) return 'a';
+  if (bFits && !aFits) return 'b';
+  if (aFits && bFits) {
+    if (media.ends.a.count !== media.ends.b.count) {
+      const m = mode ? parseMode(mode) : undefined;
+      if (m && m.speedGbps > 0) {
+        const linksPerLeg = m.fanout / cablesPerPort(group, optic);
+        if (linksPerLeg > 1) {
+          return media.ends.a.count < media.ends.b.count ? 'a' : 'b';
+        }
+        return media.ends.a.count > media.ends.b.count ? 'a' : 'b';
+      }
+      if (connector && media.ends.a.connector !== media.ends.b.connector) {
+        const portConn = connector.trim().toUpperCase();
+        if (media.ends.a.connector.trim().toUpperCase() === portConn) return 'a';
+        if (media.ends.b.connector.trim().toUpperCase() === portConn) return 'b';
+      }
+      if (gender && media.ends.a.gender !== media.ends.b.gender) {
+        if (media.ends.a.gender === gender) return 'a';
+        if (media.ends.b.gender === gender) return 'b';
+      }
+      return media.ends.a.count >= media.ends.b.count ? 'a' : 'b';
+    }
+    if (connector && media.ends.a.connector !== media.ends.b.connector) {
+      const portConn = connector.trim().toUpperCase();
+      if (media.ends.a.connector.trim().toUpperCase() === portConn) return 'a';
+      if (media.ends.b.connector.trim().toUpperCase() === portConn) return 'b';
+    }
+    if (gender && media.ends.a.gender !== media.ends.b.gender) {
+      if (media.ends.a.gender === gender) return 'a';
+      if (media.ends.b.gender === gender) return 'b';
+    }
+  }
+  return 'sym';
+}
+
+/**
+ * Number of connectors on the end of `media` that attaches to `(group, optic, reach, mode)`
+ * (e.g. `18` on an `18x MMC-16F` trunk, `4` on the `4x LC` fanout end of an `MPO-12 -> 4x LC` breakout,
+ * or `1` on the `MPO-12` trunk end).
+ */
+export function portCableEndCount(
+  media: CableMedia,
+  group: PortGroup,
+  optic?: OpticDefinition,
+  reach?: string,
+  mode?: string,
+): number {
+  if (!optic && isDirectAttach(media.type)) {
+    return directAttachEndCount(media, group, mode ?? `1x${group.speedGbps}G`);
+  }
+  const side = portCableMatchedSide(media, group, optic, reach, mode);
+  if (side === 'a') return Math.max(1, media.ends.a.count);
+  if (side === 'b') return Math.max(1, media.ends.b.count);
+  const connector = cableConnector(group, optic, reach);
+  const gender = expectedCableGender(group, optic);
+  const fits = (e: CableMedia['ends']['a']) =>
+    !connector || (connectorsMate(e.connector, connector) && genderFits(e.gender, gender, e.connector));
+  if (fits(media.ends.a) && fits(media.ends.b)) {
+    return Math.max(1, Math.min(media.ends.a.count, media.ends.b.count));
+  }
+  return 1;
+}
+
 /** DAC / AEC / AOC cables with an end whose plug fits the cage and whose per-plug speed matches the mode. */
 export function directAttachCables(lib: Library, group: PortGroup, mode: string, reach?: string): CableMedia[] {
   if (isEnginePort(group) || group.role === 'laser') return [];
