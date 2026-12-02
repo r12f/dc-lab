@@ -13,7 +13,7 @@ import {
 } from '../domain/device/port-settings';
 import { normalizeDeviceForCategory } from '../domain/device/categories';
 import type { BreakoutProfile, DeviceDefinition, PortSetting } from '../domain/device/types';
-import { GENERIC_SUFFIX, genericVariantId, type ItemTarget } from '../domain/items/types';
+import { GENERIC_SUFFIX, genericVariantId, isGenericVariant, type ItemTarget, type ItemVariant } from '../domain/items/types';
 import { pruneCrossCables } from '../domain/layout/cross-cables';
 import { normalizeFacilityForKind } from '../domain/layout/facility-load';
 import { removeAssignments } from '../domain/layout/remove';
@@ -33,7 +33,7 @@ import { normalizeTopology } from '../domain/topo/diagram';
 import type { Topology } from '../domain/topo/virtual';
 import { useTraces } from './traces';
 import { useTopoExport } from './topo-export';
-import type { UiSlice } from './ui-slice';
+import type { ModuleTab, UiSlice } from './ui-slice';
 
 export type ListKey = 'devices' | 'racks' | 'optics' | 'cableMedia' | 'variants' | 'rackDesigns' | 'layouts' | 'topologies';
 type CatalogKey = 'devices' | 'racks' | 'optics' | 'cableMedia';
@@ -520,12 +520,146 @@ function pushPast(past: readonly Project[], current: Project): Project[] {
     : [...past, current];
 }
 
+const ITEM_KEY_PREFIX = 'item:';
+
+function catalogIdsOf(project: Project, key: CatalogKey, builtin: CatalogSet = BUILTIN_CATALOG): Set<string> {
+  const hidden = new Set(project.hiddenBuiltins);
+  const out = new Set<string>();
+  for (const b of builtin[key]) {
+    if (!hidden.has(b.id)) out.add(b.id);
+  }
+  for (const p of project[key]) {
+    out.add(p.id);
+  }
+  return out;
+}
+
+function hasLiveVariantForTargets(
+  project: Project,
+  targets: ReadonlySet<ItemTarget>,
+  ownerIdsByTarget: Readonly<Record<ItemTarget, ReadonlySet<string>>>,
+  variantId: string,
+): boolean {
+  const saved = project.variants.find((v) => targets.has(v.target) && v.id === variantId);
+  if (saved) return ownerIdsByTarget[saved.target].has(saved.itemId);
+  if (!variantId.endsWith(GENERIC_SUFFIX) || project.hiddenBuiltins.includes(variantId)) return false;
+  const ownerId = variantId.slice(0, -GENERIC_SUFFIX.length);
+  for (const t of targets) {
+    if (ownerIdsByTarget[t].has(ownerId)) return true;
+  }
+  return false;
+}
+
+function reconcileSingleCatalogTabSelection(
+  current: string | undefined,
+  target: 'device' | 'rack',
+  key: 'devices' | 'racks',
+  nextProject: Project,
+  prevProject: Project,
+  ownerIdsByTarget: Readonly<Record<ItemTarget, ReadonlySet<string>>>,
+  prevVariantIds: ReadonlySet<string>,
+): string | undefined {
+  const prevIds = catalogIdsOf(prevProject, key);
+  const nextIds = ownerIdsByTarget[target];
+  const addedId = [...nextIds].find((id) => !prevIds.has(id));
+  if (addedId) return addedId;
+  const addedVariant = nextProject.variants.find(
+    (v) => v.target === target && !isGenericVariant(v) && !prevVariantIds.has(v.id) && nextIds.has(v.itemId),
+  );
+  if (addedVariant) return `${ITEM_KEY_PREFIX}${addedVariant.id}`;
+  if (!current) return undefined;
+  if (current.startsWith(ITEM_KEY_PREFIX)) {
+    const vid = current.slice(ITEM_KEY_PREFIX.length);
+    const targetSet = new Set<ItemTarget>([target]);
+    if (hasLiveVariantForTargets(nextProject, targetSet, ownerIdsByTarget, vid)) return current;
+    const prevVariant = prevProject.variants.find((v) => v.target === target && v.id === vid);
+    return prevVariant && nextIds.has(prevVariant.itemId) ? prevVariant.itemId : undefined;
+  }
+  return nextIds.has(current) ? current : undefined;
+}
+
+function reconcileOpticsTabSelection(
+  current: string | undefined,
+  nextProject: Project,
+  prevProject: Project,
+  ownerIdsByTarget: Readonly<Record<ItemTarget, ReadonlySet<string>>>,
+  prevVariantIds: ReadonlySet<string>,
+): string | undefined {
+  const prevOptics = catalogIdsOf(prevProject, 'optics');
+  const prevCables = catalogIdsOf(prevProject, 'cableMedia');
+  const nextOptics = ownerIdsByTarget.optic;
+  const nextCables = ownerIdsByTarget.cable;
+  const addedOptic = [...nextOptics].find((id) => !prevOptics.has(id));
+  if (addedOptic) return `optic:${addedOptic}`;
+  const addedCable = [...nextCables].find((id) => !prevCables.has(id));
+  if (addedCable) return `cable:${addedCable}`;
+  const addedVariant = nextProject.variants.find(
+    (v) =>
+      (v.target === 'optic' || v.target === 'cable') &&
+      !isGenericVariant(v) &&
+      !prevVariantIds.has(v.id) &&
+      ownerIdsByTarget[v.target].has(v.itemId),
+  );
+  if (addedVariant) return `${ITEM_KEY_PREFIX}${addedVariant.id}`;
+  if (!current) return undefined;
+  if (current.startsWith('optic:')) {
+    return nextOptics.has(current.slice('optic:'.length)) ? current : undefined;
+  }
+  if (current.startsWith('cable:')) {
+    return nextCables.has(current.slice('cable:'.length)) ? current : undefined;
+  }
+  if (current.startsWith(ITEM_KEY_PREFIX)) {
+    const vid = current.slice(ITEM_KEY_PREFIX.length);
+    const targetSet = new Set<ItemTarget>(['optic', 'cable']);
+    if (hasLiveVariantForTargets(nextProject, targetSet, ownerIdsByTarget, vid)) return current;
+    const prevVariant = prevProject.variants.find(
+      (v) => (v.target === 'optic' || v.target === 'cable') && v.id === vid,
+    );
+    return prevVariant && ownerIdsByTarget[prevVariant.target].has(prevVariant.itemId)
+      ? `${prevVariant.target}:${prevVariant.itemId}`
+      : undefined;
+  }
+  return undefined;
+}
+
 function reconcileSelectedAfterHistory(
   selected: UiSlice['selected'] | undefined,
   nextProject: Project,
   prevProject: Project,
 ): Partial<Pick<UiSlice, 'selected'>> {
   if (!selected) return {};
+  const ownerIdsByTarget: Record<ItemTarget, Set<string>> = {
+    device: catalogIdsOf(nextProject, 'devices'),
+    rack: catalogIdsOf(nextProject, 'racks'),
+    optic: catalogIdsOf(nextProject, 'optics'),
+    cable: catalogIdsOf(nextProject, 'cableMedia'),
+  };
+  const prevVariantIds = new Set(prevProject.variants.map((v) => v.id));
+  const devices = reconcileSingleCatalogTabSelection(
+    selected.devices,
+    'device',
+    'devices',
+    nextProject,
+    prevProject,
+    ownerIdsByTarget,
+    prevVariantIds,
+  );
+  const racks = reconcileSingleCatalogTabSelection(
+    selected.racks,
+    'rack',
+    'racks',
+    nextProject,
+    prevProject,
+    ownerIdsByTarget,
+    prevVariantIds,
+  );
+  const optics = reconcileOpticsTabSelection(
+    selected.optics,
+    nextProject,
+    prevProject,
+    ownerIdsByTarget,
+    prevVariantIds,
+  );
   const prevLayoutIds = new Set(prevProject.layouts.map((l) => l.id));
   const addedLayout = nextProject.layouts.find((l) => !prevLayoutIds.has(l.id));
   const layout = addedLayout
@@ -541,8 +675,25 @@ function reconcileSelectedAfterHistory(
     selected.topo && nextProject.topologies.some((t) => t.id === selected.topo)
       ? selected.topo
       : undefined;
-  if (layout === selected.layout && designer === selected.designer && topo === selected.topo) return {};
-  return { selected: { ...selected, layout, designer, topo } };
+  if (
+    devices === selected.devices &&
+    racks === selected.racks &&
+    optics === selected.optics &&
+    layout === selected.layout &&
+    designer === selected.designer &&
+    topo === selected.topo
+  ) {
+    return {};
+  }
+  return { selected: { ...selected, devices, racks, optics, layout, designer, topo } };
+}
+
+function normalizeProjectListItem<K extends ListKey>(key: K, item: ItemOf<K>, prevSource?: string): ItemOf<K> {
+  if (key === 'cableMedia') return normalizeCableForType(item as CableMedia) as ItemOf<K>;
+  if (key === 'devices') return pruneDeviceProfileSettings(normalizeDeviceForCategory(item as DeviceDefinition)) as ItemOf<K>;
+  if (key === 'racks') return normalizeRack(item as RackTemplate) as ItemOf<K>;
+  if (key === 'topologies') return normalizeTopology(item as Topology, prevSource) as ItemOf<K>;
+  return item;
 }
 
 function reconcileLayoutEpochsAfterHistory(
@@ -576,6 +727,13 @@ export interface ProjectSlice {
   importProject(incoming: Project): void;
   renameProject(name: string): void;
   upsert<K extends ListKey>(key: K, item: ItemOf<K>): void;
+  /** Atomically commits a duplicated catalog item together with its cloned `ItemVariant`s as one undoable step. */
+  commitCatalogDuplicate<K extends CatalogKey>(
+    key: K,
+    item: ItemOf<K>,
+    variants: readonly ItemVariant[],
+    selection?: { tab: ModuleTab; id: string },
+  ): void;
   update<K extends ListKey>(key: K, id: string, fn: (item: ItemOf<K>) => ItemOf<K>): void;
   remove(key: ListKey, id: string): void;
   /** Atomically commits a synthesized or replaced `DcLayout` together with its topology YAML write-back as one undoable step. */
@@ -637,16 +795,7 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
     ),
   upsert: (key, item) => {
     set((s) => {
-      const normalized =
-        key === 'cableMedia'
-          ? (normalizeCableForType(item as CableMedia) as ItemOf<typeof key>)
-          : key === 'devices'
-            ? (pruneDeviceProfileSettings(normalizeDeviceForCategory(item as DeviceDefinition)) as ItemOf<typeof key>)
-            : key === 'racks'
-              ? (normalizeRack(item as RackTemplate) as ItemOf<typeof key>)
-              : key === 'topologies'
-                ? (normalizeTopology(item as Topology) as ItemOf<typeof key>)
-                : item;
+      const normalized = normalizeProjectListItem(key, item);
       const list = s.project[key] as { id: string }[];
       const exists = list.some((i) => i.id === normalized.id);
       const nextList = exists ? list.map((i) => (i.id === normalized.id ? normalized : i)) : [...list, normalized];
@@ -695,6 +844,78 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
         past: pushPast(s.past, s.project),
         future: [],
         ...(key === 'layouts' && !exists ? { layoutEpochs: nextLayoutEpoch(s.layoutEpochs, normalized.id) } : {}),
+      };
+    });
+    syncSessionTraces(get().project);
+  },
+  commitCatalogDuplicate: (key, item, clonedVariants, selection) => {
+    set((s) => {
+      const normalized = normalizeProjectListItem(key, item);
+      const list = s.project[key] as { id: string }[];
+      const exists = list.some((i) => i.id === normalized.id);
+      const nextList = exists ? list.map((i) => (i.id === normalized.id ? normalized : i)) : [...list, normalized];
+      const target = CATALOG_TARGET[key]!;
+      const clearOrphans =
+        !exists &&
+        !BUILTIN_CATALOG[key].some((b) => b.id === normalized.id) &&
+        s.project.variants.some((v) => v.target === target && v.itemId === normalized.id);
+      const baseVariants = clearOrphans
+        ? s.project.variants.filter((v) => !(v.target === target && v.itemId === normalized.id))
+        : s.project.variants;
+
+      const gid = genericVariantId(normalized.id);
+      const itemName = (normalized as { name?: string }).name ?? normalized.id;
+      const isPassiveCable = key === 'cableMedia' && !isActiveCable((normalized as CableMedia).type);
+
+      const normalizeIncomingVariant = (v: ItemVariant): ItemVariant => {
+        let next = v;
+        if (v.id === gid && v.itemId === normalized.id && (!v.vendor || v.vendor === 'Generic')) {
+          const nextName = `Generic ${itemName}`;
+          if (v.vendor !== 'Generic' || v.model !== itemName || v.name !== nextName) {
+            next = { ...next, vendor: 'Generic', model: itemName, name: nextName };
+          }
+        }
+        if (isPassiveCable && next.target === 'cable' && next.itemId === normalized.id && next.specs?.typicalW !== undefined) {
+          const { typicalW: _tw, ...restSpecs } = next.specs;
+          void _tw;
+          next = { ...next, specs: Object.keys(restSpecs).length ? restSpecs : undefined };
+        }
+        return next;
+      };
+
+      let nextVariants = baseVariants;
+      if (clonedVariants.length > 0) {
+        const incomingById = new Map<string, ItemVariant>();
+        for (const v of clonedVariants) {
+          incomingById.set(v.id, normalizeIncomingVariant(v));
+        }
+        const merged: ItemVariant[] = [];
+        const replaced = new Set<string>();
+        for (const existing of baseVariants) {
+          const replacement = incomingById.get(existing.id);
+          if (replacement) {
+            merged.push(replacement);
+            replaced.add(existing.id);
+          } else {
+            merged.push(existing);
+          }
+        }
+        for (const [id, v] of incomingById) {
+          if (!replaced.has(id)) merged.push(v);
+        }
+        nextVariants = merged;
+      }
+
+      const nextProject: Project = {
+        ...s.project,
+        [key]: nextList,
+        ...(nextVariants !== s.project.variants ? { variants: nextVariants } : {}),
+      };
+      return {
+        project: syncLayoutCrossCables(nextProject),
+        past: pushPast(s.past, s.project),
+        future: [],
+        ...(selection && s.selected ? { selected: { ...s.selected, [selection.tab]: selection.id } } : {}),
       };
     });
     syncSessionTraces(get().project);
