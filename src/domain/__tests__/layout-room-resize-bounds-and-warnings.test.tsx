@@ -6,7 +6,7 @@ import { SHIPPED_CATALOG } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { addDoor } from '../layout/doors';
-import { newAisle, newFacility, newFloatingTray, newLayout, newRow, withColo } from '../layout/factory';
+import { newAisle, newFacility, newFloatingTray, newLayout, newRow, newTray, withColo } from '../layout/factory';
 import { floorWarnings } from '../layout/floor-plan';
 import { resizeRoom } from '../layout/geometry';
 import type { DcLayout } from '../layout/types';
@@ -449,5 +449,179 @@ describe('DC Layout room resize clamping & Rack area / facility / door boundary 
     });
     const doorOffsetInput = findInputsByLabel('Offset mm (of 5000)')[0]!;
     expect(doorOffsetInput.value).toBe('3800');
+  });
+
+  it('clamps Floating tray Y mm (north edge) inside the room when widening Width mm (single and All trays), in canvas/export SVG, and reverts in 1 Undo', async () => {
+    const doc = new FakeDocument();
+    g.IS_REACT_ACT_ENVIRONMENT = true;
+    g.document = doc;
+    g.window = doc.defaultView;
+    g.Node = FakeNode;
+    g.HTMLElement = FakeElement;
+    g.HTMLInputElement = FakeElement;
+    g.HTMLSelectElement = FakeElement;
+    g.HTMLIFrameElement = FakeIFrameElement;
+
+    const { createRoot } = await import('react-dom/client');
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    activeRoot = createRoot(container as unknown as Element);
+
+    const initLayout: DcLayout = withColo(newLayout('l1', 'Hall 1'), {
+      rows: [newRow('r1', 'Row 1'), newRow('r2', 'Row 2')],
+      aisles: [newAisle('a1')],
+      sequence: ['r1', 'a1', 'r2'],
+      trays: [
+        newTray('t-aisle', 'a1'),
+        newFloatingTray('ft-north', 'r1', 'r2', 2450),
+        newFloatingTray('ft-south', 'r1', 'r2', 8000),
+      ],
+    });
+    useAppStore.getState().setProject({ ...emptyProject(), layouts: [initLayout] });
+    expect(useAppStore.getState().past).toHaveLength(0);
+
+    let capturedEditor!: ReturnType<typeof useLayoutEditor>;
+    function Harness() {
+      const project = useAppStore((s) => s.project);
+      const lib = new Library(SHIPPED_CATALOG, project);
+      const layout = project.layouts[0]!;
+      const editor = useLayoutEditor(lib, () => undefined, layout);
+      capturedEditor = editor;
+      const [sel, setSel] = useState<LayoutSelection | undefined>({ kind: 'tray', ids: ['ft-south'] });
+      return (
+        <div>
+          <LayoutCanvas lib={lib} designs={() => undefined} layout={layout} editor={editor} selection={sel} onSelect={setSel} />
+          <LayoutInspector lib={lib} designs={() => undefined} layout={layout} editor={editor} selection={sel} onSelect={setSel} />
+        </div>
+      );
+    }
+
+    act(() => {
+      activeRoot!.render(<Harness />);
+    });
+
+    const nativeValueSetter = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!;
+    const findInputsByExactLabel = (exact: string): FakeElement[] =>
+      container
+        .queryAll((el) => el.tagName === 'LABEL' && (el.firstChild?.textContent ?? '') === exact)
+        .map((lbl) => lbl.queryAll((el) => el.tagName === 'INPUT')[0]!)
+        .filter(Boolean);
+
+    const commitInput = (input: FakeElement, next: string) => {
+      act(() => {
+        doc.activeElement = input;
+        input.dispatch('focusin');
+        nativeValueSetter.call(input, next);
+        input.dispatch('input');
+        input.dispatch('change');
+        input.dispatch('focusout');
+      });
+    };
+
+    // 1. Place ft-south flush with the 16000 mm south wall at Width mm = 300 (Y mm = 15700).
+    const trayYInput = findInputsByExactLabel('Y mm (north edge)')[0]!;
+    commitInput(trayYInput, '15700');
+    expect(useAppStore.getState().project.layouts[0]!.colos[0]!.trays[2]).toMatchObject({
+      id: 'ft-south',
+      widthMm: 300,
+      y: 15700,
+    });
+    expect(trayYInput.value).toBe('15700');
+
+    // No-op clamp guard: updating y to 99999 or widthMm to 300 records zero extra undo snapshots.
+    const pastAfterMove = useAppStore.getState().past.length;
+    const refAfterMove = useAppStore.getState().project.layouts[0]!;
+    act(() => {
+      capturedEditor.updateElements('trays', ['ft-south'], { y: 99999 });
+      capturedEditor.updateElements('trays', ['ft-south'], { widthMm: 300 });
+    });
+    expect(useAppStore.getState().past).toHaveLength(pastAfterMove);
+    expect(useAppStore.getState().project.layouts[0]).toBe(refAfterMove);
+
+    // 2. Widen Width mm from 300 to 2400 in Selection ([0] is Rack area Width mm, [1] is TrayForm Width mm).
+    const trayWidthInput = findInputsByExactLabel('Width mm')[1]!;
+    commitInput(trayWidthInput, '2400');
+
+    const afterWiden = useAppStore.getState().project.layouts[0]!;
+    expect(useAppStore.getState().past).toHaveLength(pastAfterMove + 1);
+    expect(afterWiden.colos[0]!.trays[2]).toMatchObject({
+      id: 'ft-south',
+      widthMm: 2400,
+      y: 13600,
+    });
+    expect(trayWidthInput.value).toBe('2400');
+    expect(trayYInput.value).toBe('13600');
+    expect(floorWarnings(afterWiden)).toEqual([]);
+
+    // Live canvas SVG and standalone Export SVG (`forExport`) both keep every floating-tray rect inside [0, 16000].
+    const svgDrawing = container.queryAll((el) => el.tagName === 'SVG' && el.className === 'drawing')[0]!;
+    const southTrayRects = svgDrawing.queryAll(
+      (el) => el.tagName === 'RECT' && el.getAttribute('y') === '13600' && el.getAttribute('height') === '2400',
+    );
+    expect(southTrayRects.length).toBeGreaterThan(0);
+    const overflowingRects = svgDrawing.queryAll((el) => {
+      if (el.tagName !== 'RECT') return false;
+      const y = Number(el.getAttribute('y'));
+      const h = Number(el.getAttribute('height'));
+      return y >= 0 && y + h > 16000;
+    });
+    expect(overflowingRects).toHaveLength(0);
+
+    const exportLib = new Library(SHIPPED_CATALOG, useAppStore.getState().project);
+    const exportSvgHtml = renderToStaticMarkup(
+      <LayoutCanvas
+        lib={exportLib}
+        designs={() => undefined}
+        layout={afterWiden}
+        zoom={1}
+        forExport
+        editor={capturedEditor}
+        onSelect={() => {}}
+      />,
+    );
+    expect(exportSvgHtml).toContain('y="13600"');
+    expect(exportSvgHtml).toContain('height="2400"');
+    expect(exportSvgHtml).not.toContain('y="15700"');
+
+    // 3. Single Undo reverts both widthMm (300) and y (15700) together.
+    act(() => {
+      capturedEditor.undo();
+    });
+    expect(useAppStore.getState().past).toHaveLength(pastAfterMove);
+    expect(useAppStore.getState().project.layouts[0]!.colos[0]!.trays[2]).toMatchObject({
+      id: 'ft-south',
+      widthMm: 300,
+      y: 15700,
+    });
+    expect(trayWidthInput.value).toBe('300');
+    expect(trayYInput.value).toBe('15700');
+
+    // 4. Batch widening via `All trays (3)` (overhead aisle tray + non-100mm north floating tray + south floating tray):
+    const allTraysBtn = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent === 'All trays (3)')[0]!;
+    act(() => {
+      allTraysBtn.dispatch('click');
+    });
+    const batchWidthInput = findInputsByExactLabel('Width mm')[1]!;
+    commitInput(batchWidthInput, '2400');
+
+    const afterBatch = useAppStore.getState().project.layouts[0]!;
+    expect(useAppStore.getState().past).toHaveLength(pastAfterMove + 1);
+    expect(afterBatch.colos[0]!.trays).toMatchObject([
+      { id: 't-aisle', widthMm: 2400, overId: 'a1' },
+      { id: 'ft-north', widthMm: 2400, y: 2450 },
+      { id: 'ft-south', widthMm: 2400, y: 13600 },
+    ]);
+    expect(floorWarnings(afterBatch)).toEqual([]);
+
+    // Single Undo reverts all 3 trays at once.
+    act(() => {
+      capturedEditor.undo();
+    });
+    expect(useAppStore.getState().past).toHaveLength(pastAfterMove);
+    expect(useAppStore.getState().project.layouts[0]!.colos[0]!.trays).toMatchObject([
+      { id: 't-aisle', widthMm: 600, overId: 'a1' },
+      { id: 'ft-north', widthMm: 300, y: 2450 },
+      { id: 'ft-south', widthMm: 300, y: 15700 },
+    ]);
   });
 });

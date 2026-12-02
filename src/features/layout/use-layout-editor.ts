@@ -22,7 +22,7 @@ import { rotateBy } from '../../domain/layout/view-rotation';
 import { addAisleAfter, addFacilityNear, addFloatingTray, addRowAfter, addTrayOver, type InsertAnchor } from '../../domain/layout/insert';
 import { assignmentProblem, type DesignLookup } from '../../domain/layout/tiles';
 import { assignTiles as assignTilesTo, duplicateRacks as duplicateRacksIn, uniqueRackLabel, type AssignResult, type TileRef } from '../../domain/layout/assign';
-import { clampFloatingTrayY, clampToRoom, resizeColoRoom, snap } from '../../domain/layout/geometry';
+import { clampFloatingTray, clampFloatingTrayY, clampToRoom, resizeColoRoom, snap } from '../../domain/layout/geometry';
 import { reorderTo } from '../../domain/layout/floor-plan';
 import { duplicateElements, type DuplicableKind } from '../../domain/layout/duplicate';
 import { changeDesigns, moveAssignments, relabelAssignment, renameColo as renameColoIn, updateRows } from '../../domain/layout/move';
@@ -156,6 +156,8 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
               next = { ...norm, ...clampToRoom(c, norm.x, norm.y, norm.widthMm, norm.depthMm) };
             } else if (list === 'doors') {
               next = clampDoor(c, merged as Door);
+            } else if (list === 'trays') {
+              next = clampFloatingTray(c, merged as CableTray);
             }
             if (sameElementFields(e, next)) return e;
             coloChanged = true;

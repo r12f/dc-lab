@@ -103,3 +103,15 @@ export function withValue(
 export function newPropertyDef(id: string, name: string, appliesTo: PropertyTarget[]): PropertyDef {
   return { id, name, appliesTo, type: 'text', showInBom: false };
 }
+
+/** Next free `"Property N"` name across project property definitions. */
+export function nextPropertyName(defs: readonly Pick<PropertyDef, 'name'>[]): string {
+  const used = new Set<string>();
+  for (const d of defs) {
+    const t = d.name.trim().toLowerCase();
+    if (t) used.add(t);
+  }
+  let n = defs.length + 1;
+  while (used.has(`property ${n}`)) n++;
+  return `Property ${n}`;
+}

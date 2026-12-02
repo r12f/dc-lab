@@ -5,6 +5,7 @@ import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
 import { DESIGN_SCHEMA } from '../design/types';
 import { LAYOUT_SCHEMA, LEGACY_LAYOUT_SCHEMA } from '../layout/types';
 import { isGenericVariant, ITEM_SCHEMA, type ItemVariant } from '../items/types';
+import { uniqueName } from '../ids';
 import { isValidPropertyValue, normalizePropertyDef } from '../properties/properties';
 import type { PropertyDef, PropertyTarget, PropertyType, PropertyValue } from '../properties/types';
 import { TOPOLOGY_SCHEMA } from '../topo/virtual';
@@ -249,7 +250,7 @@ function ensureOpenedItemPropertyDefs(project: Project): Project {
       } else {
         byId.set(id, {
           id,
-          name: humanizePropertyId(id),
+          name: uniqueName(humanizePropertyId(id), [...byId.values()].map((d) => d.name)),
           appliesTo: [target],
           type: inferPropertyType(val),
           showInBom: true,

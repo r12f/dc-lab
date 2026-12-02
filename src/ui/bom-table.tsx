@@ -1,5 +1,5 @@
 import { lineTotalW, type BomLine } from '../domain/bom/types';
-import { bomColumns, type BomColumn } from '../domain/bom/columns';
+import { bomColumnReactKeys, bomColumns, isBuiltinBomColumn, type BomColumn } from '../domain/bom/columns';
 import { bomToCsv } from '../domain/bom/csv';
 import type { PropertyDef } from '../domain/properties/types';
 import { formatPower } from '../domain/units';
@@ -20,8 +20,8 @@ export function bomColumnsToCsv(lines: readonly BomLine[], cols: readonly BomCol
     cols.map((c) => c.header),
     ...lines.map((l) =>
       cols.map((c) => {
-        if (c.header === 'Qty') return l.qty;
-        if (c.power) return c.header === 'Total W' ? lineTotalW(l) : l.unitW;
+        if (isBuiltinBomColumn(c, 'qty', 'Qty')) return l.qty;
+        if (c.power) return isBuiltinBomColumn(c, 'total-w', 'Total W') ? lineTotalW(l) : l.unitW;
         return c.cell(l);
       }),
     ),
@@ -62,20 +62,21 @@ export function BomTable({
 }) {
   const defs = useAppStore((s) => s.project.propertyDefs);
   const cols = columns ?? bomColumns(defs);
+  const colKeys = bomColumnReactKeys(cols);
   return (
     <div className="table-scroll">
       <table className="table">
         <thead>
-          <tr>{cols.map((c) => <th key={c.header} className={c.numeric ? 'num' : undefined}>{c.header}</th>)}</tr>
+          <tr>{cols.map((c, ci) => <th key={colKeys[ci]} className={c.numeric ? 'num' : undefined}>{c.header}</th>)}</tr>
         </thead>
         <tbody>
           {lines.map((l) => (
             <tr key={l.key} title={l.notes.join(', ')}>
-              {cols.map((c) => {
-                if (c.header === 'Vendor / Model (PN)' && onPick && itemsOf && l.itemTypeId && l.pickKey) {
+              {cols.map((c, ci) => {
+                if (isBuiltinBomColumn(c, 'vendor-model', 'Vendor / Model (PN)') && onPick && itemsOf && l.itemTypeId && l.pickKey) {
                   const key = l.pickKey;
                   return (
-                    <td key={c.header}>
+                    <td key={colKeys[ci]}>
                       <select className="bom-pick" value={l.itemId ?? ''} title="Item (vendor / PN) bought for this line"
                         onChange={(e) => onPick(key, e.target.value.endsWith(GENERIC_SUFFIX) ? undefined : e.target.value)}>
                         {itemsOf(l.itemTypeId).map((x) => <option key={x.id} value={x.id}>{x.id.endsWith(GENERIC_SUFFIX) ? 'Generic' : variantLabel(x) || x.id}</option>)}
@@ -84,7 +85,7 @@ export function BomTable({
                   );
                 }
                 const v = c.cell(l);
-                return <td key={c.header} className={c.numeric ? 'num' : undefined}>{c.power && typeof v === 'number' ? formatPower(v) : v}</td>;
+                return <td key={colKeys[ci]} className={c.numeric ? 'num' : undefined}>{c.power && typeof v === 'number' ? formatPower(v) : v}</td>;
               })}
             </tr>
           ))}
