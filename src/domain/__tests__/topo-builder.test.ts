@@ -339,7 +339,7 @@ topo:
   - { name: ab, from: { group: a, ports: p }, to: { group: b, ports: s }, pattern: { type: mesh, per_pair: 1 }, bogus: 1 }
 `);
     expect(bad.problems.map((p) => p.message)).toEqual([
-      'dc takes id, colos, colo_power_kw, row_blocks, rows_per_block, tiles_per_row, row_power_kw, not region',
+      'dc takes id, colo_rows, colo_columns, colo_power_kw, row_blocks, rows_per_block, tiles_per_row, row_power_kw, not region',
       'group a takes role, count, id_format, partitions, device_type, rack_design, row_position, ports, not port_map',
       'group b: pool r has no ports',
       'group b: pool s takes ports, optic, not cable',

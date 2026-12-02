@@ -90,7 +90,8 @@ export interface VLink {
 }
 export interface DcSpec {
   id?: string;
-  colos?: number;
+  coloRows?: number;
+  coloColumns?: number;
   coloPowerKw?: number;
   rowBlocks?: number;
   rowsPerBlock?: number;
@@ -146,7 +147,8 @@ export function expandPorts(pat: string): string[] {
 /** Keys of the optional top-level `dc` map. */
 export const DC_KEYS = [
   'id',
-  'colos',
+  'colo_rows',
+  'colo_columns',
   'colo_power_kw',
   'row_blocks',
   'rows_per_block',
@@ -200,10 +202,18 @@ export function parseVirtual(source: string): VirtualTopo {
   if (doc.dc !== undefined) {
     if (!isObj(doc.dc)) problems.push({ message: 'dc: must be a map' });
     else {
-      problems.push(...extraKeys('dc', doc.dc, DC_KEYS));
-      const dcId = str(doc.dc.id);
-      const readPosInt = (key: 'colos' | 'row_blocks' | 'rows_per_block' | 'tiles_per_row'): number | undefined => {
-        const raw = doc.dc && isObj(doc.dc) ? doc.dc[key] : undefined;
+      const extraDcKeys = Object.keys(doc.dc).filter((k) => k !== 'colos' && !DC_KEYS.includes(k));
+      if (extraDcKeys.length) {
+        problems.push({ message: `dc takes ${DC_KEYS.join(', ')}, not ${extraDcKeys.join(', ')}` });
+      }
+      if (Object.hasOwn(doc.dc, 'colos')) {
+        problems.push({ message: 'dc.colos was replaced by colo_rows × colo_columns' });
+      }
+      const dcId = Object.hasOwn(doc.dc, 'id') ? str(doc.dc.id) : undefined;
+      const readPosInt = (
+        key: 'colo_rows' | 'colo_columns' | 'row_blocks' | 'rows_per_block' | 'tiles_per_row',
+      ): number | undefined => {
+        const raw = doc.dc && isObj(doc.dc) && Object.hasOwn(doc.dc, key) ? doc.dc[key] : undefined;
         if (raw === undefined) return undefined;
         const parsed = posInt(raw);
         if (parsed === undefined) {
@@ -212,7 +222,7 @@ export function parseVirtual(source: string): VirtualTopo {
         return parsed;
       };
       const readPosNum = (key: 'colo_power_kw' | 'row_power_kw'): number | undefined => {
-        const raw = doc.dc && isObj(doc.dc) ? doc.dc[key] : undefined;
+        const raw = doc.dc && isObj(doc.dc) && Object.hasOwn(doc.dc, key) ? doc.dc[key] : undefined;
         if (raw === undefined) return undefined;
         const parsed = posNum(raw);
         if (parsed === undefined) {
@@ -220,7 +230,13 @@ export function parseVirtual(source: string): VirtualTopo {
         }
         return parsed;
       };
-      const colos = readPosInt('colos');
+      const hasColoRows = Object.hasOwn(doc.dc, 'colo_rows') && doc.dc.colo_rows !== undefined;
+      const hasColoColumns = Object.hasOwn(doc.dc, 'colo_columns') && doc.dc.colo_columns !== undefined;
+      const coloRows = readPosInt('colo_rows');
+      const coloColumns = readPosInt('colo_columns');
+      if (hasColoRows !== hasColoColumns) {
+        problems.push({ message: 'dc.colo_rows and dc.colo_columns go together' });
+      }
       const coloPowerKw = readPosNum('colo_power_kw');
       const rowBlocks = readPosInt('row_blocks');
       const rowsPerBlock = readPosInt('rows_per_block');
@@ -228,7 +244,8 @@ export function parseVirtual(source: string): VirtualTopo {
       const rowPowerKw = readPosNum('row_power_kw');
       dc = {
         ...(dcId !== undefined ? { id: dcId } : {}),
-        ...(colos !== undefined ? { colos } : {}),
+        ...(coloRows !== undefined ? { coloRows } : {}),
+        ...(coloColumns !== undefined ? { coloColumns } : {}),
         ...(coloPowerKw !== undefined ? { coloPowerKw } : {}),
         ...(rowBlocks !== undefined ? { rowBlocks } : {}),
         ...(rowsPerBlock !== undefined ? { rowsPerBlock } : {}),

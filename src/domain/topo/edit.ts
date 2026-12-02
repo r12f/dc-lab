@@ -20,7 +20,8 @@ export const TOP_KEYS = ['topology', 'version', 'dc', 'device_set_groups', 'topo
 
 export type DcField =
   | 'id'
-  | 'colos'
+  | 'colo_rows'
+  | 'colo_columns'
   | 'colo_power_kw'
   | 'row_blocks'
   | 'rows_per_block'
@@ -82,8 +83,8 @@ function normalizeDcFieldValue(field: DcField, value: string | number | undefine
 }
 
 /**
- * Sets (or removes when blank/undefined) a field of the top-level `dc` map (`id`, `colos`, `colo_power_kw`,
- * `row_blocks`, `rows_per_block`, `tiles_per_row`, `row_power_kw`), removing `dc:` altogether when all keys become empty.
+ * Sets (or removes when blank/undefined) a field of the top-level `dc` map (`id`, `colo_rows`, `colo_columns`,
+ * `colo_power_kw`, `row_blocks`, `rows_per_block`, `tiles_per_row`, `row_power_kw`), removing `dc:` altogether when all keys become empty.
  */
 export function setDcField(src: string, field: DcField, value: string | number | undefined): string {
   const normalized = normalizeDcFieldValue(field, value);

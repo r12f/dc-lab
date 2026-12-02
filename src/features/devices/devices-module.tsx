@@ -18,7 +18,7 @@ import { NewDeviceMenu } from './new-device-menu';
 import { usePortSelection } from './use-port-selection';
 import { useItemVariants } from '../items/use-item-variants';
 import { fromItemKey, toItemKey } from '../items/item-key';
-import { variantChildren, variantKeywords } from '../items/variant-children';
+import { variantChildren } from '../items/variant-children';
 import { ItemVariantEditor } from '../items/item-variant-editor';
 import { ItemsSection } from '../items/items-section';
 
@@ -49,7 +49,7 @@ export function DevicesModule() {
       name: item.name,
       path,
       order: deviceSortKey(item),
-      keywords: `${item.category} ${variantKeywords(lib, item.id)}`,
+      keywords: item.category,
       badge: `${formatHeight(item.height)}${source === 'project' ? ' *' : ''}`,
       children: variantChildren(lib, item.id, path),
     };

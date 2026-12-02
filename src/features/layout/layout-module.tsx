@@ -129,29 +129,80 @@ export function LayoutModule() {
             );
           }
         }
-        let cachedKeywords: string | undefined;
+
+        let labelsCache:
+          | {
+              labelsByRow: Map<string, string[]>;
+              orphanKeywords: string | undefined;
+            }
+          | undefined;
+        const ensureLabels = () => {
+          if (!labelsCache) {
+            const ownedRowIds = new Set<string>();
+            for (const c of l.colos) {
+              for (const r of c.rows) ownedRowIds.add(r.id);
+            }
+            const labelsByRow = new Map<string, string[]>();
+            const orphanLabels: string[] = [];
+            for (const a of l.assignments) {
+              if (!ownedRowIds.has(a.rowId)) {
+                orphanLabels.push(a.label);
+                continue;
+              }
+              let list = labelsByRow.get(a.rowId);
+              if (!list) {
+                list = [];
+                labelsByRow.set(a.rowId, list);
+              }
+              list.push(a.label);
+            }
+            labelsCache = {
+              labelsByRow,
+              orphanKeywords: orphanLabels.length ? orphanLabels.join(' ') : undefined,
+            };
+          }
+          return labelsCache;
+        };
+
         const item: SidebarItem = {
           id: l.id,
           name: l.name,
           path: [],
           badge: `${l.assignments.length} racks`,
-          children: l.colos.map((c) => ({
-            id: encodeColoSidebarId(l.id, c.id),
-            name: c.name,
-            path: [],
-            badge: `${coloRackCounts.get(c.id) ?? 0} racks`,
-          })),
+          children: l.colos.map((c) => {
+            let cachedColoKeywords: string | undefined;
+            const child: SidebarItem = {
+              id: encodeColoSidebarId(l.id, c.id),
+              matchId: '',
+              name: c.name,
+              path: [],
+              badge: `${coloRackCounts.get(c.id) ?? 0} racks`,
+            };
+            Object.defineProperty(child, 'keywords', {
+              enumerable: true,
+              get() {
+                if (cachedColoKeywords === undefined) {
+                  const { labelsByRow } = ensureLabels();
+                  const coloKeywords: string[] = [];
+                  for (const r of c.rows) {
+                    coloKeywords.push(r.name);
+                    const rowLabels = labelsByRow.get(r.id);
+                    if (rowLabels) {
+                      for (const lbl of rowLabels) coloKeywords.push(lbl);
+                    }
+                  }
+                  cachedColoKeywords = coloKeywords.join(' ');
+                }
+                return cachedColoKeywords;
+              },
+            });
+            return child;
+          }),
         };
         Object.defineProperty(item, 'keywords', {
           enumerable: true,
           get() {
-            if (cachedKeywords === undefined) {
-              cachedKeywords = [
-                ...l.colos.flatMap((c) => [c.name, ...c.rows.map((r) => r.name)]),
-                ...l.assignments.map((a) => a.label),
-              ].join(' ');
-            }
-            return cachedKeywords;
+            return ensureLabels().orphanKeywords;
           },
         });
         return item;
