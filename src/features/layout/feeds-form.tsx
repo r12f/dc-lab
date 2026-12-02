@@ -2,18 +2,25 @@ import type { Library } from '../../domain/library/library';
 import { coloOfBand, coloOfElement, findColo, type Colo, type DcLayout, type Facility, type Row } from '../../domain/layout/types';
 import { newColo } from '../../domain/layout/factory';
 import type { DesignLookup } from '../../domain/layout/tiles';
-import { computeFacilityLoads, coolersOfAisle, pdusOfRow } from '../../domain/layout/facility-load';
+import { computeFacilityLoads, coolersOfAisle, pdusOfRow, type FacilityLoads } from '../../domain/layout/facility-load';
 import type { LayoutEditor } from './use-layout-editor';
 
 const toggle = (xs: string[] | undefined, id: string) => (xs?.includes(id) ? xs.filter((x) => x !== id) : [...(xs ?? []), id]);
 
 /** PDU: which rows it feeds; cooling: which hot aisles it serves. The kW per link is computed, not entered. */
-export function FacilityLinksForm({ lib, designs, layout, colo: coloProp, facility: f, editor }: {
-  lib: Library; designs: DesignLookup; layout: DcLayout; colo?: Colo; facility: Facility; editor: LayoutEditor;
+export function FacilityLinksForm({ lib, designs, layout, colo: coloProp, facilityLoads, facility: f, editor }: {
+  lib: Library;
+  designs: DesignLookup;
+  layout: DcLayout;
+  colo?: Colo;
+  facilityLoads?: FacilityLoads;
+  facility: Facility;
+  editor: LayoutEditor;
 }) {
   if (f.kind === 'other') return null;
   const colo = coloProp ?? coloOfElement(layout, f.id) ?? findColo(layout) ?? newColo();
-  const load = computeFacilityLoads(lib, designs, layout).facility.get(f.id);
+  const loads = facilityLoads ?? computeFacilityLoads(lib, designs, layout);
+  const load = loads.facility.get(f.id);
   const kw = (id: string) => load?.shares.find((s) => s.id === id)?.kw;
   const over = load?.capacityKw !== undefined && load.loadKw > load.capacityKw;
   const summary = load && `${f.kind === 'pdu' ? 'Feeds' : 'Cools'} ${load.loadKw.toFixed(1)} kW${load.capacityKw !== undefined ? ` of ${load.capacityKw} kW max` : ' (no max power set)'}`;
@@ -47,11 +54,17 @@ export function FacilityLinksForm({ lib, designs, layout, colo: coloProp, facili
 }
 
 /** Which PDUs feed this row and its computed demand. */
-export function RowFeedsSummary({ lib, designs, layout, colo, row }: {
-  lib: Library; designs: DesignLookup; layout: DcLayout; colo?: Colo; row: Row;
+export function RowFeedsSummary({ lib, designs, layout, colo, facilityLoads, row }: {
+  lib: Library;
+  designs: DesignLookup;
+  layout: DcLayout;
+  colo?: Colo;
+  facilityLoads?: FacilityLoads;
+  row: Row;
 }) {
   const pdus = pdusOfRow(colo ?? layout, row.id);
-  const demand = computeFacilityLoads(lib, designs, layout).rowDemandKw.get(row.id) ?? 0;
+  const loads = facilityLoads ?? computeFacilityLoads(lib, designs, layout);
+  const demand = loads.rowDemandKw.get(row.id) ?? 0;
   if (!pdus.length) return <p className="muted">{`Draws ${demand.toFixed(1)} kW max; not fed by any PDU yet — select a PDU to connect it.`}</p>;
   return (
     <div className="subcard">
@@ -62,10 +75,15 @@ export function RowFeedsSummary({ lib, designs, layout, colo, row }: {
 }
 
 /** Heat of a hot aisle after chillers, and the units cooling it. */
-export function AisleHeatSummary({ lib, designs, layout, colo: coloProp, aisleId }: {
-  lib: Library; designs: DesignLookup; layout: DcLayout; colo?: Colo; aisleId: string;
+export function AisleHeatSummary({ lib, designs, layout, colo: coloProp, facilityLoads, aisleId }: {
+  lib: Library;
+  designs: DesignLookup;
+  layout: DcLayout;
+  colo?: Colo;
+  facilityLoads?: FacilityLoads;
+  aisleId: string;
 }) {
-  const loads = computeFacilityLoads(lib, designs, layout);
+  const loads = facilityLoads ?? computeFacilityLoads(lib, designs, layout);
   const heat = loads.aisleHeatKw.get(aisleId);
   if (heat === undefined) return null;
   const chill = loads.aisleChillerKw.get(aisleId) ?? 0;

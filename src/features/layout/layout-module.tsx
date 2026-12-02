@@ -1,20 +1,20 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useAppStore } from '../../state/store';
 import { useLibrary } from '../../state/use-library';
 import { useDesignLookup } from '../../state/use-designs';
 import { newLayout } from '../../domain/layout/factory';
-import { computeDcMetrics } from '../../domain/layout/metrics';
 import { findColo } from '../../domain/layout/types';
 import { slugify, uniqueId } from '../../domain/ids';
 import { ModuleLayout } from '../../ui/module-layout';
-import { Sidebar } from '../../ui/sidebar';
+import { Sidebar, type SidebarItem } from '../../ui/sidebar';
 import { CanvasFrame, EmptyCanvas } from '../../ui/canvas-frame';
 import { DcCanvas } from './dc-canvas';
-import { LayoutCanvas } from './layout-canvas';
+import { coloDrawingWidthPx, LayoutCanvas } from './layout-canvas';
 import { DcInspector, LayoutInspector } from './layout-inspector';
 import { LayoutToolbar, LayoutViewControls } from './layout-toolbar';
 import { useLayoutShortcuts } from './use-layout-shortcuts';
 import { useLayoutEditor } from './use-layout-editor';
+import { useLayoutDerived } from './use-layout-derived';
 import type { LayoutSelection } from './selection';
 import { CrossCablingPanel, type CrossSides } from './cross-cabling-panel';
 import { CheckMenu } from '../../ui/check-menu';
@@ -76,6 +76,7 @@ export function LayoutModule() {
     [projectEpoch, layoutEpochs],
   );
   const layout = layouts.find((l) => l.id === selectedId);
+  const derived = useLayoutDerived(lib, designs, layout);
   const layoutSessionKey = layout ? coloSessionKey(layout.id) : `${projectEpoch}:`;
   const rememberedColoId = layout && Object.hasOwn(coloByLayout, layoutSessionKey) ? coloByLayout[layoutSessionKey] : undefined;
   const activeColo = layout ? findColo(layout, rememberedColoId) : undefined;
@@ -95,7 +96,7 @@ export function LayoutModule() {
 
   const validColoIds = useMemo(
     () => (layout ? new Set(layout.colos.map((c) => c.id)) : undefined),
-    [layout],
+    [layout?.colos],
   );
   const selectedColoIds = useMemo(() => {
     if (!validColoIds || !active.coloIds.length) return EMPTY_COLO_IDS;
@@ -103,66 +104,86 @@ export function LayoutModule() {
     return filtered.length ? filtered : EMPTY_COLO_IDS;
   }, [active.coloIds, validColoIds]);
 
-  const validRackIds = useMemo(() => (layout ? new Set(layout.assignments.map((a) => a.id)) : undefined), [layout]);
   const activeColoRowById = useMemo(
-    () => (activeColo ? new Map(activeColo.rows.map((r) => [r.id, r])) : undefined),
-    [activeColo],
+    () =>
+      activeColo
+        ? (derived?.colosById.get(activeColo.id)?.rowMapById ?? new Map(activeColo.rows.map((r) => [r.id, r])))
+        : undefined,
+    [activeColo, derived],
   );
-  const activeColoRackIds = useMemo(() => {
-    if (!layout || !activeColoRowById) return undefined;
-    const ids = new Set<string>();
-    for (const a of layout.assignments) {
-      if (activeColoRowById.has(a.rowId)) ids.add(a.id);
-    }
-    return ids;
-  }, [layout, activeColoRowById]);
 
   const sidebarItems = useMemo(
     () =>
-      layouts.map((l) => {
-        const countByRow = new Map<string, number>();
-        for (const a of l.assignments) countByRow.set(a.rowId, (countByRow.get(a.rowId) ?? 0) + 1);
-        return {
+      layouts.map((l): SidebarItem => {
+        const isActiveDerived = derived && l === layout;
+        const coloRackCounts = new Map<string, number>();
+        if (isActiveDerived) {
+          for (const cm of derived.metrics.colos) coloRackCounts.set(cm.coloId, cm.rackCount);
+        } else {
+          const countByRow = new Map<string, number>();
+          for (const a of l.assignments) countByRow.set(a.rowId, (countByRow.get(a.rowId) ?? 0) + 1);
+          for (const c of l.colos) {
+            coloRackCounts.set(
+              c.id,
+              c.rows.reduce((n, r) => n + (countByRow.get(r.id) ?? 0), 0),
+            );
+          }
+        }
+        let cachedKeywords: string | undefined;
+        const item: SidebarItem = {
           id: l.id,
           name: l.name,
-          path: [] as string[],
+          path: [],
           badge: `${l.assignments.length} racks`,
-          keywords: [
-            ...l.colos.flatMap((c) => [c.name, ...c.rows.map((r) => r.name)]),
-            ...l.assignments.map((a) => a.label),
-          ].join(' '),
-          children: l.colos.map((c) => {
-            const coloRacks = c.rows.reduce((n, r) => n + (countByRow.get(r.id) ?? 0), 0);
-            return {
-              id: encodeColoSidebarId(l.id, c.id),
-              name: c.name,
-              path: [] as string[],
-              badge: `${coloRacks} racks`,
-            };
-          }),
+          children: l.colos.map((c) => ({
+            id: encodeColoSidebarId(l.id, c.id),
+            name: c.name,
+            path: [],
+            badge: `${coloRackCounts.get(c.id) ?? 0} racks`,
+          })),
         };
+        Object.defineProperty(item, 'keywords', {
+          enumerable: true,
+          get() {
+            if (cachedKeywords === undefined) {
+              cachedKeywords = [
+                ...l.colos.flatMap((c) => [c.name, ...c.rows.map((r) => r.name)]),
+                ...l.assignments.map((a) => a.label),
+              ].join(' ');
+            }
+            return cachedKeywords;
+          },
+        });
+        return item;
       }),
-    [layouts],
+    [layouts, layout, derived],
   );
+
   const activePicked = picked && rackDesigns.some((d) => d.id === picked) ? picked : undefined;
   const layoutTraces = useMemo(
     () => (layout ? reconcileLayoutTraces(lib, designs, layout, allTraces) : []),
     [lib, designs, layout, allTraces],
   );
   const shownTrace = tracing ? layoutTraces.find((t) => t.id === traceId) : undefined;
-  const sel: LayoutSelection | undefined = (() => {
+
+  const sel = useMemo((): LayoutSelection | undefined => {
     const raw = active.sel;
     if (!layout || !activeColo || dcOverview || shownTrace || !raw) return undefined;
     if (raw.kind === 'assignment') {
-      const ids = raw.ids.filter((id) => activeColoRackIds?.has(id));
-      return ids.length ? { kind: 'assignment', ids } : undefined;
+      const ids = raw.ids.filter((id) => {
+        const a = derived?.index.byId.get(id);
+        return !!a && Boolean(activeColoRowById?.has(a.rowId));
+      });
+      if (!ids.length) return undefined;
+      return ids.length === raw.ids.length ? raw : { kind: 'assignment', ids };
     }
     if (raw.kind === 'tile') {
       const tiles = raw.tiles.filter((t) => {
         const r = activeColoRowById?.get(t.rowId);
         return !!r && t.tile >= 0 && t.tile < r.tileCount;
       });
-      return tiles.length ? { kind: 'tile', tiles } : undefined;
+      if (!tiles.length) return undefined;
+      return tiles.length === raw.tiles.length ? raw : { kind: 'tile', tiles };
     }
     const validIds = new Set(
       (raw.kind === 'row'
@@ -177,15 +198,18 @@ export function LayoutModule() {
       ).map((x) => x.id),
     );
     const ids = raw.ids.filter((id) => validIds.has(id));
-    return ids.length ? { kind: raw.kind, ids } : undefined;
-  })();
+    if (!ids.length) return undefined;
+    return ids.length === raw.ids.length ? raw : { kind: raw.kind, ids };
+  }, [active.sel, layout, activeColo, dcOverview, shownTrace, derived, activeColoRowById]);
+
+  const validAssignmentById = derived?.index.byId;
   const traceSides: TraceSides = {
-    a: active.traceSides.a && validRackIds?.has(active.traceSides.a.assignmentId) ? active.traceSides.a : undefined,
-    b: active.traceSides.b && validRackIds?.has(active.traceSides.b.assignmentId) ? active.traceSides.b : undefined,
+    a: active.traceSides.a && validAssignmentById?.has(active.traceSides.a.assignmentId) ? active.traceSides.a : undefined,
+    b: active.traceSides.b && validAssignmentById?.has(active.traceSides.b.assignmentId) ? active.traceSides.b : undefined,
   };
   const sides: CrossSides = {
-    a: active.sides.a && validRackIds?.has(active.sides.a) ? active.sides.a : undefined,
-    b: active.sides.b && validRackIds?.has(active.sides.b) ? active.sides.b : undefined,
+    a: active.sides.a && validAssignmentById?.has(active.sides.a) ? active.sides.a : undefined,
+    b: active.sides.b && validAssignmentById?.has(active.sides.b) ? active.sides.b : undefined,
   };
   const setSel = useCallback(
     (next: LayoutSelection | undefined) =>
@@ -244,10 +268,7 @@ export function LayoutModule() {
     () => (cabling ? [sides.a, sides.b] : tracing ? [traceSides.a?.assignmentId, traceSides.b?.assignmentId] : undefined),
     [cabling, tracing, sides.a, sides.b, traceSides.a?.assignmentId, traceSides.b?.assignmentId],
   );
-  const dcOverviewMetrics = useMemo(
-    () => (layout && dcOverview ? computeDcMetrics(lib, designs, layout) : undefined),
-    [layout, dcOverview, lib, designs],
-  );
+  const dcOverviewMetrics = dcOverview ? derived?.metrics : undefined;
   const editor = useLayoutEditor(lib, designs, layout, activeColo?.id);
   const dcShortcutTarget = useMemo(
     () => (dcOverview && !shownTrace ? { ids: selectedColoIds, onSelect: setSelectedColoIds } : undefined),
@@ -264,14 +285,35 @@ export function LayoutModule() {
     openTrace(undefined);
   };
   const selTiles: TileRef[] = sel?.kind === 'tile' ? sel.tiles : [];
-  const freeTiles = layout && !dcOverview ? selTiles.filter((t) => !assignmentAt(lib, designs, layout, t.rowId, t.tile)).length : 0;
+  const freeTiles =
+    layout && !dcOverview
+      ? selTiles.filter(
+          (t) => !assignmentAt(lib, designs, layout, t.rowId, t.tile, derived?.index.byRow.get(t.rowId)),
+        ).length
+      : 0;
   /** Assigns a design to tiles (palette Assign / drop): reports what was placed and what was skipped. */
-  const assignTo = (tiles: TileRef[], designId: string) => {
-    const r = editor.assignTiles(tiles, designId);
-    if (r.ids.length) setSel({ kind: 'assignment', ids: r.ids });
-    const n = `${r.ids.length} rack${r.ids.length === 1 ? '' : 's'} assigned`;
-    return { error: r.ids.length === 0, lines: r.skipped.length ? [`${n}; skipped:`, ...r.skipped] : [n] };
-  };
+  const assignTo = useCallback(
+    (tiles: TileRef[], designId: string) => {
+      const r = editor.assignTiles(tiles, designId);
+      if (r.ids.length) setSel({ kind: 'assignment', ids: r.ids });
+      const n = `${r.ids.length} rack${r.ids.length === 1 ? '' : 's'} assigned`;
+      return { error: r.ids.length === 0, lines: r.skipped.length ? [`${n}; skipped:`, ...r.skipped] : [n] };
+    },
+    [editor, setSel],
+  );
+  const selTilesRef = useRef(selTiles);
+  selTilesRef.current = selTiles;
+  const handlePaletteAssign = useCallback(
+    (designId: string) => assignTo(selTilesRef.current, designId),
+    [assignTo],
+  );
+  const handleDropRack = useCallback(
+    (designId: string, tile: TileRef) => {
+      const r = assignTo([tile], designId);
+      if (r.error) alert(r.lines.join('\n'));
+    },
+    [assignTo],
+  );
   const duplicate = (id: string) => {
     const src = layouts.find((l) => l.id === id);
     if (!src) return;
@@ -347,6 +389,11 @@ export function LayoutModule() {
           ? `${layout.id}:${activeColo.id}:${activeColo.room.widthMm}x${activeColo.room.depthMm}:${layout.viewRotation ?? 0}`
           : `${layout.id}:empty`;
 
+  const drawingWidthPx =
+    layout && !shownTrace && !dcOverview && activeColo
+      ? coloDrawingWidthPx(activeColo, layout.viewRotation ?? 0)
+      : undefined;
+
   const exportName = !layout
     ? ''
     : shownTrace
@@ -382,7 +429,7 @@ export function LayoutModule() {
           cannotDeleteReason="Select a DC layout to delete"
           emptyText="Create a DC layout."
           lower={layout && tracing ? <TraceList layoutId={layout.id} traces={layoutTraces} /> : layout && <RackPalette lib={lib} designs={rackDesigns} picked={activePicked} onPick={setPicked}
-            freeTiles={freeTiles} onAssign={(id) => assignTo(selTiles, id)} />}
+            freeTiles={freeTiles} onAssign={handlePaletteAssign} />}
         />
       }
       canvas={
@@ -390,6 +437,7 @@ export function LayoutModule() {
           <CanvasFrame title={canvasTitle}
             exportName={exportName}
             fitKey={fitKey}
+            drawingWidthPx={drawingWidthPx}
             toolbar={!shownTrace && (
               <LayoutToolbar layout={layout} coloId={activeColo?.id} editor={editor}
                 dcOverview={dcOverview} selectedColoIds={selectedColoIds} onSelectColos={setSelectedColoIds}
@@ -416,7 +464,7 @@ export function LayoutModule() {
               )}
               {!shownTrace && <LayoutViewControls editor={editor} />}
             </>}>
-            {(ref) => shownTrace ? (
+            {(ref, zoom) => shownTrace ? (
               <TraceView ref={ref} lib={lib} designs={designs} layout={layout} trace={shownTrace} />
             ) : dcOverview || !activeColo ? (
               <DcCanvas
@@ -432,10 +480,21 @@ export function LayoutModule() {
                 hidden={hiddenView as ReadonlySet<LayoutViewItem>}
               />
             ) : (
-              <LayoutCanvas ref={ref} lib={lib} designs={designs} layout={layout} coloId={activeColo.id} editor={editor} selection={sel} onSelect={setSel}
-                onDropRack={(designId, tile) => { const r = assignTo([tile], designId); if (r.error) alert(r.lines.join('\n')); }}
+              <LayoutCanvas
+                ref={ref}
+                lib={lib}
+                designs={designs}
+                layout={layout}
+                derived={derived}
+                zoom={zoom}
+                coloId={activeColo.id}
+                editor={editor}
+                selection={sel}
+                onSelect={setSel}
+                onDropRack={handleDropRack}
                 crossSides={crossSides}
-                hidden={hiddenView as ReadonlySet<LayoutViewItem>} />
+                hidden={hiddenView as ReadonlySet<LayoutViewItem>}
+              />
             )}
           </CanvasFrame>
         ) : (
@@ -451,9 +510,9 @@ export function LayoutModule() {
             selectedRackId={sel?.kind === 'assignment' && sel.ids.length === 1 ? sel.ids[0] : undefined}
             sides={sides} onSides={setSides} onChange={editor.setCrossCables} />
         : dcOverview || !activeColo
-        ? <DcInspector key={`dc:${layoutSessionKey}`} lib={lib} designs={designs} layout={layout} metrics={dcOverviewMetrics} editor={editor}
+        ? <DcInspector key={`dc:${layoutSessionKey}`} lib={lib} designs={designs} layout={layout} derived={derived} metrics={dcOverviewMetrics} editor={editor}
             selectedColoIds={selectedColoIds} onSelectColos={setSelectedColoIds} onOpenColo={openColoFloorPlan} />
-        : <LayoutInspector key={layoutSessionKey} lib={lib} designs={designs} layout={layout} coloId={activeColo.id} editor={editor}
+        : <LayoutInspector key={layoutSessionKey} lib={lib} designs={designs} layout={layout} derived={derived} coloId={activeColo.id} editor={editor}
             selection={sel} onSelect={setSel} />)}
     />
   );

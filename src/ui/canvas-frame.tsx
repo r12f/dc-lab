@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { exportSvg } from '../io/export-svg';
 import { Button } from './button';
 import { useMaximize } from '../state/maximize';
@@ -14,7 +14,9 @@ interface Props {
    * a larger drawing shows a smaller zoom level instead of a silently smaller drawing.
    */
   fitKey?: string;
-  children(svgRef: RefObject<SVGSVGElement | null>): ReactNode;
+  /** Optional drawing width in px (at 100 % zoom) so `fitZoom` can resolve synchronously before mounting large SVGs. */
+  drawingWidthPx?: number;
+  children(svgRef: RefObject<SVGSVGElement | null>, zoom: number): ReactNode;
 }
 
 /** Zoom steps of the canvas (1 = 100 %). */
@@ -36,12 +38,25 @@ export function stepZoom(zoom: number, dir: 1 | -1): number {
  * Canvas area with a toolbar: zoom (− / % / +, Ctrl+wheel), "Export SVG" and maximize. Zoom uses CSS `zoom` on
  * the drawing, so the scroll area grows with it and pointer mapping (getScreenCTM) stays correct.
  */
-export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, children }: Props) {
+export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, drawingWidthPx, children }: Props) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const maximized = useMaximize((s) => s.maximized);
   const setMaximized = useMaximize((s) => s.setMaximized);
   const [zoom, setZoom] = useState(1);
+  const [appliedFitKey, setAppliedFitKey] = useState<string | undefined>(undefined);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  if (fitKey !== appliedFitKey) {
+    const paneW = scrollRef.current?.clientWidth ?? 0;
+    if (fitKey === undefined) {
+      setAppliedFitKey(undefined);
+    } else if (paneW > 0 && drawingWidthPx && drawingWidthPx > 0) {
+      setAppliedFitKey(fitKey);
+      const nextZoom = fitZoom(paneW - 32, drawingWidthPx);
+      if (nextZoom !== zoom) setZoom(nextZoom);
+    }
+  }
+
   // Ctrl+wheel zooms the canvas instead of the page: needs a non-passive native listener (React's onWheel is
   // passive, so preventDefault would not stop the browser zoom).
   useEffect(() => {
@@ -55,13 +70,14 @@ export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, 
     el.addEventListener('wheel', wheel, { passive: false });
     return () => el.removeEventListener('wheel', wheel);
   }, []);
-  useEffect(() => {
-    if (fitKey === undefined) return;
+  useLayoutEffect(() => {
+    if (fitKey === undefined || fitKey === appliedFitKey) return;
     const el = scrollRef.current;
-    const w = Number(svgRef.current?.getAttribute('width'));
-    if (!el || !w) return;
+    const w = drawingWidthPx || Number(svgRef.current?.getAttribute('width'));
+    if (!el || !el.clientWidth || !w) return;
+    setAppliedFitKey(fitKey);
     setZoom(fitZoom(el.clientWidth - 32, w));
-  }, [fitKey]);
+  }, [fitKey, appliedFitKey, drawingWidthPx]);
   return (
     <div className="canvas-frame">
       <div className="canvas-toolbar">
@@ -79,7 +95,7 @@ export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, 
           onClick={() => setMaximized(!maximized)}>{maximized ? '⤡' : '⤢'}</Button>
       </div>
       <div className="canvas-scroll" ref={scrollRef}>
-        <div className="canvas-zoom" style={{ zoom }}>{children(svgRef)}</div>
+        <div className="canvas-zoom" style={{ zoom }}>{children(svgRef, zoom)}</div>
       </div>
     </div>
   );

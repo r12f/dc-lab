@@ -2,6 +2,7 @@ import { useCallback, useMemo } from 'react';
 import type { Library } from '../../domain/library/library';
 import { coloNameProblem, coloOverlaps } from '../../domain/layout/colos';
 import { newColo } from '../../domain/layout/factory';
+import type { LayoutDerived } from '../../domain/layout/derived';
 import type { DcMetrics } from '../../domain/layout/metrics';
 import { findColo, type Colo, type DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
@@ -20,6 +21,7 @@ interface Props {
   lib: Library;
   designs: DesignLookup;
   layout: DcLayout;
+  derived?: LayoutDerived;
   coloId?: string;
   editor: LayoutEditor;
   selection?: LayoutSelection;
@@ -30,6 +32,7 @@ export interface DcInspectorProps {
   lib: Library;
   designs: DesignLookup;
   layout: DcLayout;
+  derived?: LayoutDerived;
   metrics?: DcMetrics;
   editor: LayoutEditor;
   selectedColoIds: readonly string[];
@@ -37,9 +40,10 @@ export interface DcInspectorProps {
   onOpenColo(coloId: string): void;
 }
 
-function SelectionEditor({ lib, designs, layout, colo, editor, selection, onSelect }: Props & { colo: Colo }) {
+function SelectionEditor({ lib, designs, layout, derived, colo, editor, selection, onSelect }: Props & { colo: Colo }) {
   if (!selection) return <p className="muted">Click a tile, rack, row header, aisle, tray or facility. Ctrl/Shift-click to select several of one kind (tiles too, to assign racks to all of them).</p>;
-  if (isElementSelection(selection)) {
+  if (selection && isElementSelection(selection)) {
+    const facilityLoads = derived?.facilityLoads;
     return (
       <ElementPanel
         key={`${selection.kind}:${selection.ids.join(',')}`}
@@ -47,13 +51,24 @@ function SelectionEditor({ lib, designs, layout, colo, editor, selection, onSele
         designs={designs}
         layout={layout}
         colo={colo}
+        facilityLoads={facilityLoads}
         editor={editor}
         selection={selection}
         onSelect={onSelect}
       />
     );
   }
-  return <TilePanel lib={lib} designs={designs} layout={layout} editor={editor} selection={selection} onSelect={onSelect} />;
+  return (
+    <TilePanel
+      lib={lib}
+      designs={designs}
+      layout={layout}
+      derived={derived}
+      editor={editor}
+      selection={selection}
+      onSelect={onSelect}
+    />
+  );
 }
 
 /** Right-hand inspector at DC overview level: DC name, selected Colo inspector, per-colo summary & DC BOM. */
@@ -61,6 +76,7 @@ export function DcInspector({
   lib,
   designs,
   layout,
+  derived,
   metrics,
   editor,
   selectedColoIds,
@@ -75,7 +91,7 @@ export function DcInspector({
   const geometryWarnings = useMemo(() => {
     const overlapSet = new Set(coloOverlaps(layout).warnings);
     return floorWarnings(layout).filter((w) => !overlapSet.has(w));
-  }, [layout]);
+  }, [layout.colos]);
   const handleSelectSingleColo = useCallback(
     (coloId: string) => onSelectColos([coloId]),
     [onSelectColos],
@@ -206,7 +222,8 @@ export function DcInspector({
         lib={lib}
         designs={designs}
         layout={layout}
-        metrics={metrics}
+        derived={derived}
+        metrics={metrics ?? derived?.metrics}
         editor={editor}
         selectedColoIds={selectedColoIds}
         onSelectColo={handleSelectSingleColo}
@@ -217,8 +234,9 @@ export function DcInspector({
 }
 
 export function LayoutInspector(props: Props) {
-  const { lib, designs, layout, coloId, editor } = props;
-  const colo = findColo(layout, coloId) ?? newColo();
+  const { lib, designs, layout, derived, coloId, editor } = props;
+  const fallbackColo = useMemo(() => newColo(), []);
+  const colo = findColo(layout, coloId) ?? fallbackColo;
   const warnings = useMemo(() => floorWarnings(colo), [colo]);
   return (
     <div className="inspector-inner">
@@ -257,7 +275,7 @@ export function LayoutInspector(props: Props) {
         <SelectGroups colo={colo} onSelect={props.onSelect} />
         <SelectionEditor {...props} colo={colo} />
       </Section>
-      <MemoDcSummaryPanel lib={lib} designs={designs} layout={layout} editor={editor} />
+      <MemoDcSummaryPanel lib={lib} designs={designs} layout={layout} derived={derived} editor={editor} />
     </div>
   );
 }

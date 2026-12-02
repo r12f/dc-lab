@@ -186,7 +186,13 @@ export function nearestAisle(plan: FloorPlan, x: number): string | undefined {
 /** Rows in sequence order (block by block, west to east): the order racks step through when moved. */
 export function rowOrder(src: Colo | DcLayout): Row[] {
   const c = resolveColo(src);
-  return c.sequence.map((id) => c.rows.find((r) => r.id === id)).filter((r): r is Row => !!r);
+  const byId = new Map(c.rows.map((r) => [r.id, r]));
+  const out: Row[] = [];
+  for (const id of c.sequence) {
+    const r = byId.get(id);
+    if (r) out.push(r);
+  }
+  return out;
 }
 
 const overlaps = (a: Rect, b: Rect) =>

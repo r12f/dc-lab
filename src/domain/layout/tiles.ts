@@ -69,7 +69,7 @@ export function formatTiles(n: number): string {
 
 /** Why `designId` cannot start at `startTile` of `row`, or undefined. */
 export function assignmentProblem(
-  lib: Library, designs: DesignLookup, layout: DcLayout, row: Row,
+  lib: Library, designs: DesignLookup, layout: DcLayout | undefined, row: Row,
   startTile: number, designId: string, ignoreId?: string,
   rowAssignments?: readonly RackAssignment[],
 ): string | undefined {
@@ -84,7 +84,7 @@ export function assignmentProblem(
   if (end > row.tileCount + EPS) {
     return `Needs ${formatTiles(n)} tiles; row has ${formatTiles(row.tileCount - startTile)} from here`;
   }
-  const candidates = rowAssignments ?? layout.assignments;
+  const candidates = rowAssignments ?? layout?.assignments ?? [];
   for (const other of candidates) {
     if (other.rowId !== row.id || other.id === ignoreId) continue;
     const s = spanOf(lib, designs, other);

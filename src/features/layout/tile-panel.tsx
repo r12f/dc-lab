@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 import type { Library } from '../../domain/library/library';
 import { buildRowMaps, type Colo, type DcLayout, type RackAssignment, type Row } from '../../domain/layout/types';
+import type { LayoutDerived } from '../../domain/layout/derived';
 import { displayRackLabel, displayRowName } from '../../domain/layout/assign';
 import { assignmentAt, formatTiles, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
 import { computeRackMetrics, type RackMetrics } from '../../domain/design/metrics';
@@ -17,9 +18,9 @@ import {
   buildAssignmentIndex,
   infraGroups,
   servedRacks,
-  type AssignmentIndex,
   type InfraGroup,
   type InfraRole,
+  type ReadonlyAssignmentIndex,
 } from '../../domain/layout/infra';
 
 /** Multi-row IT rack counts above this threshold default `Serves` to the sidecar's row (+ cross-row served racks) with a 1-click `All rows` switch. */
@@ -46,17 +47,16 @@ interface ItRackOption {
   readonly search: string;
 }
 
-interface LayoutRackData {
-  readonly index: AssignmentIndex;
+interface RackPanelIndex {
+  readonly index: ReadonlyAssignmentIndex;
   readonly rowById: ReadonlyMap<string, Row>;
   readonly coloByRowId: ReadonlyMap<string, Colo>;
   readonly roleOf: (a: RackAssignment) => RackRole;
   readonly crossPower: ReadonlyMap<string, number>;
   readonly labelCounts: ReadonlyMap<string, number>;
-  readonly itRacks: readonly ItRackOption[];
 }
 
-function buildLayoutRackData(lib: Library, designs: DesignLookup, layout: DcLayout): LayoutRackData {
+function buildFallbackRackPanelIndex(lib: Library, designs: DesignLookup, layout: DcLayout): RackPanelIndex {
   const index = buildAssignmentIndex(layout);
   const { rowById, coloByRowId } = buildRowMaps(layout);
   const roleByDesign = new Map<string, RackRole>();
@@ -72,23 +72,11 @@ function buildLayoutRackData(lib: Library, designs: DesignLookup, layout: DcLayo
     ? crossCablePowerByAssignment(lib, designs, layout)
     : EMPTY_POWER_MAP;
   const labelCounts = new Map<string, number>();
-  const itRacks: ItRackOption[] = [];
   for (const a of layout.assignments) {
     const trimmed = a.label.trim();
     if (trimmed) labelCounts.set(trimmed, (labelCounts.get(trimmed) ?? 0) + 1);
-    if (roleOf(a) !== 'it') continue;
-    const row = rowById.get(a.rowId);
-    const colo = coloByRowId.get(a.rowId);
-    const text = `${displayRackLabel(a, row, colo)} · ${displayRowName(row)}`;
-    itRacks.push({
-      id: a.id,
-      rowId: a.rowId,
-      coloId: colo?.id,
-      text,
-      search: text.toLowerCase(),
-    });
   }
-  return { index, rowById, coloByRowId, roleOf, crossPower, labelCounts, itRacks };
+  return { index, rowById, coloByRowId, roleOf, crossPower, labelCounts };
 }
 
 function validateRackLabelFast(
@@ -121,7 +109,7 @@ function ServesEditor({
   editor: LayoutEditor;
   infra: RackAssignment;
   role: InfraRole;
-  rackData: LayoutRackData;
+  rackData: RackPanelIndex;
   group?: InfraGroup;
 }) {
   const served = useMemo(
@@ -131,13 +119,24 @@ function ServesEditor({
   const infraRow = rackData.rowById.get(infra.rowId);
   const infraColo = rackData.coloByRowId.get(infra.rowId);
   const infraRowName = displayRowName(infraRow, infra.rowId);
-  const coloItRacks = useMemo(
-    () =>
-      infraColo
-        ? rackData.itRacks.filter((r) => r.coloId === infraColo.id || served.has(r.id))
-        : rackData.itRacks,
-    [rackData.itRacks, infraColo, served],
-  );
+  const coloItRacks = useMemo((): readonly ItRackOption[] => {
+    const out: ItRackOption[] = [];
+    for (const a of layout.assignments) {
+      if (rackData.roleOf(a) !== 'it') continue;
+      const colo = rackData.coloByRowId.get(a.rowId);
+      if (infraColo && colo?.id !== infraColo.id && !served.has(a.id)) continue;
+      const row = rackData.rowById.get(a.rowId);
+      const text = `${displayRackLabel(a, row, colo)} · ${displayRowName(row)}`;
+      out.push({
+        id: a.id,
+        rowId: a.rowId,
+        coloId: colo?.id,
+        text,
+        search: text.toLowerCase(),
+      });
+    }
+    return out;
+  }, [layout.assignments, rackData, infraColo, served]);
   const hasOtherRowRacks = useMemo(
     () => coloItRacks.some((r) => r.rowId !== infra.rowId),
     [coloItRacks, infra.rowId],
@@ -316,14 +315,27 @@ interface Props {
   lib: Library;
   designs: DesignLookup;
   layout: DcLayout;
+  derived?: LayoutDerived;
   editor: LayoutEditor;
   selection: Extract<LayoutSelection, { kind: 'tile' | 'assignment' }>;
   onSelect(sel: LayoutSelection | undefined): void;
 }
 
 /** Assign a rack design to the selected tile(s), or edit the selected assignment. */
-export function TilePanel({ lib, designs, layout, editor, selection }: Props) {
-  const rackData = useMemo(() => buildLayoutRackData(lib, designs, layout), [lib, designs, layout]);
+export function TilePanel({ lib, designs, layout, derived, editor, selection }: Props) {
+  const rackData = useMemo<RackPanelIndex>(() => {
+    if (derived) {
+      return {
+        index: derived.index,
+        rowById: derived.rowById,
+        coloByRowId: derived.coloByRowId,
+        roleOf: (a) => derived.roleByDesign.get(a.designId) ?? assignmentRole(lib, designs, a),
+        crossPower: derived.crossPowerMap,
+        labelCounts: derived.labelCounts,
+      };
+    }
+    return buildFallbackRackPanelIndex(lib, designs, layout);
+  }, [derived, lib, designs, layout]);
 
   const groupCacheRef = useRef<{
     lib: Library;
@@ -335,8 +347,18 @@ export function TilePanel({ lib, designs, layout, editor, selection }: Props) {
   // One tile covered by a rack: edit that rack.
   const single = selection.kind === 'tile' && selection.tiles.length === 1 ? selection.tiles[0] : undefined;
   const assignment = selection.kind === 'assignment'
-    ? selection.ids.length === 1 ? rackData.index.byId.get(selection.ids[0]) : undefined
-    : single && assignmentAt(lib, designs, layout, single.rowId, single.tile);
+    ? selection.ids.length === 1
+      ? rackData.index.byId.get(selection.ids[0]!)
+      : undefined
+    : single &&
+      assignmentAt(
+        lib,
+        designs,
+        layout,
+        single.rowId,
+        single.tile,
+        rackData.index.byRow.get(single.rowId),
+      );
 
   const infraRole: InfraRole | undefined = (() => {
     if (!assignment) return undefined;
@@ -345,6 +367,9 @@ export function TilePanel({ lib, designs, layout, editor, selection }: Props) {
   })();
 
   const getInfraGroup = (role: InfraRole, infraId: string): InfraGroup | undefined => {
+    if (derived) {
+      return role === 'power' ? derived.powerGroupByInfraId.get(infraId) : derived.cduGroupByInfraId.get(infraId);
+    }
     let cache = groupCacheRef.current;
     if (!cache || cache.lib !== lib || cache.designs !== designs || cache.layout !== layout) {
       cache = { lib, designs, layout, byRole: {} };
@@ -353,7 +378,7 @@ export function TilePanel({ lib, designs, layout, editor, selection }: Props) {
     let map = cache.byRole[role];
     if (!map) {
       const next = new Map<string, InfraGroup>();
-      for (const g of infraGroups(lib, designs, layout, role, rackData.index)) {
+      for (const g of infraGroups(lib, designs, layout, role)) {
         for (const id of g.infraIds) next.set(id, g);
       }
       map = next;
@@ -363,13 +388,14 @@ export function TilePanel({ lib, designs, layout, editor, selection }: Props) {
   };
 
   if (selection.kind === 'assignment' && selection.ids.length > 1) {
-    return <RacksPanel lib={lib} designs={designs} rackData={rackData} ids={selection.ids} />;
+    return <RacksPanel lib={lib} designs={designs} rackData={rackData} derived={derived} ids={selection.ids} />;
   }
 
   if (assignment) {
     const d = designs(assignment.designId);
-    const m = d && computeRackMetrics(lib, d);
+    const m = d && (derived?.designMetrics.get(assignment.designId) ?? computeRackMetrics(lib, d));
     const crossW = m ? (rackData.crossPower.get(assignment.id) ?? 0) : 0;
+    const width = derived?.designWidths.get(assignment.designId) ?? tileWidthOf(lib, d);
     return (
       <div className="card">
         <ValidatedTextField
@@ -379,7 +405,7 @@ export function TilePanel({ lib, designs, layout, editor, selection }: Props) {
           validate={(v) => validateRackLabelFast(rackData.labelCounts, assignment.label, v)}
           onChange={(v) => editor.relabel(assignment.id, v)}
         />
-        <p className="muted">{`${d ? `${d.abbr} · ${d.name}` : assignment.designId} · tiles ${formatTiles(assignment.startTile + 1)}–${formatTiles(assignment.startTile + tileWidthOf(lib, d))} · ${m ? formatPower(m.typicalW + crossW) : ''}`}</p>
+        <p className="muted">{`${d ? `${d.abbr} · ${d.name}` : assignment.designId} · tiles ${formatTiles(assignment.startTile + 1)}–${formatTiles(assignment.startTile + width)} · ${m ? formatPower(m.typicalW + crossW) : ''}`}</p>
         {infraRole && (
           <ServesEditor
             key={`serves:${assignment.id}`}
@@ -398,10 +424,12 @@ export function TilePanel({ lib, designs, layout, editor, selection }: Props) {
   }
   if (selection.kind !== 'tile') return null;
   const sel: TileSelection = selection;
-  const free = sel.tiles.filter((t) => !assignmentAt(lib, designs, layout, t.rowId, t.tile));
+  const free = sel.tiles.filter(
+    (t) => !assignmentAt(lib, designs, layout, t.rowId, t.tile, rackData.index.byRow.get(t.rowId)),
+  );
   const rowName = (id: string) => displayRowName(rackData.rowById.get(id), id);
   const title = sel.tiles.length === 1
-    ? `${rowName(sel.tiles[0].rowId)} · tile ${sel.tiles[0].tile + 1}`
+    ? `${rowName(sel.tiles[0]!.rowId)} · tile ${sel.tiles[0]!.tile + 1}`
     : `${sel.tiles.length} tiles selected · ${free.length} free`;
   return (
     <div className="card">
@@ -416,11 +444,13 @@ function RacksPanel({
   lib,
   designs,
   rackData,
+  derived,
   ids,
 }: {
   lib: Library;
   designs: DesignLookup;
-  rackData: LayoutRackData;
+  rackData: RackPanelIndex;
+  derived?: LayoutDerived;
   ids: string[];
 }) {
   const idSet = new Set(ids);
@@ -431,7 +461,7 @@ function RacksPanel({
     const a = rackData.index.byId.get(id);
     if (!a) continue;
     racks.push(a);
-    let rm = metricsByDesign.get(a.designId);
+    let rm = derived?.designMetrics.get(a.designId) ?? metricsByDesign.get(a.designId);
     if (!rm) {
       const d = designs(a.designId);
       if (d) {
@@ -444,7 +474,7 @@ function RacksPanel({
   return (
     <div className="card">
       <strong>{`${racks.length} racks selected · ${formatPower(kw)}`}</strong>
-      <p className="muted">{racks.map((a) => displayRackLabel(a, rackData.rowById.get(a.rowId))).join(', ')}</p>
+      <p className="muted">{racks.map((a) => displayRackLabel(a, rackData.rowById.get(a.rowId), rackData.coloByRowId.get(a.rowId))).join(', ')}</p>
       <p className="muted">Ctrl/Shift-click racks to add or remove them.</p>
     </div>
   );

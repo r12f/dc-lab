@@ -19,6 +19,11 @@ export function assignmentRole(lib: Library, designs: DesignLookup, a: RackAssig
   return t ? rackRole(t.kind) : 'it';
 }
 
+export interface ReadonlyAssignmentIndex {
+  readonly byId: ReadonlyMap<string, RackAssignment>;
+  readonly byRow: ReadonlyMap<string, readonly RackAssignment[]>;
+}
+
 export interface AssignmentIndex {
   byId: Map<string, RackAssignment>;
   byRow: Map<string, RackAssignment[]>;
@@ -63,7 +68,7 @@ function servedRacksWithRole(
   roleOf: (a: RackAssignment) => RackRole,
   layout: DcLayout,
   infra: RackAssignment,
-  index?: AssignmentIndex,
+  index?: ReadonlyAssignmentIndex,
 ): RackAssignment[] {
   const role = roleOf(infra);
   if (role === 'it' || role === 'chiller') return [];
@@ -101,7 +106,7 @@ export function servedRacks(
   rawDesigns: DesignLookup,
   layout: DcLayout,
   infra: RackAssignment,
-  index?: AssignmentIndex,
+  index?: ReadonlyAssignmentIndex,
 ): RackAssignment[] {
   const designs = memoizeDesigns(rawDesigns);
   const roleByDesign = new Map<string, RackRole>();

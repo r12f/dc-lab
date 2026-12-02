@@ -8,6 +8,8 @@ import { assignmentProblem, type DesignLookup } from './tiles';
 import {
   autoRackLabelKind,
   displayRackLabel,
+  hasTrimmedRackLabel,
+  rackLabel,
   rackLabelProblem,
   rowNameProblem,
   uniqueRackLabel,
@@ -154,25 +156,50 @@ export function moveAssignments(
   if (!colo) return { layout, error: `${moving[0].label}: no row there` };
   const rows = rowOrder(colo);
   const index = new Map(rows.map((r, i) => [r.id, i]));
+  const targetRows = new Set<string>();
+  const resolved = new Array<{ a: RackAssignment; from: Row; to: Row }>(moving.length);
+  for (let i = 0; i < moving.length; i++) {
+    const a = moving[i]!;
+    const fromIdx = index.get(a.rowId) ?? -1;
+    const from = rows[fromIdx];
+    const to = from && rows[fromIdx + dRow];
+    if (!from || !to) return { layout, error: `${displayRackLabel(a, from, colo)}: no row there` };
+    targetRows.add(to.id);
+    resolved[i] = { a, from, to };
+  }
   const byRow = new Map<string, RackAssignment[]>();
-  const usedLabels = new Set<string>();
   for (const a of layout.assignments) {
-    if (movingSet.has(a.id)) continue;
+    if (movingSet.has(a.id) || !targetRows.has(a.rowId)) continue;
     let list = byRow.get(a.rowId);
     if (!list) {
       list = [];
       byRow.set(a.rowId, list);
     }
     list.push(a);
-    const trimmed = a.label.trim();
-    if (trimmed) usedLabels.add(trimmed);
   }
+  let usedLabels: Set<string> | undefined;
+  const batchLabels = new Set<string>();
+  const resolveAutoLabel = (toName: string, start: number, coloName: string | undefined): string => {
+    const candidate = coloName !== undefined ? rackLabel(coloName, toName, start) : rackLabel(toName, start);
+    if (!usedLabels) {
+      if (!batchLabels.has(candidate) && !hasTrimmedRackLabel(layout.assignments, candidate, movingSet)) {
+        batchLabels.add(candidate);
+        return candidate;
+      }
+      usedLabels = new Set<string>(batchLabels);
+      for (const other of layout.assignments) {
+        if (movingSet.has(other.id)) continue;
+        const trimmed = other.label.trim();
+        if (trimmed) usedLabels.add(trimmed);
+      }
+    }
+    const label = uniqueRackLabel(usedLabels, toName, start, coloName);
+    usedLabels.add(label);
+    return label;
+  };
   const moved: RackAssignment[] = [];
-  for (const a of moving) {
-    const fromIdx = index.get(a.rowId) ?? -1;
-    const from = rows[fromIdx];
-    const to = from && rows[fromIdx + dRow];
-    if (!from || !to) return { layout, error: `${displayRackLabel(a, from, colo)}: no row there` };
+  for (let i = 0; i < resolved.length; i++) {
+    const { a, from, to } = resolved[i]!;
     let toList = byRow.get(to.id);
     if (!toList) {
       toList = [];
@@ -182,10 +209,17 @@ export function moveAssignments(
     const problem = assignmentProblem(lib, designs, layout, to, start, a.designId, undefined, toList);
     if (problem) return { layout, error: `${displayRackLabel(a, from, colo)}: ${problem}` };
     const autoKind = autoRackLabelKind(from.name, a.startTile, a.label, colo.name);
-    const label = autoKind
-      ? uniqueRackLabel(usedLabels, to.name, start, autoKind === 'colo' ? colo.name : undefined)
-      : a.label;
-    if (label.trim()) usedLabels.add(label.trim());
+    let label: string;
+    if (autoKind) {
+      label = resolveAutoLabel(to.name, start, autoKind === 'colo' ? colo.name : undefined);
+    } else {
+      label = a.label;
+      const trimmed = label.trim();
+      if (trimmed) {
+        if (usedLabels) usedLabels.add(trimmed);
+        else batchLabels.add(trimmed);
+      }
+    }
     const m = { ...a, rowId: to.id, startTile: start, label };
     moved.push(m);
     toList.push(m);
