@@ -1,5 +1,5 @@
 import { clampDoor } from './doors';
-import { findColo, isDcLayout, updateColo, type Colo, type DcLayout, type Rect } from './types';
+import { findColo, isDcLayout, updateColo, type CableTray, type Colo, type DcLayout, type Rect } from './types';
 
 export const SNAP_MM = 100;
 
@@ -38,6 +38,14 @@ export function clampFloatingTrayY(src: Pick<Colo, 'room'> | DcLayout, y: number
   return Math.max(0, Math.min(Math.max(0, room.depthMm - widthMm), snap(y)));
 }
 
+/** Keeps a floating tray inside the room along Y (`0 <= y <= max(0, room.depthMm - widthMm)`). */
+export function clampFloatingTray(src: Pick<Colo, 'room'> | DcLayout, t: CableTray): CableTray {
+  if (!t.floating || t.y === undefined) return t;
+  const room = roomOf(src);
+  const y = Math.min(Math.max(0, t.y), Math.max(0, room.depthMm - t.widthMm));
+  return y === t.y ? t : { ...t, y };
+}
+
 /**
  * Resizes a colo's room (`c.room`) and re-clamps wall-mounted doors, floor facilities, and floating trays
  * so none are left detached in exterior space when room dimensions shrink.
@@ -60,11 +68,9 @@ export function resizeColoRoom(c: Colo, room: Colo['room']): Colo {
   });
   let traysChanged = false;
   const trays = c.trays.map((t) => {
-    if (!t.floating || t.y === undefined) return t;
-    const ny = clampFloatingTrayY(ref, t.y, t.widthMm);
-    if (ny === t.y) return t;
-    traysChanged = true;
-    return { ...t, y: ny };
+    const clamped = clampFloatingTray(ref, t);
+    if (clamped !== t) traysChanged = true;
+    return clamped;
   });
   if (!roomChanged && !doorsChanged && !facilitiesChanged && !traysChanged) return c;
   return {

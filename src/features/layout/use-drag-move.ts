@@ -3,7 +3,7 @@ import type { Library } from '../../domain/library/library';
 import { findColo, updateColo, type DcLayout, type RackAssignment } from '../../domain/layout/types';
 import { newColo } from '../../domain/layout/factory';
 import { computeFloorPlan, nearestBand, reorderTo, rowOrder } from '../../domain/layout/floor-plan';
-import { clampToRoom, snap } from '../../domain/layout/geometry';
+import { clampFloatingTrayY, clampToRoom, snap } from '../../domain/layout/geometry';
 import { clampDoor, nearestWallSpot } from '../../domain/layout/doors';
 import { moveAssignments } from '../../domain/layout/move';
 import type { DesignLookup } from '../../domain/layout/tiles';
@@ -148,7 +148,7 @@ export function useDragMove(
       case 'tray': {
         const t = colo.trays.find((x) => x.id === d.id);
         if (t?.floating) {
-          const y = Math.max(0, Math.min(colo.room.depthMm - t.widthMm, snap((t.y ?? 0) + dy)));
+          const y = clampFloatingTrayY(colo, (t.y ?? 0) + dy, t.widthMm);
           return {
             layout: updateColo(layout, colo.id, (c) => ({
               ...c,

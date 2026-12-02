@@ -63,7 +63,7 @@ export function TrayForm({ trays, colo: coloProp, layout, editor }: { trays: Cab
           <BatchSelect<CableTray['kind']> label="Floating tray" value={common(trays, 'kind')}
             options={[{ value: 'data', label: 'Data' }, { value: 'power', label: 'Power' }]} onChange={(kind) => set({ kind })} />
           <BatchNumber label="Width mm" value={common(trays, 'widthMm')} min={50} onChange={(widthMm) => set({ widthMm })} />
-          {one && <BatchNumber label="Y mm (north edge)" value={one.y} min={0} max={Math.max(0, colo.room.depthMm - one.widthMm)} onChange={(y) => editor.moveFloatingTray(one.id, y)} />}
+          {one && <BatchNumber label="Y mm (north edge)" value={one.y} min={0} max={Math.max(0, colo.room.depthMm - one.widthMm)} onChange={(y) => set({ y })} />}
         </div>
         {one && (
           <div className="row2">
