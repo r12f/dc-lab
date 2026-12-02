@@ -228,32 +228,35 @@ describe('Amortized O(1) ID/label allocators and multi-colo duplication scale', 
       lib,
       layoutId: 'rail-32-colo',
       layoutName: topo.name,
-      dcSpec: { ...virtual.dc, coloPowerKw: 30_000 },
+      dcSpec: { ...virtual.dc, coloRows: 4, coloColumns: 8, coloPowerKw: 30_000 },
     });
     const layout = synth.layout;
     expect(layout.colos).toHaveLength(32);
     expect(layout.assignments).toHaveLength(20_992);
 
+    const c1Racks = synth.coloSummaries[0]!.rackCount;
     const tDup1 = performance.now();
     const dup1 = duplicateColos(layout, [layout.colos[0]!.id]);
     const dup1Ms = performance.now() - tDup1;
     expect(dup1.layout.colos).toHaveLength(33);
-    expect(dup1.layout.assignments).toHaveLength(21_616);
+    expect(dup1.layout.assignments).toHaveLength(20_992 + c1Racks);
     expect(dup1Ms).toBeLessThan(250);
 
     const sixColoIds = layout.colos.slice(0, 6).map((c) => c.id);
+    const sixColoRacks = synth.coloSummaries.slice(0, 6).reduce((acc, s) => acc + s.rackCount, 0);
+    const expectedDup6Racks = 20_992 + sixColoRacks;
     const tDup6 = performance.now();
     const dup6 = duplicateColos(layout, sixColoIds);
     const dup6Ms = performance.now() - tDup6;
     expect(dup6.ids).toHaveLength(6);
     expect(dup6.layout.colos).toHaveLength(38);
-    expect(dup6.layout.assignments).toHaveLength(24_878);
+    expect(dup6.layout.assignments).toHaveLength(expectedDup6Racks);
     expect(dup6Ms).toBeLessThan(400);
 
     const rackIds = dup6.layout.assignments.map((a) => a.id);
     const rackLabels = dup6.layout.assignments.map((a) => a.label);
-    expect(new Set(rackIds).size).toBe(24_878);
-    expect(new Set(rackLabels).size).toBe(24_878);
+    expect(new Set(rackIds).size).toBe(expectedDup6Racks);
+    expect(new Set(rackLabels).size).toBe(expectedDup6Racks);
     expect(floorWarnings(dup6.layout)).toEqual([]);
 
     // Every copied CDU sidecar's `serves` array points strictly to IT racks within the same copied colo

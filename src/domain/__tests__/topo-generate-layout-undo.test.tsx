@@ -447,6 +447,8 @@ const FABRIC_YAML = [
   'version: 1',
   '',
   'dc:',
+  '  colo_rows: 1',
+  '  colo_columns: 2',
   '  colo_power_kw: 35',
   '',
   'device_set_groups:',
