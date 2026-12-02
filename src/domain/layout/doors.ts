@@ -18,7 +18,8 @@ export function wallLength(src: Pick<Colo, 'room'> | DcLayout, wall: Wall): numb
 /** Keeps the door on its wall: 0 <= offset <= wall length - width. */
 export function clampDoor(src: Pick<Colo, 'room'> | DcLayout, d: Door): Door {
   const max = Math.max(0, wallLength(src, d.wall) - d.widthMm);
-  return { ...d, offsetMm: Math.min(max, Math.max(0, d.offsetMm)) };
+  const offsetMm = Math.min(max, Math.max(0, d.offsetMm));
+  return offsetMm === d.offsetMm ? d : { ...d, offsetMm };
 }
 
 /**

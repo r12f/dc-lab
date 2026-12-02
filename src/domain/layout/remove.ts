@@ -78,9 +78,13 @@ export function removeLayoutElements(layout: DcLayout, list: LayoutListName, ids
   const removedAssignmentIds = list === 'rows'
     ? layout.assignments.filter((a) => drop.has(a.rowId)).map((a) => a.id)
     : [];
-  const next: DcLayout = {
-    ...layout,
-    colos: layout.colos.map((c) => removeFromColo(c, list, drop)),
-  };
+  let colosChanged = false;
+  const colos = layout.colos.map((c) => {
+    const next = removeFromColo(c, list, drop);
+    if (next !== c) colosChanged = true;
+    return next;
+  });
+  if (!colosChanged && !removedAssignmentIds.length) return layout;
+  const next: DcLayout = colosChanged ? { ...layout, colos } : layout;
   return pruneFacilityLinks(removeAssignments(next, removedAssignmentIds));
 }
