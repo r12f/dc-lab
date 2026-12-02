@@ -25,26 +25,47 @@ import { useDesignEditor } from './use-design-editor';
 import { designIssues } from '../../domain/design/issues';
 import { isUnmountedPlacement } from '../../domain/design/placement';
 
+function isEditableTarget(el: EventTarget | null | undefined): boolean {
+  if (!el || typeof el !== 'object') return false;
+  const h = el as HTMLElement;
+  return Boolean(
+    h.isContentEditable ||
+      (typeof h.tagName === 'string' && ['INPUT', 'TEXTAREA', 'SELECT'].includes(h.tagName.toUpperCase())) ||
+      h.closest?.('input, textarea, select, [contenteditable="true"]'),
+  );
+}
+
 export function DesignerModule() {
   const lib = useLibrary();
   const designs = useAppStore((s) => s.project.rackDesigns);
+  const projectEpoch = useAppStore((s) => s.projectEpoch);
   const selectedId = useAppStore((s) => s.selected.designer);
   const select = useAppStore((s) => s.select);
   const upsert = useAppStore((s) => s.upsert);
   const remove = useAppStore((s) => s.remove);
   const [creating, setCreating] = useState(false);
   const [view, setView] = useState<'elevation' | 'cabling'>('elevation');
-  const [placementId, setPlacementId] = useState<string>();
-  const [cableId, setCableId] = useState<string>();
   const [tab, setTab] = useState<InspectorTab>('summary');
   // Device / cable-type filter per design, faces shown (session only).
   const [filterBy, setFilterBy] = useState<Record<string, ViewFilter>>({});
   const [faces, setFaces] = useState<PortFace[]>(BOTH_FACES);
   const [showInfo, setShowInfo] = useState(true);
-  const [message, setMessage] = useState<string>();
+
+  const designSessionKey = `${projectEpoch}:${selectedId ?? ''}`;
+  const [scoped, setScoped] = useState<{
+    key: string;
+    placementId?: string;
+    cableId?: string;
+    message?: string;
+  }>({ key: designSessionKey });
+  const active = scoped.key === designSessionKey ? scoped : { key: designSessionKey };
+  const placementId = active.placementId;
+  const cableId = active.cableId;
+  const message = active.message;
 
   const design = designs.find((d) => d.id === selectedId);
-  const filter = (design && filterBy[design.id]) || NO_FILTER;
+  const filterKey = design ? `${projectEpoch}:${design.id}` : '';
+  const filter = (design && Object.hasOwn(filterBy, filterKey) ? filterBy[filterKey] : undefined) || NO_FILTER;
   const editor = useDesignEditor(lib, design);
   const issueCount = design ? designIssues(lib, design).count : 0;
 
@@ -64,31 +85,69 @@ export function DesignerModule() {
     upsert('rackDesigns', copy);
     select('designer', copy.id);
   };
-  const report = (error?: string) => setMessage(error);
-  const setFilter = (f: ViewFilter) => { if (design) setFilterBy((m) => ({ ...m, [design.id]: f })); };
+  const report = (error?: string) =>
+    setScoped((cur) => ({
+      ...(cur.key === designSessionKey ? cur : { key: designSessionKey }),
+      message: error,
+    }));
+  const selectPlacement = (id: string | undefined) =>
+    setScoped((cur) => ({
+      ...(cur.key === designSessionKey ? cur : { key: designSessionKey }),
+      placementId: id,
+      ...(id ? { cableId: undefined } : {}),
+    }));
+  const selectCable = (id: string | undefined, openCablesTab = false) => {
+    setScoped((cur) => ({
+      ...(cur.key === designSessionKey ? cur : { key: designSessionKey }),
+      cableId: id,
+      ...(id ? { placementId: undefined } : {}),
+    }));
+    if (id && openCablesTab) setTab('cables');
+  };
+  const setFilter = (f: ViewFilter) => { if (design) setFilterBy((m) => ({ ...m, [filterKey]: f })); };
   const selectedPlacement = design?.placements.find((p) => p.id === placementId);
+  const elevationPlacement = view === 'elevation' ? selectedPlacement : undefined;
+  const selectedCable = design?.cables.find((c) => c.id === cableId);
   const duplicateSelected = () => {
-    if (!selectedPlacement) return;
-    const r = editor.duplicatePlacement(selectedPlacement.id);
+    if (!elevationPlacement) return;
+    const r = editor.duplicatePlacement(elevationPlacement.id);
     report(r.error);
-    if (r.id) setPlacementId(r.id);
+    if (r.id) selectPlacement(r.id);
   };
   const deleteSelected = () => {
-    if (!selectedPlacement) return;
-    editor.removePlacement(selectedPlacement.id);
-    setPlacementId(undefined);
+    if (!elevationPlacement) return;
+    editor.removePlacement(elevationPlacement.id);
+    selectPlacement(undefined);
   };
-  // Delete / Backspace removes, Ctrl+D duplicates the selected device (not while typing in a field).
+  const deleteSelectedCable = () => {
+    if (!selectedCable) return;
+    editor.removeCable(selectedCable.id);
+    selectCable(undefined);
+  };
+  // Delete / Backspace removes the selected cable run or (in Elevation view) the selected device;
+  // Ctrl+D duplicates the selected device in Elevation view (ignored while typing in a field).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const dup = (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd';
-      if (!dup && e.key !== 'Delete' && e.key !== 'Backspace') return;
-      const t = e.target as HTMLElement | null;
-      if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
-      if (!selectedPlacement) return;
-      e.preventDefault();
-      if (dup) duplicateSelected();
-      else deleteSelected();
+      if (e.defaultPrevented) return;
+      const dup = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'd';
+      const del = !e.ctrlKey && !e.altKey && (e.key === 'Delete' || e.key === 'Backspace');
+      if (!dup && !del) return;
+      if (isEditableTarget(e.target) || isEditableTarget(typeof document !== 'undefined' ? document.activeElement : null)) {
+        return;
+      }
+      if (dup) {
+        if (!elevationPlacement) return;
+        e.preventDefault();
+        duplicateSelected();
+        return;
+      }
+      if (selectedCable) {
+        e.preventDefault();
+        deleteSelectedCable();
+      } else if (elevationPlacement) {
+        e.preventDefault();
+        deleteSelected();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -111,15 +170,16 @@ export function DesignerModule() {
           items={items}
           filterable
           selectedId={selectedId}
-          onSelect={(id) => { select('designer', id); setPlacementId(undefined); }}
+          onSelect={(id) => { select('designer', id); setScoped({ key: `${projectEpoch}:${id}` }); }}
           onNew={() => setCreating(true)}
           onDuplicate={duplicate}
           onDelete={(id) => {
             remove('rackDesigns', id);
             select('designer', undefined);
+            const dropKey = `${projectEpoch}:${id}`;
             setFilterBy((m) => {
-              if (!Object.hasOwn(m, id)) return m;
-              const { [id]: _drop, ...rest } = m;
+              if (!Object.hasOwn(m, dropKey)) return m;
+              const { [dropKey]: _drop, ...rest } = m;
               void _drop;
               return rest;
             });
@@ -129,7 +189,7 @@ export function DesignerModule() {
           lower={design && <DevicePalette lib={lib} rack={lib.racks.get(design.templateId)} onAdd={(id) => {
             const r = editor.addDevice(id);
             report(r.error);
-            if (r.id) setPlacementId(r.id);
+            if (r.id && (view === 'elevation' || tab === 'placement')) selectPlacement(r.id);
           }} />}
         />
       }
@@ -152,18 +212,18 @@ export function DesignerModule() {
                 <Button variant={view === 'elevation' ? 'primary' : 'default'} onClick={() => setView('elevation')}>Elevation</Button>
                 <Button variant={view === 'cabling' ? 'primary' : 'default'} onClick={() => setView('cabling')}>Cabling</Button>
                 <span className="toolbar-sep" />
-                <Button disabled={!selectedPlacement} onClick={duplicateSelected}
+                <Button disabled={!elevationPlacement} onClick={duplicateSelected}
                   aria-label="Duplicate device"
-                  title={selectedPlacement ? `Duplicate ${selectedPlacement.label} (Ctrl+D)` : 'Select a device to duplicate it'}>⧉</Button>
-                <Button variant="danger" disabled={!selectedPlacement} onClick={deleteSelected}
+                  title={elevationPlacement ? `Duplicate ${elevationPlacement.label} (Ctrl+D)` : view === 'cabling' ? 'Select a device in Elevation to duplicate it' : 'Select a device to duplicate it'}>⧉</Button>
+                <Button variant="danger" disabled={!elevationPlacement} onClick={deleteSelected}
                   aria-label="Delete device"
-                  title={selectedPlacement ? `Delete ${selectedPlacement.label} (Del)` : 'Select a device to delete it'}>✕</Button>
+                  title={elevationPlacement ? `Delete ${elevationPlacement.label} (Del)` : view === 'cabling' ? 'Select a device in Elevation to delete it' : 'Select a device to delete it'}>✕</Button>
               </>
             }
           >
             {(ref) => view === 'cabling' ? (
               <CablingView ref={ref} lib={lib} design={design} editor={editor} selectedCableId={cableId} filter={filter} faces={faces}
-                onSelectCable={(id) => { setCableId(id); if (id) { setPlacementId(undefined); setTab('cables'); } }} />
+                onSelectCable={(id) => selectCable(id, true)} />
             ) : (
               <RackElevation
                 ref={ref}
@@ -171,19 +231,18 @@ export function DesignerModule() {
                 design={design}
                 selectedId={placementId}
                 onSelect={(id) => {
-                  setPlacementId(id);
+                  selectPlacement(id);
                   if (id) {
-                    setCableId(undefined);
                     const picked = design.placements.find((x) => x.id === id);
                     if (picked && isUnmountedPlacement(lib, design, picked)) setTab('placement');
                   }
                 }}
                 selectedCableId={cableId}
-                onSelectCable={(id) => { setCableId(id); if (id) { setPlacementId(undefined); setTab('cables'); } }}
+                onSelectCable={(id) => selectCable(id, true)}
                 onDropDevice={(deviceId, mount) => {
                   const r = editor.addDevice(deviceId, mount);
                   report(r.error);
-                  if (r.id) setPlacementId(r.id);
+                  if (r.id) selectPlacement(r.id);
                 }}
                 onMove={(id, mount) => report(editor.moveTo(id, mount))}
                 filter={filter}
@@ -199,8 +258,8 @@ export function DesignerModule() {
       inspector={
         design && (
           <DesignInspector lib={lib} design={design} editor={editor} placementId={placementId}
-            onSelectPlacement={setPlacementId} tab={tab} onTabChange={setTab}
-            cableId={cableId} onSelectCable={setCableId} onError={report} />
+            onSelectPlacement={selectPlacement} tab={tab} onTabChange={setTab}
+            cableId={cableId} onSelectCable={(id) => selectCable(id)} onError={report} />
         )
       }
     />

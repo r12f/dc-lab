@@ -75,7 +75,10 @@ export function DesignInspector({ lib, design, editor, placementId, onSelectPlac
           {unmounted.length > 0 && (
             <Section title="Unmounted devices">
               {unmounted.map((p) => (
-                <Button key={p.id} onClick={() => onSelectPlacement(p.id)}>
+                <Button key={p.id} onClick={() => {
+                  if (cableId !== undefined) onSelectCable(undefined);
+                  onSelectPlacement(p.id);
+                }}>
                   {`${p.label} · ${lib.devices.get(p.deviceId)?.name ?? p.deviceId} ⚠`}
                 </Button>
               ))}
@@ -84,7 +87,11 @@ export function DesignInspector({ lib, design, editor, placementId, onSelectPlac
         </>
       ))}
       {tab === 'cables' && (
-        <CablesPanel lib={lib} design={design} editor={editor} selectedId={cableId} onSelect={onSelectCable}
+        <CablesPanel lib={lib} design={design} editor={editor} selectedId={cableId}
+          onSelect={(id) => {
+            if (id && placementId !== undefined) onSelectPlacement(undefined);
+            onSelectCable(id);
+          }}
           startPlacementId={placementId} />
       )}
     </div>

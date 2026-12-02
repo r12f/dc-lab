@@ -143,8 +143,8 @@ block per connector leg side by side, each three lines: lanes / reach / connecto
 8x200G on a 2xDR4 module = two blocks "4x200G · DR4 · MPO-8"). All ports of a group share the block size;
 the port's form factor and mode are in its tooltip.
 
-**Delete device**: the canvas toolbar has an icon-only ✕ button (tooltip "Delete <label> (Del)") next to Export SVG, enabled when a device is
-selected; the Delete / Backspace key does the same (ignored while typing in a field).
+**Delete device / cable run**: in the Elevation view, the canvas toolbar has an icon-only ✕ button (tooltip "Delete <label> (Del)") next to Export SVG, enabled when a device is
+selected on the elevation (disabled in the Cabling view and while a cable run is selected); the Delete / Backspace key removes the selected cable run, or in the Elevation view removes the selected device (ignored while typing in a field).
 
 **Devices on both faces**: a rack-mounted device is drawn on its mount face and, faded (dashed), on the other face
 when it is full depth or has ports there (PSU inlets, rear ports), so cables to those ports have an end to draw.
@@ -168,8 +168,8 @@ PSU inlets is a small box).
 **Elevation cables**: when no cable is drawn (none, or all hidden by the Devices / Cables filters) the channels are dropped too; runs use a cable channel (gutter) outside the rails on each side, between the frame and the side elements,
 so the unit numbers on the rails stay visible; stubs leave each device near its top edge.
 
-**Duplicate device**: next to the toolbar's ✕ Delete button, an icon-only ⧉ button (Ctrl+D; tooltip names the device) copies the selected
-device — same item, height, breakout profile and port settings — with the next free label (SW1 -> SW2), mounted
+**Duplicate device**: next to the toolbar's ✕ Delete button, an icon-only ⧉ button (Ctrl+D; tooltip names the device) copies the device selected in the
+Elevation view (disabled in the Cabling view and while a cable run is selected) — same item, height, breakout profile and port settings — with the next free label (SW1 -> SW2), mounted
 right above the source, else at the closest free unit (0U devices: first free side slot). Cables are not copied.
 The copy becomes the selection; with no room the toolbar reports it.
 
