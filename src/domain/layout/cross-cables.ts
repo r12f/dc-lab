@@ -1352,51 +1352,755 @@ function segmentHitsBoxInterior(p0: Pt, p1: Pt, box: Box): boolean {
   return t0 <= t1;
 }
 
-function routeColoPairPoints(a: Colo, b: Colo, allColos: readonly Colo[], detourSlot: { count: number }): Pt[] {
-  const boxA: Box = { x: a.x, y: a.y, widthMm: a.room.widthMm, depthMm: a.room.depthMm };
-  const boxB: Box = { x: b.x, y: b.y, widthMm: b.room.widthMm, depthMm: b.room.depthMm };
+const OUTER_CORRIDOR_OFFSET_MM = 900;
+const CORRIDOR_LANE_STEP_MM = 550;
+const MIN_CORRIDOR_GAP_MM = 100;
+const MAX_CENTERED_CORRIDOR_MM = 6000;
+const OBSTACLE_CLEAR_MM = 40;
+const INTERIOR_LANE_MARGIN_MM = 350;
+
+const DIR_N = 0;
+const DIR_S = 1;
+const DIR_W = 2;
+const DIR_E = 3;
+
+function coloBox(c: Colo): Box {
+  return { x: c.x, y: c.y, widthMm: c.room.widthMm, depthMm: c.room.depthMm };
+}
+
+function orthoSegmentHitsBox(
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  box: Box,
+  padMm: number,
+): boolean {
+  const sMinX = Math.min(x0, x1);
+  const sMaxX = Math.max(x0, x1);
+  const sMinY = Math.min(y0, y1);
+  const sMaxY = Math.max(y0, y1);
+  return (
+    sMaxX > box.x - padMm &&
+    sMinX < box.x + box.widthMm + padMm &&
+    sMaxY > box.y - padMm &&
+    sMinY < box.y + box.depthMm + padMm
+  );
+}
+
+function sortUniqueNumbers(vals: readonly number[]): number[] {
+  const sorted = [...vals].sort((a, b) => a - b);
+  const out: number[] = [];
+  for (const v of sorted) {
+    if (out.length === 0 || v - out[out.length - 1]! > 1e-6) out.push(v);
+  }
+  return out;
+}
+
+function findTrackIndex(tracks: readonly number[], target: number): number {
+  for (let i = 0; i < tracks.length; i++) {
+    if (Math.abs(tracks[i]! - target) <= 1e-6) return i;
+  }
+  return -1;
+}
+
+function buildCorridorTracks(boxes: readonly Box[], axis: 'x' | 'y'): number[] {
+  const raw: number[] = [];
+  const startOf = (b: Box) => (axis === 'x' ? b.x : b.y);
+  const endOf = (b: Box) => (axis === 'x' ? b.x + b.widthMm : b.y + b.depthMm);
+  const perpOverlaps = (a: Box, b: Box) =>
+    axis === 'x'
+      ? a.y < b.y + b.depthMm && b.y < a.y + a.depthMm
+      : a.x < b.x + b.widthMm && b.x < a.x + a.widthMm;
+
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i]!;
+    const bStart = startOf(b);
+    const bEnd = endOf(b);
+    let nearestPrev = -Infinity;
+    let nearestNext = Infinity;
+    for (let j = 0; j < boxes.length; j++) {
+      if (i === j) continue;
+      const o = boxes[j]!;
+      if (!perpOverlaps(b, o)) continue;
+      const oStart = startOf(o);
+      const oEnd = endOf(o);
+      if (oEnd <= bStart && oEnd > nearestPrev) nearestPrev = oEnd;
+      if (oStart >= bEnd && oStart < nearestNext) nearestNext = oStart;
+    }
+    if (nearestPrev === -Infinity) {
+      raw.push(bStart - OUTER_CORRIDOR_OFFSET_MM);
+    } else {
+      const gap = bStart - nearestPrev;
+      if (gap >= MIN_CORRIDOR_GAP_MM) {
+        if (gap <= MAX_CENTERED_CORRIDOR_MM) {
+          raw.push(Math.round((nearestPrev + bStart) / 2));
+        } else {
+          raw.push(nearestPrev + OUTER_CORRIDOR_OFFSET_MM, bStart - OUTER_CORRIDOR_OFFSET_MM);
+        }
+      }
+    }
+    if (nearestNext === Infinity) {
+      raw.push(bEnd + OUTER_CORRIDOR_OFFSET_MM);
+    } else {
+      const gap = nearestNext - bEnd;
+      if (gap >= MIN_CORRIDOR_GAP_MM) {
+        if (gap <= MAX_CENTERED_CORRIDOR_MM) {
+          raw.push(Math.round((bEnd + nearestNext) / 2));
+        } else {
+          raw.push(bEnd + OUTER_CORRIDOR_OFFSET_MM, nearestNext - OUTER_CORRIDOR_OFFSET_MM);
+        }
+      }
+    }
+  }
+
+  const ends = sortUniqueNumbers(boxes.map(endOf));
+  const starts = sortUniqueNumbers(boxes.map(startOf));
+  const preliminary = sortUniqueNumbers(raw);
+  for (const e of ends) {
+    for (const s of starts) {
+      if (s <= e) continue;
+      const gap = s - e;
+      if (gap > MAX_CENTERED_CORRIDOR_MM) break;
+      if (gap >= MIN_CORRIDOR_GAP_MM) {
+        const hasTrack = preliminary.some(
+          (t) => t > e + OBSTACLE_CLEAR_MM && t < s - OBSTACLE_CLEAR_MM,
+        );
+        if (!hasTrack) raw.push(Math.round((e + s) / 2));
+      }
+    }
+  }
+  return sortUniqueNumbers(raw);
+}
+
+interface PortalConn {
+  wallPt: Pt;
+  gridNode: number;
+  outDir: number;
+  centerToNodeDist: number;
+}
+
+function collectBoxPortals(
+  boxIdx: number,
+  boxes: readonly Box[],
+  xs: readonly number[],
+  ys: readonly number[],
+  validNode: Uint8Array,
+  includeOffCenter: boolean,
+): PortalConn[] {
+  const box = boxes[boxIdx]!;
+  const cx = box.x + box.widthMm / 2;
+  const cy = box.y + box.depthMm / 2;
+  const nx = xs.length;
+  const ny = ys.length;
+  const out: PortalConn[] = [];
+
+  const segmentBlockedByOther = (x0: number, y0: number, x1: number, y1: number): boolean => {
+    for (let k = 0; k < boxes.length; k++) {
+      if (k === boxIdx) continue;
+      if (orthoSegmentHitsBox(x0, y0, x1, y1, boxes[k]!, OBSTACLE_CLEAR_MM)) return true;
+    }
+    return false;
+  };
+
+  const xIndices: number[] = [];
+  const ixCenter = findTrackIndex(xs, cx);
+  if (ixCenter >= 0) xIndices.push(ixCenter);
+  if (includeOffCenter) {
+    for (let ix = 0; ix < nx; ix++) {
+      if (ix === ixCenter) continue;
+      if (xs[ix]! > box.x + OBSTACLE_CLEAR_MM && xs[ix]! < box.x + box.widthMm - OBSTACLE_CLEAR_MM) {
+        xIndices.push(ix);
+      }
+    }
+  }
+
+  for (const ix of xIndices) {
+    const px = xs[ix]!;
+    const offsetPenalty = Math.abs(px - cx);
+    // North wall (`y = box.y`)
+    for (let iy = ny - 1; iy >= 0; iy--) {
+      const py = ys[iy]!;
+      if (py >= box.y) continue;
+      if (segmentBlockedByOther(px, py, px, box.y)) break;
+      const g = iy * nx + ix;
+      if (validNode[g]) {
+        out.push({
+          wallPt: { x: px, y: box.y },
+          gridNode: g,
+          outDir: DIR_N,
+          centerToNodeDist: box.depthMm / 2 + offsetPenalty + (box.y - py),
+        });
+        break;
+      }
+    }
+    // South wall (`y = box.y + box.depthMm`)
+    const southY = box.y + box.depthMm;
+    for (let iy = 0; iy < ny; iy++) {
+      const py = ys[iy]!;
+      if (py <= southY) continue;
+      if (segmentBlockedByOther(px, southY, px, py)) break;
+      const g = iy * nx + ix;
+      if (validNode[g]) {
+        out.push({
+          wallPt: { x: px, y: southY },
+          gridNode: g,
+          outDir: DIR_S,
+          centerToNodeDist: box.depthMm / 2 + offsetPenalty + (py - southY),
+        });
+        break;
+      }
+    }
+  }
+
+  const yIndices: number[] = [];
+  const iyCenter = findTrackIndex(ys, cy);
+  if (iyCenter >= 0) yIndices.push(iyCenter);
+  if (includeOffCenter) {
+    for (let iy = 0; iy < ny; iy++) {
+      if (iy === iyCenter) continue;
+      if (ys[iy]! > box.y + OBSTACLE_CLEAR_MM && ys[iy]! < box.y + box.depthMm - OBSTACLE_CLEAR_MM) {
+        yIndices.push(iy);
+      }
+    }
+  }
+
+  for (const iy of yIndices) {
+    const py = ys[iy]!;
+    const offsetPenalty = Math.abs(py - cy);
+    // West wall (`x = box.x`)
+    for (let ix = nx - 1; ix >= 0; ix--) {
+      const px = xs[ix]!;
+      if (px >= box.x) continue;
+      if (segmentBlockedByOther(px, py, box.x, py)) break;
+      const g = iy * nx + ix;
+      if (validNode[g]) {
+        out.push({
+          wallPt: { x: box.x, y: py },
+          gridNode: g,
+          outDir: DIR_W,
+          centerToNodeDist: box.widthMm / 2 + offsetPenalty + (box.x - px),
+        });
+        break;
+      }
+    }
+    // East wall (`x = box.x + box.widthMm`)
+    const eastX = box.x + box.widthMm;
+    for (let ix = 0; ix < nx; ix++) {
+      const px = xs[ix]!;
+      if (px <= eastX) continue;
+      if (segmentBlockedByOther(eastX, py, px, py)) break;
+      const g = iy * nx + ix;
+      if (validNode[g]) {
+        out.push({
+          wallPt: { x: eastX, y: py },
+          gridNode: g,
+          outDir: DIR_E,
+          centerToNodeDist: box.widthMm / 2 + offsetPenalty + (px - eastX),
+        });
+        break;
+      }
+    }
+  }
+
+  return out;
+}
+
+function turnCount(fromDir: number, toDir: number): number {
+  if (fromDir === toDir) return 0;
+  return (fromDir ^ 1) === toDir ? 2 : 1;
+}
+
+function isBetterCost(
+  d1: number,
+  b1: number,
+  my1: number,
+  mx1: number,
+  d2: number,
+  b2: number,
+  my2: number,
+  mx2: number,
+): boolean {
+  if (Math.abs(d1 - d2) > 1e-6) return d1 < d2;
+  if (b1 !== b2) return b1 < b2;
+  if (Math.abs(my1 - my2) > 1e-6) return my1 < my2;
+  return mx1 < mx2 - 1e-6;
+}
+
+function simplifyOrthogonalPoints(points: readonly Pt[]): Pt[] {
+  const dedup: Pt[] = [];
+  for (const p of points) {
+    const prev = dedup[dedup.length - 1];
+    if (!prev || Math.abs(prev.x - p.x) > 1e-6 || Math.abs(prev.y - p.y) > 1e-6) {
+      dedup.push(p);
+    }
+  }
+  if (dedup.length <= 2) return dedup;
+  const out: Pt[] = [dedup[0]!];
+  for (let i = 1; i < dedup.length - 1; i++) {
+    const prev = out[out.length - 1]!;
+    const cur = dedup[i]!;
+    const next = dedup[i + 1]!;
+    const sameX = Math.abs(prev.x - cur.x) <= 1e-6 && Math.abs(cur.x - next.x) <= 1e-6;
+    const sameY = Math.abs(prev.y - cur.y) <= 1e-6 && Math.abs(cur.y - next.y) <= 1e-6;
+    if (!sameX && !sameY) out.push(cur);
+  }
+  out.push(dedup[dedup.length - 1]!);
+  return out;
+}
+
+function solveCorridorDijkstra(
+  idxA: number,
+  idxB: number,
+  boxes: readonly Box[],
+  xs: readonly number[],
+  ys: readonly number[],
+  validNode: Uint8Array,
+  rightOk: Uint8Array,
+  downOk: Uint8Array,
+  includeOffCenter: boolean,
+): Pt[] | undefined {
+  const portalsA = collectBoxPortals(idxA, boxes, xs, ys, validNode, includeOffCenter);
+  const portalsB = collectBoxPortals(idxB, boxes, xs, ys, validNode, includeOffCenter);
+  if (!portalsA.length || !portalsB.length) return undefined;
+
+  const nx = xs.length;
+  const ny = ys.length;
+  const numStates = nx * ny * 4;
+  const distArr = new Float64Array(numStates).fill(Infinity);
+  const bendsArr = new Int32Array(numStates).fill(0x3fffffff);
+  const minYArr = new Float64Array(numStates).fill(Infinity);
+  const minXArr = new Float64Array(numStates).fill(Infinity);
+  const prevArr = new Int32Array(numStates).fill(-1);
+  const startIdxArr = new Int32Array(numStates).fill(-1);
+  const settled = new Uint8Array(numStates);
+
+  const heap: number[] = [];
+  const stateBetter = (s1: number, s2: number) =>
+    isBetterCost(
+      distArr[s1]!,
+      bendsArr[s1]!,
+      minYArr[s1]!,
+      minXArr[s1]!,
+      distArr[s2]!,
+      bendsArr[s2]!,
+      minYArr[s2]!,
+      minXArr[s2]!,
+    );
+  const pushHeap = (s: number) => {
+    heap.push(s);
+    let i = heap.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (!stateBetter(heap[i]!, heap[p]!)) break;
+      const tmp = heap[i]!;
+      heap[i] = heap[p]!;
+      heap[p] = tmp;
+      i = p;
+    }
+  };
+  const popHeap = (): number => {
+    const top = heap[0]!;
+    const last = heap.pop()!;
+    if (heap.length > 0) {
+      heap[0] = last;
+      let i = 0;
+      for (;;) {
+        const l = i * 2 + 1;
+        const r = l + 1;
+        let best = i;
+        if (l < heap.length && stateBetter(heap[l]!, heap[best]!)) best = l;
+        if (r < heap.length && stateBetter(heap[r]!, heap[best]!)) best = r;
+        if (best === i) break;
+        const tmp = heap[i]!;
+        heap[i] = heap[best]!;
+        heap[best] = tmp;
+        i = best;
+      }
+    }
+    return top;
+  };
+
+  for (let pIdx = 0; pIdx < portalsA.length; pIdx++) {
+    const p = portalsA[pIdx]!;
+    const s = p.gridNode * 4 + p.outDir;
+    const gx = xs[p.gridNode % nx]!;
+    const gy = ys[Math.floor(p.gridNode / nx)]!;
+    const my = Math.min(p.wallPt.y, gy);
+    const mx = Math.min(p.wallPt.x, gx);
+    if (
+      isBetterCost(
+        p.centerToNodeDist,
+        0,
+        my,
+        mx,
+        distArr[s]!,
+        bendsArr[s]!,
+        minYArr[s]!,
+        minXArr[s]!,
+      )
+    ) {
+      distArr[s] = p.centerToNodeDist;
+      bendsArr[s] = 0;
+      minYArr[s] = my;
+      minXArr[s] = mx;
+      prevArr[s] = -1;
+      startIdxArr[s] = pIdx;
+      pushHeap(s);
+    }
+  }
+
+  const relax = (fromState: number, fromDir: number, toNode: number, toDir: number, stepLen: number) => {
+    const nextState = toNode * 4 + toDir;
+    if (settled[nextState]) return;
+    const nd = distArr[fromState]! + stepLen;
+    const nb = bendsArr[fromState]! + turnCount(fromDir, toDir);
+    const gx = xs[toNode % nx]!;
+    const gy = ys[Math.floor(toNode / nx)]!;
+    const nmy = Math.min(minYArr[fromState]!, gy);
+    const nmx = Math.min(minXArr[fromState]!, gx);
+    if (
+      isBetterCost(
+        nd,
+        nb,
+        nmy,
+        nmx,
+        distArr[nextState]!,
+        bendsArr[nextState]!,
+        minYArr[nextState]!,
+        minXArr[nextState]!,
+      )
+    ) {
+      distArr[nextState] = nd;
+      bendsArr[nextState] = nb;
+      minYArr[nextState] = nmy;
+      minXArr[nextState] = nmx;
+      prevArr[nextState] = fromState;
+      startIdxArr[nextState] = startIdxArr[fromState]!;
+      pushHeap(nextState);
+    }
+  };
+
+  while (heap.length > 0) {
+    const s = popHeap();
+    if (settled[s]) continue;
+    settled[s] = 1;
+    const g = s >> 2;
+    const dir = s & 3;
+    const ix = g % nx;
+    const iy = Math.floor(g / nx);
+    if (iy > 0 && downOk[g - nx]) {
+      relax(s, dir, g - nx, DIR_N, ys[iy]! - ys[iy - 1]!);
+    }
+    if (iy + 1 < ny && downOk[g]) {
+      relax(s, dir, g + nx, DIR_S, ys[iy + 1]! - ys[iy]!);
+    }
+    if (ix > 0 && rightOk[g - 1]) {
+      relax(s, dir, g - 1, DIR_W, xs[ix]! - xs[ix - 1]!);
+    }
+    if (ix + 1 < nx && rightOk[g]) {
+      relax(s, dir, g + 1, DIR_E, xs[ix + 1]! - xs[ix]!);
+    }
+  }
+
+  let bestState = -1;
+  let bestEndIdx = -1;
+  let bestDist = Infinity;
+  let bestBends = 0x3fffffff;
+  let bestMinY = Infinity;
+  let bestMinX = Infinity;
+
+  for (let pIdx = 0; pIdx < portalsB.length; pIdx++) {
+    const p = portalsB[pIdx]!;
+    const inDir = p.outDir ^ 1;
+    for (let d = 0; d < 4; d++) {
+      const s = p.gridNode * 4 + d;
+      if (distArr[s]! === Infinity) continue;
+      const td = distArr[s]! + p.centerToNodeDist;
+      const tb = bendsArr[s]! + turnCount(d, inDir);
+      const tmy = Math.min(minYArr[s]!, p.wallPt.y);
+      const tmx = Math.min(minXArr[s]!, p.wallPt.x);
+      if (isBetterCost(td, tb, tmy, tmx, bestDist, bestBends, bestMinY, bestMinX)) {
+        bestDist = td;
+        bestBends = tb;
+        bestMinY = tmy;
+        bestMinX = tmx;
+        bestState = s;
+        bestEndIdx = pIdx;
+      }
+    }
+  }
+
+  if (bestState < 0 || bestEndIdx < 0) return undefined;
+  const startPortal = portalsA[startIdxArr[bestState]!]!;
+  const endPortal = portalsB[bestEndIdx]!;
+  const gridPts: Pt[] = [];
+  for (let cur = bestState; cur >= 0; cur = prevArr[cur]!) {
+    const g = cur >> 2;
+    gridPts.push({ x: xs[g % nx]!, y: ys[Math.floor(g / nx)]! });
+  }
+  gridPts.reverse();
+  return simplifyOrthogonalPoints([startPortal.wallPt, ...gridPts, endPortal.wallPt]);
+}
+
+function routeColoPairBasePoints(
+  idxA: number,
+  idxB: number,
+  boxes: readonly Box[],
+  baseXTracks: readonly number[],
+  baseYTracks: readonly number[],
+): { points: Pt[]; direct: boolean } {
+  const boxA = boxes[idxA]!;
+  const boxB = boxes[idxB]!;
   const centerA: Pt = { x: boxA.x + boxA.widthMm / 2, y: boxA.y + boxA.depthMm / 2 };
   const centerB: Pt = { x: boxB.x + boxB.widthMm / 2, y: boxB.y + boxB.depthMm / 2 };
   const direct = clipStart(clipStart([centerA, centerB], boxA).reverse(), boxB).reverse();
   const p0 = direct[0] ?? centerA;
   const p1 = direct[direct.length - 1] ?? centerB;
-  const blocked = allColos.some(
-    (other) =>
-      other.id !== a.id &&
-      other.id !== b.id &&
-      segmentHitsBoxInterior(p0, p1, { x: other.x, y: other.y, widthMm: other.room.widthMm, depthMm: other.room.depthMm }),
-  );
-  if (!blocked) return [p0, p1];
-
-  const lane = detourSlot.count++;
-  if (Math.abs(centerB.x - centerA.x) >= Math.abs(centerB.y - centerA.y)) {
-    const xLo = Math.min(boxA.x, boxB.x);
-    const xHi = Math.max(boxA.x + boxA.widthMm, boxB.x + boxB.widthMm);
-    let minY = Math.min(boxA.y, boxB.y);
-    for (const c of allColos) {
-      if (c.x < xHi && c.x + c.room.widthMm > xLo && c.y < minY) minY = c.y;
+  let blocked = false;
+  for (let k = 0; k < boxes.length; k++) {
+    if (k === idxA || k === idxB) continue;
+    if (segmentHitsBoxInterior(p0, p1, boxes[k]!)) {
+      blocked = true;
+      break;
     }
-    const corridorY = minY - 900 - lane * 550;
-    return [
-      { x: centerA.x, y: boxA.y },
-      { x: centerA.x, y: corridorY },
-      { x: centerB.x, y: corridorY },
-      { x: centerB.x, y: boxB.y },
-    ];
   }
-  const yLo = Math.min(boxA.y, boxB.y);
-  const yHi = Math.max(boxA.y + boxA.depthMm, boxB.y + boxB.depthMm);
-  let minX = Math.min(boxA.x, boxB.x);
-  for (const c of allColos) {
-    if (c.y < yHi && c.y + c.room.depthMm > yLo && c.x < minX) minX = c.x;
+  if (!blocked) return { points: [p0, p1], direct: true };
+
+  const xs = sortUniqueNumbers([...baseXTracks, centerA.x, centerB.x]);
+  const ys = sortUniqueNumbers([...baseYTracks, centerA.y, centerB.y]);
+  const nx = xs.length;
+  const ny = ys.length;
+  const validNode = new Uint8Array(nx * ny);
+  for (let iy = 0; iy < ny; iy++) {
+    const py = ys[iy]!;
+    for (let ix = 0; ix < nx; ix++) {
+      const px = xs[ix]!;
+      let ok = true;
+      for (let k = 0; k < boxes.length; k++) {
+        if (orthoSegmentHitsBox(px, py, px, py, boxes[k]!, OBSTACLE_CLEAR_MM)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) validNode[iy * nx + ix] = 1;
+    }
   }
-  const corridorX = minX - 900 - lane * 550;
-  return [
-    { x: boxA.x, y: centerA.y },
-    { x: corridorX, y: centerA.y },
-    { x: corridorX, y: centerB.y },
-    { x: boxB.x, y: centerB.y },
-  ];
+
+  const rightOk = new Uint8Array(nx * ny);
+  const downOk = new Uint8Array(nx * ny);
+  for (let iy = 0; iy < ny; iy++) {
+    const py = ys[iy]!;
+    for (let ix = 0; ix < nx; ix++) {
+      const g = iy * nx + ix;
+      if (!validNode[g]) continue;
+      if (ix + 1 < nx && validNode[g + 1]) {
+        const px0 = xs[ix]!;
+        const px1 = xs[ix + 1]!;
+        let ok = true;
+        for (let k = 0; k < boxes.length; k++) {
+          if (orthoSegmentHitsBox(px0, py, px1, py, boxes[k]!, OBSTACLE_CLEAR_MM)) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) rightOk[g] = 1;
+      }
+      if (iy + 1 < ny && validNode[g + nx]) {
+        const px = xs[ix]!;
+        const py1 = ys[iy + 1]!;
+        let ok = true;
+        for (let k = 0; k < boxes.length; k++) {
+          if (orthoSegmentHitsBox(px, py, px, py1, boxes[k]!, OBSTACLE_CLEAR_MM)) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) downOk[g] = 1;
+      }
+    }
+  }
+
+  const solved =
+    solveCorridorDijkstra(idxA, idxB, boxes, xs, ys, validNode, rightOk, downOk, false) ??
+    solveCorridorDijkstra(idxA, idxB, boxes, xs, ys, validNode, rightOk, downOk, true);
+  return { points: solved ?? [p0, p1], direct: false };
+}
+
+interface CorridorSegRef {
+  routeIdx: number;
+  segIdx: number;
+  horizontal: boolean;
+  at: number;
+  lo: number;
+  hi: number;
+  boundLo: number;
+  boundHi: number;
+}
+
+function corridorLateralBounds(
+  boxes: readonly Box[],
+  horizontal: boolean,
+  at: number,
+  lo: number,
+  hi: number,
+): { boundLo: number; boundHi: number } {
+  let boundLo = -Infinity;
+  let boundHi = Infinity;
+  for (const b of boxes) {
+    if (horizontal) {
+      if (b.x < hi && b.x + b.widthMm > lo) {
+        const bBottom = b.y + b.depthMm;
+        if (bBottom <= at && bBottom > boundLo) boundLo = bBottom;
+        if (b.y >= at && b.y < boundHi) boundHi = b.y;
+      }
+    } else if (b.y < hi && b.y + b.depthMm > lo) {
+      const bRight = b.x + b.widthMm;
+      if (bRight <= at && bRight > boundLo) boundLo = bRight;
+      if (b.x >= at && b.x < boundHi) boundHi = b.x;
+    }
+  }
+  return { boundLo, boundHi };
+}
+
+function applyCorridorLanes(
+  routes: readonly { points: Pt[]; direct: boolean }[],
+  boxes: readonly Box[],
+): Pt[][] {
+  const out = routes.map((r) => r.points.map((p) => ({ ...p })));
+  const directMids: Pt[] = [];
+  const byChannel = new Map<string, CorridorSegRef[]>();
+
+  for (let rIdx = 0; rIdx < routes.length; rIdx++) {
+    const r = routes[rIdx]!;
+    if (r.direct) {
+      if (r.points.length >= 2) {
+        const a = r.points[0]!;
+        const b = r.points[r.points.length - 1]!;
+        directMids.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+      }
+      continue;
+    }
+    const pts = r.points;
+    if (pts.length < 4) continue;
+    for (let sIdx = 1; sIdx <= pts.length - 3; sIdx++) {
+      const p0 = pts[sIdx]!;
+      const p1 = pts[sIdx + 1]!;
+      const horizontal = Math.abs(p0.y - p1.y) <= 1e-6;
+      const vertical = Math.abs(p0.x - p1.x) <= 1e-6;
+      if (!horizontal && !vertical) continue;
+      const at = horizontal ? p0.y : p0.x;
+      const lo = horizontal ? Math.min(p0.x, p1.x) : Math.min(p0.y, p1.y);
+      const hi = horizontal ? Math.max(p0.x, p1.x) : Math.max(p0.y, p1.y);
+      const { boundLo, boundHi } = corridorLateralBounds(boxes, horizontal, at, lo, hi);
+      const key = `${horizontal ? 'H' : 'V'}:${Math.round(at)}`;
+      let list = byChannel.get(key);
+      if (!list) {
+        list = [];
+        byChannel.set(key, list);
+      }
+      list.push({ routeIdx: rIdx, segIdx: sIdx, horizontal, at, lo, hi, boundLo, boundHi });
+    }
+  }
+
+  for (const segs of byChannel.values()) {
+    const ordered = [...segs].sort(
+      (a, b) => a.lo - b.lo || a.hi - b.hi || a.routeIdx - b.routeIdx || a.segIdx - b.segIdx,
+    );
+    // Partition into overlap components along `[lo, hi]` so disjoint corridor spans keep independent lanes.
+    let idx = 0;
+    while (idx < ordered.length) {
+      const compStart = idx;
+      let compMaxHi = ordered[idx]!.hi;
+      idx++;
+      while (idx < ordered.length && ordered[idx]!.lo < compMaxHi - 1e-6) {
+        if (ordered[idx]!.hi > compMaxHi) compMaxHi = ordered[idx]!.hi;
+        idx++;
+      }
+      const comp = ordered.slice(compStart, idx);
+      let compBoundLo = -Infinity;
+      let compBoundHi = Infinity;
+      for (const s of comp) {
+        if (s.boundLo > compBoundLo) compBoundLo = s.boundLo;
+        if (s.boundHi < compBoundHi) compBoundHi = s.boundHi;
+      }
+      const laneEnds: number[] = [];
+      const assignedLane: number[] = [];
+      for (const s of comp) {
+        let lane = laneEnds.findIndex((end) => end <= s.lo + 1e-6);
+        if (lane < 0) {
+          lane = laneEnds.length;
+          laneEnds.push(s.hi);
+        } else {
+          laneEnds[lane] = s.hi;
+        }
+        assignedLane.push(lane);
+      }
+      const numLanes = laneEnds.length;
+      for (let i = 0; i < comp.length; i++) {
+        const s = comp[i]!;
+        const lane = assignedLane[i]!;
+        let targetAt = s.at;
+        if (compBoundLo === -Infinity && compBoundHi < Infinity) {
+          targetAt = Math.round(compBoundHi - OUTER_CORRIDOR_OFFSET_MM - lane * CORRIDOR_LANE_STEP_MM);
+        } else if (compBoundHi === Infinity && compBoundLo > -Infinity) {
+          targetAt = Math.round(compBoundLo + OUTER_CORRIDOR_OFFSET_MM + lane * CORRIDOR_LANE_STEP_MM);
+        } else if (compBoundLo > -Infinity && compBoundHi < Infinity && compBoundHi > compBoundLo) {
+          const gap = compBoundHi - compBoundLo;
+          const mid = (compBoundLo + compBoundHi) / 2;
+          const margin = Math.min(INTERIOR_LANE_MARGIN_MM, gap * 0.35);
+          if (numLanes === 1) {
+            const segMid = (s.lo + s.hi) / 2;
+            const collidesWithDirectBadge = directMids.some((dm) =>
+              s.horizontal
+                ? Math.abs(dm.x - segMid) < 1200 && Math.abs(dm.y - mid) < 300
+                : Math.abs(dm.y - segMid) < 1200 && Math.abs(dm.x - mid) < 300,
+            );
+            if (collidesWithDirectBadge) {
+              const shifted = Math.min(compBoundHi - margin, mid + CORRIDOR_LANE_STEP_MM);
+              targetAt = shifted - mid >= 200 ? Math.round(shifted) : Math.round(mid);
+            } else {
+              targetAt = Math.round(mid);
+            }
+          } else {
+            const avail = Math.max(0, gap - 2 * margin);
+            const step = Math.min(CORRIDOR_LANE_STEP_MM, avail / (numLanes - 1));
+            const start = mid - ((numLanes - 1) * step) / 2;
+            targetAt = Math.round(start + lane * step);
+          }
+        }
+        if (Math.abs(targetAt - s.at) <= 1e-6) continue;
+
+        const pts = out[s.routeIdx]!;
+        const prev0 = { ...pts[s.segIdx]! };
+        const prev1 = { ...pts[s.segIdx + 1]! };
+        if (s.horizontal) {
+          pts[s.segIdx]!.y = targetAt;
+          pts[s.segIdx + 1]!.y = targetAt;
+        } else {
+          pts[s.segIdx]!.x = targetAt;
+          pts[s.segIdx + 1]!.x = targetAt;
+        }
+        let safe = true;
+        const firstCheck = Math.max(0, s.segIdx - 1);
+        const lastCheck = Math.min(pts.length - 2, s.segIdx + 1);
+        for (let cIdx = firstCheck; cIdx <= lastCheck && safe; cIdx++) {
+          for (const box of boxes) {
+            if (segmentHitsBoxInterior(pts[cIdx]!, pts[cIdx + 1]!, box)) {
+              safe = false;
+              break;
+            }
+          }
+        }
+        if (!safe) {
+          pts[s.segIdx] = prev0;
+          pts[s.segIdx + 1] = prev1;
+        }
+      }
+    }
+  }
+
+  return out.map((pts) => simplifyOrthogonalPoints(pts));
 }
 
 /**
@@ -1446,9 +2150,22 @@ export function coloPairTraces(
     if (t.hasOverLength) cur.hasOverLength = true;
   }
 
-  const detourSlot = { count: 0 };
-  return [...byPair.values()].map((entry) => ({
+  const entries = [...byPair.values()];
+  const boxes = layout.colos.map(coloBox);
+  const baseXTracks = buildCorridorTracks(boxes, 'x');
+  const baseYTracks = buildCorridorTracks(boxes, 'y');
+  const rawRoutes = entries.map((entry) =>
+    routeColoPairBasePoints(
+      coloIndex.get(entry.a.id) ?? 0,
+      coloIndex.get(entry.b.id) ?? 0,
+      boxes,
+      baseXTracks,
+      baseYTracks,
+    ),
+  );
+  const finalPoints = applyCorridorLanes(rawRoutes, boxes);
+  return entries.map((entry, idx) => ({
     ...entry,
-    points: routeColoPairPoints(entry.a, entry.b, layout.colos, detourSlot),
+    points: finalPoints[idx]!,
   }));
 }

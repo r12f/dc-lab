@@ -974,4 +974,227 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
       errSpy.mockRestore();
     }
   });
+
+  it('routes blocked cross-colo cable polylines around intervening colos across multi-row and multi-column grids without crossing any colo interior', async () => {
+    const { container } = installFakeDom();
+    const [{ createRoot }, { useAppStore }, { LayoutModule }] = await Promise.all([
+      import('react-dom/client'),
+      import('../../state/store'),
+      import('../../features/layout/layout-module'),
+    ]);
+    resetStoreFn = () => useAppStore.getState().setProject(emptyProject());
+
+    const swRackBase = newDesign('campus-sw-rack', 'Campus Switch Rack', 'network-42ru-600', 'CSR');
+    swRackBase.placements.push(
+      newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 20, face: 'front' }),
+    );
+    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const swRack: RackDesign = {
+      ...swRackBase,
+      crossRack: toggleCrossRack(
+        swRackBase,
+        Array.from({ length: 12 }, (_, idx) => ({
+          placementId: 'sw1',
+          portRef: `osfp/${idx + 1}`,
+          connector: 1,
+        })),
+        lib,
+      ).crossRack,
+    };
+    const aocCable = SHIPPED_CATALOG.cableMedia.find(
+      (c) => c.id === 'aoc-800g' || (c.type === 'aoc' && c.ends.a.connector === 'OSFP'),
+    )!;
+    const designs = (id: string) => (id === swRack.id ? swRack : undefined);
+
+    const segmentEntersColoInterior = (
+      p0: { x: number; y: number },
+      p1: { x: number; y: number },
+      colo: Colo,
+    ): boolean => {
+      const xMin = colo.x + 1;
+      const xMax = colo.x + colo.room.widthMm - 1;
+      const yMin = colo.y + 1;
+      const yMax = colo.y + colo.room.depthMm - 1;
+      const dx = p1.x - p0.x;
+      const dy = p1.y - p0.y;
+      let t0 = 0;
+      let t1 = 1;
+      const checks: readonly [number, number][] = [
+        [-dx, p0.x - xMin],
+        [dx, xMax - p0.x],
+        [-dy, p0.y - yMin],
+        [dy, yMax - p0.y],
+      ];
+      for (const [p, q] of checks) {
+        if (Math.abs(p) < 1e-9) {
+          if (q < 0) return false;
+          continue;
+        }
+        const r = q / p;
+        if (p < 0) {
+          if (r > t1) return false;
+          if (r > t0) t0 = r;
+        } else {
+          if (r < t0) return false;
+          if (r < t1) t1 = r;
+        }
+      }
+      return t0 <= t1;
+    };
+
+    const assertZeroColoCrossings = (layout: DcLayout) => {
+      const pairs = coloPairTraces(lib, designs, layout);
+      for (const pair of pairs) {
+        expect(pair.points.length).toBeGreaterThanOrEqual(2);
+        for (let i = 1; i < pair.points.length; i++) {
+          const p0 = pair.points[i - 1]!;
+          const p1 = pair.points[i]!;
+          for (const colo of layout.colos) {
+            expect(
+              segmentEntersColoInterior(p0, p1, colo),
+              `Expected ${pair.key} segment (${p0.x},${p0.y})->(${p1.x},${p1.y}) not to cross ${colo.name}`,
+            ).toBe(false);
+          }
+        }
+      }
+      return pairs;
+    };
+
+    const buildGridLayout = (id: string, name: string, rows: number, cols: number): DcLayout => {
+      const colos: Colo[] = [];
+      let idx = 1;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const cid = `colo-${idx}`;
+          const cname = `C${String(idx).padStart(2, '0')}`;
+          const rid = `row-${idx}`;
+          colos.push({
+            ...newColo(cid, cname, c * (20_000 + COLO_GAP_MM), r * (16_000 + COLO_GAP_MM)),
+            rows: [{ ...newRow(rid, 'R01'), tileCount: 8 }],
+            sequence: [rid],
+          });
+          idx++;
+        }
+      }
+      let dc: DcLayout = { ...newLayout(id, name), colos };
+      for (let i = 1; i <= rows * cols; i++) {
+        dc = assignTiles(lib, designs, dc, [{ rowId: `row-${i}`, tile: 0 }], swRack.id).layout;
+      }
+      return dc;
+    };
+
+    const wirePair = (dc: DcLayout, coloIdxA: number, portA: number, coloIdxB: number, portB: number, cableId: string): DcLayout => {
+      const ra = dc.assignments.find((a) => a.rowId === `row-${coloIdxA}`)!;
+      const rb = dc.assignments.find((a) => a.rowId === `row-${coloIdxB}`)!;
+      const planned = planCrossCables(
+        lib,
+        designs,
+        dc,
+        [{ assignmentId: ra.id, placementId: 'sw1', portRef: `osfp/${portA}` }],
+        [{ assignmentId: rb.id, placementId: 'sw1', portRef: `osfp/${portB}` }],
+        aocCable.id,
+      );
+      expect(planned.error).toBeUndefined();
+      return {
+        ...dc,
+        crossCables: [...(dc.crossCables ?? []), { id: cableId, ...planned.cables[0]! }],
+      };
+    };
+
+    // 1. 2x3 campus grid (`C01..C03` at y=0..16000, `C04..C06` at y=19000..35000):
+    //    `C04 <-> C06` (blocked by `C05`) must NOT shoot north through `C01` and `C03` to `y = -900`,
+    //    and `C01 <-> C06` routes cleanly through the `y = 16000..19000` inter-row corridor.
+    let dc2x3 = buildGridLayout('dc-2x3', 'Acme Campus Plan', 2, 3);
+    dc2x3 = wirePair(dc2x3, 4, 1, 6, 1, 'xc-4-6');
+    dc2x3 = wirePair(dc2x3, 1, 1, 6, 2, 'xc-1-6');
+    dc2x3 = wirePair(dc2x3, 1, 2, 3, 1, 'xc-1-3');
+    const pairs2x3 = assertZeroColoCrossings(dc2x3);
+    const trace46 = pairs2x3.find((p) => p.key === 'colo-4|colo-6')!;
+    expect(trace46.points.every((pt) => pt.y >= 16_000)).toBe(true);
+    const trace16 = pairs2x3.find((p) => p.key === 'colo-1|colo-6')!;
+    expect(trace16.points.some((pt) => pt.y > 16_000 && pt.y < 19_000)).toBe(true);
+
+    // Render `dc2x3` on `DcCanvas` and verify rendered `<polyline>` coordinates match obstacle-free paths
+    useAppStore.getState().setProject({
+      ...emptyProject('Campus 2x3 Project'),
+      rackDesigns: [swRack],
+      layouts: [dc2x3],
+    });
+    useAppStore.getState().setTab('layout');
+    useAppStore.getState().select('layout', dc2x3.id);
+
+    activeRoot = createRoot(container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<LayoutModule />);
+    });
+    const renderedPolylines = container
+      .querySelector('[data-dc-cables]')!
+      .queryAll((el) => el.tagName === 'polyline' && el.getAttribute('data-export') !== 'skip')
+      .map((el) => el.getAttribute('points') ?? '');
+    expect(renderedPolylines.length).toBeGreaterThanOrEqual(pairs2x3.length);
+    const expected46Attr = trace46.points.map((p) => `${p.x},${p.y}`).join(' ');
+    expect(renderedPolylines).toContain(expected46Attr);
+    expect(renderedPolylines.some((pts) => pts.includes('10000,19000 10000,-900'))).toBe(false);
+
+    // 2. 3x4 campus grid (`C01..C12`):
+    //    - Middle-row overlapping pairs `C05 <-> C07` and `C06 <-> C08` (bounded north by row 1 and south by row 3)
+    //      route through distinct interior corridor lanes strictly inside `y = (16000, 19000)`.
+    //    - Middle-column vertical pair `C02 <-> C10` (bounded west by col 1 and east by col 3)
+    //      routes through an interior vertical corridor strictly inside `x = (20000, 23000)`.
+    //    - Multi-row, multi-column diagonal blocked pair `C01 <-> C12` routes orthogonally along corridors.
+    //    - Direct vertical pair `C02 <-> C06` alongside `C05 <-> C07` keeps distinct badge midpoints.
+    let dc3x4 = buildGridLayout('dc-3x4', 'Campus 3x4', 3, 4);
+    dc3x4 = wirePair(dc3x4, 5, 1, 7, 1, 'xc-5-7');
+    dc3x4 = wirePair(dc3x4, 6, 1, 8, 1, 'xc-6-8');
+    dc3x4 = wirePair(dc3x4, 2, 1, 10, 1, 'xc-2-10');
+    dc3x4 = wirePair(dc3x4, 1, 1, 12, 1, 'xc-1-12');
+    dc3x4 = wirePair(dc3x4, 2, 2, 6, 2, 'xc-2-6');
+    const pairs3x4 = assertZeroColoCrossings(dc3x4);
+
+    const trace57 = pairs3x4.find((p) => p.key === 'colo-5|colo-7')!;
+    const trace68 = pairs3x4.find((p) => p.key === 'colo-6|colo-8')!;
+    const y57 = trace57.points[1]!.y;
+    const y68 = trace68.points[1]!.y;
+    expect(y57).toBeGreaterThan(16_000);
+    expect(y57).toBeLessThan(19_000);
+    expect(y68).toBeGreaterThan(16_000);
+    expect(y68).toBeLessThan(19_000);
+    expect(y57).not.toBe(y68);
+
+    const trace210 = pairs3x4.find((p) => p.key === 'colo-2|colo-10')!;
+    const x210 = trace210.points[1]!.x;
+    expect(x210).toBeGreaterThan(20_000);
+    expect(x210).toBeLessThan(23_000);
+
+    const trace112 = pairs3x4.find((p) => p.key === 'colo-1|colo-12')!;
+    expect(trace112.points.length).toBeGreaterThanOrEqual(4);
+
+    // 3. Edge-touching colos (`0 mm` gap): cable never squeezes along the shared boundary wall (`x = 20000`).
+    let dcTouching: DcLayout = {
+      ...newLayout('dc-touch', 'Touching Colos'),
+      colos: [
+        { ...newColo('colo-1', 'C01', 0, 19_000), rows: [{ ...newRow('rt-1', 'R01'), tileCount: 8 }], sequence: ['rt-1'] },
+        { ...newColo('colo-2', 'C02', 20_000, 19_000), rows: [{ ...newRow('rt-2', 'R01'), tileCount: 8 }], sequence: ['rt-2'] },
+        { ...newColo('colo-3', 'C03', 20_000, 0), rows: [{ ...newRow('rt-3', 'R01'), tileCount: 8 }], sequence: ['rt-3'] },
+        { ...newColo('colo-4', 'C04', 20_000, 38_000), rows: [{ ...newRow('rt-4', 'R01'), tileCount: 8 }], sequence: ['rt-4'] },
+      ],
+    };
+    for (let i = 1; i <= 4; i++) {
+      dcTouching = assignTiles(lib, designs, dcTouching, [{ rowId: `rt-${i}`, tile: 0 }], swRack.id).layout;
+    }
+    const rT3 = dcTouching.assignments.find((a) => a.rowId === 'rt-3')!;
+    const rT4 = dcTouching.assignments.find((a) => a.rowId === 'rt-4')!;
+    const touchPlan = planCrossCables(
+      lib,
+      designs,
+      dcTouching,
+      [{ assignmentId: rT3.id, placementId: 'sw1', portRef: 'osfp/1' }],
+      [{ assignmentId: rT4.id, placementId: 'sw1', portRef: 'osfp/1' }],
+      aocCable.id,
+    );
+    dcTouching = { ...dcTouching, crossCables: [{ id: 'xc-touch', ...touchPlan.cables[0]! }] };
+    const touchPairs = assertZeroColoCrossings(dcTouching);
+    // Must not run along the shared wall `x = 20000` between touching `C01` (`0..20000`) and `C02` (`20000..40000`).
+    expect(touchPairs[0]!.points.some((pt) => pt.x === 20_000)).toBe(false);
+  });
 });
