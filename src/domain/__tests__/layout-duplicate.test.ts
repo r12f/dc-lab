@@ -11,7 +11,7 @@ import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { assignTiles } from '../layout/assign';
 import { duplicateElements } from '../layout/duplicate';
-import { newAisle, newFloatingTray, newLayout, newRow, newTray } from '../layout/factory';
+import { newAisle, newFloatingTray, newLayout, newRow, newTray, withColo } from '../layout/factory';
 import { floorWarnings } from '../layout/floor-plan';
 import { addFloatingTray, insertAnchor } from '../layout/insert';
 import { infraGroups, infraWarnings } from '../layout/infra';
@@ -23,11 +23,12 @@ import type { RackTemplate } from '../rack/types';
 
 function sample(): DcLayout {
   return {
-    ...newLayout('l', 'L'),
-    rows: [newRow('r1', 'Row 1')],
-    aisles: [newAisle('a1'), newAisle('a2')],
-    sequence: ['a1', 'r1', 'a2'],
-    trays: [newTray('t1', 'a1')],
+    ...withColo(newLayout('l', 'L'), {
+      rows: [newRow('r1', 'Row 1')],
+      aisles: [newAisle('a1'), newAisle('a2')],
+      sequence: ['a1', 'r1', 'a2'],
+      trays: [newTray('t1', 'a1')],
+    }),
     assignments: [{ id: 'r', rowId: 'r1', startTile: 2, designId: 'd', label: 'Row1-03' }],
   };
 }
@@ -35,8 +36,8 @@ function sample(): DcLayout {
 describe('duplicate and delete layout elements', () => {
   it('row copy goes at the east end, with its racks relabelled', () => {
     const { layout, ids } = duplicateElements(sample(), 'row', ['r1']);
-    expect(layout.sequence).toEqual(['a1', 'r1', 'a2', ids[0]]);
-    const copy = layout.rows.find((r) => r.id === ids[0])!;
+    expect(layout.colos[0]!.sequence).toEqual(['a1', 'r1', 'a2', ids[0]]);
+    const copy = layout.colos[0]!.rows.find((r) => r.id === ids[0])!;
     expect(copy.name).toBe('Row 2');
     expect(layout.assignments.filter((a) => a.rowId === copy.id)).toMatchObject([{ startTile: 2, label: 'Row2-03' }]);
     expect(new Set(layout.assignments.map((a) => a.id)).size).toBe(layout.assignments.length);
@@ -45,13 +46,13 @@ describe('duplicate and delete layout elements', () => {
   it('several aisles at once are appended at the east end in their west-to-east order', () => {
     const { layout, ids } = duplicateElements(sample(), 'aisle', ['a2', 'a1']);
     expect(ids).toHaveLength(2);
-    expect(layout.sequence).toEqual(['a1', 'r1', 'a2', ids[0], ids[1]]);
-    expect(layout.aisles.find((a) => a.id === ids[0])).toMatchObject({ kind: layout.aisles.find((a) => a.id === 'a1')!.kind });
+    expect(layout.colos[0]!.sequence).toEqual(['a1', 'r1', 'a2', ids[0], ids[1]]);
+    expect(layout.colos[0]!.aisles.find((a) => a.id === ids[0])).toMatchObject({ kind: layout.colos[0]!.aisles.find((a) => a.id === 'a1')!.kind });
   });
 
   it('tray copy moves to the next aisle without a tray of its kind', () => {
     const { layout, ids } = duplicateElements(sample(), 'tray', ['t1']);
-    expect(layout.trays.find((t) => t.id === ids[0])!.overId).toBe('a2');
+    expect(layout.colos[0]!.trays.find((t) => t.id === ids[0])!.overId).toBe('a2');
   });
 
   it('labels fractional-tile racks as Row2-02 (so subsequent moves auto-relabel), suffixes custom labels uniquely, and remaps intra-selection Power/CDU serves', () => {
@@ -75,22 +76,21 @@ describe('duplicate and delete layout elements', () => {
     };
     const designs = (id: string) => (id === 'wide-pod' ? widePod : id === 'cdu-sidecar' ? cduSidecar : undefined);
 
-    let l: DcLayout = {
-      ...newLayout('dc1', 'Pod Hall'),
+    let l: DcLayout = withColo(newLayout('dc1', 'Pod Hall'), {
       rows: [newRow('row1', 'Row 1')],
       sequence: ['row1'],
-    };
+    });
 
-    // Place two 1.5-tile IT racks at tile 1 (startTile = 0 -> Row1-01) and tile 2 (startTile = 1.5 -> Row1-02),
-    // one custom-labeled IT rack at tile 6 (startTile = 5 -> TOR-A), and a CDU Sidecar at tile 4 (startTile = 3 -> Row1-04).
+    // Place two 1.5-tile IT racks at tile 1 (startTile = 0 -> C01-Row1-01) and tile 2 (startTile = 1.5 -> C01-Row1-02),
+    // one custom-labeled IT rack at tile 6 (startTile = 5 -> TOR-A), and a CDU Sidecar at tile 4 (startTile = 3 -> C01-Row1-04).
     l = assignTiles(lib, designs, l, [{ rowId: 'row1', tile: 0 }, { rowId: 'row1', tile: 1 }], 'wide-pod').layout;
     l = assignTiles(lib, designs, l, [{ rowId: 'row1', tile: 3 }], 'cdu-sidecar').layout;
     l = assignTiles(lib, designs, l, [{ rowId: 'row1', tile: 5 }], 'wide-pod').layout;
 
     const [it1, it2, cdu1, customIt] = l.assignments;
-    expect([it1.startTile, it1.label]).toEqual([0, 'Row1-01']);
-    expect([it2.startTile, it2.label]).toEqual([1.5, 'Row1-02']);
-    expect([cdu1.startTile, cdu1.label]).toEqual([3, 'Row1-04']);
+    expect([it1.startTile, it1.label]).toEqual([0, 'C01-Row1-01']);
+    expect([it2.startTile, it2.label]).toEqual([1.5, 'C01-Row1-02']);
+    expect([cdu1.startTile, cdu1.label]).toEqual([3, 'C01-Row1-04']);
 
     // Give the 4th rack a custom user label, and set explicit `serves` on Row1-04 -> [Row1-01, Row1-02].
     l = {
@@ -106,9 +106,9 @@ describe('duplicate and delete layout elements', () => {
     const row2Id = dup.ids[0];
     const row2Racks = dup.layout.assignments.filter((a) => a.rowId === row2Id);
     expect(row2Racks.map((a) => [a.startTile, a.label])).toEqual([
-      [0, 'Row2-01'],
-      [1.5, 'Row2-02'],
-      [3, 'Row2-04'],
+      [0, 'C01-Row2-01'],
+      [1.5, 'C01-Row2-02'],
+      [3, 'C01-Row2-04'],
       [5, 'TOR-A 2'],
     ]);
 
@@ -126,16 +126,17 @@ describe('duplicate and delete layout elements', () => {
     // Moving `Row2-02` (`startTile = 1.5`) auto-relabels it to `Row2-08` (`startTile = 7.5`), while `TOR-A 2` stays `TOR-A 2`.
     const moved = moveAssignments(lib, designs, dup.layout, [r2It2.id, r2Custom.id], 0, 6);
     expect(moved.error).toBeUndefined();
-    expect(moved.layout.assignments.find((a) => a.id === r2It2.id)?.label).toBe('Row2-08');
+    expect(moved.layout.assignments.find((a) => a.id === r2It2.id)?.label).toBe('C01-Row2-08');
     expect(moved.layout.assignments.find((a) => a.id === r2Custom.id)?.label).toBe('TOR-A 2');
   });
 
   it('remaps cross-row intra-selection serves when duplicating a multi-row pod block', () => {
     const base: DcLayout = {
-      ...newLayout('pod', 'Pod'),
-      rows: [newRow('r1', 'Row 1'), newRow('r2', 'Row 2')],
-      aisles: [newAisle('a1')],
-      sequence: ['r1', 'a1', 'r2'],
+      ...withColo(newLayout('pod', 'Pod'), {
+        rows: [newRow('r1', 'Row 1'), newRow('r2', 'Row 2')],
+        aisles: [newAisle('a1')],
+        sequence: ['r1', 'a1', 'r2'],
+      }),
       assignments: [
         { id: 'pwr-1', rowId: 'r1', startTile: 0, designId: 'pw', label: 'Row1-01', serves: ['it-1', 'it-2'] },
         { id: 'it-1', rowId: 'r1', startTile: 1, designId: 'it', label: 'Row1-02' },
@@ -174,11 +175,12 @@ describe('duplicate and delete layout elements', () => {
     ];
 
     const layout: DcLayout = {
-      ...newLayout('l', 'Hall'),
-      rows: [newRow('row1', 'Row 1'), newRow('row2', 'Row 2')],
-      sequence: ['row1', 'row2'],
-      trays: [newTray('t-row1', 'row1'), newFloatingTray('ft-span', 'row1', 'row2', 2400)],
-      facilities: [{ id: 'pdu-1', kind: 'pdu', name: 'PDU 1', x: 500, y: 500, widthMm: 1000, depthMm: 800, rowIds: ['row1', 'row2'] }],
+      ...withColo(newLayout('l', 'Hall'), {
+        rows: [newRow('row1', 'Row 1'), newRow('row2', 'Row 2')],
+        sequence: ['row1', 'row2'],
+        trays: [newTray('t-row1', 'row1'), newFloatingTray('ft-span', 'row1', 'row2', 2400)],
+        facilities: [{ id: 'pdu-1', kind: 'pdu', name: 'PDU 1', x: 500, y: 500, widthMm: 1000, depthMm: 800, rowIds: ['row1', 'row2'] }],
+      }),
       assignments,
       crossCables: [
         {
@@ -191,10 +193,10 @@ describe('duplicate and delete layout elements', () => {
     };
 
     const afterDelete = removeLayoutElements(layout, 'rows', ['row1']);
-    expect(afterDelete.rows.map((r) => r.id)).toEqual(['row2']);
-    expect(afterDelete.sequence).toEqual(['row2']);
-    expect(afterDelete.trays).toEqual([]);
-    expect(afterDelete.facilities[0].rowIds).toEqual(['row2']);
+    expect(afterDelete.colos[0]!.rows.map((r) => r.id)).toEqual(['row2']);
+    expect(afterDelete.colos[0]!.sequence).toEqual(['row2']);
+    expect(afterDelete.colos[0]!.trays).toEqual([]);
+    expect(afterDelete.colos[0]!.facilities[0]!.rowIds).toEqual(['row2']);
     expect(afterDelete.crossCables).toEqual([]);
 
     // `r2-cdu-only-r1` had all its explicit targets deleted -> reverts to `undefined` (serves adjacent `r2-it`, no false warning).
@@ -227,8 +229,7 @@ describe('duplicate and delete layout elements', () => {
       (c) => c.ends.a.connector === 'OSFP' && c.ends.b.connector === 'OSFP' && (c.maxLengthM ?? 100) >= 20,
     )!.id;
 
-    let l: DcLayout = {
-      ...newLayout('dc-dup', 'Pod Hall'),
+    let l: DcLayout = withColo(newLayout('dc-dup', 'Pod Hall'), {
       rows: [newRow('row1', 'Row 1'), newRow('row2', 'Row 2'), newRow('spine', 'Spine Row')],
       aisles: [newAisle('a1'), newAisle('a2')],
       sequence: ['row1', 'a1', 'row2', 'a2', 'spine'],
@@ -237,7 +238,7 @@ describe('duplicate and delete layout elements', () => {
         newTray('t-a2', 'a2'),
         newFloatingTray('ft-1', 'row1', 'spine', 8000),
       ],
-    };
+    });
     l = assignTiles(
       lib,
       designs,
@@ -289,7 +290,7 @@ describe('duplicate and delete layout elements', () => {
     const singleRowDup = duplicateElements(l, 'row', ['row1']);
     const copiedRowId = singleRowDup.ids[0];
     const copiedRowRacks = singleRowDup.layout.assignments.filter((a) => a.rowId === copiedRowId);
-    expect(copiedRowRacks.map((a) => a.label)).toEqual(['Compute-A 2', 'Row4-02']);
+    expect(copiedRowRacks.map((a) => a.label)).toEqual(['Compute-A 2', 'C01-Row4-02']);
     expect(new Set(singleRowDup.layout.assignments.map((a) => a.label)).size).toBe(singleRowDup.layout.assignments.length);
     expect(singleRowDup.layout.crossCables).toHaveLength(4);
     expect(bomCableQty(singleRowDup.layout)).toBe(4);
@@ -298,17 +299,16 @@ describe('duplicate and delete layout elements', () => {
     // Duplicate Row 1 again -> `Compute-A 3`
     const thirdRowDup = duplicateElements(singleRowDup.layout, 'row', [copiedRowId]);
     const thirdRowRacks = thirdRowDup.layout.assignments.filter((a) => a.rowId === thirdRowDup.ids[0]);
-    expect(thirdRowRacks.map((a) => a.label)).toEqual(['Compute-A 3', 'Row5-02']);
+    expect(thirdRowRacks.map((a) => a.label)).toEqual(['Compute-A 3', 'C01-Row5-02']);
 
     // Duplicate multi-row pod block `['row1', 'row2']` -> copies both `xc-intra-r1` and `xc-pod-r1-r2`, skipping `xc-ext-spine`
     const podDup = duplicateElements(l, 'row', ['row2', 'row1']);
     expect(podDup.layout.crossCables).toHaveLength(5);
     expect(new Set(podDup.layout.crossCables!.map((c) => c.id)).size).toBe(5);
     // Add floating tray span across the new rows too so cross-row routing has zero warnings
-    const podLayoutWithSpan: DcLayout = {
-      ...podDup.layout,
-      trays: podDup.layout.trays.map((t) => (t.id === 'ft-1' ? { ...t, toId: podDup.ids[1] } : t)),
-    };
+    const podLayoutWithSpan: DcLayout = withColo(podDup.layout, {
+      trays: podDup.layout.colos[0]!.trays.map((t) => (t.id === 'ft-1' ? { ...t, toId: podDup.ids[1] } : t)),
+    });
     expect(bomCableQty(podLayoutWithSpan)).toBe(5);
     expect(computeDcMetrics(lib, designs, podLayoutWithSpan).warnings).toEqual([]);
 
@@ -320,23 +320,22 @@ describe('duplicate and delete layout elements', () => {
       trayLayout = r.layout;
       lastTrayId = r.ids[0];
     }
-    const lastTray = trayLayout.trays.find((t) => t.id === lastTrayId)!;
+    const lastTray = trayLayout.colos[0]!.trays.find((t) => t.id === lastTrayId)!;
     expect(lastTray.y).toBe(15700);
-    expect(lastTray.y! + lastTray.widthMm).toBeLessThanOrEqual(trayLayout.room.depthMm);
+    expect(lastTray.y! + lastTray.widthMm).toBeLessThanOrEqual(trayLayout.colos[0]!.room.depthMm);
     expect(floorWarnings(trayLayout)).toEqual([]);
 
     // `addFloatingTray` via `insertAnchor` on a south-wall tray also clamps inside the room
     const anchor = insertAnchor(trayLayout, { kind: 'tray', ids: [lastTrayId] });
     const added = addFloatingTray(trayLayout, anchor.rows, anchor.y);
-    const addedTray = added.layout.trays.find((t) => t.id === added.id)!;
+    const addedTray = added.layout.colos[0]!.trays.find((t) => t.id === added.id)!;
     expect(addedTray.y).toBe(15700);
     expect(floorWarnings(added.layout)).toEqual([]);
 
     // Hand-authored out-of-room floating tray is flagged by `floorWarnings`
-    const outOfRoom: DcLayout = {
-      ...l,
-      trays: [...l.trays, newFloatingTray('ft-out', 'row1', 'row2', 16400)],
-    };
+    const outOfRoom: DcLayout = withColo(l, {
+      trays: [...l.colos[0]!.trays, newFloatingTray('ft-out', 'row1', 'row2', 16400)],
+    });
     expect(floorWarnings(outOfRoom)).toContain('Floating tray ft-out extends outside the room');
   });
 
@@ -362,14 +361,13 @@ describe('duplicate and delete layout elements', () => {
     const designs = (id: string) => designMap.get(id);
 
     // 1. Power sidecar in Row 1 explicitly serving Row1-02 + cross-row Row2-01 (109.8 kW < 118.4 kW max -> overloaded).
-    let l: DcLayout = {
-      ...newLayout('hall-1', 'Hall 1'),
+    let l: DcLayout = withColo(newLayout('hall-1', 'Hall 1'), {
       rows: [
         { ...newRow('row1', 'Row 1'), tileCount: 2 },
         { ...newRow('row2', 'Row 2'), tileCount: 1 },
       ],
       sequence: ['row1', 'row2'],
-    };
+    });
     l = assignTiles(lib, designs, l, [{ rowId: 'row1', tile: 0 }], 'pwr-rack').layout;
     l = assignTiles(lib, designs, l, [{ rowId: 'row1', tile: 1 }, { rowId: 'row2', tile: 0 }], 'cmp-rack').layout;
 
@@ -386,16 +384,16 @@ describe('duplicate and delete layout elements', () => {
     expect(beforeMetrics.typicalW).toBe(99_200);
     expect(beforeMetrics.maxW).toBe(118_400);
     expect(beforeMetrics.warnings).toEqual([
-      'Row1-01: supply 109.80 kW < 118.40 kW max of Row1-02, Row2-01',
+      'C01-Row1-01: supply 109.80 kW < 118.40 kW max of C01-Row1-02, C01-Row2-01',
     ]);
 
-    // Duplicate Row 1 alone -> creates Row 3 (Row3-01 PWR, Row3-02 CMP).
+    // Duplicate Row 1 alone -> creates Row 3 (C01-Row3-01 PWR, C01-Row3-02 CMP).
     const dup = duplicateElements(l, 'row', ['row1']);
     const row3Id = dup.ids[0];
     const [r3Pwr, r3Cmp] = dup.layout.assignments.filter((a) => a.rowId === row3Id);
-    expect([r3Pwr.label, r3Cmp.label]).toEqual(['Row3-01', 'Row3-02']);
+    expect([r3Pwr.label, r3Cmp.label]).toEqual(['C01-Row3-01', 'C01-Row3-02']);
 
-    // Row1-01 still serves Row1-02 and Row2-01; Row3-01 serves ONLY Row3-02 (cross-row Row2-01 is dropped).
+    // C01-Row1-01 still serves C01-Row1-02 and C01-Row2-01; C01-Row3-01 serves ONLY C01-Row3-02 (cross-row C01-Row2-01 is dropped).
     expect(dup.layout.assignments.find((a) => a.id === r1Pwr.id)?.serves).toEqual([r1Cmp.id, r2Cmp.id]);
     expect(r3Pwr.serves).toEqual([r3Cmp.id]);
 
@@ -410,10 +408,10 @@ describe('duplicate and delete layout elements', () => {
     expect(afterMetrics.typicalW).toBe(148_800);
     expect(afterMetrics.maxW).toBe(177_600);
     expect(afterMetrics.warnings).toEqual([
-      'Row1-01: supply 109.80 kW < 118.40 kW max of Row1-02, Row2-01',
+      'C01-Row1-01: supply 109.80 kW < 118.40 kW max of C01-Row1-02, C01-Row2-01',
     ]);
 
-    // Verify `layout.right.inspector` (`TilePanel`) for Row3-01 and `layout.right.bom-metrics` (`DcSummaryPanel`).
+    // Verify `layout.right.inspector` (`TilePanel`) for C01-Row3-01 and `layout.right.bom-metrics` (`DcSummaryPanel`).
     const noopEditor = { relabel: () => {}, setServes: () => {} } as unknown as LayoutEditor;
     const inspectorHtml = renderToStaticMarkup(
       createElement(TilePanel, {
@@ -429,21 +427,21 @@ describe('duplicate and delete layout elements', () => {
     expect(inspectorHtml).toContain('1 IT rack');
     expect(inspectorHtml).toContain('Group supply 109.8 kW vs IT max 59.2 kW');
     expect(inspectorHtml).not.toContain('Group (2 racks)');
-    expect(inspectorHtml).toMatch(/checked=""[^>]*>\s*Row3-02 · Row 3/);
-    expect(inspectorHtml).not.toMatch(/checked=""[^>]*>\s*Row2-01 · Row 2/);
+    expect(inspectorHtml).toMatch(/checked=""[^>]*>\s*C01-Row3-02 · Row 3/);
+    expect(inspectorHtml).not.toMatch(/checked=""[^>]*>\s*C01-Row2-01 · Row 2/);
 
     const summaryHtml = renderToStaticMarkup(
       createElement(DcSummaryPanel, { lib, designs, layout: dup.layout }),
     );
-    expect(summaryHtml).toContain('Power Row1-01');
-    expect(summaryHtml).toContain('Row1-02, Row2-01');
+    expect(summaryHtml).toContain('Power C01-Row1-01');
+    expect(summaryHtml).toContain('C01-Row1-02, C01-Row2-01');
     expect(summaryHtml).toContain('109.8 / 118.4 kW');
-    expect(summaryHtml).toContain('Power Row3-01');
+    expect(summaryHtml).toContain('Power C01-Row3-01');
     expect(summaryHtml).toContain('109.8 / 59.2 kW');
-    expect(summaryHtml).not.toContain('Power Row1-01 + Row3-01');
-    expect(summaryHtml).toContain('Row1-01: supply 109.80 kW &lt; 118.40 kW max of Row1-02, Row2-01');
+    expect(summaryHtml).not.toContain('Power C01-Row1-01 + C01-Row3-01');
+    expect(summaryHtml).toContain('C01-Row1-01: supply 109.80 kW &lt; 118.40 kW max of C01-Row1-02, C01-Row2-01');
 
-    // 2. CDU sidecar in Row 1 explicitly serving Row1-02 + cross-row Row2-01 (110.0 kW < 118.4 kW max -> cooling overload).
+    // 2. CDU sidecar in Row 1 explicitly serving C01-Row1-02 + cross-row C01-Row2-01 (110.0 kW < 118.4 kW max -> cooling overload).
     const cduLayout: DcLayout = {
       ...l,
       assignments: l.assignments.map((a) =>
@@ -454,7 +452,7 @@ describe('duplicate and delete layout elements', () => {
     const [r3Cdu, r3CduIt] = cduDup.layout.assignments.filter((a) => a.rowId === cduDup.ids[0]);
     expect(r3Cdu.serves).toEqual([r3CduIt.id]);
     expect(infraWarnings(lib, designs, cduDup.layout)).toEqual([
-      'Row1-01: cooling 110.00 kW < 118.40 kW max of Row1-02, Row2-01',
+      'C01-Row1-01: cooling 110.00 kW < 118.40 kW max of C01-Row1-02, C01-Row2-01',
     ]);
 
     // 3. Multi-row block selection (Row 1 + Row 2 duplicated while Row 3 is unselected):
@@ -475,8 +473,9 @@ describe('duplicate and delete layout elements', () => {
     // 4. Sidecar serving ONLY unselected cross-row racks reverts to `undefined` (serves adjacent IT rack in copied row),
     // whereas explicit empty `serves: []` ("0 IT racks") stays `[]` without array aliasing.
     const crossOnlyAndEmpty: DcLayout = {
-      ...l,
-      rows: [{ ...newRow('row1', 'Row 1'), tileCount: 3 }, { ...newRow('row2', 'Row 2'), tileCount: 1 }],
+      ...withColo(l, {
+        rows: [{ ...newRow('row1', 'Row 1'), tileCount: 3 }, { ...newRow('row2', 'Row 2'), tileCount: 1 }],
+      }),
       assignments: [
         { ...r1Pwr, serves: [r2Cmp.id] },
         r1Cmp,

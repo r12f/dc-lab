@@ -2,7 +2,7 @@ import type { Library } from '../library/library';
 import { computeRackMetrics, type RackMetrics } from '../design/metrics';
 import { rackRole, type RackRole } from '../rack/types';
 import { formatPower } from '../units';
-import type { DcLayout, RackAssignment } from './types';
+import { buildRowMaps, type DcLayout, type RackAssignment } from './types';
 import { displayRackLabel } from './assign';
 import { crossCablePowerSplitByAssignment } from './cross-cables';
 import { spanOf, type DesignLookup } from './tiles';
@@ -226,10 +226,10 @@ export function infraWarnings(
   layout: DcLayout,
   index = buildAssignmentIndex(layout),
 ): string[] {
-  const rowById = new Map((layout.rows ?? []).map((r) => [r.id, r]));
+  const { rowById, coloByRowId } = buildRowMaps(layout);
   const label = (id: string) => {
     const a = index.byId.get(id);
-    return a ? displayRackLabel(a, rowById.get(a.rowId)) : id;
+    return a ? displayRackLabel(a, rowById.get(a.rowId), coloByRowId.get(a.rowId)) : id;
   };
   const out: string[] = [];
   for (const role of ['power', 'cdu'] as const) {

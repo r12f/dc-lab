@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Library } from '../../domain/library/library';
-import type { CrossRackCable, CrossRackEnd, DcLayout } from '../../domain/layout/types';
+import { buildRowMaps, type Colo, type CrossRackCable, type CrossRackEnd, type DcLayout, type Row } from '../../domain/layout/types';
 import { displayRackLabel } from '../../domain/layout/assign';
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { applicableCrossCables, crossCableWarnings, crossEndKey, crossEndsReachLimit, crossRackLayout, estimateRackPairLengthM, hasRackPairTrayRoute, planCrossCables, pruneCrossCables, usedCrossEnds } from '../../domain/layout/cross-cables';
@@ -38,6 +38,10 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
   const [mediaId, setMediaId] = useState('');
   const selected = layout.assignments.find((a) => a.id === selectedRackId);
   const prunedLayout = useMemo(() => pruneCrossCables(designs, layout, lib), [designs, layout, lib]);
+  const { rowById, coloByRowId } = useMemo(() => buildRowMaps(prunedLayout), [prunedLayout]);
+  const selectedRow = selected ? rowById.get(selected.rowId) : undefined;
+  const selectedColo = selected ? coloByRowId.get(selected.rowId) : undefined;
+  const selectedLabel = selected ? displayRackLabel(selected, selectedRow, selectedColo) : undefined;
   const used = useMemo(() => usedCrossEnds(prunedLayout), [prunedLayout]);
   const validRackIds = useMemo(() => new Set(prunedLayout.assignments.map((a) => a.id)), [prunedLayout]);
   const sideA = sides.a && validRackIds.has(sides.a) ? sides.a : undefined;
@@ -159,13 +163,13 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
       <Section title="Cross-rack cabling">
         <p className="muted">Select a rack on the plan and set it as A or B side; its cross-rack connectors are listed below. Pick connectors on both sides, then a cable.</p>
         <div className="row3 cross-set">
-          <Button disabled={!selected} title={selected ? `Set ${displayRackLabel(selected, prunedLayout.rows?.find((r) => r.id === selected.rowId))} as A side` : 'Select a rack on the plan'} onClick={() => setSide('a')}>
-            {`Set A${selected ? ` = ${displayRackLabel(selected, prunedLayout.rows?.find((r) => r.id === selected.rowId))}` : ''}`}
+          <Button disabled={!selected} title={selectedLabel ? `Set ${selectedLabel} as A side` : 'Select a rack on the plan'} onClick={() => setSide('a')}>
+            {`Set A${selectedLabel ? ` = ${selectedLabel}` : ''}`}
           </Button>
           <Button disabled={!sideA && !sideB} title="Swap A and B sides (selected connectors swap with them)"
             onClick={() => { onSides({ a: sideB, b: sideA }); setSel({ a: selB, b: selA }); }}>⇄</Button>
-          <Button disabled={!selected} title={selected ? `Set ${displayRackLabel(selected, prunedLayout.rows?.find((r) => r.id === selected.rowId))} as B side` : 'Select a rack on the plan'} onClick={() => setSide('b')}>
-            {`Set B${selected ? ` = ${displayRackLabel(selected, prunedLayout.rows?.find((r) => r.id === selected.rowId))}` : ''}`}
+          <Button disabled={!selected} title={selectedLabel ? `Set ${selectedLabel} as B side` : 'Select a rack on the plan'} onClick={() => setSide('b')}>
+            {`Set B${selectedLabel ? ` = ${selectedLabel}` : ''}`}
           </Button>
         </div>
         <SelectField<string> label={!sideA && !sideB ? 'Cable' : `Cable (${cables.length} fit${pairLengthM !== undefined ? ` · ${pairLengthM} m ${pairHasTrayRoute ? 'route' : 'direct fallback'}` : ''})`} value={media}
@@ -198,7 +202,8 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
       </Section>
       <div className="cross-sides">
         {(['a', 'b'] as const).map((side) => (
-          <SideColumn key={side} lib={lib} designs={designs} layout={prunedLayout} side={side} rackId={effectiveSides[side]}
+          <SideColumn key={side} lib={lib} designs={designs} layout={prunedLayout} rowById={rowById} coloByRowId={coloByRowId}
+            side={side} rackId={effectiveSides[side]}
             selected={side === 'a' ? selA : selB} used={used} peers={peers} onMark={(e, on) => mark(side, e, on)}
             onClear={() => setSel({ a: side === 'a' ? [] : selA, b: side === 'b' ? [] : selB })} />
         ))}
@@ -207,8 +212,10 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
   );
 }
 
-function SideColumn({ lib, designs, layout, side, rackId, selected, used, peers, onMark, onClear }: {
-  lib: Library; designs: DesignLookup; layout: DcLayout; side: 'a' | 'b'; rackId?: string;
+function SideColumn({ lib, designs, layout, rowById, coloByRowId, side, rackId, selected, used, peers, onMark, onClear }: {
+  lib: Library; designs: DesignLookup; layout: DcLayout;
+  rowById: ReadonlyMap<string, Row>; coloByRowId: ReadonlyMap<string, Colo>;
+  side: 'a' | 'b'; rackId?: string;
   selected: CrossRackEnd[]; used: Map<string, string>; peers: Set<string>; onMark(e: CrossRackEnd, on: boolean): void; onClear(): void;
 }) {
   // Press on a connector and sweep over others: they all take the pressed connector's new state (select / deselect).
@@ -222,7 +229,8 @@ function SideColumn({ lib, designs, layout, side, rackId, selected, used, peers,
     return () => { window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); };
   }, []);
   const rack = layout.assignments.find((a) => a.id === rackId);
-  const rackRow = rack ? layout.rows?.find((r) => r.id === rack.rowId) : undefined;
+  const rackRow = rack ? rowById.get(rack.rowId) : undefined;
+  const rackColo = rack ? coloByRowId.get(rack.rowId) : undefined;
   const design = rack && designs(rack.designId);
   const devices = useMemo(() => (design ? crossRackLayout(lib, design) : []), [lib, design]);
   const sel = new Set(selected.map(crossEndKey));
@@ -236,7 +244,7 @@ function SideColumn({ lib, designs, layout, side, rackId, selected, used, peers,
           <button type="button" className="link" style={{ visibility: selected.length ? 'visible' : 'hidden' }}
             disabled={!selected.length} onClick={onClear}>{`clear ${selected.length}`}</button>
         </div>
-        <span className="muted">{rack ? `${displayRackLabel(rack, rackRow)} · ${design?.name ?? '?'}` : 'not set'}</span>
+        <span className="muted">{rack ? `${displayRackLabel(rack, rackRow, rackColo)} · ${design?.name ?? '?'}` : 'not set'}</span>
       </div>
       {rack && !devices.length && <p className="muted">No cross-rack connectors in this rack (mark them in the Rack Designer cabling view).</p>}
       {rack && devices.map((d) => (

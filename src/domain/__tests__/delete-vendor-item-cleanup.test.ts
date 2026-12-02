@@ -9,7 +9,7 @@ import { newPlacement } from '../design/placement';
 import { computeRackMetrics } from '../design/metrics';
 import { buildRackBom } from '../bom/rack-bom';
 import { cableRunItem } from '../design/bom-items';
-import { newFacility, newLayout } from '../layout/factory';
+import { newFacility, newLayout, withColo } from '../layout/factory';
 import { buildDcBom, computeDcMetrics } from '../layout/metrics';
 import { parseVirtual, TOPOLOGY_SCHEMA } from '../topo/virtual';
 import { setGroupField, setLinkField } from '../topo/edit';
@@ -97,8 +97,9 @@ describe('Deleting a vendor Item scrubs itemId and bomItems references across Ra
     useStore.getState().upsert('rackDesigns', design);
 
     const layout = {
-      ...newLayout('l1', 'Hall 1'),
-      facilities: [{ ...newFacility('f1', 'pdu', 0, 0, 'PDU 1'), deviceId: 'dc-pdu-floor' }],
+      ...withColo(newLayout('l1', 'Hall 1'), {
+        facilities: [{ ...newFacility('f1', 'pdu', 0, 0, 'PDU 1'), deviceId: 'dc-pdu-floor' }],
+      }),
       bomItems: { 'dc-pdu-floor': pduItemId },
     };
     useStore.getState().upsert('layouts', layout);

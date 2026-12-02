@@ -60,6 +60,8 @@ const noopEditor = {
   setRoom: () => {},
   setWhitespace: () => {},
   rename: () => {},
+  renameColo: () => {},
+  setColoPowerBudget: () => {},
   setFacilityLinks: () => {},
   rotateView: () => {},
   addDoor: () => undefined,
@@ -517,22 +519,28 @@ describe('hybrid DC busbar + AC PDU racks across Rack Designer, Generate DC Layo
     const rawLayout: DcLayout = {
       id: 'dc-hybrid-cross',
       name: 'DC Hybrid Cross',
-      room: { widthMm: 20_000, depthMm: 20_000 },
-      whitespace: { x: 1000, y: 1000, widthMm: 18_000, depthMm: 18_000 },
-      doors: [],
-      aisles: [{ id: 'hot-1', kind: 'hot', widthMm: 1200 }],
-      rows: [
-        { id: 'r1', name: 'R01', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, frontFacing: 'west', powerBudgetKw: 200 },
-        { id: 'r2', name: 'R02', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, frontFacing: 'east', powerBudgetKw: 200 },
-      ],
-      sequence: ['r1', 'hot-1', 'r2'],
+      colos: [{
+        id: 'colo-1',
+        name: 'C01',
+        x: 0,
+        y: 0,
+        room: { widthMm: 20_000, depthMm: 20_000 },
+        whitespace: { x: 1000, y: 1000, widthMm: 18_000, depthMm: 18_000 },
+        doors: [],
+        aisles: [{ id: 'hot-1', kind: 'hot', widthMm: 1200 }],
+        rows: [
+          { id: 'r1', name: 'R01', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, frontFacing: 'west', powerBudgetKw: 200 },
+          { id: 'r2', name: 'R02', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, frontFacing: 'east', powerBudgetKw: 200 },
+        ],
+        sequence: ['r1', 'hot-1', 'r2'],
+        trays: [{ id: 't1', kind: 'data', widthMm: 300, overId: 'hot-1' }],
+        facilities: [],
+      }],
       assignments: [
         { id: 'a1', designId: hybridCross.id, rowId: 'r1', startTile: 0, label: 'R01-01' },
         { id: 'a2', designId: hybridCross.id, rowId: 'r2', startTile: 0, label: 'R02-01' },
         { id: 'p1', designId: powerSidecar.id, rowId: 'r1', startTile: 2, label: 'R01-03', serves: ['a1'] },
       ],
-      trays: [{ id: 't1', kind: 'data', widthMm: 300, overId: 'hot-1' }],
-      facilities: [],
       // Passive DAC replaces 4 × 9W AEC on busbar gpu-1 (-36 W busbar), while 9W/end AOC adds +36 W on AC srv-1 (+36 W cord -> 0 W net total!).
       crossCables: [
         ...[1, 2, 3, 4].map((idx) => ({

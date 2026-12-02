@@ -477,7 +477,7 @@ describe('RU/OU unit-system & SideElement Accepts invalidation across Rack Desig
           lib,
           designs,
           layout,
-          row: layout.rows[0]!,
+          row: layout.colos[0]!.rows[0]!,
           rect: plan.rects.get(rowId)!,
           powerW: dcM.rows[0]!.typicalW,
           onSelect: () => {},

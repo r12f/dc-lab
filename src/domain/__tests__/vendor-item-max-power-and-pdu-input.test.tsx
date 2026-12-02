@@ -13,7 +13,7 @@ import { newRack } from '../rack/types';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { computeRackMetrics } from '../design/metrics';
-import { newFacility, newLayout } from '../layout/factory';
+import { newFacility, newLayout, withColo } from '../layout/factory';
 import { addAisleAfter, addRowAfter } from '../layout/insert';
 import { computeDcMetrics } from '../layout/metrics';
 import { computeFacilityLoads } from '../layout/facility-load';
@@ -413,14 +413,15 @@ describe('vendor item Typical W > Max W validation, demand floor, and non-negati
     const rowId = stepRow.id!;
 
     const dcLayout: DcLayout = {
-      ...stepRow.layout,
-      aisles: stepRow.layout.aisles.map((a) => (a.id === hotAisleId ? { ...a, kind: 'hot' as const } : a)),
-      rows: stepRow.layout.rows.map((r) => (r.id === rowId ? { ...r, frontFacing: 'east' as const, tileCount: 10 } : r)),
+      ...withColo(stepRow.layout, {
+        aisles: stepRow.layout.colos[0]!.aisles.map((a) => (a.id === hotAisleId ? { ...a, kind: 'hot' as const } : a)),
+        rows: stepRow.layout.colos[0]!.rows.map((r) => (r.id === rowId ? { ...r, frontFacing: 'east' as const, tileCount: 10 } : r)),
+        facilities: [
+          { ...newFacility('pdu-1', 'pdu', 0, 0, 'PDU 1'), capacityKw: 0.7, rowIds: [rowId] },
+          { ...newFacility('cooling-1', 'cooling', 2000, 0, 'Cooling 1'), capacityKw: 0.7, aisleIds: [hotAisleId] },
+        ],
+      }),
       assignments: [{ id: 'a1', rowId, startTile: 0, designId: design.id, label: 'EDG1' }],
-      facilities: [
-        { ...newFacility('pdu-1', 'pdu', 0, 0, 'PDU 1'), capacityKw: 0.7, rowIds: [rowId] },
-        { ...newFacility('cooling-1', 'cooling', 2000, 0, 'Cooling 1'), capacityKw: 0.7, aisleIds: [hotAisleId] },
-      ],
     };
     const designs = (id: string) => (id === design.id ? design : undefined);
 

@@ -17,7 +17,17 @@ import { placedDevice } from '../design/sizing';
 import { unitsIn } from '../units';
 import { cableGroupsOnFace, drawOrder, parsePortRef } from '../device/ports';
 import type { PortGroup } from '../device/types';
-import type { CrossRackCable, CrossRackEnd, DcLayout, RackAssignment } from './types';
+import {
+  buildRowMaps,
+  coloOfRow,
+  isDcLayout,
+  type Colo,
+  type CrossRackCable,
+  type CrossRackEnd,
+  type DcLayout,
+  type RackAssignment,
+} from './types';
+import { newColo } from './factory';
 import { displayRackLabel } from './assign';
 import { bandOfPlan, computeFloorPlan, tileRect, trayRect, trayRunsEastWest, type FloorPlan } from './floor-plan';
 import { tileWidthOf, type DesignLookup } from './tiles';
@@ -318,17 +328,82 @@ export function cableFibers(media: CableMedia | undefined): number {
 
 export interface Pt { x: number; y: number }
 
-/** Footprint of a rack on the plan (mm). */
-export function rackRect(lib: Library, designs: DesignLookup, layout: DcLayout, plan: FloorPlan, a: RackAssignment) {
-  const row = layout.rows.find((r) => r.id === a.rowId);
+export type FloorPlanInput = FloorPlan | ReadonlyMap<string, FloorPlan>;
+
+function isFloorPlanMap(input: FloorPlanInput): input is ReadonlyMap<string, FloorPlan> {
+  return !('rects' in input);
+}
+
+function getColoFloorPlan(
+  colo: Colo,
+  input: FloorPlanInput | undefined,
+  localCache: Map<string, FloorPlan>,
+): FloorPlan {
+  if (input) {
+    if (isFloorPlanMap(input)) {
+      const hit = input.get(colo.id);
+      if (hit) return hit;
+    } else if (colo.rows.every((r) => input.rects.has(r.id))) {
+      return input;
+    }
+  }
+  let cached = localCache.get(colo.id);
+  if (!cached) {
+    cached = computeFloorPlan(colo);
+    localCache.set(colo.id, cached);
+  }
+  return cached;
+}
+
+/** Footprint of a rack inside its colo's room plan (mm). */
+export function rackRect(
+  lib: Library,
+  designs: DesignLookup,
+  src: Colo | DcLayout,
+  plan: FloorPlan,
+  a: RackAssignment,
+) {
+  const row = isDcLayout(src)
+    ? coloOfRow(src, a.rowId)?.rows.find((r) => r.id === a.rowId)
+    : src.rows.find((r) => r.id === a.rowId);
   const rect = plan.rects.get(a.rowId);
   if (!row || !rect) return undefined;
   return tileRect(rect, row, a.startTile, tileWidthOf(lib, designs(a.designId)));
 }
 
-/** Centre of a rack on the plan (mm). */
-export function rackCenter(lib: Library, designs: DesignLookup, layout: DcLayout, plan: FloorPlan, a: RackAssignment): Pt | undefined {
-  const r = rackRect(lib, designs, layout, plan, a);
+/** Centre of a rack inside its colo's room plan (mm). */
+export function rackCenter(
+  lib: Library,
+  designs: DesignLookup,
+  src: Colo | DcLayout,
+  plan: FloorPlan,
+  a: RackAssignment,
+): Pt | undefined {
+  const r = rackRect(lib, designs, src, plan, a);
+  return r && { x: r.x + r.widthMm / 2, y: r.y + r.depthMm / 2 };
+}
+
+/** Footprint of a rack on the overall DC plan (`colo.x, colo.y` + in-room position, mm). */
+export function dcRackRect(
+  lib: Library,
+  designs: DesignLookup,
+  colo: Colo,
+  plan: FloorPlan,
+  a: RackAssignment,
+) {
+  const r = rackRect(lib, designs, colo, plan, a);
+  return r && { x: colo.x + r.x, y: colo.y + r.y, widthMm: r.widthMm, depthMm: r.depthMm };
+}
+
+/** Centre of a rack on the overall DC plan (`colo.x, colo.y` + in-room centre, mm). */
+export function dcRackCenter(
+  lib: Library,
+  designs: DesignLookup,
+  colo: Colo,
+  plan: FloorPlan,
+  a: RackAssignment,
+): Pt | undefined {
+  const r = dcRackRect(lib, designs, colo, plan, a);
   return r && { x: r.x + r.widthMm / 2, y: r.y + r.depthMm / 2 };
 }
 
@@ -364,13 +439,12 @@ export function clipStart(points: Pt[], box: Box): Pt[] {
   return points;
 }
 
-
 interface Seg { a: Pt; b: Pt; floating?: boolean; blocks?: readonly number[] }
 
 /** Centre line of each data tray (power trays carry no data cables). */
-function trayLines(layout: DcLayout, plan: FloorPlan): Seg[] {
+function trayLines(colo: Colo, plan: FloorPlan): Seg[] {
   const out: Seg[] = [];
-  for (const t of layout.trays) {
+  for (const t of colo.trays) {
     if (t.kind !== 'data') continue;
     const r = trayRect(plan, t);
     if (!r) continue;
@@ -417,8 +491,8 @@ function cross(s: Seg, t: Seg): Pt | undefined {
   return inH && inV ? { x, y } : undefined;
 }
 
-function routeBetweenPoints(layout: DcLayout, plan: FloorPlan, from: Pt, to: Pt): { points: Pt[]; viaTray: boolean } {
-  const lines = trayLines(layout, plan);
+function routeBetweenPoints(colo: Colo, plan: FloorPlan, from: Pt, to: Pt): { points: Pt[]; viaTray: boolean } {
+  const lines = trayLines(colo, plan);
   if (!lines.length) return { points: [from, to], viaTray: false };
   const pointBlock = (p: Pt): number => {
     if (plan.blocks.length <= 1) return 0;
@@ -486,13 +560,14 @@ function routeBetweenPoints(layout: DcLayout, plan: FloorPlan, from: Pt, to: Pt)
 }
 
 /**
- * Path of a cable between two racks: from rack A straight to the nearest point of the nearest aisle data tray (a
- * floating tray only when there is no aisle tray), along trays
- * (switching trays only where they cross) to the tray point nearest rack B, then to rack B. Shortest by length
- * (Dijkstra over tray crossings and the two entry points). Straight line when the racks share no tray network.
+ * Path of a cable between two racks in the same colo: from rack A straight to the nearest point of the nearest aisle
+ * data tray (a floating tray only when there is no aisle tray), along trays (switching trays only where they cross) to
+ * the tray point nearest rack B, then to rack B. Shortest by length (Dijkstra over tray crossings and the two entry
+ * points). Straight line when the racks share no tray network.
  */
-export function crossRoute(layout: DcLayout, plan: FloorPlan, from: Pt, to: Pt): Pt[] {
-  return routeBetweenPoints(layout, plan, from, to).points;
+export function crossRoute(src: Colo | DcLayout, plan: FloorPlan, from: Pt, to: Pt): Pt[] {
+  const colo = isDcLayout(src) ? (src.colos[0] ?? newColo()) : src;
+  return routeBetweenPoints(colo, plan, from, to).points;
 }
 
 export interface CrossTrace {
@@ -500,12 +575,16 @@ export interface CrossTrace {
   key: string;
   a: RackAssignment;
   b: RackAssignment;
+  /** Defined when `a` and `b` belong to the same colo (points are in that colo's room coordinates); `undefined` across colos. */
+  coloId?: string;
   points: Pt[];
+  /** Estimated cable length (m) for this rack pair. */
+  lengthM: number;
   cables: number;
   fibers: number;
   /** True when at least one cable on this pair exceeds its `maxLengthM` or endpoint optical `reachM`. */
   hasOverLength?: boolean;
-  /** True when the racks are in different rows and share no connected data tray route. */
+  /** True when the racks are in different rows of the same colo and share no connected data tray route. */
   unrouted?: boolean;
 }
 
@@ -516,63 +595,117 @@ const CROSS_ROUND_M = 0.5;
 function clippedRackPairRoute(
   lib: Library,
   designs: DesignLookup,
-  layout: DcLayout,
+  colo: Colo,
   plan: FloorPlan,
   a: RackAssignment,
   b: RackAssignment,
 ): { points: Pt[]; unrouted: boolean } | undefined {
-  const ra = rackRect(lib, designs, layout, plan, a);
-  const rb = rackRect(lib, designs, layout, plan, b);
+  const ra = rackRect(lib, designs, colo, plan, a);
+  const rb = rackRect(lib, designs, colo, plan, b);
   if (!ra || !rb) return undefined;
   const mid = (r: Box) => ({ x: r.x + r.widthMm / 2, y: r.y + r.depthMm / 2 });
   // Routed centre to centre, then cut at each rack's edge: the first / last leg is straight from the centre, so
   // the cut lands on the midpoint of the edge facing the route and the line never covers the rack label.
-  const { points: full, viaTray } = routeBetweenPoints(layout, plan, mid(ra), mid(rb));
+  const { points: full, viaTray } = routeBetweenPoints(colo, plan, mid(ra), mid(rb));
   const points = clipStart(clipStart(full, ra).reverse(), rb).reverse();
   return { points, unrouted: a.rowId !== b.rowId && !viaTray };
+}
+
+function rackHeightMm(lib: Library, designs: DesignLookup, r: RackAssignment): number {
+  const d = designs(r.designId);
+  return (d && lib.racks.get(d.templateId)?.heightMm) ?? 0;
 }
 
 function pairPointsLengthM(lib: Library, designs: DesignLookup, a: RackAssignment, b: RackAssignment, points: Pt[]): number {
   let mm = 0;
   for (let i = 1; i < points.length; i++) mm += Math.abs(points[i].x - points[i - 1].x) + Math.abs(points[i].y - points[i - 1].y);
-  const h = (r: RackAssignment) => { const d = designs(r.designId); return (d && lib.racks.get(d.templateId)?.heightMm) ?? 0; };
-  mm += h(a) + h(b);
+  mm += rackHeightMm(lib, designs, a) + rackHeightMm(lib, designs, b);
   return Math.ceil((mm / 1000 + CROSS_SLACK_M) / CROSS_ROUND_M) * CROSS_ROUND_M;
 }
 
-/** True when `rackIdA` and `rackIdB` are in the same row or connected via data cable trays on `plan`. */
+interface ResolvedPairRoute {
+  coloId?: string;
+  points: Pt[];
+  lengthM: number;
+  unrouted: boolean;
+}
+
+function resolvePairRoute(
+  lib: Library,
+  designs: DesignLookup,
+  coloByRowId: ReadonlyMap<string, Colo>,
+  plans: FloorPlanInput | undefined,
+  localCache: Map<string, FloorPlan>,
+  a: RackAssignment,
+  b: RackAssignment,
+): ResolvedPairRoute | undefined {
+  const coloA = coloByRowId.get(a.rowId);
+  const coloB = coloByRowId.get(b.rowId);
+  if (!coloA || !coloB) return undefined;
+  if (coloA.id === coloB.id) {
+    const planA = getColoFloorPlan(coloA, plans, localCache);
+    const route = clippedRackPairRoute(lib, designs, coloA, planA, a, b);
+    if (!route) return undefined;
+    return {
+      coloId: coloA.id,
+      points: route.points,
+      lengthM: pairPointsLengthM(lib, designs, a, b, route.points),
+      unrouted: route.unrouted,
+    };
+  }
+  const planA = getColoFloorPlan(coloA, plans, localCache);
+  const planB = getColoFloorPlan(coloB, plans, localCache);
+  const ca = dcRackCenter(lib, designs, coloA, planA, a);
+  const cb = dcRackCenter(lib, designs, coloB, planB, b);
+  if (!ca || !cb) return undefined;
+  const points: Pt[] = ca.x === cb.x || ca.y === cb.y ? [ca, cb] : [ca, { x: cb.x, y: ca.y }, cb];
+  return {
+    coloId: undefined,
+    points,
+    lengthM: pairPointsLengthM(lib, designs, a, b, points),
+    unrouted: false,
+  };
+}
+
+/** True when `rackIdA` and `rackIdB` are in different colos, in the same row, or connected via data cable trays in their colo. */
 export function hasRackPairTrayRoute(
   lib: Library,
   designs: DesignLookup,
   layout: DcLayout,
   rackIdA: string,
   rackIdB: string,
-  plan = computeFloorPlan(layout),
+  plans?: FloorPlanInput,
 ): boolean {
   if (!rackIdA || !rackIdB || rackIdA === rackIdB) return true;
   const a = layout.assignments.find((r) => r.id === rackIdA);
   const b = layout.assignments.find((r) => r.id === rackIdB);
   if (!a || !b || a.rowId === b.rowId) return true;
-  const route = clippedRackPairRoute(lib, designs, layout, plan, a, b);
+  const { coloByRowId } = buildRowMaps(layout);
+  const route = resolvePairRoute(lib, designs, coloByRowId, plans, new Map(), a, b);
   return route ? !route.unrouted : true;
 }
 
-/** Estimated routed cable length (m) between two rack assignments on the floor plan, or undefined when either rack is missing. */
+/**
+ * Estimated cable length (m) between two rack assignments, or `undefined` when either rack is missing:
+ * - same colo: both rack heights + tray route on the colo plan + 1 m slack, rounded up to 0.5 m;
+ * - different colos: both rack heights + Manhattan distance between the two racks' centres on the DC plan + 1 m slack,
+ *   rounded up to 0.5 m.
+ */
 export function estimateRackPairLengthM(
   lib: Library,
   designs: DesignLookup,
   layout: DcLayout,
   rackIdA: string,
   rackIdB: string,
-  plan = computeFloorPlan(layout),
+  plans?: FloorPlanInput,
 ): number | undefined {
   if (!rackIdA || !rackIdB || rackIdA === rackIdB) return undefined;
   const [x, y] = [rackIdA, rackIdB].sort();
   const a = layout.assignments.find((r) => r.id === x);
   const b = layout.assignments.find((r) => r.id === y);
   if (!a || !b) return undefined;
-  const route = clippedRackPairRoute(lib, designs, layout, plan, a, b);
-  return route ? pairPointsLengthM(lib, designs, a, b, route.points) : undefined;
+  const { coloByRowId } = buildRowMaps(layout);
+  return resolvePairRoute(lib, designs, coloByRowId, plans, new Map(), a, b)?.lengthM;
 }
 
 /** Tightest optical reach limit (`reachM > 0`) among cross-rack endpoints in `layout`, if any. */
@@ -597,15 +730,16 @@ export function crossTraces(
   lib: Library,
   designs: DesignLookup,
   layout: DcLayout,
-  plan = computeFloorPlan(layout),
+  plans?: FloorPlanInput,
   alreadyPruned = false,
 ): CrossTrace[] {
   const byPair = new Map<string, CrossTrace>();
-  const pairLens = new Map<string, number>();
   const pruned = alreadyPruned ? layout : pruneCrossCables(designs, layout, lib);
   const cables = pruned.crossCables ?? [];
   if (!cables.length) return [];
   const assignmentById = new Map(pruned.assignments.map((r) => [r.id, r]));
+  const { coloByRowId } = buildRowMaps(pruned);
+  const localPlans = new Map<string, FloorPlan>();
   // Cables whose ends lost their cross-rack mark (or rack / device) or no longer fit the port are not drawn.
   for (const c of cables) {
     const ia = c.from[0]?.assignmentId;
@@ -617,14 +751,23 @@ export function crossTraces(
     if (!t) {
       const a = assignmentById.get(x);
       const b = assignmentById.get(y);
-      const route = a && b ? clippedRackPairRoute(lib, designs, pruned, plan, a, b) : undefined;
+      const route = a && b ? resolvePairRoute(lib, designs, coloByRowId, plans, localPlans, a, b) : undefined;
       if (!a || !b || !route) continue;
-      t = { key, a, b, points: route.points, cables: 0, fibers: 0, ...(route.unrouted ? { unrouted: true } : {}) };
+      t = {
+        key,
+        a,
+        b,
+        ...(route.coloId !== undefined ? { coloId: route.coloId } : {}),
+        points: route.points,
+        lengthM: route.lengthM,
+        cables: 0,
+        fibers: 0,
+        ...(route.unrouted ? { unrouted: true } : {}),
+      };
       byPair.set(key, t);
-      pairLens.set(key, pairPointsLengthM(lib, designs, a, b, route.points));
     }
     const media = lib.cableMedia.get(c.mediaId);
-    const len = pairLens.get(key) ?? 0;
+    const len = t.lengthM;
     const reachLim = media && !isDirectAttach(media.type) && media.type !== 'power'
       ? crossEndsReachLimit(lib, designs, pruned, [...c.from, ...c.to], assignmentById)
       : undefined;
@@ -1032,25 +1175,36 @@ export function traceBundles(traces: { key: string; points: Pt[] }[]): TraceBund
 }
 
 /**
- * Estimated length (m) of every cable between a rack pair: up from each rack top into the trays (rack height at both
- * ends), along the trace's tray route on the plan, plus slack, rounded up to 0.5 m. Keyed by trace key.
+ * Estimated length (m) of every cable between a rack pair: up from each rack top (rack height at both ends), along the
+ * trace's tray route in the same colo or Manhattan distance between rack centres across colos, plus slack, rounded up
+ * to 0.5 m. Keyed by trace key.
  */
-export function crossPairLengths(lib: Library, designs: DesignLookup, layout: DcLayout, plan = computeFloorPlan(layout)): Map<string, number> {
+export function crossPairLengths(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  plans?: FloorPlanInput,
+): Map<string, number> {
   const out = new Map<string, number>();
-  for (const t of crossTraces(lib, designs, layout, plan)) {
-    out.set(t.key, pairPointsLengthM(lib, designs, t.a, t.b, t.points));
+  for (const t of crossTraces(lib, designs, layout, plans)) {
+    out.set(t.key, t.lengthM);
   }
   return out;
 }
 
-/** Warnings for cross-rack cables lacking a connected tray route across rows or exceeding `maxLengthM` / endpoint optical `reachM`. */
-export function crossCableWarnings(lib: Library, designs: DesignLookup, layout: DcLayout, plan = computeFloorPlan(layout)): string[] {
+/** Warnings for cross-rack cables lacking a connected tray route across rows (within a colo) or exceeding `maxLengthM` / endpoint optical `reachM`. */
+export function crossCableWarnings(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  plans?: FloorPlanInput,
+): string[] {
   const pruned = pruneCrossCables(designs, layout, lib);
   const cables = pruned.crossCables ?? [];
   if (!cables.length) return [];
-  const traces = crossTraces(lib, designs, pruned, plan, true);
+  const traces = crossTraces(lib, designs, pruned, plans, true);
   const assignmentById = new Map(pruned.assignments.map((x) => [x.id, x]));
-  const rowById = new Map((pruned.rows ?? []).map((r) => [r.id, r]));
+  const { rowById, coloByRowId } = buildRowMaps(pruned);
   const pairLabelCache = new Map<string, readonly [string, string]>();
   const getPairLabels = (pairKey: string): readonly [string, string] => {
     const cached = pairLabelCache.get(pairKey);
@@ -1058,8 +1212,8 @@ export function crossCableWarnings(lib: Library, designs: DesignLookup, layout: 
     const [ia, ib] = pairKey.split('|');
     const aObj = assignmentById.get(ia);
     const bObj = assignmentById.get(ib);
-    const rawA = aObj ? displayRackLabel(aObj, rowById.get(aObj.rowId)) : ia;
-    const rawB = bObj ? displayRackLabel(bObj, rowById.get(bObj.rowId)) : ib;
+    const rawA = aObj ? displayRackLabel(aObj, rowById.get(aObj.rowId), coloByRowId.get(aObj.rowId)) : ia;
+    const rawB = bObj ? displayRackLabel(bObj, rowById.get(bObj.rowId), coloByRowId.get(bObj.rowId)) : ib;
     const pair: readonly [string, string] =
       rawA.localeCompare(rawB, undefined, { numeric: true }) <= 0 ? [rawA, rawB] : [rawB, rawA];
     pairLabelCache.set(pairKey, pair);
@@ -1068,11 +1222,10 @@ export function crossCableWarnings(lib: Library, designs: DesignLookup, layout: 
   const lengths = new Map<string, number>();
   const out: string[] = [];
   for (const t of traces) {
-    const len = pairPointsLengthM(lib, designs, t.a, t.b, t.points);
-    lengths.set(t.key, len);
+    lengths.set(t.key, t.lengthM);
     if (t.unrouted) {
       const [aLabel, bLabel] = getPairLabels(t.key);
-      out.push(`${aLabel} ↔ ${bLabel}: no connected data tray route (${t.cables} cable${t.cables === 1 ? '' : 's'}, ${len} m direct fallback)`);
+      out.push(`${aLabel} ↔ ${bLabel}: no connected data tray route (${t.cables} cable${t.cables === 1 ? '' : 's'}, ${t.lengthM} m direct fallback)`);
     }
   }
   const byGroup = new Map<string, { pairKey: string; mediaName: string; len: number; detail: string; count: number }>();

@@ -33,6 +33,7 @@ import {
   LAYOUT_SCHEMA,
   type Aisle,
   type CableTray,
+  type Colo,
   type DcLayout,
   type Door,
   type RackAssignment,
@@ -3046,26 +3047,33 @@ function uRangesAvoidingExcluded(usedDesc: readonly number[], excludedSameCatOrR
 }
 
 interface ParsedRackLabel {
+  /** Prefix before the tile dash (`"C01-R01"` or `"R01"`). */
+  head: string;
   rowName: string;
   tileNum: number;
   padWidth: number;
 }
 
 function parseStandardRackLabel(label: string): ParsedRackLabel | undefined {
-  if (label.length < 4 || label.charCodeAt(0) !== 82) return undefined;
-  const dash = label.indexOf('-', 2);
-  if (dash < 2 || dash >= label.length - 1) return undefined;
-  for (let i = 1; i < dash; i++) {
-    const c = label.charCodeAt(i);
-    if (c < 48 || c > 57) return undefined;
-  }
+  if (label.length < 4) return undefined;
+  const tileDash = label.lastIndexOf('-');
+  if (tileDash < 2 || tileDash >= label.length - 1) return undefined;
   let tileNum = 0;
-  for (let i = dash + 1; i < label.length; i++) {
+  for (let i = tileDash + 1; i < label.length; i++) {
     const c = label.charCodeAt(i);
     if (c < 48 || c > 57) return undefined;
     tileNum = tileNum * 10 + (c - 48);
   }
-  return { rowName: label.slice(0, dash), tileNum, padWidth: label.length - dash - 1 };
+  const head = label.slice(0, tileDash);
+  const coloDash = head.lastIndexOf('-');
+  const rowPart = coloDash >= 0 ? head.slice(coloDash + 1) : head;
+  if (rowPart.length < 2 || rowPart.charCodeAt(0) !== 82) return undefined;
+  for (let i = 1; i < rowPart.length; i++) {
+    const c = rowPart.charCodeAt(i);
+    if (c < 48 || c > 57) return undefined;
+  }
+  if (coloDash === 0) return undefined;
+  return { head, rowName: rowPart, tileNum, padWidth: label.length - tileDash - 1 };
 }
 
 interface SlotRunSpec {
@@ -3129,7 +3137,7 @@ function compressSlotRunsToMatch(
         if (
           !prevP ||
           !nextP ||
-          nextP.rowName !== parsed.rowName ||
+          nextP.head !== parsed.head ||
           nextP.padWidth !== parsed.padWidth ||
           nextP.tileNum - prevP.tileNum !== wantStep
         ) {
@@ -3146,7 +3154,7 @@ function compressSlotRunsToMatch(
       const hi = parsed.tileNum > prevP.tileNum ? parsed.tileNum : prevP.tileNum;
       const loStr = String(lo).padStart(parsed.padWidth, '0');
       const hiStr = String(hi).padStart(parsed.padWidth, '0');
-      locPat = `${parsed.rowName}-{${loStr}-${hiStr}}`;
+      locPat = `${parsed.head}-{${loStr}-${hiStr}}`;
       i = endIdx + 1;
     } else {
       locPat = cur.location;
@@ -4929,10 +4937,11 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     swing: 'in',
   };
 
-  const baseLayout: DcLayout = {
-    schema: LAYOUT_SCHEMA,
-    id: options.layoutId ?? 'layout-1',
-    name: (options.layoutName ?? topo.name).trim() || 'Generated layout',
+  const colo: Colo = {
+    id: 'colo-1',
+    name: 'C01',
+    x: 0,
+    y: 0,
     room,
     whitespace,
     facilities: [],
@@ -4940,11 +4949,18 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     aisles,
     sequence,
     trays,
-    assignments: [],
     doors: [entryDoor],
   };
 
-  const plan: FloorPlan = computeFloorPlan(baseLayout);
+  const baseLayout: DcLayout = {
+    schema: LAYOUT_SCHEMA,
+    id: options.layoutId ?? 'layout-1',
+    name: (options.layoutName ?? topo.name).trim() || 'Generated layout',
+    colos: [colo],
+    assignments: [],
+  };
+
+  const plan: FloorPlan = computeFloorPlan(colo);
   const crossBandYById = new Map<string, number>();
   for (const b of plan.bands) {
     if (b.cross) crossBandYById.set(b.id, b.rect.y + b.rect.depthMm / 2);
@@ -4980,7 +4996,7 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
     let prevBaseLabel = '';
     let prevSuffix = 96;
     const allocUniqueRackLabel = (rowName: string, startTile: number): string => {
-      const base = rackLabel(rowName, startTile);
+      const base = rackLabel(colo.name, rowName, startTile);
       if (base !== prevBaseLabel) {
         prevBaseLabel = base;
         prevSuffix = 96;

@@ -1,5 +1,5 @@
 import type { PointerEvent } from 'react';
-import type { DcLayout, Door } from '../../domain/layout/types';
+import type { Colo, DcLayout, Door } from '../../domain/layout/types';
 import { doorSegment } from '../../domain/layout/doors';
 import { paint } from '../../theme/paint';
 import { useLabels } from './view-context';
@@ -7,7 +7,8 @@ import { useLabels } from './view-context';
 const SWING_LABEL = { in: 'swings in', out: 'swings out', 'slide-left': 'slides left', 'slide-right': 'slides right' } as const;
 
 interface Props {
-  layout: DcLayout;
+  colo?: Pick<Colo, 'room'>;
+  layout?: DcLayout;
   door: Door;
   selected: boolean;
   onPointerDown(e: PointerEvent<SVGElement>): void;
@@ -19,8 +20,8 @@ interface Props {
  * - slide left / right: the leaf drawn parallel to the wall just inside it, shifted off the opening, with an arrow.
  * An outside arrow and label mark it; the main entry is bolder and labelled "ENTRY".
  */
-export function DoorDrawing({ layout, door, selected, onPointerDown }: Props) {
-  const s = doorSegment(layout, door);
+export function DoorDrawing({ colo, layout, door, selected, onPointerDown }: Props) {
+  const s = doorSegment(colo ?? layout ?? { room: { widthMm: 20000, depthMm: 16000 } }, door);
   const len = door.widthMm;
   const entry = door.kind === 'entry';
   const swing = door.swing ?? 'in';

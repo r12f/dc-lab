@@ -11,7 +11,7 @@ import { buildRackBom } from '../bom/rack-bom';
 import { buildRackBomTree, treeLines } from '../bom/rack-bom-tree';
 import { bomToCsv, bomTreeToCsv } from '../bom/csv';
 import { lineTotalW } from '../bom/types';
-import { newFacility, newLayout } from '../layout/factory';
+import { newFacility, newLayout, withColo } from '../layout/factory';
 import { buildDcBom, buildDcBomGroups, computeDcMetrics } from '../layout/metrics';
 
 describe('CDU/Chiller pump power, repeatable cooling scaling, and DC floor facility BOM', () => {
@@ -168,18 +168,19 @@ describe('CDU/Chiller pump power, repeatable cooling scaling, and DC floor facil
     const designs = (id: string) => (id === rackDesign.id ? rackDesign : undefined);
 
     const baseLayout = {
-      ...newLayout('dc1', 'Hall 1'),
-      rows: [{ id: 'r1', name: 'Row 1', tileCount: 8, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 100, frontFacing: 'east' as const }],
-      sequence: ['r1'],
+      ...withColo(newLayout('dc1', 'Hall 1'), {
+        rows: [{ id: 'r1', name: 'Row 1', tileCount: 8, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 100, frontFacing: 'east' as const }],
+        sequence: ['r1'],
+        facilities: [
+          { ...newFacility('fpdu1', 'pdu', 0, 0), name: 'FPDU-1', deviceId: floorPdu.id, rowIds: ['r1'] },
+          { ...newFacility('fpdu2', 'pdu', 800, 0), name: 'FPDU-2', deviceId: floorPdu.id, rowIds: ['r1'] },
+          { ...newFacility('fcdu', 'cooling', 1600, 0), name: 'FCDU-1', deviceId: inRackCdu.id },
+          { ...newFacility('fch', 'cooling', 2400, 0), name: 'FCH-1', deviceId: inRowChiller.id },
+        ],
+      }),
       assignments: [
         { id: 'a1', rowId: 'r1', startTile: 0, designId: rackDesign.id, label: 'R1' },
         { id: 'a2', rowId: 'r1', startTile: 2, designId: rackDesign.id, label: 'R2' },
-      ],
-      facilities: [
-        { ...newFacility('fpdu1', 'pdu', 0, 0), name: 'FPDU-1', deviceId: floorPdu.id, rowIds: ['r1'] },
-        { ...newFacility('fpdu2', 'pdu', 800, 0), name: 'FPDU-2', deviceId: floorPdu.id, rowIds: ['r1'] },
-        { ...newFacility('fcdu', 'cooling', 1600, 0), name: 'FCDU-1', deviceId: inRackCdu.id },
-        { ...newFacility('fch', 'cooling', 2400, 0), name: 'FCH-1', deviceId: inRowChiller.id },
       ],
     };
 

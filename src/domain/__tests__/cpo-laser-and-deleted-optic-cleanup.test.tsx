@@ -16,7 +16,7 @@ import { newPlacement } from '../design/placement';
 import { computeRackMetrics } from '../design/metrics';
 import { buildRackBom } from '../bom/rack-bom';
 import { buildRackBomTree } from '../bom/rack-bom-tree';
-import { newLayout, newRow } from '../layout/factory';
+import { newLayout, newRow, withColo } from '../layout/factory';
 import { buildDcBom, computeDcMetrics } from '../layout/metrics';
 import { parseVirtual } from '../topo/virtual';
 import { topoHardware } from '../topo/hardware';
@@ -167,9 +167,10 @@ describe('CPO ELSFP laser module resolution, cage heat-sink filtering, and delet
 
     // 6. DC Layout BOM & metrics aggregate the ELSFP laser modules across assigned racks:
     const layout = {
-      ...newLayout('hall-1', 'Hall 1'),
-      rows: [newRow('row-1', 'Row 1')],
-      sequence: ['row-1'],
+      ...withColo(newLayout('hall-1', 'Hall 1'), {
+        rows: [newRow('row-1', 'Row 1')],
+        sequence: ['row-1'],
+      }),
       assignments: [
         { id: 'a1', rowId: 'row-1', startTile: 0, designId: rackDesign.id, label: 'Row1-01' },
         { id: 'a2', rowId: 'row-1', startTile: 1, designId: rackDesign.id, label: 'Row1-02' },

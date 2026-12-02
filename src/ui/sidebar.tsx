@@ -10,14 +10,18 @@ interface Props {
   title: string;
   items: SidebarItem[];
   selectedId?: string;
+  /** Optional secondary active id for sub-items (e.g. active colo under the selected DC layout). */
+  activeSubId?: string;
   onSelect(id: string): void;
   onNew?(): void;
   onDuplicate?(id: string): void;
   /** False for items that cannot be duplicated (Generic items); the duplicate button is disabled with the reason. */
   canDuplicate?(id: string): boolean;
+  cannotDuplicateReason?: string;
   onDelete?(id: string): void;
   /** False for items that cannot be deleted (built-ins); the delete button is disabled with the reason. */
   canDelete?(id: string): boolean;
+  cannotDeleteReason?: string;
   /** Rendered under the title (forms, palettes). */
   header?: ReactNode;
   /** Rendered under the action bar. */
@@ -28,6 +32,8 @@ interface Props {
   filterable?: boolean;
   /** Folders start collapsed (folders holding the selected item still open). */
   defaultCollapsed?: boolean;
+  /** Items with children start expanded (e.g. DC › colo tree). */
+  defaultExpandItems?: boolean;
 }
 
 interface TreeProps {
@@ -35,21 +41,29 @@ interface TreeProps {
   depth: number;
   ancestorKeys: readonly string[];
   selectedId?: string;
+  activeSubId?: string;
   /** Explicit open/closed overrides for folder keys. */
   folderOpen: ReadonlyMap<string, boolean>;
   defaultCollapsed: boolean;
+  defaultExpandItems: boolean;
   /** Folder keys on the path to the selected item. */
   selectedPath: ReadonlySet<string>;
-  /** Items whose children are shown. */
-  expanded: ReadonlySet<string>;
+  /** Explicit open/closed overrides for items with children. */
+  itemOpen: ReadonlyMap<string, boolean>;
   forceOpen: boolean;
   onToggle(key: string, currentlyOpen: boolean, ancestorKeys: readonly string[]): void;
-  onExpand(id: string): void;
+  onExpand(id: string, currentlyOpen: boolean): void;
   onSelect(id: string): void;
 }
 
-function ItemRow({ item, depth, selectedId, open, onExpand, onSelect }: {
-  item: SidebarItem; depth: number; selectedId?: string; open: boolean; onExpand(id: string): void; onSelect(id: string): void;
+function ItemRow({ item, depth, selectedId, activeSubId, open, onExpand, onSelect }: {
+  item: SidebarItem;
+  depth: number;
+  selectedId?: string;
+  activeSubId?: string;
+  open: boolean;
+  onExpand(id: string, currentlyOpen: boolean): void;
+  onSelect(id: string): void;
 }) {
   const kids = item.children ?? [];
   const pad = 12 + depth * 12;
@@ -57,13 +71,13 @@ function ItemRow({ item, depth, selectedId, open, onExpand, onSelect }: {
     <>
       <div className={`sidebar-item ${item.id === selectedId ? 'active' : ''}`} style={{ paddingLeft: pad }} onClick={() => onSelect(item.id)}>
         {kids.length > 0
-          ? <span className="caret" onClick={(e) => { e.stopPropagation(); onExpand(item.id); }}>{open ? '▾' : '▸'}</span>
+          ? <span className="caret" onClick={(e) => { e.stopPropagation(); onExpand(item.id, open); }}>{open ? '▾' : '▸'}</span>
           : <span className="caret" />}
         <span className="sidebar-item-name">{item.name}</span>
         {item.badge && <span className="badge">{item.badge}</span>}
       </div>
       {open && kids.map((c) => (
-        <div key={c.id} className={`sidebar-item sidebar-subitem ${c.id === selectedId ? 'active' : ''}`}
+        <div key={c.id} className={`sidebar-item sidebar-subitem ${c.id === selectedId || c.id === activeSubId ? 'active' : ''}`}
           style={{ paddingLeft: pad + 26 }} onClick={() => onSelect(c.id)}>
           <span className="sidebar-item-name">{c.name}</span>
           {c.badge && <span className="badge">{c.badge}</span>}
@@ -74,7 +88,21 @@ function ItemRow({ item, depth, selectedId, open, onExpand, onSelect }: {
 }
 
 function Tree(props: TreeProps) {
-  const { node, depth, ancestorKeys, selectedId, folderOpen, defaultCollapsed, selectedPath, expanded, forceOpen, onExpand, onSelect } = props;
+  const {
+    node,
+    depth,
+    ancestorKeys,
+    selectedId,
+    activeSubId,
+    folderOpen,
+    defaultCollapsed,
+    defaultExpandItems,
+    selectedPath,
+    itemOpen,
+    forceOpen,
+    onExpand,
+    onSelect,
+  } = props;
   const indent = { paddingLeft: 12 + depth * 12 };
   return (
     <>
@@ -92,10 +120,26 @@ function Tree(props: TreeProps) {
           </div>
         );
       })}
-      {node.items.map((i) => (
-        <ItemRow key={i.id} item={i} depth={depth} selectedId={selectedId} onExpand={onExpand} onSelect={onSelect}
-          open={forceOpen || expanded.has(i.id) || (!!selectedId && i.children?.some((c) => c.id === selectedId)) || false} />
-      ))}
+      {node.items.map((i) => {
+        const hasSelectedChild = Boolean(
+          (selectedId && i.children?.some((c) => c.id === selectedId)) ||
+          (activeSubId && i.children?.some((c) => c.id === activeSubId)),
+        );
+        const baseOpen = defaultExpandItems || hasSelectedChild;
+        const open = forceOpen || (defaultExpandItems ? (itemOpen.get(i.id) ?? true) : ((itemOpen.get(i.id) ?? false) || baseOpen));
+        return (
+          <ItemRow
+            key={i.id}
+            item={i}
+            depth={depth}
+            selectedId={selectedId}
+            activeSubId={activeSubId}
+            onExpand={onExpand}
+            onSelect={onSelect}
+            open={open}
+          />
+        );
+      })}
     </>
   );
 }
@@ -113,21 +157,42 @@ function ChevronsIcon({ out = false }: { out?: boolean }) {
 
 /** Filterable, collapsible tree of items with New / Duplicate / Delete actions. */
 export function Sidebar(props: Props) {
-  const { title, items, selectedId, onSelect, onNew, onDuplicate, canDuplicate, onDelete, canDelete, header, footer, emptyText, filterable, lower, defaultCollapsed = false } = props;
+  const {
+    title,
+    items,
+    selectedId,
+    activeSubId,
+    onSelect,
+    onNew,
+    onDuplicate,
+    canDuplicate,
+    cannotDuplicateReason = 'Generic items cannot be duplicated',
+    onDelete,
+    canDelete,
+    cannotDeleteReason = 'Built-in items cannot be deleted',
+    header,
+    footer,
+    emptyText,
+    filterable,
+    lower,
+    defaultCollapsed = false,
+    defaultExpandItems = false,
+  } = props;
   const listHeight = usePreferences((s) => s.sidebarListHeight);
   const setListHeight = usePreferences((s) => s.setSidebarListHeight);
   const [filter, setFilter] = useState('');
   const [folderOpen, setFolderOpen] = useState<ReadonlyMap<string, boolean>>(() => new Map());
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [itemOpen, setItemOpen] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const visible = items.filter((i) => matchesFilter(i, filter));
   const selected = items.flatMap((i) => [i, ...(i.children ?? [])]).find((i) => i.id === selectedId);
   const selectedOwner = items.find((i) => i.id === selectedId || i.children?.some((c) => c.id === selectedId));
   const selectedPathKeys = (selectedOwner?.path ?? []).map((_, n, p) => `/${p.slice(0, n + 1).join('/')}`);
   const selectedPath = new Set(selectedPathKeys);
 
-  const selectionSig = `${selectedId ?? ''}\u0000${selectedPathKeys.join('\u0000')}`;
+  const selectionSig = `${selectedId ?? ''}\u0000${activeSubId ?? ''}\u0000${selectedPathKeys.join('\u0000')}`;
   const [prevSelectionSig, setPrevSelectionSig] = useState(selectionSig);
   let activeFolderOpen = folderOpen;
+  let activeItemOpen = itemOpen;
   if (prevSelectionSig !== selectionSig) {
     setPrevSelectionSig(selectionSig);
     if (selectedId !== undefined && selectedPathKeys.some((k) => folderOpen.get(k) === false)) {
@@ -138,9 +203,20 @@ export function Sidebar(props: Props) {
       activeFolderOpen = next;
       setFolderOpen(next);
     }
+    if (selectedOwner && itemOpen.get(selectedOwner.id) === false && selectedOwner.children?.some((c) => c.id === selectedId || c.id === activeSubId)) {
+      const next = new Map(itemOpen);
+      next.delete(selectedOwner.id);
+      activeItemOpen = next;
+      setItemOpen(next);
+    }
   }
 
-  const expand = (id: string) => setExpanded((x) => { const n = new Set(x); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const expand = (id: string, currentlyOpen: boolean) =>
+    setItemOpen((cur) => {
+      const next = new Map(cur);
+      next.set(id, !currentlyOpen);
+      return next;
+    });
   const toggle = (key: string, currentlyOpen: boolean, ancestorKeys: readonly string[]) =>
     setFolderOpen((c) => {
       const next = new Map(c);
@@ -154,7 +230,9 @@ export function Sidebar(props: Props) {
 
   const tree = buildTree(visible);
   const allFolderKeys = new Set<string>();
+  const allExpandableItemIds: string[] = [];
   for (const item of items) {
+    if (item.children?.length) allExpandableItemIds.push(item.id);
     for (let n = 0; n < item.path.length; n += 1) {
       allFolderKeys.add(`/${item.path.slice(0, n + 1).join('/')}`);
     }
@@ -162,7 +240,11 @@ export function Sidebar(props: Props) {
   /** Explicitly opens (or closes) every folder in the sidebar. */
   const setAll = (open: boolean) => {
     setFolderOpen(new Map([...allFolderKeys].map((k) => [k, open])));
-    if (!open) setExpanded(new Set());
+    if (defaultExpandItems) {
+      setItemOpen(new Map(allExpandableItemIds.map((id) => [id, open])));
+    } else if (!open) {
+      setItemOpen(new Map());
+    }
   };
 
   return (
@@ -173,13 +255,13 @@ export function Sidebar(props: Props) {
           {onNew && <Button variant="primary" onClick={onNew}>+ New</Button>}
           {onDuplicate && (
             <Button className="btn-icon" aria-label="Duplicate"
-              title={!selected ? 'Duplicate (select an item)' : canDuplicate && !canDuplicate(selected.id) ? 'Generic items cannot be duplicated' : `Duplicate "${selected.name}"`}
+              title={!selected ? 'Duplicate (select an item)' : canDuplicate && !canDuplicate(selected.id) ? cannotDuplicateReason : `Duplicate "${selected.name}"`}
               disabled={!selected || (!!canDuplicate && !canDuplicate(selected.id))}
               onClick={() => selected && (!canDuplicate || canDuplicate(selected.id)) && onDuplicate(selected.id)}>⧉</Button>
           )}
           {onDelete && (
             <Button className="btn-icon" variant="danger" aria-label="Delete"
-              title={!selected ? 'Delete (select an item)' : canDelete && !canDelete(selected.id) ? 'Built-in items cannot be deleted' : `Delete "${selected.name}"`}
+              title={!selected ? 'Delete (select an item)' : canDelete && !canDelete(selected.id) ? cannotDeleteReason : `Delete "${selected.name}"`}
               disabled={!selected || (!!canDelete && !canDelete(selected.id))}
               onClick={() => selected && confirm(`Delete "${selected.name}"?`) && onDelete(selected.id)}>✕</Button>
           )}
@@ -198,8 +280,9 @@ export function Sidebar(props: Props) {
             )}
             <div className="sidebar-list">
               {visible.length === 0 && <p className="muted pad">{items.length ? 'No matches.' : emptyText ?? 'Nothing here yet.'}</p>}
-              <Tree node={tree} depth={0} ancestorKeys={[]} selectedId={selectedId} folderOpen={activeFolderOpen} defaultCollapsed={defaultCollapsed}
-                selectedPath={selectedPath} expanded={expanded} forceOpen={!!filter} onToggle={toggle} onExpand={expand} onSelect={onSelect} />
+              <Tree node={tree} depth={0} ancestorKeys={[]} selectedId={selectedId} activeSubId={activeSubId}
+                folderOpen={activeFolderOpen} defaultCollapsed={defaultCollapsed} defaultExpandItems={defaultExpandItems}
+                selectedPath={selectedPath} itemOpen={activeItemOpen} forceOpen={!!filter} onToggle={toggle} onExpand={expand} onSelect={onSelect} />
             </div>
           </>
         );

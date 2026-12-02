@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react';
 import type { Library } from '../../domain/library/library';
-import type { DcLayout, RackAssignment, Row } from '../../domain/layout/types';
+import { buildRowMaps, type Colo, type DcLayout, type RackAssignment, type Row } from '../../domain/layout/types';
 import { displayRackLabel, displayRowName } from '../../domain/layout/assign';
 import { assignmentAt, formatTiles, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
 import { computeRackMetrics, type RackMetrics } from '../../domain/design/metrics';
@@ -41,6 +41,7 @@ const EMPTY_POWER_MAP: ReadonlyMap<string, number> = new Map();
 interface ItRackOption {
   readonly id: string;
   readonly rowId: string;
+  readonly coloId: string | undefined;
   readonly text: string;
   readonly search: string;
 }
@@ -48,6 +49,7 @@ interface ItRackOption {
 interface LayoutRackData {
   readonly index: AssignmentIndex;
   readonly rowById: ReadonlyMap<string, Row>;
+  readonly coloByRowId: ReadonlyMap<string, Colo>;
   readonly roleOf: (a: RackAssignment) => RackRole;
   readonly crossPower: ReadonlyMap<string, number>;
   readonly labelCounts: ReadonlyMap<string, number>;
@@ -56,7 +58,7 @@ interface LayoutRackData {
 
 function buildLayoutRackData(lib: Library, designs: DesignLookup, layout: DcLayout): LayoutRackData {
   const index = buildAssignmentIndex(layout);
-  const rowById = new Map((layout.rows ?? []).map((r) => [r.id, r]));
+  const { rowById, coloByRowId } = buildRowMaps(layout);
   const roleByDesign = new Map<string, RackRole>();
   const roleOf = (a: RackAssignment): RackRole => {
     let r = roleByDesign.get(a.designId);
@@ -76,15 +78,17 @@ function buildLayoutRackData(lib: Library, designs: DesignLookup, layout: DcLayo
     if (trimmed) labelCounts.set(trimmed, (labelCounts.get(trimmed) ?? 0) + 1);
     if (roleOf(a) !== 'it') continue;
     const row = rowById.get(a.rowId);
-    const text = `${displayRackLabel(a, row)} · ${displayRowName(row)}`;
+    const colo = coloByRowId.get(a.rowId);
+    const text = `${displayRackLabel(a, row, colo)} · ${displayRowName(row)}`;
     itRacks.push({
       id: a.id,
       rowId: a.rowId,
+      coloId: colo?.id,
       text,
       search: text.toLowerCase(),
     });
   }
-  return { index, rowById, roleOf, crossPower, labelCounts, itRacks };
+  return { index, rowById, coloByRowId, roleOf, crossPower, labelCounts, itRacks };
 }
 
 function validateRackLabelFast(
@@ -125,12 +129,20 @@ function ServesEditor({
     [lib, designs, layout, infra, rackData.index],
   );
   const infraRow = rackData.rowById.get(infra.rowId);
+  const infraColo = rackData.coloByRowId.get(infra.rowId);
   const infraRowName = displayRowName(infraRow, infra.rowId);
-  const hasOtherRowRacks = useMemo(
-    () => rackData.itRacks.some((r) => r.rowId !== infra.rowId),
-    [rackData.itRacks, infra.rowId],
+  const coloItRacks = useMemo(
+    () =>
+      infraColo
+        ? rackData.itRacks.filter((r) => r.coloId === infraColo.id || served.has(r.id))
+        : rackData.itRacks,
+    [rackData.itRacks, infraColo, served],
   );
-  const hasMultiRowScope = rackData.itRacks.length > SERVES_LOCAL_SCOPE_THRESHOLD && hasOtherRowRacks;
+  const hasOtherRowRacks = useMemo(
+    () => coloItRacks.some((r) => r.rowId !== infra.rowId),
+    [coloItRacks, infra.rowId],
+  );
+  const hasMultiRowScope = coloItRacks.length > SERVES_LOCAL_SCOPE_THRESHOLD && hasOtherRowRacks;
 
   const [scopeOverride, setScopeOverride] = useState<'row' | 'all'>();
   const scope: 'row' | 'all' = hasMultiRowScope ? (scopeOverride ?? 'row') : 'all';
@@ -146,14 +158,14 @@ function ServesEditor({
 
   const localItRacks = useMemo(
     () =>
-      rackData.itRacks.filter(
+      coloItRacks.filter(
         (r) => r.rowId === infra.rowId || served.has(r.id) || pinnedCrossRowIds.has(r.id),
       ),
-    [rackData.itRacks, infra.rowId, served, pinnedCrossRowIds],
+    [coloItRacks, infra.rowId, served, pinnedCrossRowIds],
   );
 
   const q = query.trim().toLowerCase();
-  const baseList = scope === 'row' ? localItRacks : rackData.itRacks;
+  const baseList = scope === 'row' ? localItRacks : coloItRacks;
   const filtered = useMemo(
     () => (q ? baseList.filter((r) => r.search.includes(q)) : baseList),
     [baseList, q],
@@ -161,9 +173,9 @@ function ServesEditor({
   const allMatchesCount = useMemo(
     () =>
       scope === 'row' && q && filtered.length === 0
-        ? rackData.itRacks.reduce((n, r) => n + (r.search.includes(q) ? 1 : 0), 0)
+        ? coloItRacks.reduce((n, r) => n + (r.search.includes(q) ? 1 : 0), 0)
         : 0,
-    [scope, q, filtered.length, rackData.itRacks],
+    [scope, q, filtered.length, coloItRacks],
   );
 
   const virtualized = filtered.length > SERVES_VIRTUAL_THRESHOLD;
@@ -188,7 +200,7 @@ function ServesEditor({
     editor.setServes(infra.id, [...next]);
   };
 
-  const showFilter = rackData.itRacks.length > 8;
+  const showFilter = coloItRacks.length > 8;
 
   return (
     <div className="card">
@@ -232,8 +244,8 @@ function ServesEditor({
                 },
                 {
                   value: 'all',
-                  label: `All rows (${rackData.itRacks.length})`,
-                  title: 'Show all IT racks across every row in the layout',
+                  label: `All rows (${coloItRacks.length})`,
+                  title: 'Show all IT racks across every row in this colo',
                 },
               ]}
             />
@@ -252,14 +264,14 @@ function ServesEditor({
           )}
         </div>
       )}
-      {rackData.itRacks.length === 0 ? (
+      {coloItRacks.length === 0 ? (
         <p className="muted">No IT racks placed yet.</p>
       ) : (
         <div
           ref={listRef}
           className="serves-list"
           role="group"
-          aria-label={`IT racks served by ${displayRackLabel(infra, infraRow)}`}
+          aria-label={`IT racks served by ${displayRackLabel(infra, infraRow, infraColo)}`}
           onScroll={virtualized ? (e) => setScrollTop(e.currentTarget.scrollTop ?? 0) : undefined}
         >
           {filtered.length === 0 ? (

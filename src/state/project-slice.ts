@@ -131,9 +131,11 @@ function pruneVariantRefs(
   let layoutsChanged = false;
   const layouts = project.layouts.map((l) => {
     let next = l;
-    if (next.facilities.length > 0) {
+    let colosChanged = false;
+    const colos = next.colos.map((c) => {
+      if (c.facilities.length === 0) return c;
       let facChanged = false;
-      const facilities = next.facilities.map((f) => {
+      const facilities = c.facilities.map((f) => {
         const legacyItemId = (f as { itemId?: string }).itemId;
         if (!legacyItemId || !shouldDropVariant(legacyItemId)) return f;
         facChanged = true;
@@ -141,8 +143,11 @@ function pruneVariantRefs(
         void _i;
         return rest;
       });
-      if (facChanged) next = { ...next, facilities };
-    }
+      if (!facChanged) return c;
+      colosChanged = true;
+      return { ...c, facilities };
+    });
+    if (colosChanged) next = { ...next, colos };
     const bomItems = cleanBomPicks(next.bomItems, deletedTypeId, shouldDropVariant);
     const bomSiAdjustable = cleanBomSiAdjustable(next.bomSiAdjustable, deletedTypeId, shouldDropVariant);
     if (bomItems !== next.bomItems || bomSiAdjustable !== next.bomSiAdjustable) {
@@ -296,15 +301,20 @@ function syncLayoutCrossCables(project: Project, deletedCableMediaId?: string, b
   let layoutsChanged = false;
   const layouts = project.layouts.map((l) => {
     let next = pruneCrossCables(designs, l, lib);
-    if (next.facilities.length > 0) {
+    let colosChanged = false;
+    const colos = next.colos.map((c) => {
+      if (c.facilities.length === 0) return c;
       let facChanged = false;
-      const facilities = next.facilities.map((f) => {
+      const facilities = c.facilities.map((f) => {
         const nf = normalizeFacilityForKind(lib, f);
         if (nf !== f) facChanged = true;
         return nf;
       });
-      if (facChanged) next = { ...next, facilities };
-    }
+      if (!facChanged) return c;
+      colosChanged = true;
+      return { ...c, facilities };
+    });
+    if (colosChanged) next = { ...next, colos };
     if (deletedCableMediaId && next.crossCables?.some((c) => c.mediaId === deletedCableMediaId)) {
       next = { ...next, crossCables: next.crossCables.filter((c) => c.mediaId !== deletedCableMediaId) };
     }
@@ -506,8 +516,15 @@ export function cascadeCatalogRemoval(
 
   if (key === 'devices') {
     const layouts = nextProject.layouts.map((l) =>
-      l.facilities.some((f) => f.deviceId === id)
-        ? { ...l, facilities: l.facilities.map((f) => (f.deviceId === id ? { ...f, deviceId: undefined } : f)) }
+      l.colos.some((c) => c.facilities.some((f) => f.deviceId === id))
+        ? {
+            ...l,
+            colos: l.colos.map((c) =>
+              c.facilities.some((f) => f.deviceId === id)
+                ? { ...c, facilities: c.facilities.map((f) => (f.deviceId === id ? { ...f, deviceId: undefined } : f)) }
+                : c,
+            ),
+          }
         : l,
     );
     if (layouts.some((l, i) => l !== nextProject.layouts[i])) {

@@ -113,8 +113,8 @@ describe('Rack Designer CableEditor bound-port Quantity and manual Length m = 0 
     expect(csv).toContain('2,800G OSFP AEC 1 m,Cable,Acme SKU-AEC-800,1,,20,20,');
 
     const layout = newLayout('dc1', 'DC 1');
-    layout.rows = [{ id: 'row1', name: 'Row 1', tileCount: 2, tileWidthMm: 600, tileDepthMm: 1000, powerBudgetKw: 50, frontFacing: 'east' }];
-    layout.sequence = ['row1'];
+    layout.colos[0]!.rows = [{ id: 'row1', name: 'Row 1', tileCount: 2, tileWidthMm: 600, tileDepthMm: 1000, powerBudgetKw: 50, frontFacing: 'east' }];
+    layout.colos[0]!.sequence = ['row1'];
     layout.assignments = [{ id: 'a1', rowId: 'row1', startTile: 0, designId: 'd1', label: 'R1' }];
     const dcLine = buildDcBom(lib, (id) => (id === 'd1' ? design : undefined), layout).find((l) => l.itemTypeId === 'aec-800g')!;
     expect(dcLine).toMatchObject({ qty: 1, unitW: 20 });

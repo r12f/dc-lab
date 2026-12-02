@@ -15,7 +15,7 @@ import { buildRackBom } from '../bom/rack-bom';
 import { buildRackBomTree, treeLines } from '../bom/rack-bom-tree';
 import { bomToCsv } from '../bom/csv';
 import { lineTotalW } from '../bom/types';
-import { newLayout } from '../layout/factory';
+import { newLayout, withColo } from '../layout/factory';
 import { addRowAfter } from '../layout/insert';
 import { assignTiles } from '../layout/assign';
 import { planCrossCables } from '../layout/cross-cables';
@@ -113,10 +113,9 @@ function buildClusterHall(designs: (id: string) => RackDesign | undefined): {
   srvRack2Id: string;
 } {
   const r1 = addRowAfter(newLayout('cluster-hall', 'Cluster Hall'));
-  let layout: DcLayout = {
-    ...r1.layout,
-    rows: r1.layout.rows.map((r) => ({ ...r, tileCount: 3, powerBudgetKw: 400 })),
-  };
+  let layout: DcLayout = withColo(r1.layout, {
+    rows: r1.layout.colos[0]!.rows.map((r) => ({ ...r, tileCount: 3, powerBudgetKw: 400 })),
+  });
   layout = assignTiles(lib, designs, layout, [{ rowId: r1.id, tile: 0 }], 'switch-rack').layout;
   layout = assignTiles(
     lib,
@@ -327,10 +326,9 @@ describe('Breakout port-attached cable (`portcable:*`) DC BOM quantities and act
     const designs = (id: string) => (id === srvA.id ? srvA : id === srvB.id ? srvB : undefined);
 
     const r1 = addRowAfter(newLayout('sku-hall', 'SKU Hall'));
-    let layout: DcLayout = {
-      ...r1.layout,
-      rows: r1.layout.rows.map((r) => ({ ...r, tileCount: 2 })),
-    };
+    let layout: DcLayout = withColo(r1.layout, {
+      rows: r1.layout.colos[0]!.rows.map((r) => ({ ...r, tileCount: 2 })),
+    });
     layout = assignTiles(lib, designs, layout, [{ rowId: r1.id, tile: 0 }], srvA.id).layout;
     layout = assignTiles(lib, designs, layout, [{ rowId: r1.id, tile: 1 }], srvB.id).layout;
 

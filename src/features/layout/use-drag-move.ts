@@ -1,6 +1,7 @@
 import { useRef, useState, type PointerEvent } from 'react';
 import type { Library } from '../../domain/library/library';
-import type { DcLayout } from '../../domain/layout/types';
+import { findColo, updateColo, type DcLayout } from '../../domain/layout/types';
+import { newColo } from '../../domain/layout/factory';
 import { computeFloorPlan, nearestBand, reorderTo, rowOrder } from '../../domain/layout/floor-plan';
 import { clampToRoom, snap } from '../../domain/layout/geometry';
 import { clampDoor, nearestWallSpot } from '../../domain/layout/doors';
@@ -44,9 +45,10 @@ export const aisleWidth = (w: number, d: number) => Math.max(300, snap(w + d));
  * - aisle width handle: its east edge (a cross aisle's south edge) resized, snapped to 100 mm, at least 300 mm.
  * `preview` is the layout as it would be after release; render it while dragging.
  */
-export function useDragMove(lib: Library, designs: DesignLookup, layout: DcLayout, editor: LayoutEditor) {
+export function useDragMove(lib: Library, designs: DesignLookup, layout: DcLayout, editor: LayoutEditor, coloId?: string) {
   const pressRef = useRef<Drag | undefined>(undefined);
   const [drag, setDrag] = useState<Drag>();
+  const colo = findColo(layout, coloId) ?? newColo();
 
   const start = (kind: DragKind, id: string, ids: string[] = [id]) => (e: PointerEvent<SVGElement>) => {
     if (e.button !== 0) return;
@@ -73,9 +75,9 @@ export function useDragMove(lib: Library, designs: DesignLookup, layout: DcLayou
 
   /** Whole rows / tiles a rack drag has moved: the row nearest the pointer vs the pressed rack's row. */
   const rackStep = (d: Drag): { dRow: number; dTile: number } => {
-    const plan = computeFloorPlan(layout);
+    const plan = computeFloorPlan(colo);
     const a = layout.assignments.find((x) => x.id === d.id);
-    const order = rowOrder(layout);
+    const order = rowOrder(colo);
     const from = order.findIndex((r) => r.id === a?.rowId);
     const row = order[from];
     const fromRect = row && plan.rects.get(row.id);
@@ -100,29 +102,45 @@ export function useDragMove(lib: Library, designs: DesignLookup, layout: DcLayou
     if (!d?.moved) return layout;
     const dx = d.x - d.x0;
     const dy = d.y - d.y0;
-    const plan = computeFloorPlan(layout);
+    const plan = computeFloorPlan(colo);
     switch (d.kind) {
       case 'row':
       case 'aisle': {
         const r = plan.rects.get(d.id);
         // The band's own centre, moved with the pointer, picks the row block and the slot in it.
-        return r ? { ...layout, sequence: reorderTo(layout, d.id, r.x + r.widthMm / 2 + dx, r.y + Math.min(r.depthMm, 2000) / 2 + dy) } : layout;
+        return r
+          ? updateColo(layout, colo.id, (c) => ({
+              ...c,
+              sequence: reorderTo(c, d.id, r.x + r.widthMm / 2 + dx, r.y + Math.min(r.depthMm, 2000) / 2 + dy),
+            }))
+          : layout;
       }
       case 'tray': {
-        const t = layout.trays.find((x) => x.id === d.id);
+        const t = colo.trays.find((x) => x.id === d.id);
         // Floating trays slide north–south only (they always run across the rows).
         if (t?.floating) {
-          const y = Math.max(0, Math.min(layout.room.depthMm - t.widthMm, snap((t.y ?? 0) + dy)));
-          return { ...layout, trays: layout.trays.map((x) => (x.id === d.id ? { ...x, y } : x)) };
+          const y = Math.max(0, Math.min(colo.room.depthMm - t.widthMm, snap((t.y ?? 0) + dy)));
+          return updateColo(layout, colo.id, (c) => ({
+            ...c,
+            trays: c.trays.map((x) => (x.id === d.id ? { ...x, y } : x)),
+          }));
         }
         const overId = nearestBand(plan, d.x, d.y);
-        return overId ? { ...layout, trays: layout.trays.map((x) => (x.id === d.id ? { ...x, overId, offsetMm: x.overId === overId ? x.offsetMm : undefined } : x)) } : layout;
+        return overId
+          ? updateColo(layout, colo.id, (c) => ({
+              ...c,
+              trays: c.trays.map((x) => (x.id === d.id ? { ...x, overId, offsetMm: x.overId === overId ? x.offsetMm : undefined } : x)),
+            }))
+          : layout;
       }
       case 'aisle-width': {
-        const a = layout.aisles.find((x) => x.id === d.id);
+        const a = colo.aisles.find((x) => x.id === d.id);
         if (!a) return layout;
         const widthMm = aisleWidth(a.widthMm, a.cross ? dy : dx);
-        return { ...layout, aisles: layout.aisles.map((x) => (x.id === d.id ? { ...x, widthMm } : x)) };
+        return updateColo(layout, colo.id, (c) => ({
+          ...c,
+          aisles: c.aisles.map((x) => (x.id === d.id ? { ...x, widthMm } : x)),
+        }));
       }
       case 'assignment': {
         const s = rackStep(d);
@@ -130,15 +148,19 @@ export function useDragMove(lib: Library, designs: DesignLookup, layout: DcLayou
         return r.error ? layout : r.layout;
       }
       case 'facility':
-        return {
-          ...layout,
-          facilities: layout.facilities.map((f) => (f.id === d.id
-            ? { ...f, ...clampToRoom(layout, snap(f.x + dx), snap(f.y + dy), f.widthMm, f.depthMm) } : f)),
-        };
+        return updateColo(layout, colo.id, (c) => ({
+          ...c,
+          facilities: c.facilities.map((f) =>
+            f.id === d.id ? { ...f, ...clampToRoom(c, snap(f.x + dx), snap(f.y + dy), f.widthMm, f.depthMm) } : f,
+          ),
+        }));
       case 'door': {
         // Doors slide along the walls: the pointer picks the nearest wall and the spot on it.
-        const spot = nearestWallSpot(layout, d.x, d.y, layout.doors.find((x) => x.id === d.id)?.widthMm ?? 0);
-        return { ...layout, doors: layout.doors.map((x) => (x.id === d.id ? clampDoor(layout, { ...x, ...spot }) : x)) };
+        const spot = nearestWallSpot(colo, d.x, d.y, colo.doors.find((x) => x.id === d.id)?.widthMm ?? 0);
+        return updateColo(layout, colo.id, (c) => ({
+          ...c,
+          doors: c.doors.map((x) => (x.id === d.id ? clampDoor(c, { ...x, ...spot }) : x)),
+        }));
       }
     }
     return layout;
@@ -153,22 +175,23 @@ export function useDragMove(lib: Library, designs: DesignLookup, layout: DcLayou
     if (!d?.moved) return false;
     setDrag(undefined);
     const p = computePreview(d);
-    if (d.kind === 'row' || d.kind === 'aisle') editor.setSequence(p.sequence);
+    const pc = findColo(p, colo.id) ?? colo;
+    if (d.kind === 'row' || d.kind === 'aisle') editor.setSequence(pc.sequence);
     else if (d.kind === 'tray') {
-      const t = p.trays.find((x) => x.id === d.id);
+      const t = pc.trays.find((x) => x.id === d.id);
       if (t?.floating) editor.moveFloatingTray(d.id, t.y ?? 0);
       else if (t?.overId) editor.moveTray(d.id, t.overId);
     } else if (d.kind === 'aisle-width') {
-      const a = p.aisles.find((x) => x.id === d.id);
+      const a = pc.aisles.find((x) => x.id === d.id);
       if (a) editor.updateElement('aisles', d.id, { widthMm: a.widthMm });
     } else if (d.kind === 'assignment') {
       const s = rackStep(d);
       editor.moveRacks(d.ids, s.dRow, s.dTile);
     } else if (d.kind === 'door') {
-      const door = p.doors.find((x) => x.id === d.id);
+      const door = pc.doors.find((x) => x.id === d.id);
       if (door) editor.moveDoor(d.id, door.wall, door.offsetMm);
     } else {
-      const f = p.facilities.find((x) => x.id === d.id);
+      const f = pc.facilities.find((x) => x.id === d.id);
       if (f) editor.moveFacility(d.id, f.x, f.y);
     }
     return true;

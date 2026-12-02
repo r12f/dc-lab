@@ -4,6 +4,7 @@ import { Library } from '../library/library';
 import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { emptyProject } from '../project/types';
 import type { RackDesign } from '../design/types';
+import { newLayout } from '../layout/factory';
 import type { CrossRackEnd, DcLayout } from '../layout/types';
 
 // Rack A: 16 switches, each with a 100G PSM4 (MPO) service port. Rack B: a 288x MMC-16 housing.
@@ -18,11 +19,10 @@ const fh: RackDesign = {
   id: 'fh', name: 'fh', templateId: 'network-48ru-600', cables: [],
   placements: [{ id: 'h', deviceId: 'fiber-housing-2ru-288xmmc16', label: 'FH1', mount: { kind: 'rack', position: 40, face: 'front' }, portSettings: {}, groupSettings: {} }],
 } as unknown as RackDesign;
-const layout = {
-  id: 'l', name: 'L', room: { widthMm: 1, depthMm: 1 }, whitespace: { x: 0, y: 0, widthMm: 1, depthMm: 1 },
-  facilities: [], rows: [], aisles: [], sequence: [], trays: [], doors: [],
+const layout: DcLayout = {
+  ...newLayout('l', 'L'),
   assignments: [{ id: 'A', rowId: 'r', startTile: 0, designId: 'sw', label: 'A' }, { id: 'B', rowId: 'r', startTile: 1, designId: 'fh', label: 'B' }],
-} as DcLayout;
+};
 const designs = (id: string) => [sw, fh].find((d) => d.id === id);
 
 describe('cross-rack trunk on fewer connectors than its legs', () => {
