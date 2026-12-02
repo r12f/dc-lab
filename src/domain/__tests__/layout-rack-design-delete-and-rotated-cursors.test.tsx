@@ -13,7 +13,7 @@ import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { assignTiles } from '../layout/assign';
 import { crossEndKey, crossTraces, usedCrossEnds } from '../layout/cross-cables';
-import { newAisle, newLayout, newRow, newTray } from '../layout/factory';
+import { newAisle, newLayout, newRow, newTray, withColo } from '../layout/factory';
 import { computeFloorPlan } from '../layout/floor-plan';
 import { computeDcMetrics } from '../layout/metrics';
 import { tilesUsed } from '../layout/tiles';
@@ -69,6 +69,8 @@ const noopEditor = {
   setRoom: () => {},
   setWhitespace: () => {},
   rename: () => {},
+  renameColo: () => {},
+  setColoPowerBudget: () => {},
   setFacilityLinks: () => {},
   rotateView: () => {},
   addDoor: () => undefined,
@@ -108,9 +110,10 @@ describe('Rack Design deletion cascade, floorplan/totals parity, and rotated res
 
     const row = { ...newRow('row-1', 'Row 1'), tileCount: 10 };
     const layout: DcLayout = {
-      ...newLayout('dc-1', 'New DC layout'),
-      rows: [row],
-      sequence: ['row-1'],
+      ...withColo(newLayout('dc-1', 'New DC layout'), {
+        rows: [row],
+        sequence: ['row-1'],
+      }),
       assignments: [
         { id: 'r1', rowId: 'row-1', startTile: 0, designId: 'edge-rack', label: 'Row1-01' },
         { id: 'r2', rowId: 'row-1', startTile: 1, designId: 'pwr-rack', label: 'Row1-02', serves: ['r1'] },
@@ -181,7 +184,7 @@ describe('Rack Design deletion cascade, floorplan/totals parity, and rotated res
           lib={lib}
           designs={designs}
           layout={updatedLayout}
-          row={updatedLayout.rows[0]}
+          row={updatedLayout.colos[0]!.rows[0]!}
           rect={plan.rects.get('row-1')!}
           powerW={metrics.rows[0].typicalW}
           onSelect={() => {}}
@@ -208,9 +211,10 @@ describe('Rack Design deletion cascade, floorplan/totals parity, and rotated res
     const lib = makeLib();
     const row = { ...newRow('row-1', 'Row 1'), tileCount: 10 };
     const standaloneLayout: DcLayout = {
-      ...newLayout('dc-standalone', 'Standalone Layout'),
-      rows: [row],
-      sequence: ['row-1'],
+      ...withColo(newLayout('dc-standalone', 'Standalone Layout'), {
+        rows: [row],
+        sequence: ['row-1'],
+      }),
       assignments: [{ id: 'r1', rowId: 'row-1', startTile: 0, designId: 'missing-design', label: 'Row1-01' }],
     };
 
@@ -259,12 +263,13 @@ describe('Rack Design deletion cascade, floorplan/totals parity, and rotated res
           lib={lib}
           designs={() => undefined}
           layout={{
-            ...newLayout('dc-rot', 'Rotation Test'),
+            ...withColo(newLayout('dc-rot', 'Rotation Test'), {
+              rows: [row1, row2],
+              aisles: [aisle, crossAisle],
+              sequence: ['row-1', 'aisle-1', 'cross-1', 'row-2'],
+              trays: [aisleTray, floatingTray],
+            }),
             viewRotation,
-            rows: [row1, row2],
-            aisles: [aisle, crossAisle],
-            sequence: ['row-1', 'aisle-1', 'cross-1', 'row-2'],
-            trays: [aisleTray, floatingTray],
           }}
           editor={noopEditor}
           onSelect={() => {}}

@@ -6,23 +6,28 @@ import { Library } from '../library/library';
 import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import type { RackDesign } from '../design/types';
 import { emptyProject } from '../project/types';
+import { withColo } from '../layout/factory';
 import type { DcLayout } from '../layout/types';
 
 // Two rows with a hot aisle between them, an aisle tray over it and a floating tray across both rows.
 const layout: DcLayout = {
-  id: 'l', name: 'L', room: { widthMm: 20000, depthMm: 20000 }, whitespace: { x: 1000, y: 1000, widthMm: 18000, depthMm: 18000 },
-  facilities: [], doors: [], assignments: [],
-  rows: [
-    { id: 'r1', name: 'R1', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 0, frontFacing: 'west' },
-    { id: 'r2', name: 'R2', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 0, frontFacing: 'east' },
-  ],
-  aisles: [{ id: 'h', kind: 'hot', widthMm: 1200 }],
-  sequence: ['r1', 'h', 'r2'],
-  trays: [
-    { id: 't1', kind: 'data', widthMm: 300, overId: 'h' },
-    { id: 't2', kind: 'data', widthMm: 300, floating: true, fromId: 'r1', toId: 'r2', y: 4000 },
-    { id: 'p', kind: 'power', widthMm: 300, overId: 'h', offsetMm: 400 },
-  ],
+  id: 'l', name: 'L', assignments: [],
+  colos: [{
+    id: 'colo-1', name: 'C01', x: 0, y: 0,
+    room: { widthMm: 20000, depthMm: 20000 }, whitespace: { x: 1000, y: 1000, widthMm: 18000, depthMm: 18000 },
+    facilities: [], doors: [],
+    rows: [
+      { id: 'r1', name: 'R1', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 0, frontFacing: 'west' },
+      { id: 'r2', name: 'R2', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 0, frontFacing: 'east' },
+    ],
+    aisles: [{ id: 'h', kind: 'hot', widthMm: 1200 }],
+    sequence: ['r1', 'h', 'r2'],
+    trays: [
+      { id: 't1', kind: 'data', widthMm: 300, overId: 'h' },
+      { id: 't2', kind: 'data', widthMm: 300, floating: true, fromId: 'r1', toId: 'r2', y: 4000 },
+      { id: 'p', kind: 'power', widthMm: 300, overId: 'h', offsetMm: 400 },
+    ],
+  }],
 };
 
 describe('cross-rack routing', () => {
@@ -46,9 +51,8 @@ describe('cross-rack routing', () => {
   });
   it('an aisle tray meets a tray along the cross aisle it ends at', () => {
     // Cross aisle north of both rows with a tray along it; aisle trays over two aisles end at its south edge.
-    const l: DcLayout = {
-      ...layout,
-      rows: [...layout.rows, { id: 'r3', name: 'R3', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 0, frontFacing: 'west' }],
+    const l: DcLayout = withColo(layout, {
+      rows: [...layout.colos[0]!.rows, { id: 'r3', name: 'R3', tileCount: 10, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 0, frontFacing: 'west' }],
       aisles: [{ id: 'h', kind: 'hot', widthMm: 1200 }, { id: 'c', kind: 'cold', widthMm: 1200 }, { id: 'x', kind: 'cold', widthMm: 1800, cross: true }],
       sequence: ['x', 'r1', 'h', 'r2', 'c', 'r3'],
       trays: [
@@ -56,7 +60,7 @@ describe('cross-rack routing', () => {
         { id: 't3', kind: 'data', widthMm: 300, overId: 'c' },
         { id: 'tx', kind: 'data', widthMm: 300, overId: 'x' },
       ],
-    };
+    });
     const p = computeFloorPlan(l);
     const xMid = 1000 + 1800 / 2;
     const pts = crossRoute(l, p, { x: 1600, y: 5000 }, { x: 6400, y: 5000 });
@@ -66,12 +70,12 @@ describe('cross-rack routing', () => {
   });
   it('switches trays at their crossing', () => {
     // Only the floating tray at one end: floating tray -> crossing -> aisle tray.
-    const only = { ...layout, trays: layout.trays.filter((t) => t.id !== 't1') };
-    const pts = crossRoute({ ...only, trays: [...only.trays, { id: 'tb', kind: 'data' as const, widthMm: 300, overId: 'h' }] }, plan, { x: 1600, y: 4150 }, { x: 4000, y: 9700 });
+    const only = withColo(layout, { trays: layout.colos[0]!.trays.filter((t) => t.id !== 't1') });
+    const pts = crossRoute(withColo(only, { trays: [...only.colos[0]!.trays, { id: 'tb', kind: 'data' as const, widthMm: 300, overId: 'h' }] }), plan, { x: 1600, y: 4150 }, { x: 4000, y: 9700 });
     expect(pts).toContainEqual({ x: 2800, y: 4150 });
   });
   it('falls back to a straight line without trays', () => {
-    const pts = crossRoute({ ...layout, trays: [] }, plan, { x: 0, y: 0 }, { x: 10, y: 10 });
+    const pts = crossRoute(withColo(layout, { trays: [] }), plan, { x: 0, y: 0 }, { x: 10, y: 10 });
     expect(pts).toEqual([{ x: 0, y: 0 }, { x: 10, y: 10 }]);
   });
   it('counts fibers from the cable', () => {
@@ -142,11 +146,11 @@ describe('cross-rack routing', () => {
   it('lists floor equipment (facilities with an item) as pickable DC items', () => {
     const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
     const pdu = lib.devices.items().find((d) => d.category === 'dc-pdu')!;
-    const l: DcLayout = { ...layout, facilities: [
+    const l: DcLayout = withColo(layout, { facilities: [
       { id: 'f1', kind: 'pdu', name: 'PDU-A', deviceId: pdu.id, x: 0, y: 0, widthMm: 600, depthMm: 600 },
       { id: 'f2', kind: 'pdu', name: 'PDU-B', deviceId: pdu.id, x: 0, y: 0, widthMm: 600, depthMm: 600 },
       { id: 'f3', kind: 'other', name: 'Desk', x: 0, y: 0, widthMm: 600, depthMm: 600 },
-    ] };
+    ] });
     const g = buildDcBomGroups(lib, () => undefined, l);
     expect(g.dc.facilities.map((x) => [x.itemTypeId, x.qty, x.pickKey])).toEqual([[pdu.id, 2, pdu.id]]);
     expect(g.inRack).toEqual([]);

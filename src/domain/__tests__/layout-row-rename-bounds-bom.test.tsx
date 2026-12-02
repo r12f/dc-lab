@@ -10,7 +10,7 @@ import type { RackDesign } from '../design/types';
 import { newPlacement } from '../design/placement';
 import { assignTiles } from '../layout/assign';
 import { duplicateElements } from '../layout/duplicate';
-import { newAisle, newFacility, newLayout, newRow, newTray } from '../layout/factory';
+import { newAisle, newFacility, newLayout, newRow, newTray, withColo } from '../layout/factory';
 import { computeFloorPlan } from '../layout/floor-plan';
 import { moveAssignments, updateRows } from '../layout/move';
 import { buildDcBomGroups, computeDcMetrics } from '../layout/metrics';
@@ -50,6 +50,8 @@ const noopEditor: LayoutEditor = {
   setRoom: () => {},
   setWhitespace: () => {},
   rename: () => {},
+  renameColo: () => {},
+  setColoPowerBudget: () => {},
   setFacilityLinks: () => {},
   rotateView: () => {},
   addDoor: () => undefined,
@@ -68,36 +70,35 @@ describe('DC Layout row rename, out-of-bounds rack warnings, and DC BOM SI may a
     };
     const designs = (id: string) => (id === 'net' ? netDesign : undefined);
 
-    let l: DcLayout = {
-      ...newLayout('dc1', 'Hall 1'),
+    let l: DcLayout = withColo(newLayout('dc1', 'Hall 1'), {
       rows: [newRow('r1', 'Row 1')],
       sequence: ['r1'],
-    };
+    });
     l = assignTiles(lib, designs, l, [{ rowId: 'r1', tile: 1 }, { rowId: 'r1', tile: 4 }, { rowId: 'r1', tile: 7 }], 'net').layout;
     // Customize the 3rd rack's label to verify hand-edited labels stay untouched:
     l = {
       ...l,
       assignments: l.assignments.map((a, idx) => (idx === 2 ? { ...a, label: 'TOR-EDGE-A' } : a)),
     };
-    expect(l.assignments.map((a) => a.label)).toEqual(['Row1-02', 'Row1-05', 'TOR-EDGE-A']);
+    expect(l.assignments.map((a) => a.label)).toEqual(['C01-Row1-02', 'C01-Row1-05', 'TOR-EDGE-A']);
 
     // Simulate live keystroke-by-keystroke typing in RowForm: "Row 1" -> "" -> "R" -> "R0" -> "R01"
     for (const typed of ['', 'R', 'R0', 'R01']) {
       l = updateRows(l, ['r1'], { name: typed });
     }
-    expect(l.rows[0].name).toBe('R01');
-    expect(l.assignments.map((a) => a.label)).toEqual(['R01-02', 'R01-05', 'TOR-EDGE-A']);
+    expect(l.colos[0]!.rows[0]!.name).toBe('R01');
+    expect(l.assignments.map((a) => a.label)).toEqual(['C01-R01-02', 'C01-R01-05', 'TOR-EDGE-A']);
 
-    // Duplicating `R01` into `Row 2` produces `Row2-02` and `Row2-05` (no collision with `R01-*`), while suffixing `TOR-EDGE-A` to `TOR-EDGE-A 2`:
+    // Duplicating `R01` into `Row 2` produces `C01-Row2-02` and `C01-Row2-05` (no collision with `C01-R01-*`), while suffixing `TOR-EDGE-A` to `TOR-EDGE-A 2`:
     const dup = duplicateElements(l, 'row', ['r1']);
     const row2Id = dup.ids[0];
     const row2Racks = dup.layout.assignments.filter((a) => a.rowId === row2Id);
-    expect(row2Racks.map((a) => a.label)).toEqual(['Row2-02', 'Row2-05', 'TOR-EDGE-A 2']);
+    expect(row2Racks.map((a) => a.label)).toEqual(['C01-Row2-02', 'C01-Row2-05', 'TOR-EDGE-A 2']);
 
-    // Moving `Row2-02` to tile 3 (`startTile = 2`) auto-relabels it to `Row2-03`:
+    // Moving `C01-Row2-02` to tile 3 (`startTile = 2`) auto-relabels it to `C01-Row2-03`:
     const moved = moveAssignments(lib, designs, dup.layout, [row2Racks[0].id], 0, 1);
     expect(moved.error).toBeUndefined();
-    expect(moved.layout.assignments.find((a) => a.id === row2Racks[0].id)?.label).toBe('Row2-03');
+    expect(moved.layout.assignments.find((a) => a.id === row2Racks[0].id)?.label).toBe('C01-Row2-03');
   });
 
   it('flags out-of-bounds racks in DC totals warnings, row headers, tooltips, and canvas SVG when Row Tiles is reduced', () => {
@@ -108,22 +109,21 @@ describe('DC Layout row rename, out-of-bounds rack warnings, and DC BOM SI may a
     };
     const designs = (id: string) => (id === 'net' ? netDesign : undefined);
 
-    let l: DcLayout = {
-      ...newLayout('dc1', 'Hall 1'),
+    let l: DcLayout = withColo(newLayout('dc1', 'Hall 1'), {
       rows: [newRow('r2', 'Row 2')],
       sequence: ['r2'],
-    };
+    });
     l = assignTiles(lib, designs, l, [{ rowId: 'r2', tile: 1 }, { rowId: 'r2', tile: 4 }], 'net').layout;
     expect(computeDcMetrics(lib, designs, l).warnings).toEqual([]);
 
-    // Shrink Row 2's Tiles from 20 down to 2 while `Row2-05` sits at tile 5 (`startTile = 4`):
+    // Shrink Row 2's Tiles from 20 down to 2 while `C01-Row2-05` sits at tile 5 (`startTile = 4`):
     l = updateRows(l, ['r2'], { tileCount: 2 });
 
     const metrics = computeDcMetrics(lib, designs, l);
-    expect(metrics.warnings).toContain('Row2-05: Needs 1 tiles; outside Row 2 (tile 5 of 2)');
+    expect(metrics.warnings).toContain('C01-Row2-05: Needs 1 tiles; outside Row 2 (tile 5 of 2)');
     expect(metrics.rows[0].hasProblem).toBe(true);
 
-    const outOfBoundsRack = l.assignments.find((a) => a.label === 'Row2-05')!;
+    const outOfBoundsRack = l.assignments.find((a) => a.label === 'C01-Row2-05')!;
     expect(rackSummary(lib, designs, outOfBoundsRack, l)).toContain('⚠ Needs 1 tiles; outside Row 2 (tile 5 of 2)');
 
     const plan = computeFloorPlan(l);
@@ -136,7 +136,7 @@ describe('DC Layout row rename, out-of-bounds rack warnings, and DC BOM SI may a
           lib,
           designs,
           layout: l,
-          row: l.rows[0],
+          row: l.colos[0]!.rows[0]!,
           rect: rowRect,
           powerW: metrics.rows[0].typicalW,
           onSelect: () => {},
@@ -147,10 +147,10 @@ describe('DC Layout row rename, out-of-bounds rack warnings, and DC BOM SI may a
       ),
     );
     expect(svg).toContain('data-rack-problem="true"');
-    expect(svg).toContain('Row2-05 — ⚠ Needs 1 tiles; outside Row 2 (tile 5 of 2)');
+    expect(svg).toContain('C01-Row2-05 — ⚠ Needs 1 tiles; outside Row 2 (tile 5 of 2)');
 
     const summaryHtml = renderToStaticMarkup(createElement(DcSummaryPanel, { lib, designs, layout: l, editor: noopEditor }));
-    expect(summaryHtml).toContain('Row2-05: Needs 1 tiles; outside Row 2 (tile 5 of 2)');
+    expect(summaryHtml).toContain('C01-Row2-05: Needs 1 tiles; outside Row 2 (tile 5 of 2)');
   });
 
   it('exposes SI may adjust checkboxes on DC BOM DC items (Facility Items and Cross-rack cables) while keeping In-rack items read-only', () => {
@@ -173,14 +173,13 @@ describe('DC Layout row rename, out-of-bounds rack warnings, and DC BOM SI may a
       emptyProject(),
     );
     const pduFacility = { ...newFacility('pdu1', 'pdu', 500, 500), name: 'PDU 1', deviceId: floorPdu.id, rowIds: ['r1', 'r2'] };
-    let l: DcLayout = {
-      ...newLayout('dc1', 'Hall 1'),
+    let l: DcLayout = withColo(newLayout('dc1', 'Hall 1'), {
       rows: [newRow('r1', 'Row 1'), newRow('r2', 'Row 2')],
       aisles: [newAisle('a1')],
       sequence: ['r1', 'a1', 'r2'],
       trays: [newTray('t1', 'a1')],
       facilities: [pduFacility],
-    };
+    });
     l = assignTiles(lib, designs, l, [{ rowId: 'r1', tile: 0 }, { rowId: 'r2', tile: 0 }], 'net').layout;
     const [rA, rB] = l.assignments;
     l = {

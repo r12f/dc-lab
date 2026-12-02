@@ -1,4 +1,5 @@
-import type { DcLayout, Door, DoorSwing, Wall } from '../../domain/layout/types';
+import { findColo, type Colo, type DcLayout, type Door, type DoorSwing, type Wall } from '../../domain/layout/types';
+import { newColo } from '../../domain/layout/factory';
 import { WALLS, wallLength } from '../../domain/layout/doors';
 import type { LayoutEditor } from './use-layout-editor';
 import { BatchNumber, BatchSelect, BatchText, common } from './batch-fields';
@@ -10,7 +11,8 @@ const swingOptions: { value: DoorSwing; label: string }[] = [
 ];
 
 /** Edits one or several doors; offset is from the west end (north/south walls) or north end (east/west walls). */
-export function DoorForm({ doors, layout, editor }: { doors: Door[]; layout: DcLayout; editor: LayoutEditor }) {
+export function DoorForm({ doors, colo: coloProp, layout, editor }: { doors: Door[]; colo?: Colo; layout?: DcLayout; editor: LayoutEditor }) {
+  const colo = coloProp ?? (layout && findColo(layout)) ?? newColo();
   const ids = doors.map((d) => d.id);
   const set = (patch: Partial<Door>) => {
     editor.updateElements<Door>('doors', ids, patch);
@@ -27,7 +29,7 @@ export function DoorForm({ doors, layout, editor }: { doors: Door[]; layout: DcL
         onChange={(swing) => set({ swing })} />
       <div className="row3">
         <BatchSelect<Wall> label="Wall" value={common(doors, 'wall')} options={wallOptions} onChange={(wall) => set({ wall })} />
-        {one && <BatchNumber label={`Offset mm (of ${wallLength(layout, one.wall)})`} value={one.offsetMm} min={0} max={Math.max(0, wallLength(layout, one.wall) - one.widthMm)} onChange={(offsetMm) => set({ offsetMm })} />}
+        {one && <BatchNumber label={`Offset mm (of ${wallLength(colo, one.wall)})`} value={one.offsetMm} min={0} max={Math.max(0, wallLength(colo, one.wall) - one.widthMm)} onChange={(offsetMm) => set({ offsetMm })} />}
         <BatchNumber label="Width mm" value={common(doors, 'widthMm')} min={600} onChange={(widthMm) => set({ widthMm })} />
       </div>
       <p className="muted">Drag a door along the walls; it snaps to the nearest wall.</p>

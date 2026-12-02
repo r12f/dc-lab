@@ -1,5 +1,5 @@
 import type { Library } from '../../domain/library/library';
-import type { DcLayout, RackAssignment } from '../../domain/layout/types';
+import { buildRowMaps, type DcLayout, type RackAssignment } from '../../domain/layout/types';
 import { displayRackLabel, rackLabelProblem } from '../../domain/layout/assign';
 import { crossCablePowerSplitByAssignment } from '../../domain/layout/cross-cables';
 import { assignmentProblem, formatTiles, tileWidthOf, type DesignLookup } from '../../domain/layout/tiles';
@@ -12,8 +12,10 @@ import { placedDevice, repeatCount } from '../../domain/design/sizing';
 
 /** Multi-line summary of an assigned rack, shown as a hover tooltip. */
 export function rackSummary(lib: Library, designs: DesignLookup, a: RackAssignment, layout?: DcLayout): string[] {
-  const row = layout?.rows.find((x) => x.id === a.rowId);
-  const shownLabel = displayRackLabel(a, row);
+  const maps = layout ? buildRowMaps(layout) : undefined;
+  const row = maps?.rowById.get(a.rowId);
+  const colo = maps?.coloByRowId.get(a.rowId);
+  const shownLabel = displayRackLabel(a, row, colo);
   const design = designs(a.designId);
   if (!design) return [shownLabel, `Unknown design ${a.designId}`];
   const rack = lib.racks.get(design.templateId);

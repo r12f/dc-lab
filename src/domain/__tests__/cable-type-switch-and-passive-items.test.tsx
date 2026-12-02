@@ -180,8 +180,8 @@ describe('Optics & Cables cable Type switching cleanup and passive cable ItemVar
 
     // 2. DC Layout metrics & BOM
     const layout = newLayout('dc1', 'DC 1');
-    layout.rows = [{ id: 'row1', name: 'Row 1', tileCount: 4, tileWidthMm: 600, tileDepthMm: 1000, powerBudgetKw: 50, frontFacing: 'east' }];
-    layout.sequence = ['row1'];
+    layout.colos[0]!.rows = [{ id: 'row1', name: 'Row 1', tileCount: 4, tileWidthMm: 600, tileDepthMm: 1000, powerBudgetKw: 50, frontFacing: 'east' }];
+    layout.colos[0]!.sequence = ['row1'];
     layout.assignments = [{ id: 'a1', rowId: 'row1', startTile: 0, designId: 'd1', label: 'R1' }];
     layout.bomItems = { [stalePassiveCable.id]: staleVariant.id };
     const designs = (id: string) => (id === 'd1' ? d1 : undefined);

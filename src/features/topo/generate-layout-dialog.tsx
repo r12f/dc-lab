@@ -259,8 +259,9 @@ export function GenerateLayoutDialog({
     );
   };
 
-  const roomW = (preview.layout.room.widthMm / 1000).toFixed(1);
-  const roomD = (preview.layout.room.depthMm / 1000).toFixed(1);
+  const previewColo = preview.layout.colos[0];
+  const roomW = ((previewColo?.room.widthMm ?? 0) / 1000).toFixed(1);
+  const roomD = ((previewColo?.room.depthMm ?? 0) / 1000).toFixed(1);
 
   return (
     <div

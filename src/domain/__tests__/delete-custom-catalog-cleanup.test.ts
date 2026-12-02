@@ -86,29 +86,35 @@ describe('Deleting custom catalog items cascades child vendor Items and cleans D
     const layout: DcLayout = {
       id: 'dc-1',
       name: 'New DC layout',
-      room: { widthMm: 20000, depthMm: 20000 },
-      whitespace: { x: 2000, y: 2000, widthMm: 16000, depthMm: 16000 },
-      doors: [],
-      rows: [
-        {
-          id: 'r1',
-          name: 'Row 1',
-          tileCount: 8,
-          tileWidthMm: 600,
-          tileDepthMm: 1200,
-          powerBudgetKw: 200,
-          frontFacing: 'east',
-        },
-      ],
-      aisles: [],
-      sequence: ['r1'],
+      colos: [{
+        id: 'colo-1',
+        name: 'C01',
+        x: 0,
+        y: 0,
+        room: { widthMm: 20000, depthMm: 20000 },
+        whitespace: { x: 2000, y: 2000, widthMm: 16000, depthMm: 16000 },
+        doors: [],
+        rows: [
+          {
+            id: 'r1',
+            name: 'Row 1',
+            tileCount: 8,
+            tileWidthMm: 600,
+            tileDepthMm: 1200,
+            powerBudgetKw: 200,
+            frontFacing: 'east',
+          },
+        ],
+        aisles: [],
+        sequence: ['r1'],
+        trays: [],
+        facilities: [
+          { id: 'fac-1', kind: 'cooling', name: 'CDU-1', x: 500, y: 500, widthMm: 1000, depthMm: 1000, deviceId: copyId },
+        ],
+      }],
       assignments: [
         { id: 'a1', rowId: 'r1', startTile: 0, designId: 'custom-rack', label: 'Row1-01' },
         { id: 'a2', rowId: 'r1', startTile: 1, designId: 'peer-rack', label: 'Row1-02' },
-      ],
-      trays: [],
-      facilities: [
-        { id: 'fac-1', kind: 'cooling', name: 'CDU-1', x: 500, y: 500, widthMm: 1000, depthMm: 1000, deviceId: copyId },
       ],
       crossCables: [
         {
@@ -142,7 +148,7 @@ describe('Deleting custom catalog items cascades child vendor Items and cleans D
     expect(updatedCustomRack.cables).toEqual([]);
     expect(updatedCustomRack.crossRack).toEqual([]);
     expect(updatedCustomRack.bomItems).toBeUndefined();
-    expect(updatedLayout.facilities[0].deviceId).toBeUndefined();
+    expect(updatedLayout.colos[0]!.facilities[0]!.deviceId).toBeUndefined();
 
     // Cross-rack cable is gone from layout state, floor-plan traces, DC BOM, and CSV; peer port Row1-02 SW1 1 is free
     expect(updatedLayout.crossCables).toEqual([]);
@@ -250,19 +256,25 @@ describe('Deleting custom catalog items cascades child vendor Items and cleans D
     const layout: DcLayout = {
       id: 'dc',
       name: 'DC',
-      room: { widthMm: 20000, depthMm: 20000 },
-      whitespace: { x: 2000, y: 2000, widthMm: 16000, depthMm: 16000 },
-      doors: [],
-      rows: [{ id: 'r1', name: 'Row 1', tileCount: 6, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 200, frontFacing: 'east' }],
-      aisles: [],
-      sequence: ['r1'],
+      colos: [{
+        id: 'colo-1',
+        name: 'C01',
+        x: 0,
+        y: 0,
+        room: { widthMm: 20000, depthMm: 20000 },
+        whitespace: { x: 2000, y: 2000, widthMm: 16000, depthMm: 16000 },
+        doors: [],
+        rows: [{ id: 'r1', name: 'Row 1', tileCount: 6, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 200, frontFacing: 'east' }],
+        aisles: [],
+        sequence: ['r1'],
+        trays: [],
+        facilities: [],
+      }],
       assignments: [
         { id: 'a1', rowId: 'r1', startTile: 0, designId: 'd1', label: 'R1' },
         { id: 'a2', rowId: 'r1', startTile: 1, designId: 'd2', label: 'R2' },
         { id: 'a3', rowId: 'r1', startTile: 2, designId: 'd3', label: 'R3' },
       ],
-      trays: [],
-      facilities: [],
       crossCables: [
         {
           id: 'xc-missing-dev',

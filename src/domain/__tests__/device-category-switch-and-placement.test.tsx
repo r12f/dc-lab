@@ -16,7 +16,7 @@ import { buildRackBom } from '../bom/rack-bom';
 import { bomToCsv } from '../bom/csv';
 import { DeviceGeneralForm } from '../../features/devices/device-general-form';
 import { createProjectSlice, type ProjectSlice } from '../../state/project-slice';
-import { newFacility, newLayout } from '../layout/factory';
+import { newFacility, newLayout, withColo } from '../layout/factory';
 
 describe('Devices Category switching normalization, non-0U height enforcement, and room-level PDU rack validation', () => {
   it('clears hidden cooling, power.capacityW, and pdu fields and clamps 0U height when switching Category', () => {
@@ -169,15 +169,14 @@ describe('Devices Category switching normalization, non-0U height enforcement, a
       cooling: { capacityKw: 7, pumpW: 1200 },
     };
     useStore.getState().upsert('devices', customCdu);
-    useStore.getState().upsert('layouts', {
-      ...newLayout('l1', 'Layout 1'),
+    useStore.getState().upsert('layouts', withColo(newLayout('l1', 'Layout 1'), {
       facilities: [{ ...newFacility('f1', 'cooling', 0, 0, 'CRAH 1'), deviceId: 'custom-cdu' }],
-    });
+    }));
 
     // Switch custom-cdu to category 'switch' via upsert
     useStore.getState().upsert('devices', { ...customCdu, category: 'switch' });
     const stored = useStore.getState().project.devices.find((d) => d.id === 'custom-cdu')!;
     expect('cooling' in stored).toBe(false);
-    expect(useStore.getState().project.layouts[0].facilities[0].deviceId).toBeUndefined();
+    expect(useStore.getState().project.layouts[0]!.colos[0]!.facilities[0]!.deviceId).toBeUndefined();
   });
 });

@@ -567,6 +567,15 @@ function getDesignTraceInfo(lib: Library, design: RackDesign): DesignTraceInfo {
   return next;
 }
 
+interface ColoSnap {
+  readonly coloRef: DcLayout['colos'][number];
+  readonly coloName: string;
+  readonly rowsRef: Row[];
+  readonly rowsLen: number;
+  readonly firstRow: Row | undefined;
+  readonly lastRow: Row | undefined;
+}
+
 interface LayoutIndex {
   readonly gen: number;
   readonly layoutId: string;
@@ -574,21 +583,40 @@ interface LayoutIndex {
   readonly assignmentsLen: number;
   readonly firstAssignment: RackAssignment | undefined;
   readonly lastAssignment: RackAssignment | undefined;
-  readonly rowsRef: Row[] | undefined;
-  readonly rowsLen: number;
-  readonly firstRow: Row | undefined;
-  readonly lastRow: Row | undefined;
+  readonly colosRef: DcLayout['colos'];
+  readonly coloSnaps: readonly ColoSnap[];
   readonly assignmentById: ReadonlyMap<string, RackAssignment>;
   readonly assignmentOrder: ReadonlyMap<string, number>;
   readonly rowById: ReadonlyMap<string, Row>;
+  readonly coloByRowId: ReadonlyMap<string, DcLayout['colos'][number]>;
 }
 
 let nextLayoutIndexGen = 1;
 const layoutIndexCache = new WeakMap<DcLayout, LayoutIndex>();
 
+function sameColoSnaps(colos: DcLayout['colos'], snaps: readonly ColoSnap[]): boolean {
+  if (colos.length !== snaps.length) return false;
+  for (let i = 0; i < colos.length; i++) {
+    const c = colos[i];
+    const s = snaps[i];
+    if (c === s.coloRef) continue;
+    const rows = c.rows;
+    if (
+      c.name !== s.coloName ||
+      rows !== s.rowsRef ||
+      rows.length !== s.rowsLen ||
+      rows[0] !== s.firstRow ||
+      rows[rows.length - 1] !== s.lastRow
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function getLayoutIndex(layout: DcLayout): LayoutIndex {
   const asg = layout.assignments;
-  const rows = layout.rows;
+  const colos = layout.colos ?? [];
   const cur = layoutIndexCache.get(layout);
   if (
     cur &&
@@ -597,10 +625,7 @@ function getLayoutIndex(layout: DcLayout): LayoutIndex {
     cur.assignmentsLen === asg.length &&
     cur.firstAssignment === asg[0] &&
     cur.lastAssignment === asg[asg.length - 1] &&
-    cur.rowsRef === rows &&
-    cur.rowsLen === (rows?.length ?? 0) &&
-    cur.firstRow === rows?.[0] &&
-    cur.lastRow === rows?.[(rows?.length ?? 0) - 1]
+    (cur.colosRef === colos || sameColoSnaps(colos, cur.coloSnaps))
   ) {
     return cur;
   }
@@ -612,8 +637,23 @@ function getLayoutIndex(layout: DcLayout): LayoutIndex {
     assignmentOrder.set(a.id, i);
   }
   const rowById = new Map<string, Row>();
-  if (rows) {
-    for (let i = 0; i < rows.length; i++) rowById.set(rows[i].id, rows[i]);
+  const coloByRowId = new Map<string, DcLayout['colos'][number]>();
+  const coloSnaps: ColoSnap[] = [];
+  for (let ci = 0; ci < colos.length; ci++) {
+    const c = colos[ci];
+    const rows = c.rows;
+    coloSnaps.push({
+      coloRef: c,
+      coloName: c.name,
+      rowsRef: rows,
+      rowsLen: rows.length,
+      firstRow: rows[0],
+      lastRow: rows[rows.length - 1],
+    });
+    for (let ri = 0; ri < rows.length; ri++) {
+      rowById.set(rows[ri].id, rows[ri]);
+      coloByRowId.set(rows[ri].id, c);
+    }
   }
   const next: LayoutIndex = {
     gen: nextLayoutIndexGen++,
@@ -622,13 +662,12 @@ function getLayoutIndex(layout: DcLayout): LayoutIndex {
     assignmentsLen: asg.length,
     firstAssignment: asg[0],
     lastAssignment: asg[asg.length - 1],
-    rowsRef: rows,
-    rowsLen: rows?.length ?? 0,
-    firstRow: rows?.[0],
-    lastRow: rows?.[(rows?.length ?? 0) - 1],
+    colosRef: colos,
+    coloSnaps,
     assignmentById,
     assignmentOrder,
     rowById,
+    coloByRowId,
   };
   layoutIndexCache.set(layout, next);
   return next;

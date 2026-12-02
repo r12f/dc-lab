@@ -1,4 +1,5 @@
-export const LAYOUT_SCHEMA = 'dc-lab/layout@1';
+export const LAYOUT_SCHEMA = 'dc-lab/layout@2';
+export const LEGACY_LAYOUT_SCHEMA = 'dc-lab/layout@1';
 
 /** Side of a (vertical) row facing the cold aisle. */
 export type RowFront = 'east' | 'west';
@@ -10,7 +11,7 @@ export interface Rect {
   depthMm: number;
 }
 
-/** A vertical (north–south) row of rack tiles; positioned by the layout sequence. */
+/** A vertical (north–south) row of rack tiles; positioned by the colo sequence. */
 export interface Row {
   id: string;
   name: string;
@@ -24,7 +25,7 @@ export interface Row {
 }
 
 /**
- * A hot or cold aisle; positioned by the layout sequence. A lengthwise aisle runs between rows of a row block and
+ * A hot or cold aisle; positioned by the colo sequence. A lengthwise aisle runs between rows of a row block and
  * spans its depth. A **cross aisle** (`cross`) runs east–west across the whole rack area and splits the sequence
  * into row blocks (rows of rows) stacked north to south; `widthMm` is then its north–south width.
  */
@@ -119,10 +120,15 @@ export interface CrossRackCable {
   to: CrossRackEnd[];
 }
 
-export interface DcLayout {
-  schema?: typeof LAYOUT_SCHEMA;
+/** One room (colo) placed on the DC plan, holding its own rows, aisles, trays, facilities, and doors. */
+export interface Colo {
   id: string;
   name: string;
+  /** Top-left position of the colo's room on the DC plan (mm). */
+  x: number;
+  y: number;
+  /** Colo IT power limit (kW); unset = no limit. */
+  powerBudgetKw?: number;
   room: { widthMm: number; depthMm: number };
   /** Rack area inside the room; rows and aisles are packed inside it. */
   whitespace: Rect;
@@ -132,9 +138,16 @@ export interface DcLayout {
   /** Row and aisle ids from west to east; a cross aisle starts the next row block (south). */
   sequence: string[];
   trays: CableTray[];
-  assignments: RackAssignment[];
   /** Doors in the room walls. */
   doors: Door[];
+}
+
+export interface DcLayout {
+  schema?: typeof LAYOUT_SCHEMA;
+  id: string;
+  name: string;
+  colos: Colo[];
+  assignments: RackAssignment[];
   /** View rotation, clockwise degrees (display only; the plan itself stays north-up). Default 0. */
   viewRotation?: ViewRotation;
   /** Cables between racks, on the racks' cross-rack connectors. */
@@ -150,4 +163,68 @@ export interface DcLayout {
    * (`<cable id>@<length m>` for cross-rack cables, item type id for facility items).
    */
   bomSiAdjustable?: Record<string, boolean>;
+}
+
+/** Type guard distinguishing a DC layout (`colos`) from a single `Colo` (`room`). */
+export function isDcLayout(src: Colo | DcLayout): src is DcLayout {
+  return 'colos' in src;
+}
+
+export function firstColo(layout: Pick<DcLayout, 'colos'>): Colo | undefined {
+  return layout.colos[0];
+}
+
+/** Resolves `coloId` within `layout.colos`, falling back to `layout.colos[0]`. */
+export function findColo(layout: Pick<DcLayout, 'colos'>, coloId?: string): Colo | undefined {
+  if (coloId) {
+    const found = layout.colos.find((c) => c.id === coloId);
+    if (found) return found;
+  }
+  return layout.colos[0];
+}
+
+export function coloOfRow(layout: Pick<DcLayout, 'colos'>, rowId: string): Colo | undefined {
+  return layout.colos.find((c) => c.rows.some((r) => r.id === rowId));
+}
+
+export function coloOfBand(layout: Pick<DcLayout, 'colos'>, bandId: string): Colo | undefined {
+  return layout.colos.find((c) => c.rows.some((r) => r.id === bandId) || c.aisles.some((a) => a.id === bandId));
+}
+
+export function coloOfElement(layout: Pick<DcLayout, 'colos'>, id: string): Colo | undefined {
+  return layout.colos.find(
+    (c) =>
+      c.rows.some((r) => r.id === id) ||
+      c.aisles.some((a) => a.id === id) ||
+      c.trays.some((t) => t.id === id) ||
+      c.facilities.some((f) => f.id === id) ||
+      c.doors.some((d) => d.id === id),
+  );
+}
+
+/** Applies `fn` to the colo matching `coloId` (only allocating a new layout if the colo changed). */
+export function updateColo(layout: DcLayout, coloId: string, fn: (c: Colo) => Colo): DcLayout {
+  let changed = false;
+  const colos = layout.colos.map((c) => {
+    if (c.id !== coloId) return c;
+    const next = fn(c);
+    if (next !== c) changed = true;
+    return next;
+  });
+  return changed ? { ...layout, colos } : layout;
+}
+
+export function buildRowMaps(layout: Pick<DcLayout, 'colos'>): {
+  rowById: Map<string, Row>;
+  coloByRowId: Map<string, Colo>;
+} {
+  const rowById = new Map<string, Row>();
+  const coloByRowId = new Map<string, Colo>();
+  for (const c of layout.colos ?? []) {
+    for (const r of c.rows) {
+      rowById.set(r.id, r);
+      coloByRowId.set(r.id, c);
+    }
+  }
+  return { rowById, coloByRowId };
 }

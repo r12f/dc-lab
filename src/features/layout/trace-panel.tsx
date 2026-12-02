@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Library } from '../../domain/library/library';
-import type { DcLayout, RackAssignment, Row } from '../../domain/layout/types';
+import { buildRowMaps, type Colo, type DcLayout, type RackAssignment, type Row } from '../../domain/layout/types';
 import { displayRackLabel } from '../../domain/layout/assign';
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { faceRows, formatPortRef, groupCols, portCell, portName } from '../../domain/device/ports';
@@ -47,17 +47,14 @@ export function TracePanel({ lib, designs, layout, selectedRackId, sides, onSide
   const add = useTraces((s) => s.add);
   const traces = useTraces((s) => s.traces);
   const [msg, setMsg] = useState<string>();
-  const { assignmentById, rowById } = useMemo(() => {
+  const { assignmentById, rowById, coloByRowId } = useMemo(() => {
     const byId = new Map<string, RackAssignment>();
     for (let i = 0; i < layout.assignments.length; i++) byId.set(layout.assignments[i].id, layout.assignments[i]);
-    const rows = new Map<string, Row>();
-    if (layout.rows) {
-      for (let i = 0; i < layout.rows.length; i++) rows.set(layout.rows[i].id, layout.rows[i]);
-    }
-    return { assignmentById: byId, rowById: rows };
+    const maps = buildRowMaps(layout);
+    return { assignmentById: byId, rowById: maps.rowById, coloByRowId: maps.coloByRowId };
   }, [layout]);
   const selected = selectedRackId ? assignmentById.get(selectedRackId) : undefined;
-  const selectedLabel = selected ? displayRackLabel(selected, rowById.get(selected.rowId)) : undefined;
+  const selectedLabel = selected ? displayRackLabel(selected, rowById.get(selected.rowId), coloByRowId.get(selected.rowId)) : undefined;
   const validSide = (s: TraceSide | undefined): TraceSide | undefined =>
     s && assignmentById.has(s.assignmentId) ? s : undefined;
   const sideA = validSide(sides.a);
@@ -91,7 +88,7 @@ export function TracePanel({ lib, designs, layout, selectedRackId, sides, onSide
       </Section>
       <div className="cross-sides">
         {(['a', 'b'] as const).map((k) => (
-          <SideColumn key={k} lib={lib} designs={designs} layout={layout} assignmentById={assignmentById} rowById={rowById}
+          <SideColumn key={k} lib={lib} designs={designs} layout={layout} assignmentById={assignmentById} rowById={rowById} coloByRowId={coloByRowId}
             name={k.toUpperCase()} side={effectiveSides[k]} onChange={(v) => set(k, v)} />
         ))}
       </div>
@@ -99,12 +96,13 @@ export function TracePanel({ lib, designs, layout, selectedRackId, sides, onSide
   );
 }
 
-function SideColumn({ lib, designs, layout, assignmentById, rowById, name, side, onChange }: {
+function SideColumn({ lib, designs, layout, assignmentById, rowById, coloByRowId, name, side, onChange }: {
   lib: Library;
   designs: DesignLookup;
   layout: DcLayout;
   assignmentById: ReadonlyMap<string, RackAssignment>;
   rowById: ReadonlyMap<string, Row>;
+  coloByRowId: ReadonlyMap<string, Colo>;
   name: string;
   side?: TraceSide;
   onChange(s: TraceSide | undefined): void;
@@ -119,6 +117,7 @@ function SideColumn({ lib, designs, layout, assignmentById, rowById, name, side,
   }, []);
   const rack = side ? assignmentById.get(side.assignmentId) : undefined;
   const rackRow = rack ? rowById.get(rack.rowId) : undefined;
+  const rackColo = rack ? coloByRowId.get(rack.rowId) : undefined;
   const design = rack && designs(rack.designId);
   const devices = useMemo(() => (design ? rackPortLayout(lib, design) : []), [lib, design]);
   const picked = useMemo(() => normalizeTracePicks(lib, design, side?.ports), [lib, design, side?.ports]);
@@ -159,7 +158,7 @@ function SideColumn({ lib, designs, layout, assignmentById, rowById, name, side,
               title={`Unset the ${name} side`} aria-label={`Unset ${name} side`} onClick={() => onChange(undefined)}>✕</Button>
           </span>
         </div>
-        <span className="muted">{rack ? `${displayRackLabel(rack, rackRow)} · ${design?.name ?? '?'} · ${picked.length ? `${total} picked` : `whole rack (${total})`}` : 'not set'}</span>
+        <span className="muted">{rack ? `${displayRackLabel(rack, rackRow, rackColo)} · ${design?.name ?? '?'} · ${picked.length ? `${total} picked` : `whole rack (${total})`}` : 'not set'}</span>
       </div>
       {rack && devices.map((d) => {
         const all = d.faces.flatMap((f) =>

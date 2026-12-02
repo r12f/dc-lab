@@ -35,7 +35,9 @@ export function reservedCatalogIds(project: Project, key: CatalogKey, liveIds: r
       for (const p of d.placements) if (p.deviceId) out.add(p.deviceId);
     }
     for (const l of project.layouts) {
-      for (const f of l.facilities) if (f.deviceId) out.add(f.deviceId);
+      for (const c of l.colos) {
+        for (const f of c.facilities) if (f.deviceId) out.add(f.deviceId);
+      }
     }
   } else if (key === 'optics') {
     for (const d of project.rackDesigns) {

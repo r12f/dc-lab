@@ -1,5 +1,5 @@
 import { pruneFacilityLinks } from './facility-load';
-import type { DcLayout } from './types';
+import type { Colo, DcLayout } from './types';
 
 export type LayoutListName = 'rows' | 'aisles' | 'trays' | 'facilities' | 'doors';
 
@@ -28,6 +28,28 @@ export function removeAssignments(layout: DcLayout, ids: readonly string[]): DcL
   };
 }
 
+function removeFromColo(c: Colo, list: LayoutListName, drop: ReadonlySet<string>): Colo {
+  const rows = list === 'rows' ? c.rows.filter((x) => !drop.has(x.id)) : c.rows;
+  const aisles = list === 'aisles' ? c.aisles.filter((x) => !drop.has(x.id)) : c.aisles;
+  const trays = c.trays.filter(
+    (t) => !(list === 'trays' && drop.has(t.id)) && ![t.overId, t.fromId, t.toId].some((x) => x !== undefined && drop.has(x)),
+  );
+  const facilities = list === 'facilities' ? c.facilities.filter((x) => !drop.has(x.id)) : c.facilities;
+  const doors = list === 'doors' ? c.doors.filter((x) => !drop.has(x.id)) : c.doors;
+  const sequence = c.sequence.filter((x) => !drop.has(x));
+  if (
+    rows.length === c.rows.length &&
+    aisles.length === c.aisles.length &&
+    trays.length === c.trays.length &&
+    facilities.length === c.facilities.length &&
+    doors.length === c.doors.length &&
+    sequence.length === c.sequence.length
+  ) {
+    return c;
+  }
+  return { ...c, rows, aisles, trays, facilities, doors, sequence };
+}
+
 /**
  * Removes floor-plan elements (`rows`, `aisles`, `trays`, `facilities`, `doors`) and cleans up dependent state:
  * - `sequence` entries and trays over / spanning removed rows or aisles;
@@ -42,15 +64,7 @@ export function removeLayoutElements(layout: DcLayout, list: LayoutListName, ids
     : [];
   const next: DcLayout = {
     ...layout,
-    rows: list === 'rows' ? layout.rows.filter((x) => !drop.has(x.id)) : layout.rows,
-    aisles: list === 'aisles' ? layout.aisles.filter((x) => !drop.has(x.id)) : layout.aisles,
-    // Trays over / spanning a deleted band go with it.
-    trays: layout.trays.filter(
-      (t) => !(list === 'trays' && drop.has(t.id)) && ![t.overId, t.fromId, t.toId].some((x) => x !== undefined && drop.has(x)),
-    ),
-    facilities: list === 'facilities' ? layout.facilities.filter((x) => !drop.has(x.id)) : layout.facilities,
-    doors: list === 'doors' ? layout.doors.filter((x) => !drop.has(x.id)) : layout.doors,
-    sequence: layout.sequence.filter((x) => !drop.has(x)),
+    colos: layout.colos.map((c) => removeFromColo(c, list, drop)),
   };
   return pruneFacilityLinks(removeAssignments(next, removedAssignmentIds));
 }

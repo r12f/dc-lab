@@ -11,7 +11,7 @@ import { toggleCrossRack } from '../design/cross-rack';
 import type { RackDesign } from '../design/types';
 import { assignTiles } from '../layout/assign';
 import { applicableCrossCables, estimateRackPairLengthM } from '../layout/cross-cables';
-import { newLayout } from '../layout/factory';
+import { newLayout, withColo } from '../layout/factory';
 import { addAisleAfter, addRowAfter, addTrayOver } from '../layout/insert';
 import type { CrossRackCable, DcLayout } from '../layout/types';
 
@@ -300,11 +300,10 @@ describe('cross cabling panel', () => {
   it('a one-leg port marked on connector 1 is pickable (not a blank placeholder)', () => {
     const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
     const designs = [rack('sw', 'switch-64x1600g-osfp', 'service/1'), rack('fh', 'fiber-housing-2ru-288xmmc16', 'rt1/1')];
-    const layout = {
-      id: 'l', name: 'L', room: { widthMm: 1, depthMm: 1 }, whitespace: { x: 0, y: 0, widthMm: 1, depthMm: 1 },
-      facilities: [], rows: [], aisles: [], sequence: [], trays: [], doors: [],
+    const layout: DcLayout = {
+      ...newLayout('l', 'L'),
       assignments: designs.map((d) => ({ id: `a-${d.id}`, rowId: 'r', startTile: 0, designId: d.id, label: d.id })),
-    } as DcLayout;
+    };
     const html = renderToStaticMarkup(
       <CrossCablingPanel lib={lib} designs={(id) => designs.find((d) => d.id === id)} layout={layout}
         sides={{ a: 'a-sw', b: 'a-fh' }} onSides={() => {}} onChange={() => {}} />,
@@ -359,10 +358,9 @@ describe('cross cabling panel', () => {
     const rowId = withRow.id!;
     const withAisle = addAisleAfter(withRow.layout, rowId);
     const withTray = addTrayOver(withAisle.layout, withAisle.id!);
-    let liveLayout: DcLayout = {
-      ...withTray.layout,
-      rows: withTray.layout.rows.map((r) => (r.id === rowId ? { ...r, tileCount: 20 } : r)),
-    };
+    let liveLayout: DcLayout = withColo(withTray.layout, {
+      rows: withTray.layout.colos[0]!.rows.map((r) => (r.id === rowId ? { ...r, tileCount: 20 } : r)),
+    });
     liveLayout = assignTiles(
       lib,
       designs,

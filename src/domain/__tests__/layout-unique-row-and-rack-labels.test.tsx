@@ -14,7 +14,7 @@ import { createUiSlice, type UiSlice } from '../../state/ui-slice';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { assignTiles, duplicateRacks, rackLabel } from '../layout/assign';
-import { newAisle, newLayout, newRow } from '../layout/factory';
+import { newAisle, newLayout, newRow, withColo } from '../layout/factory';
 import { computeDcMetrics } from '../layout/metrics';
 import { moveAssignments, relabelAssignment, updateRows } from '../layout/move';
 import type { DcLayout } from '../layout/types';
@@ -54,6 +54,8 @@ const noopEditor = {
   setRoom: () => {},
   setWhitespace: () => {},
   rename: () => {},
+  renameColo: () => {},
+  setColoPowerBudget: () => {},
   setFacilityLinks: () => {},
   rotateView: () => {},
   addDoor: () => undefined,
@@ -82,12 +84,11 @@ describe('DC Layout non-empty & unique Row names and Rack labels', () => {
     const aisle = newAisle('aisle-1');
     const row2 = { ...newRow('row-2', 'Row 2'), tileCount: 6 };
 
-    let l: DcLayout = {
-      ...newLayout('dc-1', 'Hall 1'),
+    let l: DcLayout = withColo(newLayout('dc-1', 'Hall 1'), {
       rows: [row1, row2],
       aisles: [aisle],
       sequence: ['row-1', 'aisle-1', 'row-2'],
-    };
+    });
 
     // Assign CDU Sidecar to Row 1 tile 2, Leaf Rack to Row 1 tile 3, Leaf Rack to Row 2 tile 1
     l = assignTiles(lib, designs, l, [{ rowId: 'row-1', tile: 1 }], 'cdu-sidecar').layout;
@@ -97,41 +98,41 @@ describe('DC Layout non-empty & unique Row names and Rack labels', () => {
     const tile3RackId = t3.ids[0];
     l = assignTiles(lib, designs, l, [{ rowId: 'row-2', tile: 0 }], 'leaf-rack').layout;
 
-    // Relabel Row 1 tile 3 ("Row1-03") to custom "Row1-01"
-    l = relabelAssignment(l, tile3RackId, 'Row1-01');
-    expect(l.assignments.find((a) => a.id === tile3RackId)?.label).toBe('Row1-01');
+    // Relabel Row 1 tile 3 ("C01-Row1-03") to custom "C01-Row1-01"
+    l = relabelAssignment(l, tile3RackId, 'C01-Row1-01');
+    expect(l.assignments.find((a) => a.id === tile3RackId)?.label).toBe('C01-Row1-01');
 
-    // Now assign Leaf Rack to Row 1 tile 1 -> must NOT collide with "Row1-01", gets "Row1-01 2"
+    // Now assign Leaf Rack to Row 1 tile 1 -> must NOT collide with "C01-Row1-01", gets "C01-Row1-01 2"
     const t1 = assignTiles(lib, designs, l, [{ rowId: 'row-1', tile: 0 }], 'leaf-rack');
     l = t1.layout;
     const tile1RackId = t1.ids[0];
-    expect(l.assignments.find((a) => a.id === tile1RackId)?.label).toBe('Row1-01 2');
+    expect(l.assignments.find((a) => a.id === tile1RackId)?.label).toBe('C01-Row1-01 2');
 
-    // Duplicate Row1-01 2 into Row 1 tile 4 (after custom-relabeled Row1-04 on tile 5)
+    // Duplicate C01-Row1-01 2 into Row 1 tile 4 (after custom-relabeled C01-Row1-04 on tile 5)
     const t5 = assignTiles(lib, designs, l, [{ rowId: 'row-1', tile: 4 }], 'leaf-rack');
-    l = relabelAssignment(t5.layout, t5.ids[0], 'Row1-04');
+    l = relabelAssignment(t5.layout, t5.ids[0], 'C01-Row1-04');
     const dup = duplicateRacks(lib, designs, l, [tile1RackId]);
     l = dup.layout;
-    expect(l.assignments.find((a) => a.id === dup.ids[0])?.label).toBe('Row1-04 2');
+    expect(l.assignments.find((a) => a.id === dup.ids[0])?.label).toBe('C01-Row1-04 2');
 
-    // Moving deduplicated auto-label "Row1-04 2" (tile 4) to free tile 6 auto-relabels cleanly to "Row1-06"
+    // Moving deduplicated auto-label "C01-Row1-04 2" (tile 4) to free tile 6 auto-relabels cleanly to "C01-Row1-06"
     const moved = moveAssignments(lib, designs, l, [dup.ids[0]], 0, 2);
     expect(moved.error).toBeUndefined();
     l = moved.layout;
-    expect(l.assignments.find((a) => a.id === dup.ids[0])?.label).toBe('Row1-06');
+    expect(l.assignments.find((a) => a.id === dup.ids[0])?.label).toBe('C01-Row1-06');
 
     // Reject renaming Row 2 to exact duplicate "Row 1" or blank ""
     const rejectedDupRow = updateRows(l, ['row-2'], { name: 'Row 1' });
-    expect(rejectedDupRow.rows.find((r) => r.id === 'row-2')?.name).toBe('Row 2');
+    expect(rejectedDupRow.colos[0]!.rows.find((r) => r.id === 'row-2')?.name).toBe('Row 2');
     const rejectedBlankRow = updateRows(l, ['row-2'], { name: '   ' });
-    expect(rejectedBlankRow.rows.find((r) => r.id === 'row-2')?.name).toBe('Row 2');
+    expect(rejectedBlankRow.colos[0]!.rows.find((r) => r.id === 'row-2')?.name).toBe('Row 2');
 
-    // Renaming Row 2 to distinct "Row1" (no space) is allowed AND deduplicates its automatic rack label to "Row1-01 3"
+    // Renaming Row 2 to distinct "Row1" (no space) is allowed AND deduplicates its automatic rack label to "C01-Row1-01 3"
     l = updateRows(l, ['row-2'], { name: 'Row1' });
-    expect(l.rows.find((r) => r.id === 'row-2')?.name).toBe('Row1');
+    expect(l.colos[0]!.rows.find((r) => r.id === 'row-2')?.name).toBe('Row1');
     const allLabels = l.assignments.map((a) => a.label);
     expect(new Set(allLabels).size).toBe(allLabels.length);
-    expect(l.assignments.find((a) => a.rowId === 'row-2')?.label).toBe('Row1-01 3');
+    expect(l.assignments.find((a) => a.rowId === 'row-2')?.label).toBe('C01-Row1-01 3');
 
     // Zero floorplan warnings, and Serves (cooling) renders distinct checkbox labels
     const metrics = computeDcMetrics(lib, designs, l);
@@ -152,11 +153,11 @@ describe('DC Layout non-empty & unique Row names and Rack labels', () => {
     );
     expect(new Set(checkboxLabels).size).toBe(checkboxLabels.length);
     expect(checkboxLabels).toEqual([
-      'Row1-01 · Row 1',
-      'Row1-01 3 · Row1',
-      'Row1-01 2 · Row 1',
-      'Row1-04 · Row 1',
-      'Row1-06 · Row 1',
+      'C01-Row1-01 · Row 1',
+      'C01-Row1-01 3 · Row1',
+      'C01-Row1-01 2 · Row 1',
+      'C01-Row1-04 · Row 1',
+      'C01-Row1-06 · Row 1',
     ]);
   });
 
@@ -404,11 +405,10 @@ describe('DC Layout non-empty & unique Row names and Rack labels', () => {
       const leaf = newDesign('leaf', 'Leaf Rack', 'network-42ru-600', 'LF');
       const designs = (id: string) => (id === 'leaf' ? leaf : undefined);
 
-      let initialLayout: DcLayout = {
-        ...newLayout('dc-ui', 'UI Test'),
+      let initialLayout: DcLayout = withColo(newLayout('dc-ui', 'UI Test'), {
         rows: [newRow('row-1', 'Row 1'), newRow('row-2', 'Row 2')],
         sequence: ['row-1', 'row-2'],
-      };
+      });
       initialLayout = assignTiles(
         lib,
         designs,
@@ -479,15 +479,15 @@ describe('DC Layout non-empty & unique Row names and Rack labels', () => {
         setInputValue(rowNameInput, '');
       });
       expect(container.querySelectorAll('.error').map((e) => e.textContent)).toContain('Row name cannot be empty');
-      expect(useTestStore.getState().project.layouts[0].rows[1].name).toBe('Row 2');
-      expect(useTestStore.getState().project.layouts[0].assignments[1].label).toBe('Row2-01');
+      expect(useTestStore.getState().project.layouts[0]!.colos[0]!.rows[1]!.name).toBe('Row 2');
+      expect(useTestStore.getState().project.layouts[0]!.assignments[1]!.label).toBe('C01-Row2-01');
 
       // Typing duplicate "Row 1" shows duplicate error and leaves store untouched; blur reverts input to "Row 2"
       await act(async () => {
         setInputValue(rowNameInput, 'Row 1');
       });
       expect(container.querySelectorAll('.error').map((e) => e.textContent)).toContain('Row name "Row 1" is already used');
-      expect(useTestStore.getState().project.layouts[0].rows[1].name).toBe('Row 2');
+      expect(useTestStore.getState().project.layouts[0]!.colos[0]!.rows[1]!.name).toBe('Row 2');
 
       await act(async () => {
         rowNameInput.blur();
@@ -495,42 +495,42 @@ describe('DC Layout non-empty & unique Row names and Rack labels', () => {
       expect(rowNameInput.value).toBe('Row 2');
       expect(container.querySelectorAll('.error')).toHaveLength(0);
 
-      // Typing valid "Row B" updates row name and auto-relabels Row2-01 -> RowB-01
+      // Typing valid "Row B" updates row name and auto-relabels C01-Row2-01 -> C01-RowB-01
       await act(async () => {
         rowNameInput.focus();
         setInputValue(rowNameInput, '');
         setInputValue(rowNameInput, 'Row B');
         rowNameInput.blur();
       });
-      expect(useTestStore.getState().project.layouts[0].rows[1].name).toBe('Row B');
-      expect(useTestStore.getState().project.layouts[0].assignments[1].label).toBe('RowB-01');
+      expect(useTestStore.getState().project.layouts[0]!.colos[0]!.rows[1]!.name).toBe('Row B');
+      expect(useTestStore.getState().project.layouts[0]!.assignments[1]!.label).toBe('C01-RowB-01');
 
-      // 2. Rack 2 ("RowB-01"): clearing Rack label to "" or typing duplicate "Row1-01" shows error and reverts on blur
+      // 2. Rack 2 ("C01-RowB-01"): clearing Rack label to "" or typing duplicate "C01-Row1-01" shows error and reverts on blur
       await act(async () => {
         root.render(<Harness mode="rack2" />);
       });
       const rackInput = container.querySelectorAll('INPUT')[0];
-      expect(rackInput.value).toBe('RowB-01');
+      expect(rackInput.value).toBe('C01-RowB-01');
 
       await act(async () => {
         rackInput.focus();
         setInputValue(rackInput, '');
       });
       expect(container.querySelectorAll('.error').map((e) => e.textContent)).toContain('Rack label cannot be empty');
-      expect(useTestStore.getState().project.layouts[0].assignments[1].label).toBe('RowB-01');
+      expect(useTestStore.getState().project.layouts[0]!.assignments[1]!.label).toBe('C01-RowB-01');
 
       await act(async () => {
-        setInputValue(rackInput, 'Row1-01');
+        setInputValue(rackInput, 'C01-Row1-01');
       });
       expect(container.querySelectorAll('.error').map((e) => e.textContent)).toContain(
-        'Rack label "Row1-01" is already used',
+        'Rack label "C01-Row1-01" is already used',
       );
-      expect(useTestStore.getState().project.layouts[0].assignments[1].label).toBe('RowB-01');
+      expect(useTestStore.getState().project.layouts[0]!.assignments[1]!.label).toBe('C01-RowB-01');
 
       await act(async () => {
         rackInput.blur();
       });
-      expect(rackInput.value).toBe('RowB-01');
+      expect(rackInput.value).toBe('C01-RowB-01');
       expect(container.querySelectorAll('.error')).toHaveLength(0);
     } finally {
       await act(async () => {
@@ -562,9 +562,10 @@ describe('DC Layout non-empty & unique Row names and Rack labels', () => {
     const designs = (id: string) => (id === 'leaf' ? leaf : undefined);
 
     const importedLayout: DcLayout = {
-      ...newLayout('dc-imp', 'Imported Hall'),
-      rows: [newRow('r1', 'Row 1'), newRow('r2', 'Row 1'), newRow('r3', '')],
-      sequence: ['r1', 'r2', 'r3'],
+      ...withColo(newLayout('dc-imp', 'Imported Hall'), {
+        rows: [newRow('r1', 'Row 1'), newRow('r2', 'Row 1'), newRow('r3', '')],
+        sequence: ['r1', 'r2', 'r3'],
+      }),
       assignments: [
         { id: 'a1', rowId: 'r1', startTile: 0, designId: 'leaf', label: '' },
         { id: 'a2', rowId: 'r1', startTile: 1, designId: 'leaf', label: 'TOR-01' },
@@ -593,9 +594,9 @@ describe('DC Layout non-empty & unique Row names and Rack labels', () => {
         onChange={() => {}}
       />,
     );
-    expect(cablingHtml).toContain('Set A = Row1-01');
-    expect(cablingHtml).toContain('Set B = Row1-01');
-    expect(cablingHtml).toContain('Row1-01 · Leaf Rack');
+    expect(cablingHtml).toContain('Set A = C01-Row1-01');
+    expect(cablingHtml).toContain('Set B = C01-Row1-01');
+    expect(cablingHtml).toContain('C01-Row1-01 · Leaf Rack');
 
     const tracingHtml = renderToStaticMarkup(
       <TracePanel
@@ -607,9 +608,9 @@ describe('DC Layout non-empty & unique Row names and Rack labels', () => {
         onSides={() => {}}
       />,
     );
-    expect(tracingHtml).toContain('Set A = Row1-01');
-    expect(tracingHtml).toContain('Set B = Row1-01');
-    expect(tracingHtml).toContain('Row1-01 · Leaf Rack');
+    expect(tracingHtml).toContain('Set A = C01-Row1-01');
+    expect(tracingHtml).toContain('Set B = C01-Row1-01');
+    expect(tracingHtml).toContain('C01-Row1-01 · Leaf Rack');
 
     // Canvas marks all 3 invalid racks with data-rack-problem="true" and renders "(unnamed row)" header
     const canvasHtml = renderToStaticMarkup(

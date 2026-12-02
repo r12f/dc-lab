@@ -2,7 +2,8 @@ import { DoorArrowDefs, DoorDrawing } from './door-drawing';
 import { MemoFeedLines } from './feed-lines';
 import { memo, useCallback, useMemo, useRef, useState, type PointerEvent, type Ref } from 'react';
 import type { Library } from '../../domain/library/library';
-import type { Aisle, CableTray, DcLayout, RackAssignment } from '../../domain/layout/types';
+import { newColo } from '../../domain/layout/factory';
+import { findColo, type Aisle, type CableTray, type DcLayout, type RackAssignment } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { rackDesignCableWarnings } from '../../domain/design/issues';
 import { computeRackMetrics, type RackMetrics } from '../../domain/design/metrics';
@@ -25,7 +26,7 @@ import { axisResizeCursor, labelTransform, planTransform, viewSize } from '../..
 import { ViewRotationContext } from './view-context';
 import { MemoCrossTraces } from './cross-traces';
 import type { LayoutViewItem } from './layout-view';
-import { duplicateLayoutNames, type TileRef } from '../../domain/layout/assign';
+import { duplicateColoRowNames, duplicateLayoutNames, type TileRef } from '../../domain/layout/assign';
 
 const NONE_HIDDEN: ReadonlySet<LayoutViewItem> = new Set();
 const EMPTY_ASSIGNMENTS: readonly RackAssignment[] = [];
@@ -37,6 +38,7 @@ interface Props {
   lib: Library;
   designs: DesignLookup;
   layout: DcLayout;
+  coloId?: string;
   editor: LayoutEditor;
   selection?: LayoutSelection;
   onSelect(sel: LayoutSelection | undefined): void;
@@ -158,14 +160,15 @@ const TraysLayer = memo(function TraysLayer({
   );
 });
 
-export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, selection, onSelect, crossSides, hidden = NONE_HIDDEN, onDropRack }: Props) {
+export function LayoutCanvas({ ref, lib, designs, layout: stored, coloId, editor, selection, onSelect, crossSides, hidden = NONE_HIDDEN, onDropRack }: Props) {
   const [traceTip, setTraceTip] = useState<{ text: string; x: number; y: number }>();
-  const drag = useDragMove(lib, designs, stored, editor);
+  const drag = useDragMove(lib, designs, stored, editor, coloId);
   const layout = drag.preview();
+  const colo = findColo(layout, coloId) ?? newColo();
   const [hover, setHover] = useState<{ id: string; box: DOMRect }>();
-  const { widthMm, depthMm } = layout.room;
-  const ws = layout.whitespace;
-  const wsOut = rectOutsideRoom(layout.room, ws);
+  const { widthMm, depthMm } = colo.room;
+  const ws = colo.whitespace;
+  const wsOut = rectOutsideRoom(colo.room, ws);
   const rotation = layout.viewRotation ?? 0;
   const view = viewSize(rotation, widthMm, depthMm);
   // Fixed drawing scale (100 % = 0.1 px/mm); the canvas zoom fits it to the pane (fitKey in the module).
@@ -184,11 +187,14 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
     rowPower,
     facilityLoads,
   } = useMemo(() => {
-    const nextPlan = computeFloorPlan(layout);
+    const nextPlan = computeFloorPlan(colo);
     const nextAssignIndex = buildAssignmentIndex(layout);
-    const nextDupNames = duplicateLayoutNames(layout);
-    const nextRowById = new Map(layout.rows.map((r) => [r.id, r]));
-    const nextAisleById = new Map(layout.aisles.map((a) => [a.id, a]));
+    const nextDupNames = {
+      duplicateRowNames: duplicateColoRowNames(colo),
+      duplicateRackLabels: duplicateLayoutNames(layout).duplicateRackLabels,
+    };
+    const nextRowById = new Map(colo.rows.map((r) => [r.id, r]));
+    const nextAisleById = new Map(colo.aisles.map((a) => [a.id, a]));
     const nextCrossPowerSplit: ReadonlyMap<string, CrossCablePowerDelta> = layout.crossCables?.length
       ? crossCablePowerSplitByAssignment(lib, designs, layout)
       : new Map();
@@ -209,7 +215,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
     }
     const nextItDesignIndex = new Map([...itDesigns].sort().map((id, idx) => [id, idx]));
     const nextRowPower = new Map<string, number>();
-    for (const r of layout.rows) {
+    for (const r of colo.rows) {
       let w = 0;
       for (const a of nextAssignIndex.byRow.get(r.id) ?? EMPTY_ASSIGNMENTS) {
         const rm = nextDesignMetrics.get(a.designId);
@@ -232,7 +238,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
       rowPower: nextRowPower,
       facilityLoads: nextFacilityLoads,
     };
-  }, [lib, designs, layout]);
+  }, [lib, designs, layout, colo]);
 
   const selectedInfraServed = useMemo(() => {
     const selInfra =
@@ -365,7 +371,9 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
         width={(view.w + PAD * 2) * pxPerMm} className="drawing"
         onPointerMove={drag.move} onPointerUp={drag.end}>
         <rect x={-PAD} y={-PAD} width={view.w + PAD * 2} height={view.h + PAD * 2} fill={paint.paper} onClick={() => onSelect(undefined)} />
-        <text x={0} y={-PAD / 2} fontSize={300} fontWeight={700} fill={paint.ink}>{layout.name}</text>
+        <text x={0} y={-PAD / 2} fontSize={300} fontWeight={700} fill={paint.ink}>
+          {layout.colos.length > 1 ? `${layout.name} › ${colo.name}` : layout.name}
+        </text>
         {/* North arrow points to where north is in the rotated view. */}
         <g transform={`translate(${view.w - 250} ${-PAD / 2 - 80}) rotate(${-rotation})`}>
           <path d="M0,-200 L90,60 L0,10 L-90,60 Z" fill={paint.ink} />
@@ -382,12 +390,12 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
           {`Rack area ${ws.widthMm / 1000} × ${ws.depthMm / 1000} m · used ${plan.usedWidthMm / 1000} m`}
         </text>
         <DoorArrowDefs />
-        {layout.doors.map((d) => (
+        {colo.doors.map((d) => (
           <g key={d.id} opacity={ghost(d.id)}>
-            <DoorDrawing layout={layout} door={d} selected={isSel('door', d.id)} onPointerDown={startDrag('door', d.id)} />
+            <DoorDrawing colo={colo} door={d} selected={isSel('door', d.id)} onPointerDown={startDrag('door', d.id)} />
           </g>
         ))}
-        {layout.facilities.map((f) => (
+        {colo.facilities.map((f) => (
           <g key={f.id} opacity={ghost(f.id)}>
             <AreaDrawing rect={f} fill={FACILITY_COLORS[f.kind]} opacity={0.45}
               label={`${f.name}${facilityCapacityKw(lib, f) ? ` ${facilityCapacityKw(lib, f)} kW` : ''}`}
@@ -411,7 +419,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
             : NONE_INFRA_SERVED;
           return (
             <g key={r.id} opacity={ghost(r.id)}>
-              <MemoRowDrawing lib={lib} designs={designs} layout={layout} row={r} rect={b.rect} powerW={rowPower.get(r.id) ?? 0} showHeader={!hidden.has('row-labels')}
+              <MemoRowDrawing lib={lib} designs={designs} layout={layout} colo={colo} row={r} rect={b.rect} powerW={rowPower.get(r.id) ?? 0} showHeader={!hidden.has('row-labels')}
                 rowAssignments={assignIndex.byRow.get(r.id) ?? EMPTY_ASSIGNMENTS} itDesignIndex={itDesignIndex} crossPowerSplitMap={crossPowerSplitMap}
                 designMetrics={designMetrics} designCableWarnings={designCableWarnings} designWidths={designWidths}
                 selectedInfraServed={rowInfraServed} duplicateNames={duplicateNames}
@@ -422,9 +430,9 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
             </g>
           );
         })}
-        <MemoFeedLines layout={layout} plan={plan} loads={facilityLoads} highlightedIds={feedHighlightIds} />
+        <MemoFeedLines colo={colo} plan={plan} loads={facilityLoads} highlightedIds={feedHighlightIds} />
         <TraysLayer
-          trays={layout.trays}
+          trays={colo.trays}
           plan={plan}
           rotation={rotation}
           hideTrays={hidden.has('trays')}
@@ -433,7 +441,7 @@ export function LayoutCanvas({ ref, lib, designs, layout: stored, editor, select
           draggingId={drag.dragging?.id}
           onStartDrag={handleElementDrag}
         />
-        {!hidden.has('cables') && <MemoCrossTraces lib={lib} designs={designs} layout={layout} plan={plan} highlight={highlightIds}
+        {!hidden.has('cables') && <MemoCrossTraces lib={lib} designs={designs} layout={layout} coloId={colo.id} plan={plan} highlight={highlightIds}
           onHover={handleTraceHover} />}
         {sideBadges.map(({ id, label }) => {
           const a = assignIndex.byId.get(id);

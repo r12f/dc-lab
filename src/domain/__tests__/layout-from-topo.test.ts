@@ -15,6 +15,7 @@ import {
 } from '../layout/from-topo';
 import { infraGroups } from '../layout/infra';
 import { buildDcBom, computeDcMetrics } from '../layout/metrics';
+import { withColo } from '../layout/factory';
 import { tileWidthOf, type DesignLookup } from '../layout/tiles';
 import type { DcLayout, RackAssignment } from '../layout/types';
 import { Library } from '../library/library';
@@ -132,11 +133,12 @@ function buildNaiveTierRowMajorBaseline(
   const placeOneRack = (designId: string): RackAssignment => {
     const design = designs(designId)!;
     const w = tileWidthOf(lib, design);
-    while (rowIdx < referenceLayout.rows.length && tileCursor + w > referenceLayout.rows[rowIdx].tileCount + 1e-9) {
+    const refRows = referenceLayout.colos[0]!.rows;
+    while (rowIdx < refRows.length && tileCursor + w > refRows[rowIdx]!.tileCount + 1e-9) {
       rowIdx += 1;
       tileCursor = 0;
     }
-    const row = referenceLayout.rows[Math.min(rowIdx, referenceLayout.rows.length - 1)];
+    const row = refRows[Math.min(rowIdx, refRows.length - 1)]!;
     const startTile = tileCursor;
     tileCursor += w;
     const a: RackAssignment = {
@@ -522,7 +524,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     expect(floorWarnings(synth2.layout)).toEqual([]);
     expect(computeDcMetrics(lib, designs, synth2.layout).warnings).toEqual([]);
     // Verify floating cross-row data trays were synthesized for `rowBlocks === 1`.
-    expect(synth2.layout.trays.some((t) => t.floating && t.kind === 'data')).toBe(true);
+    expect(synth2.layout.colos[0]!.trays.some((t) => t.floating && t.kind === 'data')).toBe(true);
 
     const eval2 = evaluatePhysicalTopoMapping(lib, designs, synth2.layout, topo2, synth2.deviceLabels, synth2.mapping);
     expect(eval2.problems).toEqual([]);
@@ -634,7 +636,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
     expect(res.warnings.some((w) => w.includes('mystery') && w.includes('no device_type'))).toBe(true);
     expect(res.warnings.some((w) => w.includes('Hall capacity overflow'))).toBe(true);
-    expect(res.layout.rows).toHaveLength(4);
+    expect(res.layout.colos[0]!.rows).toHaveLength(4);
     expect(res.effectiveDcSpec).toEqual({
       rowBlocks: 4,
       rowsPerBlock: 1,
@@ -767,7 +769,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     }
     const sortedWarmNorm = [...warmNormSamplesMs].sort((a, b) => a - b);
     const sortedWarmRaw = [...warmRawSamplesMs].sort((a, b) => a - b);
-    expect(resWarm.layout.rows).toHaveLength(576);
+    expect(resWarm.layout.colos[0]!.rows).toHaveLength(576);
     expect(resWarm.cableStats.crossRackCables).toBe(524_288);
     expect(sortedWarmNorm[Math.floor(sortedWarmNorm.length / 2)]).toBeLessThan(100);
     expect(sortedWarmRaw[Math.floor(sortedWarmRaw.length / 2)]).toBeLessThan(500);
@@ -1384,7 +1386,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       lib: railLib,
     });
     expect(defaultRes.warnings).toEqual([]);
-    expect(defaultRes.layout.rows).toHaveLength(564);
+    expect(defaultRes.layout.colos[0]!.rows).toHaveLength(564);
     expect(floorWarnings(defaultRes.layout)).toEqual([]);
 
     const explicitCenterSource = base564Source.replace(
@@ -1407,7 +1409,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const byRowDefault = groupAssignmentsByRow(defaultRes.layout);
     const podRowIds: string[] = [];
     const coreRowIds: string[] = [];
-    for (const row of defaultRes.layout.rows) {
+    for (const row of defaultRes.layout.colos[0]!.rows) {
       const ra = byRowDefault.get(row.id) ?? [];
       if (ra.some((a) => a.designId === 't1-spine-rack-8x64x800g')) coreRowIds.push(row.id);
       else podRowIds.push(row.id);
@@ -1447,9 +1449,9 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const planDefault = computeFloorPlan(defaultRes.layout);
     const centerX = ((94 - 1) / 2) * 2400;
     const centerY = ((6 - 1) / 2) * (40 * 600 + 1800);
-    const rowIdxById = new Map(defaultRes.layout.rows.map((r, idx) => [r.id, idx]));
+    const rowIdxById = new Map(defaultRes.layout.colos[0]!.rows.map((r, idx) => [r.id, idx]));
     const expectedCentralSet = new Set(
-      defaultRes.layout.rows
+      defaultRes.layout.colos[0]!.rows
         .map((r, idx) => {
           const b = Math.floor(idx / 94);
           const col = idx % 94;
@@ -1501,7 +1503,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     expect(computeDcMetrics(railLib, designs, endsRes.layout).warnings).toEqual([]);
 
     const byRowEnds = groupAssignmentsByRow(endsRes.layout);
-    const endsPodRowIds = endsRes.layout.rows
+    const endsPodRowIds = endsRes.layout.colos[0]!.rows
       .map((r) => r.id)
       .filter((rId) => !(byRowEnds.get(rId) ?? []).some((a) => a.designId === 't1-spine-rack-8x64x800g'));
     expect(endsPodRowIds).toHaveLength(512);
@@ -1547,7 +1549,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       dcSpec: { id: 'dc1', rowBlocks: 6, rowsPerBlock: 94, tilesPerRow: 48, rowPowerKw: 2750 },
     });
     const byRowEndsSpare = groupAssignmentsByRow(endsSpareRes.layout);
-    const firstSparePodRowId = endsSpareRes.layout.rows.find((r) => {
+    const firstSparePodRowId = endsSpareRes.layout.colos[0]!.rows.find((r) => {
       const ra = byRowEndsSpare.get(r.id) ?? [];
       return ra.length > 0 && !ra.some((a) => a.designId === 't1-spine-rack-8x64x800g');
     })!.id;
@@ -1884,7 +1886,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       dcSpec: { rowBlocks: 1, rowsPerBlock: 3, tilesPerRow: 20, rowPowerKw: 1000 },
     });
     expect(wideRes.warnings).toEqual([]);
-    expect(wideRes.layout.rows).toHaveLength(3);
+    expect(wideRes.layout.colos[0]!.rows).toHaveLength(3);
     const wideByRow = new Map<string, RackAssignment[]>();
     for (const a of wideRes.layout.assignments) {
       const list = wideByRow.get(a.rowId) ?? [];
@@ -1942,7 +1944,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const ttTopo = parseVirtual(twoTierMultiBlockYaml);
     const ttRes = synthesizeDcLayoutFromTopo({ topo: ttTopo, rackDesigns: designs, lib });
     expect(ttRes.warnings).toEqual([]);
-    for (const row of ttRes.layout.rows) {
+    for (const row of ttRes.layout.colos[0]!.rows) {
       const seq = ttRes.layout.assignments
         .filter((a) => a.rowId === row.id)
         .sort((a, b) => a.startTile - b.startTile)
@@ -2078,20 +2080,20 @@ describe('synthesizeDcLayoutFromTopo', () => {
       .filter((a) => a.rowId === 'row-2')
       .sort((a, b) => a.startTile - b.startTile);
     expect(podRowAssigns.map((a) => ({ label: a.label, designId: a.designId }))).toEqual([
-      { label: 'R02-01', designId: 'tor-switch-rack' },
-      { label: 'R02-02', designId: 'tor-switch-rack' },
-      { label: 'R02-03', designId: 'tor-switch-rack' },
-      { label: 'R02-04', designId: 'tor-switch-rack' },
-      { label: 'R02-08', designId: 'cdu-sidecar' },
-      { label: 'R02-09', designId: 'compute-rack' },
-      { label: 'R02-10', designId: 'compute-rack' },
-      { label: 'R02-11', designId: 'compute-rack' },
-      { label: 'R02-12', designId: 'compute-rack' },
-      { label: 'R02-13', designId: 'cdu-sidecar' },
-      { label: 'R02-17', designId: 'tor-switch-rack' },
-      { label: 'R02-18', designId: 'tor-switch-rack' },
-      { label: 'R02-19', designId: 'tor-switch-rack' },
-      { label: 'R02-20', designId: 'tor-switch-rack' },
+      { label: 'C01-R02-01', designId: 'tor-switch-rack' },
+      { label: 'C01-R02-02', designId: 'tor-switch-rack' },
+      { label: 'C01-R02-03', designId: 'tor-switch-rack' },
+      { label: 'C01-R02-04', designId: 'tor-switch-rack' },
+      { label: 'C01-R02-08', designId: 'cdu-sidecar' },
+      { label: 'C01-R02-09', designId: 'compute-rack' },
+      { label: 'C01-R02-10', designId: 'compute-rack' },
+      { label: 'C01-R02-11', designId: 'compute-rack' },
+      { label: 'C01-R02-12', designId: 'compute-rack' },
+      { label: 'C01-R02-13', designId: 'cdu-sidecar' },
+      { label: 'C01-R02-17', designId: 'tor-switch-rack' },
+      { label: 'C01-R02-18', designId: 'tor-switch-rack' },
+      { label: 'C01-R02-19', designId: 'tor-switch-rack' },
+      { label: 'C01-R02-20', designId: 'tor-switch-rack' },
     ]);
 
     // Row-wide CDU pooling: `ceil(118.4 / 110.0) = 2` CDUs (`220.0 kW`), billing Qty 2 in DC BOM.
@@ -2116,16 +2118,16 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const t0Members = evalRes.byGroup.get('t0')!;
     expect(t0Members).toHaveLength(8);
     expect(t0Members.filter((m) => m.keys.su === '1' || m.keys.su === '2').map((m) => m.device.location)).toEqual([
-      'R02-01',
-      'R02-02',
-      'R02-03',
-      'R02-04',
+      'C01-R02-01',
+      'C01-R02-02',
+      'C01-R02-03',
+      'C01-R02-04',
     ]);
     expect(t0Members.filter((m) => m.keys.su === '3' || m.keys.su === '4').map((m) => m.device.location)).toEqual([
-      'R02-17',
-      'R02-18',
-      'R02-19',
-      'R02-20',
+      'C01-R02-17',
+      'C01-R02-18',
+      'C01-R02-19',
+      'C01-R02-20',
     ]);
 
     const mappedAssigns = new Map<string, string[]>();
@@ -2142,7 +2144,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       dcSpec: { tilesPerRow: 14, rowPowerKw: 400 },
     });
     expect(exact14Res.warnings).toEqual([]);
-    expect(exact14Res.layout.rows).toHaveLength(2);
+    expect(exact14Res.layout.colos[0]!.rows).toHaveLength(2);
     expect(exact14Res.layout.assignments.filter((a) => a.rowId === 'row-2')).toHaveLength(14);
     expect(computeDcMetrics(lib, designs, exact14Res.layout).warnings).toEqual([]);
 
@@ -2259,11 +2261,11 @@ describe('synthesizeDcLayoutFromTopo', () => {
     expect(bb8AutoRes.warnings).toEqual([]);
     expect(floorWarnings(bb8AutoRes.layout)).toEqual([]);
     expect(computeDcMetrics(bbLib, bbLookup, bb8AutoRes.layout).warnings).toEqual([]);
-    expect(bb8AutoRes.layout.rows).toHaveLength(2);
+    expect(bb8AutoRes.layout.colos[0]!.rows).toHaveLength(2);
     expect(bb8AutoRes.effectiveDcSpec.tilesPerRow).toBe(12);
     expect(bb8AutoRes.layout.assignments.filter((a) => a.designId === 'cdu-sidecar')).toHaveLength(4);
     expect(bb8AutoRes.layout.assignments.filter((a) => a.designId === 'pwr-sidecar')).toHaveLength(4);
-    for (const row of bb8AutoRes.layout.rows) {
+    for (const row of bb8AutoRes.layout.colos[0]!.rows) {
       const rowSeq = bb8AutoRes.layout.assignments
         .filter((a) => a.rowId === row.id)
         .sort((a, b) => a.startTile - b.startTile)
@@ -2302,8 +2304,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const builtinPodRow = builtinBothRes.layout.assignments
       .filter((a) => a.rowId === 'row-2')
       .sort((a, b) => a.startTile - b.startTile);
-    expect(builtinPodRow.slice(0, 4).map((a) => a.label)).toEqual(['R02-01', 'R02-02', 'R02-03', 'R02-04']);
-    expect(builtinPodRow.slice(-4).map((a) => a.label)).toEqual(['R02-17', 'R02-18', 'R02-19', 'R02-20']);
+    expect(builtinPodRow.slice(0, 4).map((a) => a.label)).toEqual(['C01-R02-01', 'C01-R02-02', 'C01-R02-03', 'C01-R02-04']);
+    expect(builtinPodRow.slice(-4).map((a) => a.label)).toEqual(['C01-R02-17', 'C01-R02-18', 'C01-R02-19', 'C01-R02-20']);
     expect(
       evaluatePhysicalTopoMapping(
         lib,
@@ -2370,7 +2372,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       .filter((a) => a.rowId === 'row-2')
       .sort((a, b) => a.startTile - b.startTile)
       .map((a) => a.label);
-    expect(r02Labels).toEqual(['R02-03', 'R02-04']);
+    expect(r02Labels).toEqual(['C01-R02-03', 'C01-R02-04']);
 
     const ringEval = evaluatePhysicalTopoMapping(
       lib,
@@ -2832,7 +2834,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       expect(parseVirtual(written512).problems).toEqual([]);
 
       expect(res512.warnings).toEqual([]);
-      expect(res512.layout.rows).toHaveLength(564);
+      expect(res512.layout.colos[0]!.rows).toHaveLength(564);
       expect(floorWarnings(res512.layout)).toEqual([]);
 
       expect(
@@ -2902,8 +2904,9 @@ describe('synthesizeDcLayoutFromTopo', () => {
         'row-564',
       ]);
       const sampledLayout: DcLayout = {
-        ...res512.layout,
-        rows: res512.layout.rows.filter((r) => sampledRowIds.has(r.id)),
+        ...withColo(res512.layout, {
+          rows: res512.layout.colos[0]!.rows.filter((r) => sampledRowIds.has(r.id)),
+        }),
         assignments: res512.layout.assignments.filter((a) => sampledRowIds.has(a.rowId)),
       };
       expect(computeDcMetrics(railLib, designs, sampledLayout).warnings).toEqual([]);
@@ -2973,7 +2976,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       lib: railLib,
     });
     expect(revRes.warnings).toEqual([]);
-    expect(revRes.layout.rows).toHaveLength(2);
+    expect(revRes.layout.colos[0]!.rows).toHaveLength(2);
     expect(revRes.cableStats.inRackCables).toBe(1008);
     expect(floorWarnings(revRes.layout)).toEqual([]);
     expect(computeDcMetrics(railLib, designs, revRes.layout).warnings).toEqual([]);
@@ -3031,7 +3034,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       lib: railLib,
     });
     expect(unpartRes.warnings).toEqual([]);
-    expect(unpartRes.layout.rows).toHaveLength(2);
+    expect(unpartRes.layout.colos[0]!.rows).toHaveLength(2);
     const unpartEval = evaluatePhysicalTopoMapping(
       railLib,
       designs,

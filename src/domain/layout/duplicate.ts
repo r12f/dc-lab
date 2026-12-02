@@ -1,13 +1,23 @@
-import { isAutoRackLabelForRow, nextSequentialLabel, rackLabel } from './assign';
+import { autoRackLabelKind, nextSequentialLabel, rackLabel } from './assign';
 import { addDoor } from './doors';
 import { FACILITY_PREFIX, nextFacilityName } from './factory';
 import { clampFloatingTrayY, clampToRoom } from './geometry';
 import { uniqueId } from '../ids';
-import type { Aisle, CableTray, CrossRackCable, DcLayout, Facility, RackAssignment, Row } from './types';
+import {
+  coloOfElement,
+  updateColo,
+  type Aisle,
+  type CableTray,
+  type CrossRackCable,
+  type DcLayout,
+  type Facility,
+  type RackAssignment,
+  type Row,
+} from './types';
 
 export type DuplicableKind = 'row' | 'aisle' | 'tray' | 'facility' | 'door';
 
-/** Next free "Row N" name. */
+/** Next free "Row N" name within a colo. */
 function nextRowName(rows: Row[]): string {
   const used = new Set(rows.map((r) => r.name.trim()));
   let n = rows.length + 1;
@@ -27,10 +37,10 @@ function nextDuplicateFacilityName(facilities: readonly Facility[], src: Facilit
 
 /**
  * Copies the given elements; returns the new layout and the copies' ids.
- * - row: copy (with its racks: automatic labels updated to the new row, custom labels sequentially suffixed so floor
- *   labels stay unique, and intra-selection power/CDU `serves` + `crossCables` remapped to the copied racks while
- *   dropping unselected cross-row references) added at the east end of the sequence;
- * - aisle: copy added at the east end of the sequence;
+ * - row: copy (with its racks: automatic labels updated to the new row with colo prefix, custom labels sequentially
+ *   suffixed so floor labels stay unique across the DC, and intra-selection power/CDU `serves` + `crossCables` remapped
+ *   to the copied racks while dropping unselected cross-row references) added at the east end of its colo's sequence;
+ * - aisle: copy added at the east end of its colo's sequence;
  *   several rows/aisles are copied in their west-to-east order, so a selected block repeats as a block;
  * - tray: copy over the nearest aisle to the east that has no tray of the same kind (else same aisle); floating tray
  *   copies shift 1.2 m south and clamp inside the room;
@@ -39,20 +49,28 @@ function nextDuplicateFacilityName(facilities: readonly Facility[], src: Facilit
 export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string[]): { layout: DcLayout; ids: string[] } {
   let next = l;
   const created: string[] = [];
-  const takenIds = () => [...next.rows, ...next.aisles].map((x) => x.id);
+  const takenBandIds = () => next.colos.flatMap((c) => [...c.rows, ...c.aisles]).map((x) => x.id);
   const uniqueIds = [...new Set(ids)];
+  const seqOrder = (id: string) => {
+    for (let ci = 0; ci < l.colos.length; ci++) {
+      const si = l.colos[ci].sequence.indexOf(id);
+      if (si >= 0) return ci * 1_000_000 + si;
+    }
+    return Infinity;
+  };
   // Rows/aisles copy in west-to-east order so the copies keep the originals' order.
   const ordered = kind === 'row' || kind === 'aisle'
-    ? uniqueIds.sort((a, b) => l.sequence.indexOf(a) - l.sequence.indexOf(b))
+    ? uniqueIds.sort((a, b) => seqOrder(a) - seqOrder(b))
     : uniqueIds;
   const rackIdMap = new Map<string, string>();
   const copiedRackIds = new Set<string>();
 
   for (const id of ordered) {
     if (kind === 'row') {
-      const src = next.rows.find((r) => r.id === id);
-      if (!src) continue;
-      const copy: Row = { ...structuredClone(src), id: uniqueId('row', takenIds()), name: nextRowName(next.rows) };
+      const colo = coloOfElement(next, id);
+      const src = colo?.rows.find((r) => r.id === id);
+      if (!colo || !src) continue;
+      const copy: Row = { ...structuredClone(src), id: uniqueId('row', takenBandIds()), name: nextRowName(colo.rows) };
       const taken = next.assignments.map((x) => x.id);
       const usedLabels = new Set(next.assignments.map((x) => x.label.trim()).filter(Boolean));
       const racks: RackAssignment[] = next.assignments
@@ -62,9 +80,12 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
           taken.push(rid);
           rackIdMap.set(a.id, rid);
           copiedRackIds.add(rid);
-          const candidate = isAutoRackLabelForRow(src.name, a.startTile, a.label)
-            ? rackLabel(copy.name, a.startTile)
-            : a.label.trim() || rackLabel(copy.name, a.startTile);
+          const autoKind = autoRackLabelKind(src.name, a.startTile, a.label, colo.name);
+          const candidate = autoKind === 'colo'
+            ? rackLabel(colo.name, copy.name, a.startTile)
+            : autoKind === 'legacy'
+              ? rackLabel(copy.name, a.startTile)
+              : a.label.trim() || rackLabel(colo.name, copy.name, a.startTile);
           const label = usedLabels.has(candidate) ? nextSequentialLabel(usedLabels, candidate) : candidate;
           usedLabels.add(label);
           return {
@@ -76,52 +97,68 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
           };
         });
       next = {
-        ...next,
-        rows: [...next.rows, copy],
-        sequence: [...next.sequence, copy.id],
+        ...updateColo(next, colo.id, (c) => ({
+          ...c,
+          rows: [...c.rows, copy],
+          sequence: [...c.sequence, copy.id],
+        })),
         assignments: [...next.assignments, ...racks],
       };
       created.push(copy.id);
     } else if (kind === 'aisle') {
-      const src = next.aisles.find((a) => a.id === id);
-      if (!src) continue;
-      const copy: Aisle = { ...src, id: uniqueId('aisle', takenIds()) };
-      next = { ...next, aisles: [...next.aisles, copy], sequence: [...next.sequence, copy.id] };
+      const colo = coloOfElement(next, id);
+      const src = colo?.aisles.find((a) => a.id === id);
+      if (!colo || !src) continue;
+      const copy: Aisle = { ...src, id: uniqueId('aisle', takenBandIds()) };
+      next = updateColo(next, colo.id, (c) => ({
+        ...c,
+        aisles: [...c.aisles, copy],
+        sequence: [...c.sequence, copy.id],
+      }));
       created.push(copy.id);
     } else if (kind === 'tray') {
-      const src = next.trays.find((t) => t.id === id);
-      if (!src) continue;
+      const colo = coloOfElement(next, id);
+      const src = colo?.trays.find((t) => t.id === id);
+      if (!colo || !src) continue;
+      const allTrayIds = next.colos.flatMap((c) => c.trays).map((t) => t.id);
       if (src.floating) {
         // Floating tray copy: same span, 1.2 m further south, clamped inside the room.
-        const y = clampFloatingTrayY(next, (src.y ?? 0) + 1200, src.widthMm);
-        const copy: CableTray = { ...src, id: uniqueId('tray', next.trays.map((t) => t.id)), y };
-        next = { ...next, trays: [...next.trays, copy] };
+        const y = clampFloatingTrayY(colo, (src.y ?? 0) + 1200, src.widthMm);
+        const copy: CableTray = { ...src, id: uniqueId('tray', allTrayIds), y };
+        next = updateColo(next, colo.id, (c) => ({ ...c, trays: [...c.trays, copy] }));
         created.push(copy.id);
         continue;
       }
       if (!src.overId) continue;
       // Next band of the same sort (row / aisle / cross aisle) east that has no tray of this kind.
-      const sortOf = (bandId: string) => (next.rows.some((r) => r.id === bandId) ? 'row' : next.aisles.find((a) => a.id === bandId)?.cross ? 'cross' : 'aisle');
-      const same = next.sequence.filter((x) => sortOf(x) === sortOf(src.overId!));
+      const sortOf = (bandId: string) =>
+        colo.rows.some((r) => r.id === bandId)
+          ? 'row'
+          : colo.aisles.find((a) => a.id === bandId)?.cross
+            ? 'cross'
+            : 'aisle';
+      const same = colo.sequence.filter((x) => sortOf(x) === sortOf(src.overId!));
       const after = same.slice(same.indexOf(src.overId!) + 1);
-      const free = after.find((a) => !next.trays.some((t) => t.overId === a && t.kind === src.kind));
-      const copy: CableTray = { ...src, id: uniqueId('tray', next.trays.map((t) => t.id)), overId: free ?? src.overId };
-      next = { ...next, trays: [...next.trays, copy] };
+      const free = after.find((a) => !colo.trays.some((t) => t.overId === a && t.kind === src.kind));
+      const copy: CableTray = { ...src, id: uniqueId('tray', allTrayIds), overId: free ?? src.overId };
+      next = updateColo(next, colo.id, (c) => ({ ...c, trays: [...c.trays, copy] }));
       created.push(copy.id);
     } else if (kind === 'door') {
       const r = addDoor(next, id);
       next = r.layout;
       created.push(r.id);
     } else {
-      const src = next.facilities.find((f) => f.id === id);
-      if (!src) continue;
+      const colo = coloOfElement(next, id);
+      const src = colo?.facilities.find((f) => f.id === id);
+      if (!colo || !src) continue;
+      const allFacilityIds = next.colos.flatMap((c) => c.facilities).map((f) => f.id);
       const copy: Facility = {
         ...structuredClone(src),
-        id: uniqueId(src.kind, next.facilities.map((f) => f.id)),
-        name: nextDuplicateFacilityName(next.facilities, src),
-        ...clampToRoom(next, src.x + 200, src.y + 200, src.widthMm, src.depthMm),
+        id: uniqueId(src.kind, allFacilityIds),
+        name: nextDuplicateFacilityName(colo.facilities, src),
+        ...clampToRoom(colo, src.x + 200, src.y + 200, src.widthMm, src.depthMm),
       };
-      next = { ...next, facilities: [...next.facilities, copy] };
+      next = updateColo(next, colo.id, (c) => ({ ...c, facilities: [...c.facilities, copy] }));
       created.push(copy.id);
     }
   }
