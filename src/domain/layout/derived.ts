@@ -89,6 +89,7 @@ export interface RowDerived {
 
 export interface ColoDerived {
   readonly colo: Colo;
+  readonly bomItems: DcLayout['bomItems'];
   readonly plan: FloorPlan;
   readonly aisleById: ReadonlyMap<string, Aisle>;
   readonly rowMapById: ReadonlyMap<string, Row>;
@@ -713,7 +714,7 @@ function computeColoDerived(
   let facilityTypicalW = 0;
   let facilityMaxW = 0;
   let facilityWeightKg = 0;
-  if (prevColo && prevColo.colo.facilities === colo.facilities && layout.bomItems === undefined) {
+  if (prevColo && prevColo.colo.facilities === colo.facilities && prevColo.bomItems === layout.bomItems) {
     facilityTypicalW = prevColo.facilityTypicalW;
     facilityMaxW = prevColo.facilityMaxW;
     facilityWeightKg = prevColo.facilityWeightKg;
@@ -853,6 +854,7 @@ function computeColoDerived(
 
   return {
     colo,
+    bomItems: layout.bomItems,
     plan,
     aisleById,
     rowMapById,

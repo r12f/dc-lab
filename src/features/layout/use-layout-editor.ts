@@ -321,9 +321,9 @@ export function useLayoutEditor(lib: Library, designs: DesignLookup, layout: DcL
     const pickBomItem = (key: string, itemId: string | undefined) => mutate((l) => {
       const cur = l.bomItems && Object.hasOwn(l.bomItems, key) ? l.bomItems[key] : undefined;
       if (cur === itemId) return l;
-      const bomItems = { ...(l.bomItems ?? {}) };
-      if (itemId) bomItems[key] = itemId; else delete bomItems[key];
-      return { ...l, bomItems };
+      const { [key]: _old, ...rest } = l.bomItems ?? {};
+      const next = itemId ? { ...rest, [key]: itemId } : rest;
+      return { ...l, bomItems: Object.keys(next).length ? next : undefined };
     });
     const setSiAdjustable = (siKey: string, on: boolean) => mutate((l) => {
       const cur = Boolean(l.bomSiAdjustable && Object.hasOwn(l.bomSiAdjustable, siKey) && l.bomSiAdjustable[siKey]);
