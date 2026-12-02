@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { exportSvg, exportSvgMarkup } from '../io/export-svg';
+import { createPortal, flushSync } from 'react-dom';
+import { exportSvg } from '../io/export-svg';
 import { Button } from './button';
 import { useMaximize } from '../state/maximize';
 
@@ -50,6 +50,7 @@ export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, 
   const setMaximized = useMaximize((s) => s.setMaximized);
   const [zoom, setZoom] = useState(1);
   const [appliedFitKey, setAppliedFitKey] = useState<string | undefined>(undefined);
+  const [exportPortal, setExportPortal] = useState<{ element: ReactElement; host: HTMLElement } | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   if (fitKey !== appliedFitKey) {
@@ -93,7 +94,18 @@ export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, 
         <Button onClick={() => {
           const fullZoomElement = renderExportSvg?.(zoom);
           if (fullZoomElement) {
-            exportSvgMarkup(renderToStaticMarkup(fullZoomElement), exportName, svgRef.current);
+            const host = document.createElement('div');
+            try {
+              flushSync(() => {
+                setExportPortal({ element: fullZoomElement, host });
+              });
+              const detachedSvg = host.querySelector('svg');
+              if (detachedSvg) exportSvg(detachedSvg, exportName, svgRef.current);
+            } finally {
+              flushSync(() => {
+                setExportPortal(null);
+              });
+            }
             return;
           }
           if (svgRef.current) exportSvg(svgRef.current, exportName);
@@ -110,6 +122,7 @@ export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, 
       <div className="canvas-scroll" ref={scrollRef}>
         <div className="canvas-zoom" style={{ zoom }}>{children(svgRef, zoom)}</div>
       </div>
+      {exportPortal && createPortal(exportPortal.element, exportPortal.host)}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
-import { prepareStandaloneSvgMarkup } from '../../io/export-svg';
+import { exportSvg } from '../../io/export-svg';
 import { toggleCrossRack } from '../design/cross-rack';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
@@ -595,30 +595,62 @@ function countRackGroups(svgXml: string): number {
 }
 
 describe('DC Layout Export SVG at low canvas zoom (<= 35%)', () => {
-  it('normalizes standalone SVG root attributes, quotes font-family safely, resolves CSS vars, and strips [data-export="skip"]', () => {
-    installFakeDom();
-    const raw = [
-      '<svg viewBox="-1200 -1200 22400 18400" width="2240" class="drawing" style="zoom:0.35">',
-      '<rect x="0" y="0" width="20000" height="16000" fill="var(--canvas-slot)"/>',
-      '<rect data-export="skip" class="resize-handle" x="100" y="100" width="200" height="1000"><title>Drag</title></rect>',
-      '<polyline data-export="skip" points="0,0 100,100" fill="none" stroke="transparent"/>',
-      '<text x="100" y="200" fill="var(--canvas-ink)">Row 1</text>',
-      '</svg>',
-    ].join('');
+  it('exports a detached SVG using the attached reference SVG font-family, resolves CSS vars, and strips [data-export="skip"]', async () => {
+    const { doc } = installFakeDom();
+    const exportedBlobs: Blob[] = [];
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      if (obj instanceof Blob) exportedBlobs.push(obj);
+      return `blob:test-${exportedBlobs.length}`;
+    });
+    const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    try {
+      const detachedSvg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      detachedSvg.setAttribute('viewBox', '-1200 -1200 22400 18400');
+      detachedSvg.setAttribute('width', '2240');
+      detachedSvg.setAttribute('class', 'drawing');
+      detachedSvg.setAttribute('style', 'zoom:0.35');
 
-    const out = prepareStandaloneSvgMarkup(raw);
-    expect(out).toContain('xmlns="http://www.w3.org/2000/svg"');
-    expect(out).toContain('width="2240"');
-    expect(out).toContain('height="1840"');
-    expect(out).toContain('viewBox="-1200 -1200 22400 18400"');
-    expect(out).toContain('font-family="Inter, system-ui, -apple-system, &quot;Segoe UI&quot;, sans-serif"');
-    expect(out).not.toContain('class="drawing"');
-    expect(out).not.toContain('style="zoom:0.35"');
-    expect(out).not.toContain('data-export="skip"');
-    expect(out).not.toContain('<title>Drag</title>');
-    expect(out).not.toContain('var(--');
-    expect(out).toContain('fill="#f9fafb"');
-    expect(out).toContain('fill="#111827"');
+      const rect = doc.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      rect.setAttribute('x', '0');
+      rect.setAttribute('y', '0');
+      rect.setAttribute('width', '20000');
+      rect.setAttribute('height', '16000');
+      rect.setAttribute('fill', 'var(--canvas-slot)');
+      detachedSvg.appendChild(rect);
+
+      const skipHandle = doc.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      skipHandle.setAttribute('data-export', 'skip');
+      const skipTitle = doc.createElementNS('http://www.w3.org/2000/svg', 'title');
+      skipTitle.textContent = 'Drag';
+      skipHandle.appendChild(skipTitle);
+      detachedSvg.appendChild(skipHandle);
+
+      const label = doc.createElementNS('http://www.w3.org/2000/svg', 'text');
+      label.setAttribute('fill', 'var(--canvas-ink)');
+      label.textContent = 'Row 1';
+      detachedSvg.appendChild(label);
+
+      const attachedRefSvg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      exportSvg(detachedSvg as unknown as SVGSVGElement, 'colo-export', attachedRefSvg as unknown as SVGSVGElement);
+
+      expect(exportedBlobs).toHaveLength(1);
+      const out = await exportedBlobs[0]!.text();
+      expect(out).toContain('xmlns="http://www.w3.org/2000/svg"');
+      expect(out).toContain('width="2240"');
+      expect(out).toContain('height="1840"');
+      expect(out).toContain('viewBox="-1200 -1200 22400 18400"');
+      expect(out).toContain('font-family="Inter, system-ui, -apple-system, &quot;Segoe UI&quot;, sans-serif"');
+      expect(out).not.toContain('class="drawing"');
+      expect(out).not.toContain('style="zoom:0.35"');
+      expect(out).not.toContain('data-export="skip"');
+      expect(out).not.toContain('<title>Drag</title>');
+      expect(out).not.toContain('var(--');
+      expect(out).toContain('fill="#f9fafb"');
+      expect(out).toContain('fill="#111827"');
+    } finally {
+      createUrlSpy.mockRestore();
+      revokeUrlSpy.mockRestore();
+    }
   });
 
   it('exports full 100%-zoom rack labels, row metrics, and tile grids at 35%, 33%, and 25% zoom matching 50% and 100% zoom', async () => {
@@ -823,6 +855,7 @@ describe('DC Layout Export SVG at low canvas zoom (<= 35%)', () => {
       expect(countRackGroups(svgAt50)).toBe(3);
       expect(extractTextNodes(svgAt50)).toEqual(textsAt35);
       expect((svgAt50.match(/<path d="M\d+,\d+H\d+/g) ?? []).length).toBe(2);
+      expect(svgAt35).toBe(svgAt50);
 
       act(() => {
         zoomBtn().dispatch('click');
@@ -834,6 +867,7 @@ describe('DC Layout Export SVG at low canvas zoom (<= 35%)', () => {
       const svgAt100 = await exportedBlobs[4]!.text();
       expect(countRackGroups(svgAt100)).toBe(3);
       expect(extractTextNodes(svgAt100)).toEqual(textsAt35);
+      expect(svgAt35).toBe(svgAt100);
 
       // 4. Rotate view 90° clockwise and zoom out to `25%`, switch to Cabling mode with A/B side badges, and export SVG.
       act(() => {

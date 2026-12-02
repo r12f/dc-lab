@@ -456,6 +456,57 @@ export function LayoutModule() {
           ? `${layout.id}-${activeColo.id}`
           : layout.id;
 
+  const exportCtxRef = useRef({
+    lib,
+    designs,
+    layout,
+    derived,
+    shownTrace,
+    dcOverview,
+    activeColo,
+    editor,
+    sel,
+    setSel,
+    crossSides,
+    hiddenView,
+  });
+  exportCtxRef.current = {
+    lib,
+    designs,
+    layout,
+    derived,
+    shownTrace,
+    dcOverview,
+    activeColo,
+    editor,
+    sel,
+    setSel,
+    crossSides,
+    hiddenView,
+  };
+  const handleRenderExportSvg = useCallback((zoom: number) => {
+    const ctx = exportCtxRef.current;
+    if (!ctx.layout || ctx.shownTrace || ctx.dcOverview || !ctx.activeColo || zoom > LOD_ZOOM_THRESHOLD) {
+      return undefined;
+    }
+    return (
+      <LayoutCanvas
+        lib={ctx.lib}
+        designs={ctx.designs}
+        layout={ctx.layout}
+        derived={ctx.derived}
+        zoom={1}
+        forExport
+        coloId={ctx.activeColo.id}
+        editor={ctx.editor}
+        selection={ctx.sel}
+        onSelect={ctx.setSel}
+        crossSides={ctx.crossSides}
+        hidden={ctx.hiddenView as ReadonlySet<LayoutViewItem>}
+      />
+    );
+  }, []);
+
   return (
     <ModuleLayout
       sidebar={
@@ -490,24 +541,7 @@ export function LayoutModule() {
             exportName={exportName}
             fitKey={fitKey}
             drawingWidthPx={drawingWidthPx}
-            renderExportSvg={(zoom) =>
-              !shownTrace && !dcOverview && activeColo && zoom <= LOD_ZOOM_THRESHOLD ? (
-                <LayoutCanvas
-                  lib={lib}
-                  designs={designs}
-                  layout={layout}
-                  derived={derived}
-                  zoom={1}
-                  forExport
-                  coloId={activeColo.id}
-                  editor={editor}
-                  selection={sel}
-                  onSelect={setSel}
-                  crossSides={crossSides}
-                  hidden={hiddenView as ReadonlySet<LayoutViewItem>}
-                />
-              ) : undefined
-            }
+            renderExportSvg={handleRenderExportSvg}
             toolbar={!shownTrace && (
               <LayoutToolbar layout={layout} coloId={activeColo?.id} editor={editor}
                 dcOverview={dcOverview} selectedColoIds={selectedColoIds} onSelectColos={setSelectedColoIds}
