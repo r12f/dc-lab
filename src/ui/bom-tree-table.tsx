@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { BomNode } from '../domain/bom/rack-bom-tree';
-import { bomColumns, SI_HEADER } from '../domain/bom/columns';
+import { bomColumnReactKeys, bomColumns, isBuiltinBomColumn, SI_HEADER } from '../domain/bom/columns';
 import { bomTreeToCsv } from '../domain/bom/csv';
 import { formatPower } from '../domain/units';
 import { downloadText } from '../io/download';
@@ -25,6 +25,7 @@ interface Props {
 export function BomTreeTable({ root, filename, itemsOf, onPick, onSiAdjustable }: Props) {
   const defs = useAppStore((s) => s.project.propertyDefs);
   const cols = bomColumns(defs);
+  const colKeys = bomColumnReactKeys(cols);
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const toggle = (k: string) => setClosed((c) => { const n = new Set(c); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
@@ -39,7 +40,7 @@ export function BomTreeTable({ root, filename, itemsOf, onPick, onSiAdjustable }
     <div className="table-scroll">
       <table className="table bom-tree">
         <thead>
-          <tr>{cols.map((c) => <th key={c.header} className={c.numeric ? 'num' : undefined}>{c.header}</th>)}</tr>
+          <tr>{cols.map((c, ci) => <th key={colKeys[ci]} className={c.numeric ? 'num' : undefined}>{c.header}</th>)}</tr>
         </thead>
         <tbody>
           {rows.map(({ node, depth }) => {
@@ -48,9 +49,10 @@ export function BomTreeTable({ root, filename, itemsOf, onPick, onSiAdjustable }
             return (
               <tr key={node.key} className={l ? undefined : 'group'} title={l?.notes.join(', ')}>
                 {cols.map((c, i) => {
+                  const colKey = colKeys[i]!;
                   if (i === 0) {
                     return (
-                      <td key={c.header} style={{ paddingLeft: 4 + depth * 14 }}>
+                      <td key={colKey} style={{ paddingLeft: 4 + depth * 14 }}>
                         <span className="caret bom-caret" onClick={() => node.children.length && toggle(node.key)}
                           style={{ cursor: node.children.length ? 'pointer' : undefined }}>{caret}</span>
                         {node.label}
@@ -58,24 +60,24 @@ export function BomTreeTable({ root, filename, itemsOf, onPick, onSiAdjustable }
                       </td>
                     );
                   }
-                  if (!l) return <td key={c.header} />;
-                  if (c.header === SI_HEADER && onSiAdjustable && l.siKey) {
+                  if (!l) return <td key={colKey} />;
+                  if (isBuiltinBomColumn(c, 'si', SI_HEADER) && onSiAdjustable && l.siKey) {
                     const key = l.siKey;
                     return (
-                      <td key={c.header}>
+                      <td key={colKey}>
                         <input type="checkbox" checked={!!l.siAdjustable} title="System integrator may optimise / adjust this line (e.g. cable length)"
                           onChange={(e) => onSiAdjustable(key, e.target.checked)} />
                       </td>
                     );
                   }
-                  if (c.header === 'Vendor / Model (PN)' && l.itemFixed) {
-                    return <td key={c.header} title="Item fixed on the cable run (cabling view)">{`${l.vendorModel} (run)`}</td>;
+                  if (isBuiltinBomColumn(c, 'vendor-model', 'Vendor / Model (PN)') && l.itemFixed) {
+                    return <td key={colKey} title="Item fixed on the cable run (cabling view)">{`${l.vendorModel} (run)`}</td>;
                   }
-                  if (c.header === 'Vendor / Model (PN)' && onPick && itemsOf && l.itemTypeId && l.pickKey) {
+                  if (isBuiltinBomColumn(c, 'vendor-model', 'Vendor / Model (PN)') && onPick && itemsOf && l.itemTypeId && l.pickKey) {
                     const items = itemsOf(l.itemTypeId);
                     const key = l.pickKey;
                     return (
-                      <td key={c.header}>
+                      <td key={colKey}>
                         <select className="bom-pick" value={l.itemId ?? ''} title="Item (vendor / PN) bought for this line"
                           onChange={(e) => onPick(key, e.target.value.endsWith(GENERIC_SUFFIX) ? undefined : e.target.value)}>
                           {items.map((v) => <option key={v.id} value={v.id}>{v.id.endsWith(GENERIC_SUFFIX) ? 'Generic' : variantLabel(v) || v.id}</option>)}
@@ -84,7 +86,7 @@ export function BomTreeTable({ root, filename, itemsOf, onPick, onSiAdjustable }
                     );
                   }
                   const v = c.cell(l);
-                  return <td key={c.header} className={c.numeric ? 'num' : undefined}>{c.header === 'Total W' && typeof v === 'number' ? formatPower(v) : v}</td>;
+                  return <td key={colKey} className={c.numeric ? 'num' : undefined}>{c.power && typeof v === 'number' ? formatPower(v) : v}</td>;
                 })}
               </tr>
             );

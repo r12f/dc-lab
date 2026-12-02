@@ -5,6 +5,7 @@ import { variantLabel } from '../../domain/items/variants';
 import type { CableMedia } from '../../domain/optics/types';
 import { formatValue, valueOf } from '../../domain/properties/properties';
 import type { PropertyDef } from '../../domain/properties/types';
+import { bomColumnReactKeys } from '../../domain/bom/columns';
 import { cableBomPropertyDefs, type CableBomRow } from '../../domain/topo/bom';
 import { compatibleLinkCables, resolveEffectivePoolOptic, topoHardware, type GroupHardware } from '../../domain/topo/hardware';
 import type { VirtualTopo } from '../../domain/topo/virtual';
@@ -72,6 +73,7 @@ function renderTopoConnections(
   cableProps: readonly PropertyDef[],
 ) {
   const groupByName = new Map(topo.groups.map((g) => [g.name, g]));
+  const cablePropKeys = bomColumnReactKeys(cableProps.map((def) => ({ key: `prop:${def.id}`, header: def.name })));
   const opticLabel = (groupName: string, pool: string, id?: string) => {
     if (!id) return 'not set';
     const o = lib.optics.get(id);
@@ -98,8 +100,8 @@ function renderTopoConnections(
               <th className="num">Links</th>
               <th>Cable</th>
               <th>Vendor / Model (PN)</th>
-              {cableProps.map((def) => (
-                <th key={def.id}>{def.name}</th>
+              {cableProps.map((def, idx) => (
+                <th key={cablePropKeys[idx]}>{def.name}</th>
               ))}
               <th className="num">Qty</th>
               <th className="num">Power/pcs</th>
@@ -170,8 +172,8 @@ function renderTopoConnections(
                       <span className="muted">{r.vendorModel}</span>
                     )}
                   </td>
-                  {cableProps.map((def) => (
-                    <td key={def.id}>{r.cableId ? formatValue(def, valueOf(r, def)) : ''}</td>
+                  {cableProps.map((def, idx) => (
+                    <td key={cablePropKeys[idx]}>{r.cableId ? formatValue(def, valueOf(r, def)) : ''}</td>
                   ))}
                   <td className="num">
                     {r.cableId ? (

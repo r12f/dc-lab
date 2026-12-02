@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { HasProperties, PropertyTarget, PropertyValue } from '../../domain/properties/types';
-import { defsFor, newPropertyDef } from '../../domain/properties/properties';
+import { defsFor, newPropertyDef, nextPropertyName } from '../../domain/properties/properties';
 import { slugify, uniqueId } from '../../domain/ids';
 import { useAppStore } from '../../state/store';
 import { Button } from '../../ui/button';
@@ -37,8 +37,9 @@ export function CustomPropertiesSection({ target, item, builtin, onChange }: Pro
     onChange(next);
   };
   const add = () => {
-    const name = `Property ${defs.length + 1}`;
-    upsertDef(newPropertyDef(uniqueId(slugify(name), defs.map((d) => d.id)), name, [target]));
+    const liveDefs = useAppStore.getState().project.propertyDefs;
+    const name = nextPropertyName(liveDefs);
+    upsertDef(newPropertyDef(uniqueId(slugify(name), liveDefs.map((d) => d.id)), name, [target]));
     setManaging(true);
   };
 
