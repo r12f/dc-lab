@@ -227,6 +227,16 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       expect(useAppStore.getState().selected.layout).toBe(commit1.layout.id);
       expect(useAppStore.getState().project.layouts).toHaveLength(1);
       expect(useAppStore.getState().project.topologies.find((t) => t.id === validTopo.id)?.source).toBe(commit1.nextSource);
+      expect(useAppStore.getState().past).toHaveLength(1);
+
+      // Single undo reverts both the generated layout and the topology YAML write-back atomically; redo restores both
+      useAppStore.getState().undo();
+      expect(useAppStore.getState().project.layouts).toHaveLength(0);
+      expect(useAppStore.getState().project.topologies.find((t) => t.id === validTopo.id)?.source).toBe(validTopo.source);
+      useAppStore.getState().redo();
+      expect(useAppStore.getState().project.layouts).toHaveLength(1);
+      expect(useAppStore.getState().selected.layout).toBe(commit1.layout.id);
+      expect(useAppStore.getState().project.topologies.find((t) => t.id === validTopo.id)?.source).toBe(commit1.nextSource);
       expect(commit1.replacedExisting).toBe(false);
       expect(commit1.layout.name).toBe('Pod Alpha');
       expect(commit1.nextSource).toContain('# Preserve top comment');

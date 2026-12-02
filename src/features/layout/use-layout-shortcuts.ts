@@ -19,7 +19,6 @@ export function useLayoutShortcuts(
   dcColoSelection?: DcColoShortcutTarget,
 ) {
   useEffect(() => {
-    if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (
@@ -44,6 +43,7 @@ export function useLayoutShortcuts(
         editor.redo();
         return;
       }
+      if (!active) return;
       if (dcColoSelection) {
         if (!dcColoSelection.ids.length) return;
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {

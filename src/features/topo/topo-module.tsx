@@ -110,9 +110,7 @@ export function applyGeneratedLayoutToStore(topoId: string, commit: GeneratedLay
   }
   useTraces.getState().open(undefined);
   const store = useAppStore.getState();
-  store.upsert('layouts', commit.layout);
-  store.update('topologies', topoId, (t) => ({ ...t, source: commit.nextSource }));
-  store.select('layout', commit.layout.id);
+  store.commitGeneratedLayout(commit.layout, topoId, commit.nextSource);
   store.setTab('layout');
 }
 
