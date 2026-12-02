@@ -23,9 +23,10 @@ import { Library, type CatalogSet } from '../domain/library/library';
 import { isActiveCable, normalizeCableForType } from '../domain/optics/cable-types';
 import type { CableMedia } from '../domain/optics/types';
 import { emptyProject, type BuiltinProfiles, type Project } from '../domain/project/types';
+import { pruneProjectPropertyValues, pruneStoredPropertyValues } from '../domain/project/property-cleanup';
 import { mergeProjects } from '../domain/project/serializer';
 import type { PropertyDef, PropertyValue } from '../domain/properties/types';
-import { isValidPropertyValue, normalizePropertyDef, withValue } from '../domain/properties/properties';
+import { isAllowedPropertyValueForTarget, normalizePropertyDef, withValue } from '../domain/properties/properties';
 import { footprintTiles } from '../domain/rack/side-elements';
 import { normalizeRack, type RackTemplate } from '../domain/rack/types';
 import { useTraces } from './traces';
@@ -271,9 +272,10 @@ function pruneCatalogSettingRefs(
 }
 
 function pruneMissingVariantRefs(project: Project, builtin: CatalogSet = BUILTIN_CATALOG): Project {
-  const lib = new Library(builtin, project, project.hiddenBuiltins, project.builtinProperties, project.builtinProfiles);
+  const cleanedProps = pruneProjectPropertyValues(project, builtin);
+  const lib = new Library(builtin, cleanedProps, cleanedProps.hiddenBuiltins, cleanedProps.builtinProperties, cleanedProps.builtinProfiles);
   const cleanedSettings = pruneCatalogSettingRefs(
-    project,
+    cleanedProps,
     (opticId) => !lib.optics.get(opticId),
     (cableId) => !lib.cableMedia.get(cableId),
   );
@@ -340,48 +342,6 @@ function syncSessionTraces(project: Project, builtin: CatalogSet = BUILTIN_CATAL
   const designById = new Map(project.rackDesigns.map((d) => [d.id, d]));
   const designs: DesignLookup = (id) => designById.get(id);
   useTraces.getState().reconcile(lib, designs, project.layouts);
-}
-
-/** Strips stored values of property `id` across `variants`, `racks`, and `builtinProperties` unless `keep(val)` returns true. */
-function pruneStoredPropertyValues(project: Project, id: string, keep?: (v: PropertyValue) => boolean): Project {
-  let variantsChanged = false;
-  const variants = project.variants.map((v) => {
-    if (!v.properties || !(id in v.properties) || (keep && keep(v.properties[id]))) return v;
-    variantsChanged = true;
-    const { [id]: _removed, ...rest } = v.properties;
-    void _removed;
-    return { ...v, properties: rest };
-  });
-
-  let racksChanged = false;
-  const racks = project.racks.map((r) => {
-    if (!r.properties || !(id in r.properties) || (keep && keep(r.properties[id]))) return r;
-    racksChanged = true;
-    const { [id]: _removed, ...rest } = r.properties;
-    void _removed;
-    return { ...r, properties: Object.keys(rest).length ? rest : undefined };
-  });
-
-  let builtinChanged = false;
-  const builtinProperties: Project['builtinProperties'] = {};
-  for (const [itemId, props] of Object.entries(project.builtinProperties)) {
-    if (!(id in props) || (keep && keep(props[id]))) {
-      builtinProperties[itemId] = props;
-      continue;
-    }
-    builtinChanged = true;
-    const { [id]: _removed, ...rest } = props;
-    void _removed;
-    if (Object.keys(rest).length > 0) builtinProperties[itemId] = rest;
-  }
-
-  if (!variantsChanged && !racksChanged && !builtinChanged) return project;
-  return {
-    ...project,
-    ...(variantsChanged ? { variants } : {}),
-    ...(racksChanged ? { racks } : {}),
-    ...(builtinChanged ? { builtinProperties } : {}),
-  };
 }
 
 /** Removes an item from `project[key]` and cascades cleanup of child vendor Items and dependent design/layout references. */
@@ -859,7 +819,8 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
       const nextProject = pruneStoredPropertyValues(
         { ...s.project, propertyDefs: nextDefs },
         def.id,
-        (v) => isValidPropertyValue(def, v),
+        (v, target) => isAllowedPropertyValueForTarget(def, v, target),
+        BUILTIN_CATALOG,
       );
       return { project: nextProject, past: pushPast(s.past, s.project), future: [] };
     }),
@@ -868,6 +829,8 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
       project: pruneStoredPropertyValues(
         { ...s.project, propertyDefs: s.project.propertyDefs.filter((d) => d.id !== id) },
         id,
+        undefined,
+        BUILTIN_CATALOG,
       ),
       past: pushPast(s.past, s.project),
       future: [],

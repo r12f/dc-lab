@@ -1,4 +1,6 @@
-import type { HasProperties, PropertyDef, PropertyTarget, PropertyValue } from './types';
+import { PROPERTY_TARGETS, type HasProperties, type PropertyDef, type PropertyTarget, type PropertyValue } from './types';
+
+const VALID_TARGETS: ReadonlySet<PropertyTarget> = new Set(PROPERTY_TARGETS.map((t) => t.id));
 
 export function defsFor(defs: readonly PropertyDef[], target: PropertyTarget): PropertyDef[] {
   return defs.filter((d) => d.appliesTo.includes(target));
@@ -22,9 +24,27 @@ export function isValidPropertyValue(
   return false;
 }
 
-/** Strips inapplicable fields (`unit`, `options`) and incompatible `defaultValue` for `def.type`. */
+/** True when `v` is valid for `def` and `def.appliesTo` includes `target` (or is non-empty when `target` is unknown). */
+export function isAllowedPropertyValueForTarget(
+  def: Pick<PropertyDef, 'appliesTo' | 'type' | 'options'>,
+  v: PropertyValue | undefined,
+  target: PropertyTarget | undefined,
+): boolean {
+  const targetAllowed = target !== undefined ? def.appliesTo.includes(target) : def.appliesTo.length > 0;
+  return targetAllowed && isValidPropertyValue(def, v);
+}
+
+/** Strips inapplicable fields (`unit`, `options`), normalizes `appliesTo`, and drops incompatible `defaultValue` for `def.type`. */
 export function normalizePropertyDef(def: PropertyDef): PropertyDef {
-  const next: PropertyDef = { ...def };
+  const rawTargets = Array.isArray(def.appliesTo) ? def.appliesTo : [];
+  const cleanTargets = [...new Set(rawTargets.filter((t): t is PropertyTarget => VALID_TARGETS.has(t)))];
+  const appliesTo =
+    Array.isArray(def.appliesTo) &&
+    cleanTargets.length === rawTargets.length &&
+    cleanTargets.every((t, i) => t === rawTargets[i])
+      ? def.appliesTo
+      : cleanTargets;
+  const next: PropertyDef = { ...def, appliesTo };
   if (next.type !== 'number' || !next.unit) delete next.unit;
   if (next.type !== 'select') delete next.options;
   if (next.defaultValue !== undefined && !isValidPropertyValue(next, next.defaultValue)) {

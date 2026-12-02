@@ -41,7 +41,7 @@ every rack template as soon as it exists:
 | Field | Meaning |
 |---|---|
 | `id`, `name` | Identity and display name, e.g. `"Lead time"` |
-| `appliesTo` | `["device"]`, `["rack"]` or both |
+| `appliesTo` | Subset of `["device", "rack", "optic", "cable"]` |
 | `type` | `text`, `number`, `boolean`, `select` |
 | `options` | Choices for `select` |
 | `unit` | Optional unit suffix for `number`, e.g. `"weeks"` |
@@ -50,10 +50,11 @@ every rack template as soon as it exists:
 
 Values live on the item: `device.properties[propertyId]` / `rack.properties[propertyId]`. Built-in items
 are read-only, so their values are stored in the project under `builtinProperties[itemId]` and merged in
-when the item is resolved. Values of a deleted definition are ignored. Exported standalone catalog JSON
+when the item is resolved. Deleting a definition or removing a target from `appliesTo` clears stored
+values on items of excluded targets. Exported standalone catalog JSON
 (device, rack, optic, cable) includes child vendor `variants` (`Items`), effective custom property values, and
-their referenced `propertyDefs`; opening a standalone JSON file restores any child `variants`, reconstructs any
-missing `propertyDefs`, navigates to the corresponding module, and selects the opened entity.
+their referenced `propertyDefs` for that item's target; opening a standalone JSON file restores any child `variants`, reconstructs any
+missing `propertyDefs` without re-enabling targets excluded by embedded definitions, navigates to the corresponding module, and selects the opened entity.
 
 ## Built-in catalog
 

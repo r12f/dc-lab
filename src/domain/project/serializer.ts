@@ -5,15 +5,53 @@ import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
 import { DESIGN_SCHEMA } from '../design/types';
 import { LAYOUT_SCHEMA, LEGACY_LAYOUT_SCHEMA } from '../layout/types';
 import { isGenericVariant, ITEM_SCHEMA, type ItemVariant } from '../items/types';
-import { normalizePropertyDef } from '../properties/properties';
+import { isValidPropertyValue, normalizePropertyDef } from '../properties/properties';
 import type { PropertyDef, PropertyTarget, PropertyType, PropertyValue } from '../properties/types';
 import { TOPOLOGY_SCHEMA } from '../topo/virtual';
 import { migrateProjectJson } from './migrate';
+import { pruneProjectPropertyValues } from './property-cleanup';
 import { emptyProject, PROJECT_SCHEMA, type Project } from './types';
+
+const CATALOG_SCHEMA_TARGET: Partial<Record<string, PropertyTarget>> = {
+  [DEVICE_SCHEMA]: 'device',
+  [RACK_SCHEMA]: 'rack',
+  [OPTIC_SCHEMA]: 'optic',
+  [CABLE_SCHEMA]: 'cable',
+};
+
+function validDefsForExport(
+  propertyDefs: readonly PropertyDef[] | undefined,
+  target: PropertyTarget | undefined,
+): Map<string, PropertyDef> | undefined {
+  if (propertyDefs === undefined) return undefined;
+  const byId = new Map<string, PropertyDef>();
+  for (const raw of propertyDefs) {
+    const def = normalizePropertyDef(raw);
+    if (target === undefined || def.appliesTo.includes(target)) {
+      byId.set(def.id, def);
+    }
+  }
+  return byId;
+}
+
+function cleanPropertyMapForExport(
+  props: Record<string, PropertyValue> | undefined,
+  validDefsById: ReadonlyMap<string, PropertyDef> | undefined,
+): Record<string, PropertyValue> | undefined {
+  if (!props) return undefined;
+  if (!validDefsById) return Object.keys(props).length > 0 ? props : undefined;
+  const out: Record<string, PropertyValue> = {};
+  for (const [k, v] of Object.entries(props)) {
+    const def = validDefsById.get(k);
+    if (def && isValidPropertyValue(def, v)) out[k] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
 
 function referencedPropertyDefs(
   propMaps: readonly (Record<string, PropertyValue> | undefined)[],
   propertyDefs: readonly PropertyDef[] | undefined,
+  target?: PropertyTarget,
 ): PropertyDef[] {
   if (!propertyDefs || propertyDefs.length === 0) return [];
   const usedIds = new Set<string>();
@@ -23,14 +61,15 @@ function referencedPropertyDefs(
   }
   if (usedIds.size === 0) return [];
   return propertyDefs
-    .filter((d) => usedIds.has(d.id))
-    .map(normalizePropertyDef);
+    .map(normalizePropertyDef)
+    .filter((d) => usedIds.has(d.id) && (target === undefined || d.appliesTo.includes(target)));
 }
 
 function cleanExportedVariants(
   itemId: string,
   effProps: Record<string, PropertyValue> | undefined,
   variants: readonly ItemVariant[] | undefined,
+  validDefsById: ReadonlyMap<string, PropertyDef> | undefined,
 ): Omit<ItemVariant, 'schema'>[] {
   if (!variants || variants.length === 0) return [];
   const out: Omit<ItemVariant, 'schema'>[] = [];
@@ -38,17 +77,29 @@ function cleanExportedVariants(
     if (v.itemId !== itemId) continue;
     if (isGenericVariant(v)) {
       if (!v.specs || Object.keys(v.specs).length === 0) continue;
-      const { schema: _s, ...rest } = v;
+      const { schema: _s, properties: _vp, ...rest } = v;
       void _s;
+      void _vp;
       out.push({
         ...rest,
         ...(effProps && Object.keys(effProps).length > 0 ? { properties: effProps } : {}),
       });
       continue;
     }
-    const { schema: _s, ...rest } = v;
+    const { schema: _s, properties: vProps, ...rest } = v;
     void _s;
-    out.push(rest);
+    if (validDefsById) {
+      const cleanedProps = cleanPropertyMapForExport(vProps, validDefsById);
+      out.push({
+        ...rest,
+        ...(cleanedProps ? { properties: cleanedProps } : {}),
+      });
+    } else {
+      out.push({
+        ...rest,
+        ...(vProps !== undefined ? { properties: vProps } : {}),
+      });
+    }
   }
   return out;
 }
@@ -76,12 +127,15 @@ export function serializeCatalogItem<T extends { id: string; properties?: Record
   void _s;
   void _pd;
   void _v;
-  const effProps = properties ?? ownProps;
+  const target = CATALOG_SCHEMA_TARGET[schema];
+  const validDefsById = validDefsForExport(propertyDefs, target);
+  const effProps = cleanPropertyMapForExport(properties ?? ownProps, validDefsById);
   const hasProps = !!effProps && Object.keys(effProps).length > 0;
-  const exportedVariants = cleanExportedVariants(item.id, hasProps ? effProps : undefined, variants);
+  const exportedVariants = cleanExportedVariants(item.id, hasProps ? effProps : undefined, variants, validDefsById);
   const usedDefs = referencedPropertyDefs(
     [hasProps ? effProps : undefined, ...exportedVariants.map((v) => v.properties)],
     propertyDefs,
+    target,
   );
   return JSON.stringify(
     {
@@ -161,6 +215,7 @@ function inferPropertyType(value: PropertyValue): PropertyType {
 }
 
 function ensureOpenedItemPropertyDefs(project: Project): Project {
+  const authoredIds = new Set(project.propertyDefs.map((d) => d.id));
   const byId = new Map<string, PropertyDef>(project.propertyDefs.map((d) => [d.id, normalizePropertyDef(d)]));
   let changed = false;
 
@@ -170,7 +225,7 @@ function ensureOpenedItemPropertyDefs(project: Project): Project {
       if (val === undefined || val === '') continue;
       const existing = byId.get(id);
       if (existing) {
-        if (!existing.appliesTo.includes(target)) {
+        if (!authoredIds.has(id) && !existing.appliesTo.includes(target)) {
           byId.set(id, { ...existing, appliesTo: [...existing.appliesTo, target] });
           changed = true;
         }
@@ -259,7 +314,7 @@ export function normalizeProject(raw: Record<string, unknown>): Project {
   p.propertyDefs = (obj.propertyDefs as Project['propertyDefs']) ?? [];
   p.builtinProperties = (obj.builtinProperties as Project['builtinProperties']) ?? {};
   p.builtinProfiles = (obj.builtinProfiles as Project['builtinProfiles']) ?? {};
-  return p;
+  return pruneProjectPropertyValues(p);
 }
 
 function mergeById<T extends { id: string }>(base: T[], incoming: T[]): T[] {
@@ -275,5 +330,5 @@ export function mergeProjects(base: Project, incoming: Project): Project {
   out.propertyDefs = mergeById(base.propertyDefs, incoming.propertyDefs);
   out.builtinProperties = { ...base.builtinProperties, ...incoming.builtinProperties };
   out.builtinProfiles = { ...base.builtinProfiles, ...incoming.builtinProfiles };
-  return out;
+  return pruneProjectPropertyValues(out);
 }
