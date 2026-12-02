@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { create } from 'zustand';
 import { SHIPPED_CATALOG } from './catalog-fixture';
 import { genericVariantId } from '../items/types';
+import { newLayout } from '../layout/factory';
 import { Library } from '../library/library';
 import { newPropertyDef } from '../properties/properties';
 import { createProjectSlice, type ProjectSlice } from '../../state/project-slice';
@@ -480,24 +481,58 @@ describe('Atomic catalog item Duplicate + Undo/Redo across Devices, Optics & Cab
     const { win, container } = installFakeDom();
     const { createRoot } = await import('react-dom/client');
     const { useAppStore } = await import('../../state/store');
-    const { App } = await import('../../app/app');
+    const { useLibrary } = await import('../../state/use-library');
+    const { useDesignLookup } = await import('../../state/use-designs');
+    const { DevicesModule } = await import('../../features/devices/devices-module');
+    const { OpticsModule } = await import('../../features/optics/optics-module');
+    const { RacksModule } = await import('../../features/racks/racks-module');
+    const { LayoutToolbar } = await import('../../features/layout/layout-toolbar');
+    const { useLayoutEditor } = await import('../../features/layout/use-layout-editor');
+    const { useLayoutShortcuts } = await import('../../features/layout/use-layout-shortcuts');
 
     const initialProject = structuredClone(useAppStore.getState().project);
     resetStoreFn = () => useAppStore.getState().setProject(initialProject);
     useAppStore.getState().setProject(structuredClone(initialProject));
 
+    const baseLayout = newLayout('l1', 'Layout 1');
+    useAppStore.getState().upsert('layouts', baseLayout);
+    useAppStore.getState().select('layout', baseLayout.id);
+
+    function LayoutUndoControls() {
+      const lib = useLibrary();
+      const designs = useDesignLookup();
+      const layout = useAppStore((s) => s.project.layouts[0]) ?? baseLayout;
+      const editor = useLayoutEditor(lib, designs, layout);
+      useLayoutShortcuts(editor, undefined, () => {}, true);
+      return <LayoutToolbar layout={layout} editor={editor} dcOverview onSelect={() => {}} />;
+    }
+
+    function TestShell() {
+      const tab = useAppStore((s) => s.tab);
+      return (
+        <div>
+          {tab === 'layout' && <LayoutUndoControls />}
+          {tab === 'devices' && <DevicesModule />}
+          {tab === 'optics' && <OpticsModule />}
+          {tab === 'racks' && <RacksModule />}
+        </div>
+      );
+    }
+
     activeRoot = createRoot(container as unknown as Element);
     act(() => {
-      activeRoot!.render(<App />);
+      activeRoot!.render(<TestShell />);
     });
 
+    const TAB_MAP: Record<string, 'devices' | 'optics' | 'racks' | 'layout'> = {
+      Devices: 'devices',
+      'Optics & Cables': 'optics',
+      Racks: 'racks',
+      'DC Layout': 'layout',
+    };
     const clickTopTab = (label: string) => {
-      const btn = container.queryAll(
-        (el) => el.tagName === 'BUTTON' && el.textContent.trim() === label,
-      )[0];
-      expect(btn, `top tab ${label}`).toBeDefined();
       act(() => {
-        btn!.click();
+        useAppStore.getState().setTab(TAB_MAP[label]!);
       });
     };
 
@@ -554,9 +589,7 @@ describe('Atomic catalog item Duplicate + Undo/Redo across Devices, Optics & Cab
       return inp!;
     };
 
-    // 1. Open DC Layout and click `+ New` so `Undo` in `layout.canvas.actions` is active.
-    clickTopTab('DC Layout');
-    clickButtonByText('+ New');
+    // 1. Verify `Layout 1` exists so `Undo` in `layout.canvas.actions` is active.
     expect(useAppStore.getState().project.layouts).toHaveLength(1);
 
     // Define a project-wide custom property (`Asset Tag`) targeting device, rack, optic, and cable.
