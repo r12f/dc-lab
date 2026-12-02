@@ -1,11 +1,13 @@
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
+import { planPointToClient } from '../../features/layout/plan-point';
 import { buildGeneratedLayoutCommit } from '../../features/topo/generate-layout-dialog';
 import { useTraces } from '../../state/traces';
 import { toggleCrossRack } from '../design/cross-rack';
 import type { RackDesign } from '../design/types';
 import { planCrossCables } from '../layout/cross-cables';
+import { computeFloorPlan } from '../layout/floor-plan';
 import type { DesignLookup } from '../layout/tiles';
 import * as topoTraceMod from '../layout/topo-trace';
 import {
@@ -649,15 +651,26 @@ describe('DC Layout Topo tracing scaling & memoization on multi-thousand-rack la
       btn.dispatch('click');
     };
 
+    const c01 = layout64.colos[0]!;
+    const c01Plan = computeFloorPlan(c01);
     const selectRackTile = (rackLabel: string) => {
-      const tile = container.queryAll((el) => el.tagName === 'text' && el.textContent === rackLabel)[0];
-      expect(tile, `Expected rack label "${rackLabel}"`).toBeDefined();
-      const svg = tile.closest('svg')!;
+      const rack = layout64.assignments.find((a) => a.label === rackLabel);
+      expect(rack, `Expected rack "${rackLabel}"`).toBeDefined();
+      const row = c01.rows.find((r) => r.id === rack!.rowId)!;
+      const rowRect = c01Plan.rects.get(row.id)!;
+      const hitRect = container.queryAll((el) => el.getAttribute('data-row-hit') === row.id)[0];
+      expect(hitRect, `Expected row hit area "${row.id}"`).toBeDefined();
+      const svg = hitRect.closest('svg')!;
+      const { clientX, clientY } = planPointToClient(
+        svg as unknown as SVGSVGElement,
+        rowRect.x + rowRect.widthMm / 2,
+        rowRect.y + (rack!.startTile + 0.5) * row.tileWidthMm,
+      );
       act(() => {
-        tile.dispatch('pointerdown', { button: 0, clientX: 10, clientY: 10 });
+        hitRect.dispatch('pointerdown', { button: 0, clientX, clientY });
       });
       act(() => {
-        svg.dispatch('pointerup', { button: 0, clientX: 10, clientY: 10 });
+        svg.dispatch('pointerup', { button: 0, clientX, clientY });
       });
     };
 

@@ -14,16 +14,29 @@ export type LayoutListName = 'rows' | 'aisles' | 'trays' | 'facilities' | 'doors
 export function removeAssignments(layout: DcLayout, ids: readonly string[]): DcLayout {
   const drop = new Set(ids);
   if (!drop.size) return layout;
-  const assignments = layout.assignments
-    .filter((a) => !drop.has(a.id))
-    .map((a) => {
-      if (!a.serves?.some((x) => drop.has(x))) return a;
-      const kept = a.serves.filter((x) => !drop.has(x));
-      return { ...a, serves: kept.length > 0 ? kept : undefined };
-    });
-  const crossCables = layout.crossCables?.filter(
-    (c) => ![...c.from, ...c.to].some((e) => drop.has(e.assignmentId)),
-  );
+  let assignmentsChanged = false;
+  const assignments: DcLayout['assignments'] = [];
+  for (const a of layout.assignments) {
+    if (drop.has(a.id)) {
+      assignmentsChanged = true;
+      continue;
+    }
+    if (!a.serves?.some((x) => drop.has(x))) {
+      assignments.push(a);
+      continue;
+    }
+    assignmentsChanged = true;
+    const kept = a.serves.filter((x) => !drop.has(x));
+    assignments.push({ ...a, serves: kept.length > 0 ? kept : undefined });
+  }
+  if (!assignmentsChanged) return layout;
+  let crossCables = layout.crossCables;
+  if (crossCables) {
+    const filtered = crossCables.filter(
+      (c) => ![...c.from, ...c.to].some((e) => drop.has(e.assignmentId)),
+    );
+    if (filtered.length !== crossCables.length) crossCables = filtered;
+  }
   return {
     ...layout,
     assignments,
