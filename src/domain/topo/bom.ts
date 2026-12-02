@@ -1,6 +1,6 @@
 import type { Library } from '../library/library';
 import { lineTotalW, type BomLine } from '../bom/types';
-import { bomColumns, SI_HEADER, type BomColumn } from '../bom/columns';
+import { bomColumns, isBuiltinBomColumn, SI_HEADER, type BomColumn } from '../bom/columns';
 import { formatValue, valueOf } from '../properties/properties';
 import type { PropertyDef, PropertyValue } from '../properties/types';
 import type { ItemVariant } from '../items/types';
@@ -1028,15 +1028,16 @@ export const POWER_PCS_HEADER = 'Power/pcs';
  * quantities run to tens of thousands), the derivation after Qty, and Power/pcs before Total W (Qty x Power/pcs).
  */
 export function topoBomColumns(defs: readonly PropertyDef[]): BomColumn[] {
-  const cols = bomColumns(defs).filter((c) => c.header !== SI_HEADER)
-    .map((c) => (c.header === 'Qty' ? { ...c, cell: (l: BomLine) => fmt(l.qty) } : c));
-  const qty = cols.findIndex((c) => c.header === 'Qty') + 1;
-  const total = cols.findIndex((c) => c.header === 'Total W');
+  const cols = bomColumns(defs)
+    .filter((c) => !isBuiltinBomColumn(c, 'si', SI_HEADER))
+    .map((c) => (isBuiltinBomColumn(c, 'qty', 'Qty') ? { ...c, cell: (l: BomLine) => fmt(l.qty) } : c));
+  const qty = cols.findIndex((c) => isBuiltinBomColumn(c, 'qty', 'Qty')) + 1;
+  const total = cols.findIndex((c) => isBuiltinBomColumn(c, 'total-w', 'Total W'));
   return [
     ...cols.slice(0, qty),
-    { header: 'Derivation', cell: (l) => l.notes.join('; ') },
+    { key: 'derivation', header: 'Derivation', cell: (l) => l.notes.join('; ') },
     ...cols.slice(qty, total),
-    { header: POWER_PCS_HEADER, numeric: true, power: true, cell: (l) => (l.unitW ? l.unitW : '') },
+    { key: 'power-pcs', header: POWER_PCS_HEADER, numeric: true, power: true, cell: (l) => (l.unitW ? l.unitW : '') },
     ...cols.slice(total),
   ];
 }
@@ -1048,8 +1049,8 @@ export function deviceBomToCsv(lines: readonly BomLine[], defs: readonly Propert
     cols.map((c) => c.header),
     ...lines.map((l) =>
       cols.map((c) => {
-        if (c.header === 'Qty') return l.qty;
-        if (c.power) return c.header === 'Total W' ? lineTotalW(l) : l.unitW;
+        if (isBuiltinBomColumn(c, 'qty', 'Qty')) return l.qty;
+        if (c.power) return isBuiltinBomColumn(c, 'total-w', 'Total W') ? lineTotalW(l) : l.unitW;
         return c.cell(l);
       }),
     ),
