@@ -349,25 +349,32 @@ export function applicableCables(lib: Library, design: RackDesign, a: CableEndpo
 
 /**
  * Picks the active cable in a cabling picker: honors an explicit user `mediaId` when it remains in `cables`,
- * and when auto-picking across two selected sides prefers a 1:1 cable that plans cleanly, then any cable that
- * plans cleanly, then a 1:1 cable (so alphabetical multi-connector shuffles do not shadow 1:1 patch cords).
+ * prefers in-length candidates when `withinLength` is supplied, and when auto-picking across two selected sides
+ * prefers a 1:1 cable that plans cleanly, then any cable that plans cleanly, then a 1:1 cable (so alphabetical
+ * multi-connector shuffles or short direct-attach cables do not shadow fitting patch/optical cords).
  */
 export function pickDefaultCable<P extends { error?: string }>(
   cables: readonly CableMedia[],
   mediaId: string,
   bothSidesSelected: boolean,
   planOf: (m: CableMedia) => P,
+  withinLength?: (m: CableMedia) => boolean,
 ): CableMedia | undefined {
   if (mediaId) {
     const explicit = cables.find((c) => c.id === mediaId);
     if (explicit) return explicit;
   }
-  if (!bothSidesSelected) return cables[0];
+  const fitsLen = withinLength ?? (() => true);
+  if (!bothSidesSelected) return cables.find(fitsLen) ?? cables[0];
   const isOneToOne = (c: CableMedia) => c.ends.a.count === 1 && c.ends.b.count === 1;
   return (
+    cables.find((c) => isOneToOne(c) && fitsLen(c) && !planOf(c).error) ??
+    cables.find((c) => fitsLen(c) && !planOf(c).error) ??
     cables.find((c) => isOneToOne(c) && !planOf(c).error) ??
     cables.find((c) => !planOf(c).error) ??
+    cables.find((c) => isOneToOne(c) && fitsLen(c)) ??
     cables.find(isOneToOne) ??
+    cables.find(fitsLen) ??
     cables[0]
   );
 }
