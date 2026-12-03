@@ -2,6 +2,7 @@ import type { Library } from '../library/library';
 import { findGroup, parsePortRef } from '../device/ports';
 import { pruneGroupSettingsMap, prunePortSettingsMap, validPortGroupCounts, validPortGroups } from '../device/port-settings';
 import { portLegs, type PortLeg } from '../ports/legs';
+import { compatibleCableAssemblies } from './cabling';
 import { trimCableRunForMedia } from './connectors';
 import type { CableEndpoint, CableRun, Placement, RackDesign } from './types';
 import { resolvePlacedPort } from './optics';
@@ -72,14 +73,31 @@ export function canonicalEndpoint(lib: Library, design: RackDesign, ep: CableEnd
   return ep;
 }
 
-function inRackConnectorKeys(lib: Library | undefined, design: RackDesign): Set<string> {
+function inRackConnectorKeys(
+  lib: Library | undefined,
+  design: RackDesign,
+  includeUnbound = false,
+): Set<string> {
   const keys = new Set<string>();
+  let unboundRunIds: Set<string> | undefined;
   for (const c of design.cables) {
     if (lib && !hasLiveRunEndpoints(lib, design, c)) continue;
     for (const ep of [...c.from, ...c.to]) {
-      if (!ep.portRef) continue;
+      if (!ep.portRef) {
+        (unboundRunIds ??= new Set()).add(c.id);
+        continue;
+      }
       if (lib && !isEndpointPortPresent(lib, design, ep)) continue;
       keys.add(endpointKey(lib ? canonicalEndpoint(lib, design, ep) : ep));
+    }
+  }
+  if (lib && includeUnbound && unboundRunIds) {
+    for (const asm of compatibleCableAssemblies(lib, design)) {
+      if (!unboundRunIds.has(asm.runId)) continue;
+      for (const ep of [...asm.from, ...asm.to]) {
+        if (!ep.portRef || !isEndpointPortPresent(lib, design, ep)) continue;
+        keys.add(endpointKey(canonicalEndpoint(lib, design, ep)));
+      }
     }
   }
   return keys;
@@ -247,7 +265,7 @@ export function toggleCrossRack(design: RackDesign, selection: CableEndpoint[], 
       return { crossRack: current, error: `${lbl ?? unmountedEnd.placementId} is unmounted` };
     }
   }
-  const used = inRackConnectorKeys(lib, design);
+  const used = inRackConnectorKeys(lib, design, true);
   const cabled = normSel.find((e) => used.has(endpointKey(e)));
   if (cabled) return { crossRack: current, error: `${cabled.portRef}${cabled.connector ? `.${cabled.connector}` : ''} has an in-rack cable` };
   const add = normSel.filter((e) => !marked.has(endpointKey(e))).map((e) => ({ ...e }));

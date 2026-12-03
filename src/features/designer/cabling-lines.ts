@@ -23,9 +23,16 @@ export interface FaceChannels {
   width: number;
 }
 
+export interface RoutableCableRun extends CableRun {
+  /** Logical `CableRun.id` in `design.cables` when `id` is a per-assembly id (`<runId>#<n>`). */
+  runId?: string;
+}
+
 export interface CablingLine {
   key: string;
   runId: string;
+  /** Assembly id (`run.id` on single-cable runs, `<runId>#<n>` on expanded multi-cable assemblies). */
+  assemblyId?: string;
   /** Orthogonal polyline: connector -> device gap -> channel lane (-> top band -> other face's lane) -> connector. */
   points: [number, number][];
   a: CableEndpoint;
@@ -40,7 +47,7 @@ export interface CablingLine {
  * Per channel, runs get nested lanes by vertical span (shortest innermost), so runs in one channel never cross.
  */
 export function routeCablingLines(
-  runs: CableRun[],
+  runs: readonly RoutableCableRun[],
   anchors: Map<string, LegAnchor>,
   keyOf: (ep: CableEndpoint) => string,
   channels: Record<CablingFace, FaceChannels>,
@@ -91,8 +98,9 @@ export function routeCablingLines(
       const mid: [number, number][] = p.a.face === p.b.face
         ? [[la, ya], [la, yb]]
         : [[la, ya], [la, bandY], [lb, bandY], [lb, yb]];
+      const logicalRunId = run.runId ?? run.id;
       out.push({
-        key: `${run.id}:${p.i}:${p.j}`, runId: run.id, a: p.fa, b: p.tb,
+        key: `${run.id}:${p.i}:${p.j}`, runId: logicalRunId, assemblyId: run.id, a: p.fa, b: p.tb,
         points: [[p.a.x, p.a.y], [p.a.x, ya], ...mid, [p.b.x, yb], [p.b.x, p.b.y]],
       });
     }

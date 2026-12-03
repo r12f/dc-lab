@@ -203,7 +203,7 @@ trunk cables to these ports.
 shows every cable with an end that fits those connectors — a C20 PSU inlet lists the C19-C20 cord, a C14 inlet
 the C13-C14 cord — instead of going empty until the other end is picked.
 
-**Cable lines in the cabling view**: every assigned cable is drawn as lines between its connectors, in the
+**Cable lines in the cabling view**: every assigned cable (including compatible `Port: any` and `Quantity > 1` runs expanded onto their resolved non-cross-rack connector assemblies, whose resolved connectors also take the run's cabled state and block `Assign` / `Mark cross-rack`) is drawn as lines between its connectors, in the
 cable's colour — one line per connected A–B connector pair from the cable's fiber map / straight lane pairing (a 1:1 cable is one line, a breakout fans out to each B end, a straight conversion trunk such as `4x MPO-12F` to `6x MPO-8F` draws its ordered connected pairs, and a shuffle draws all-to-all pairs).
 Lines follow the run's **route** like the elevation. **Front and rear each have their own left and right cable
 channel** (ch | FRONT | ch || left PDUs | ch | REAR | ch | right PDUs); each line leaves its connector to the gap
