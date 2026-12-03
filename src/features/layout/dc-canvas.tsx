@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type PointerEvent, type Ref } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent, type Ref } from 'react';
 import type { Library } from '../../domain/library/library';
 import { coloOverlaps, moveColos } from '../../domain/layout/colos';
 import { coloPairTraces, type ColoPairTrace, type Pt } from '../../domain/layout/cross-cables';
@@ -16,6 +16,8 @@ import type { LayoutEditor } from './use-layout-editor';
 
 const NONE_HIDDEN: ReadonlySet<LayoutViewItem> = new Set();
 const LINE_PX = 2.6;
+/** Viewport pointer movement threshold (px) before a press becomes a drag, so small click jitter still opens floor plans. */
+const DRAG_START_PX = 4;
 
 export function formatColoKw(kw: number): string {
   const rounded = Math.abs(kw - Math.round(kw)) < 1e-9 ? Math.round(kw) : kw;
@@ -26,6 +28,10 @@ export function formatColoKw(kw: number): string {
 
 interface DcDragState {
   ids: readonly string[];
+  pointerId?: number;
+  captureEl: SVGElement;
+  clientX0: number;
+  clientY0: number;
   x0: number;
   y0: number;
   x: number;
@@ -139,8 +145,20 @@ export function DcCanvas({
   hidden = NONE_HIDDEN,
 }: Props) {
   const pressRef = useRef<DcDragState | undefined>(undefined);
+  const draggedRef = useRef(false);
+  const clearDraggedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [drag, setDrag] = useState<DcDragState>();
   const [cableTip, setCableTip] = useState<{ text: string; x: number; y: number }>();
+
+  useEffect(
+    () => () => {
+      if (clearDraggedTimerRef.current !== undefined) {
+        clearTimeout(clearDraggedTimerRef.current);
+        clearDraggedTimerRef.current = undefined;
+      }
+    },
+    [],
+  );
 
   const coloPlans = useMemo(() => computeColoFloorPlans(stored), [stored.colos]);
   const populatedRowIds = useMemo(
@@ -189,7 +207,6 @@ export function DcCanvas({
   const totalW = view.w + pad * 2;
   const totalH = view.h + pad * 2;
   const pxPerMm = Math.min(0.045, Math.max(0.0025, 980 / Math.max(1, totalW)));
-  const dragStartMm = Math.max(150, Math.round(4 / pxPerMm));
 
   const headerFont = Math.round(15 / pxPerMm);
   const northScale = Math.max(1, Math.round(1 / (pxPerMm * 25)));
@@ -201,7 +218,12 @@ export function DcCanvas({
 
   const handleColoPointerDown = (coloId: string, e: PointerEvent<SVGElement>) => {
     e.stopPropagation();
-    if (e.button !== 0) return;
+    if (e.button !== undefined && e.button !== 0) return;
+    if (clearDraggedTimerRef.current !== undefined) {
+      clearTimeout(clearDraggedTimerRef.current);
+      clearDraggedTimerRef.current = undefined;
+    }
+    draggedRef.current = false;
     const additive = e.ctrlKey || e.metaKey || e.shiftKey;
     let nextSel: string[];
     if (additive) {
@@ -216,16 +238,21 @@ export function DcCanvas({
     onSelectColos(nextSel);
     setCableTip(undefined);
     if (!nextSel.includes(coloId)) return;
-    const svg = e.currentTarget.closest('svg') as SVGSVGElement | null;
+    const captureEl = e.currentTarget;
+    const svg = captureEl.closest('svg') as SVGSVGElement | null;
     if (!svg) return;
     const pt = resolveDcWorldPoint(svg, e.clientX, e.clientY, pxPerMm, rotation);
     try {
-      svg.setPointerCapture(e.pointerId);
+      captureEl.setPointerCapture?.(e.pointerId);
     } catch {
       // Synthetic pointer events in tests may not have an active pointerId.
     }
     pressRef.current = {
       ids: nextSel,
+      pointerId: e.pointerId,
+      captureEl,
+      clientX0: e.clientX,
+      clientY0: e.clientY,
       x0: pt.x,
       y0: pt.y,
       x: pt.x,
@@ -237,18 +264,26 @@ export function DcCanvas({
   const handlePointerMove = (e: PointerEvent<SVGSVGElement>) => {
     const cur = pressRef.current;
     if (!cur) return;
+    if (cur.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== cur.pointerId) return;
     const pt = resolveDcWorldPoint(e.currentTarget, e.clientX, e.clientY, pxPerMm, rotation);
-    const moved = cur.moved || Math.hypot(pt.x - cur.x0, pt.y - cur.y0) > dragStartMm;
+    const moved = cur.moved || Math.hypot(e.clientX - cur.clientX0, e.clientY - cur.clientY0) > DRAG_START_PX;
     const next: DcDragState = { ...cur, x: pt.x, y: pt.y, moved };
     pressRef.current = next;
     if (moved) setDrag(next);
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: PointerEvent<SVGSVGElement>) => {
     const d = pressRef.current;
+    if (!d) return;
+    if (d.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== d.pointerId) return;
     pressRef.current = undefined;
-    if (!d?.moved) return;
+    if (!d.moved) return;
     setDrag(undefined);
+    draggedRef.current = true;
+    clearDraggedTimerRef.current = setTimeout(() => {
+      draggedRef.current = false;
+      clearDraggedTimerRef.current = undefined;
+    }, 0);
     const dx = d.x - d.x0;
     const dy = d.y - d.y0;
     const movingSet = new Set(d.ids);
@@ -256,6 +291,22 @@ export function DcCanvas({
       .filter((c) => movingSet.has(c.id))
       .map((c) => ({ id: c.id, x: c.x + dx, y: c.y + dy }));
     editor.moveColos(moves);
+  };
+
+  const handlePointerCancel = (e: PointerEvent<SVGSVGElement>) => {
+    const d = pressRef.current;
+    if (!d) return;
+    if (d.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== d.pointerId) return;
+    pressRef.current = undefined;
+    draggedRef.current = false;
+    try {
+      if (d.pointerId !== undefined && d.captureEl.hasPointerCapture?.(d.pointerId)) {
+        d.captureEl.releasePointerCapture(d.pointerId);
+      }
+    } catch {
+      // Synthetic pointer events in tests may not have an active pointerId.
+    }
+    if (d.moved) setDrag(undefined);
   };
 
   const dotRadius = Math.round(3.5 / pxPerMm);
@@ -272,6 +323,7 @@ export function DcCanvas({
         className="drawing"
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
       >
         <rect
           x={-pad}
@@ -385,6 +437,11 @@ export function DcCanvas({
                   onPointerDown={(e) => handleColoPointerDown(colo.id, e)}
                   onDoubleClick={(e) => {
                     e.stopPropagation();
+                    if ((e.button !== undefined && e.button !== 0) || e.ctrlKey || e.metaKey || e.shiftKey) return;
+                    if (draggedRef.current) {
+                      draggedRef.current = false;
+                      return;
+                    }
                     onOpenColo(colo.id);
                   }}
                 >
