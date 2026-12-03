@@ -78,8 +78,22 @@ export const useTraces = create<TraceState>()((set) => ({
   clear: () => set({ traces: [], openId: undefined, offsets: {} }),
   rename: (id, name) => set((s) => ({ traces: s.traces.map((t) => (t.id === id ? { ...t, name, customName: true } : t)) })),
   open: (openId) => set({ openId }),
-  setOffset: (traceId, block, o) => set((s) => ({
-    offsets: { ...s.offsets, [traceId]: { ...(Object.hasOwn(s.offsets, traceId) ? s.offsets[traceId] : {}), [block]: o } },
-  })),
+  setOffset: (traceId, block, o) =>
+    set((s) => {
+      const prev = Object.hasOwn(s.offsets, traceId) ? s.offsets[traceId] : undefined;
+      const dx = Number.isFinite(o.dx) ? o.dx || 0 : 0;
+      const dy = Number.isFinite(o.dy) ? o.dy || 0 : 0;
+      if (dx === 0 && dy === 0) {
+        if (!prev || !Object.hasOwn(prev, block)) return s;
+        const { [block]: _drop, ...rest } = prev;
+        return { offsets: { ...s.offsets, [traceId]: rest } };
+      }
+      if (prev && Object.hasOwn(prev, block) && prev[block].dx === dx && prev[block].dy === dy) {
+        return s;
+      }
+      return {
+        offsets: { ...s.offsets, [traceId]: { ...prev, [block]: { dx, dy } } },
+      };
+    }),
   resetOffsets: (traceId) => set((s) => ({ offsets: { ...s.offsets, [traceId]: {} } })),
 }));
