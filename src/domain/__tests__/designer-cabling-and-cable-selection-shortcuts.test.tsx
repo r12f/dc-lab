@@ -242,6 +242,14 @@ class FakeElement extends FakeNode {
     return this.childNodes.filter((c): c is FakeElement => c instanceof FakeElement && c.tagName === 'OPTION');
   }
 
+  get children(): FakeElement[] {
+    return this.childNodes.filter((c): c is FakeElement => c instanceof FakeElement);
+  }
+
+  get selectedOptions(): FakeElement[] {
+    return this.options.filter((o) => o._selected);
+  }
+
   get selected(): boolean {
     return this._selected;
   }
@@ -291,13 +299,12 @@ class FakeElement extends FakeNode {
 
   set value(v: string) {
     const str = String(v);
+    this._value = str;
     if (this.tagName === 'SELECT') {
       for (const opt of this.options) {
         opt._selected = opt.value === str;
       }
-      return;
     }
-    this._value = str;
   }
 
   get className(): string {
@@ -542,6 +549,7 @@ class FakeDocument extends FakeNode {
   documentElement: FakeElement;
   activeElement: FakeElement | null = null;
   oninput: null = null;
+  onchange: null = null;
   HTMLIFrameElement = FakeIFrameElement;
   defaultView: FakeWindow;
 
@@ -1033,6 +1041,223 @@ describe('Rack Designer Cabling view and Cables selection Duplicate/Delete isola
       expect(useAppStore.getState().project.rackDesigns).toHaveLength(2);
       expect(getButtonByAriaLabel('Duplicate device').disabled).toBe(true);
       expect(getButtonByAriaLabel('Delete device').disabled).toBe(true);
+    } finally {
+      if (unmountActiveRoot) {
+        await unmountActiveRoot();
+        unmountActiveRoot = null;
+      }
+      useAppStore.setState({ project: prevProject, selected: prevSelected });
+    }
+  });
+
+  it('clears the active cable-run highlight, 60% focus veil, and open Cables card when selecting free ports in Cabling view', async () => {
+    const { win, container } = installFakeDom();
+    const { createRoot } = await import('react-dom/client');
+    const { useAppStore } = await import('../../state/store');
+    const { DesignerModule } = await import('../../features/designer/designer-module');
+
+    const prevState = useAppStore.getState();
+    const prevProject = prevState.project;
+    const prevSelected = prevState.selected;
+
+    try {
+      useAppStore.getState().setProject(emptyProject());
+      const root = createRoot(container as unknown as Element);
+      unmountActiveRoot = async () => {
+        act(() => {
+          root.unmount();
+        });
+      };
+
+      act(() => {
+        root.render(<DesignerModule />);
+      });
+
+      const getToolbarButtonByText = (text: string): FakeElement =>
+        container.queryAll(
+          (el) => el.tagName === 'BUTTON' && el.closest('.canvas-toolbar') !== null && el.textContent.trim() === text,
+        )[0]!;
+
+      const portRect = (placementId: string, portRef: string): FakeElement =>
+        container.queryAll(
+          (el) => el.tagName === 'rect' && (el.getAttribute('data-k') ?? '').startsWith(`${placementId}|${portRef}|`),
+        )[0]!;
+
+      const focusVeils = (): FakeElement[] =>
+        container.queryAll((el) => el.tagName === 'rect' && el.getAttribute('fill-opacity') === '0.6');
+
+      const highlightedPolylines = (): FakeElement[] =>
+        container.queryAll((el) => el.tagName === 'polyline' && el.getAttribute('stroke-width') === '3.5');
+
+      const openCableCards = (): FakeElement[] =>
+        container.queryAll((el) => el.tagName === 'DETAILS' && el.open);
+
+      const barText = (): string =>
+        container.queryAll((el) => el.classList.contains('cabling-bar'))[0]?.textContent ?? '';
+
+      // 1. Create `Acme Leaf Rack` (`ALR`) and place two `64x800G OSFP Switch (2PSU)` switches (`SW1`, `SW2`)
+      act(() => {
+        container
+          .queryAll((el) => el.tagName === 'BUTTON' && el.closest('.sidebar-head') !== null && el.textContent.trim() === '+ New')[0]!
+          .click();
+      });
+      const nameInput = container.queryAll(
+        (el) => el.tagName === 'INPUT' && el.closest('.sidebar') !== null && el.value === 'New rack design',
+      )[0]!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!.call(nameInput, 'Acme Leaf Rack');
+        nameInput.dispatch('input', { bubbles: true });
+      });
+      act(() => {
+        container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Create')[0]!.click();
+      });
+
+      for (let i = 0; i < 2; i++) {
+        act(() => {
+          container
+            .queryAll((el) => el.classList.contains('palette-item') && el.textContent.includes('64x800G OSFP Switch (2PSU)'))[0]!
+            .dispatch('dblclick', { bubbles: true });
+        });
+      }
+
+      // 2. Switch to `Cabling` and wire `SW1 osfp/1` <-> `SW2 osfp/1` (`800G OSFP DAC`)
+      act(() => getToolbarButtonByText('Cabling').click());
+      const [sw1, sw2] = useAppStore.getState().project.rackDesigns[0]!.placements;
+
+      act(() => {
+        portRect(sw1!.id, 'osfp/1').dispatch('pointerdown', { bubbles: true, button: 0 });
+        win.dispatch('pointerup', { bubbles: true });
+      });
+      act(() => {
+        portRect(sw2!.id, 'osfp/1').dispatch('pointerdown', { bubbles: true, button: 0 });
+        win.dispatch('pointerup', { bubbles: true });
+      });
+
+      const cableSelect = container.queryAll(
+        (el) => el.tagName === 'SELECT' && el.closest('.cabling-bar') !== null,
+      )[0]!;
+      const dacOpt = cableSelect.options.find((o) => o.textContent.includes('800G OSFP DAC'))!;
+      expect(dacOpt).toBeDefined();
+      act(() => {
+        Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!.call(cableSelect, dacOpt.value);
+        cableSelect.dispatch('change', { bubbles: true });
+      });
+
+      act(() => {
+        container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Assign 1 cable')[0]!.click();
+      });
+
+      // Right after `Assign 1 cable`, the newly created run is highlighted with the 60% focus veil and open in `designer.right.cables`
+      expect(useAppStore.getState().project.rackDesigns[0]!.cables).toHaveLength(1);
+      expect(focusVeils()).toHaveLength(1);
+      expect(highlightedPolylines()).toHaveLength(1);
+      expect(openCableCards()).toHaveLength(1);
+
+      // 3. Selecting free port `SW1 osfp/2` immediately clears the active cable-run focus, 60% veil, and open card
+      act(() => {
+        portRect(sw1!.id, 'osfp/2').dispatch('pointerdown', { bubbles: true, button: 0 });
+        win.dispatch('pointerup', { bubbles: true });
+      });
+      expect(focusVeils()).toHaveLength(0);
+      expect(highlightedPolylines()).toHaveLength(0);
+      expect(openCableCards()).toHaveLength(0);
+
+      // Selecting `SW2 osfp/2` prepares `A 1 · B 1 | Assign 1 cable` at full contrast with no veil or active cable target
+      act(() => {
+        portRect(sw2!.id, 'osfp/2').dispatch('pointerdown', { bubbles: true, button: 0 });
+        win.dispatch('pointerup', { bubbles: true });
+      });
+      expect(barText()).toContain('A 1 · B 1');
+      expect(
+        container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Assign 1 cable')[0]?.disabled,
+      ).toBe(false);
+      expect(focusVeils()).toHaveLength(0);
+      expect(highlightedPolylines()).toHaveLength(0);
+      expect(openCableCards()).toHaveLength(0);
+
+      // Pressing `Delete` while free ports are selected must NOT delete the previously assigned cable run
+      act(() => {
+        win.dispatch('keydown', { key: 'Delete' });
+      });
+      expect(useAppStore.getState().project.rackDesigns[0]!.cables).toHaveLength(1);
+
+      // Clear free-port selection, then inspect the assigned cable via its canvas polyline (`data-run`)
+      act(() => {
+        container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Clear')[0]!.click();
+      });
+      const runId = useAppStore.getState().project.rackDesigns[0]!.cables[0]!.id;
+      const runLine = container.queryAll(
+        (el) => el.tagName === 'polyline' && el.getAttribute('data-run') === runId,
+      )[0]!;
+      act(() => {
+        runLine.dispatch('pointerdown', { bubbles: true, button: 0 });
+      });
+      expect(focusVeils()).toHaveLength(1);
+      expect(highlightedPolylines()).toHaveLength(1);
+      expect(openCableCards()).toHaveLength(1);
+
+      // 4. Selecting a free port after inspecting via polyline clears the veil and active cable card
+      act(() => {
+        portRect(sw1!.id, 'osfp/3').dispatch('pointerdown', { bubbles: true, button: 0 });
+        win.dispatch('pointerup', { bubbles: true });
+      });
+      expect(focusVeils()).toHaveLength(0);
+      expect(highlightedPolylines()).toHaveLength(0);
+      expect(openCableCards()).toHaveLength(0);
+
+      // 5. Inspecting via `designer.right.cables` `<details>` toggle and then clicking a free port also clears focus
+      act(() => {
+        container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Clear')[0]!.click();
+      });
+      const detailsEl = container.queryAll((el) => el.tagName === 'DETAILS')[0]!;
+      act(() => {
+        detailsEl.open = true;
+        detailsEl.dispatch('toggle', { bubbles: false });
+      });
+      expect(focusVeils()).toHaveLength(1);
+      expect(highlightedPolylines()).toHaveLength(1);
+      expect(openCableCards()).toHaveLength(1);
+
+      act(() => {
+        portRect(sw1!.id, 'osfp/3').dispatch('pointerdown', { bubbles: true, button: 0 });
+        win.dispatch('pointerup', { bubbles: true });
+      });
+      expect(focusVeils()).toHaveLength(0);
+      expect(highlightedPolylines()).toHaveLength(0);
+      expect(openCableCards()).toHaveLength(0);
+
+      // 6. Cabled + free mixed selection keeps the cabled run highlighted while selected, and clears on deselect / drag-deselect / Clear
+      act(() => {
+        portRect(sw1!.id, 'osfp/1').dispatch('pointerdown', { bubbles: true, button: 0 });
+        win.dispatch('pointerup', { bubbles: true });
+      });
+      expect(focusVeils()).toHaveLength(1);
+      expect(openCableCards()).toHaveLength(1);
+      expect(barText()).toContain('SW1 osfp/1 is already connected');
+
+      // Drag-deselecting from free `osfp/3` across cabled `osfp/1` clears the veil and open card
+      act(() => {
+        portRect(sw1!.id, 'osfp/3').dispatch('pointerdown', { bubbles: true, button: 0 });
+        portRect(sw1!.id, 'osfp/1').dispatch('pointerover', { bubbles: true });
+        win.dispatch('pointerup', { bubbles: true });
+      });
+      expect(focusVeils()).toHaveLength(0);
+      expect(highlightedPolylines()).toHaveLength(0);
+      expect(openCableCards()).toHaveLength(0);
+
+      // Clicking `Clear` after selecting a cabled connector also clears the veil and open card
+      act(() => {
+        portRect(sw1!.id, 'osfp/1').dispatch('pointerdown', { bubbles: true, button: 0 });
+        win.dispatch('pointerup', { bubbles: true });
+      });
+      expect(focusVeils()).toHaveLength(1);
+      expect(openCableCards()).toHaveLength(1);
+      act(() => {
+        container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Clear')[0]!.click();
+      });
+      expect(focusVeils()).toHaveLength(0);
+      expect(highlightedPolylines()).toHaveLength(0);
+      expect(openCableCards()).toHaveLength(0);
     } finally {
       if (unmountActiveRoot) {
         await unmountActiveRoot();

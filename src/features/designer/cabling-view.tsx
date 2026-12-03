@@ -397,7 +397,7 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
   const [route, setRoute] = useState<CableRoute | 'auto'>('auto');
   const [mediaId, setMediaId] = useState('');
   const [message, setMessage] = useState<string>();
-  const drag = useRef<{ adding: boolean } | undefined>(undefined);
+  const drag = useRef<{ adding: boolean; keys: Set<string>; cableId: string | undefined } | undefined>(undefined);
   const [hover, setHover] = useState<string>();
 
   useEffect(() => {
@@ -405,6 +405,7 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
     // Escape clears the highlighted run and the selection (ignored while typing in a field).
     const key = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || (e.target as HTMLElement | null)?.closest?.('input, select, textarea')) return;
+      drag.current = undefined;
       onSelectCable(undefined);
       setSelection([]);
     };
@@ -467,6 +468,13 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
   const bIds = new Set(b.map((e) => e.placementId));
   const sideOf = (id: string) => (aIds.has(id) ? 'A' : bIds.has(id) ? 'B' : undefined);
 
+  const hasSelectedConnectorForRun = (keys: ReadonlySet<string>, cableId: string | undefined): boolean => {
+    if (cableId === undefined) return false;
+    for (const key of keys) {
+      if (used.get(key) === cableId) return true;
+    }
+    return false;
+  };
   const setSel = (ep: CableEndpoint, on: boolean) => {
     const key = endpointKey(ep);
     setSelection((cur) => {
@@ -476,26 +484,54 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
       return cur;
     });
   };
+  const clearSelection = () => {
+    drag.current = undefined;
+    setSelection([]);
+    if (selectedCableId !== undefined) onSelectCable(undefined);
+  };
   const down = (ep: CableEndpoint, e: PointerEvent) => {
     if (e.button !== 0) return;
     e.preventDefault();
     setMessage(undefined);
     // Cabled connectors select like free ones (click toggles, drag extends); selecting one also opens its run.
-    const runId = used.get(endpointKey(ep));
-    const adding = !selected.has(endpointKey(ep));
-    drag.current = { adding };
+    // Selecting/deselecting connectors clears any active cable-run focus not backed by a selected connector.
+    const key = endpointKey(ep);
+    const runId = used.get(key);
+    const adding = !selected.has(key);
+    const nextKeys = new Set(selected);
+    if (adding) nextKeys.add(key);
+    else nextKeys.delete(key);
+    const nextCableId =
+      runId !== undefined && adding
+        ? runId
+        : hasSelectedConnectorForRun(nextKeys, selectedCableId)
+          ? selectedCableId
+          : undefined;
+    drag.current = { adding, keys: nextKeys, cableId: nextCableId };
     setSel(ep, adding);
-    if (runId) onSelectCable(adding ? runId : undefined);
+    if (nextCableId !== selectedCableId) onSelectCable(nextCableId);
   };
-  const enter = (ep: CableEndpoint) => { if (drag.current) setSel(ep, drag.current.adding); };
+  const enter = (ep: CableEndpoint) => {
+    const cur = drag.current;
+    if (!cur) return;
+    const key = endpointKey(ep);
+    if (cur.keys.has(key) === cur.adding) return;
+    if (cur.adding) cur.keys.add(key);
+    else cur.keys.delete(key);
+    setSel(ep, cur.adding);
+    if (cur.cableId !== undefined && !hasSelectedConnectorForRun(cur.keys, cur.cableId)) {
+      cur.cableId = undefined;
+      onSelectCable(undefined);
+    }
+  };
   const target = (e: { target: EventTarget }) => (e.target as Element).closest('[data-k],[data-run]');
   const basePointerDown = (e: PointerEvent) => {
     const t = target(e);
     const k = t?.getAttribute('data-k');
     const run = t?.getAttribute('data-run');
     if (k) { const l = epByKey.get(k); if (l) down(l.ep, e); }
-    else if (run) onSelectCable(run === selectedCableId ? undefined : run);
-    else { onSelectCable(undefined); setSelection([]); }
+    else if (run) { drag.current = undefined; onSelectCable(run === selectedCableId ? undefined : run); }
+    else { drag.current = undefined; onSelectCable(undefined); setSelection([]); }
   };
   const basePointerOver = (e: PointerEvent) => {
     const t = target(e);
@@ -517,13 +553,16 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
   const markCrossRack = () => {
     const r = toggleCrossRack(design, activeSelection, lib);
     if (r.error) { setMessage(r.error); return; }
+    drag.current = undefined;
     editor.setCrossRack(r.crossRack);
     setMessage(`${activeSelection.length} connector${activeSelection.length > 1 ? 's' : ''} ${allCross ? 'unmarked' : 'marked cross-rack'}`);
     setSelection([]);
+    if (selectedCableId !== undefined) onSelectCable(undefined);
   };
 
   const assign = () => {
     if (!plan || plan.error) return;
+    drag.current = undefined;
     const last = editor.addCables(plan.runs).at(-1);
     setMessage(`${plan.runs.length} cable${plan.runs.length > 1 ? 's' : ''} assigned`);
     setSelection([]);
@@ -547,7 +586,7 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
           title="Cross-rack ports leave the rack: no in-rack cable; DC Layout assigns trunk cables to them">
           {allCross ? 'Unmark cross-rack' : 'Mark cross-rack'}
         </Button>
-        <Button disabled={!activeSelection.length} onClick={() => setSelection([])}>Clear</Button>
+        <Button disabled={!activeSelection.length} onClick={clearSelection}>Clear</Button>
         {assignError && <span className="warn">{assignError}</span>}
         {!assignError && planOverLength && <span className="warn">{planOverLength}</span>}
         {unmounted.length > 0 && (
@@ -564,7 +603,7 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
       <p className="muted">Front and rear side by side (power inlets and PDU outlets included). Press on a connector and drag to select several; drag from a selected one to deselect. Selected devices are split into [A] and [B]; the cable repeats in port order. Click a cabled connector to open its run.</p>
       <svg ref={ref} viewBox={`0 0 ${width} ${height}`} width={width} className="drawing" style={{ touchAction: 'none' }}>
         {/* Clicking empty space clears the highlighted run and the connector selection. */}
-        <rect width={width} height={height} fill={paint.paper} onPointerDown={() => { onSelectCable(undefined); setSelection([]); }} />
+        <rect width={width} height={height} fill={paint.paper} onPointerDown={() => { drag.current = undefined; onSelectCable(undefined); setSelection([]); }} />
         {leftSide.length > 0 && <text x={leftX + 4} y={14} fontSize={11} fontWeight={700} fill={paint.ink}>LEFT</text>}
         {L.faces.includes('front') && <text x={frontX + 4} y={14} fontSize={12} fontWeight={700} fill={paint.ink}>FRONT</text>}
         {L.faces.includes('rear') && <text x={rearX + 4} y={14} fontSize={12} fontWeight={700} fill={paint.ink}>REAR</text>}
