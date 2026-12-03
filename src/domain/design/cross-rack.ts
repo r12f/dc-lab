@@ -79,20 +79,21 @@ function inRackConnectorKeys(
   includeUnbound = false,
 ): Set<string> {
   const keys = new Set<string>();
-  let hasUnbound = false;
+  let unboundRunIds: Set<string> | undefined;
   for (const c of design.cables) {
     if (lib && !hasLiveRunEndpoints(lib, design, c)) continue;
     for (const ep of [...c.from, ...c.to]) {
       if (!ep.portRef) {
-        hasUnbound = true;
+        (unboundRunIds ??= new Set()).add(c.id);
         continue;
       }
       if (lib && !isEndpointPortPresent(lib, design, ep)) continue;
       keys.add(endpointKey(lib ? canonicalEndpoint(lib, design, ep) : ep));
     }
   }
-  if (lib && includeUnbound && hasUnbound) {
+  if (lib && includeUnbound && unboundRunIds) {
     for (const asm of compatibleCableAssemblies(lib, design)) {
+      if (!unboundRunIds.has(asm.runId)) continue;
       for (const ep of [...asm.from, ...asm.to]) {
         if (!ep.portRef || !isEndpointPortPresent(lib, design, ep)) continue;
         keys.add(endpointKey(canonicalEndpoint(lib, design, ep)));
