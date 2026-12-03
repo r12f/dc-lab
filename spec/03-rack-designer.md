@@ -43,8 +43,8 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
   vertical distance between the endpoints' heights (RU/OU centre or side-slot centre), plus 0.2 m slack
   (bend radius at both ends; rounding up adds the rest);
   rounded up to the next 0.5 m. A manual length overrides it.
-- **Drawing**: the elevation draws **links**, not single cables: all runs joining the same set of devices on
-  the same side channel are one link (one device pair = at most one line per side, however many cables; a
+- **Drawing**: the elevation draws **links**, not single cables: all runs joining the same set of physical device instances on
+  the same side channel are one link (one device pair = at most one line per side, however many cables, including stacked copies of a repeatable placement; a same-device loopback / hairpin draws a U-loop on that device; a
   breakout joining 3+ devices is its own link). Left and right runs are never merged: each stays on its own
   side. A link is drawn on every rack face one of its ends is on (port group face, flipped for a rear-mounted device;
   PSU inlets are rear; a device in a PDU bay is on the rear): front-to-front cables only on the front panel,
