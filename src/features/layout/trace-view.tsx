@@ -5,8 +5,10 @@ import type { DesignLookup } from '../../domain/layout/tiles';
 import {
   defaultCollapsed,
   layoutTraceHeader,
+  layoutTraceLines,
   moveBlocks,
   topBlockOf,
+  TRACE_BOX_MIN_XY,
   TRACE_GEOM,
   traceDisplayName,
   traceDrawing,
@@ -18,8 +20,6 @@ import { categoryStyle, LAYOUT_PAINT, paint, RACK_FRAME } from '../../theme/pain
 
 /** Drawing scale: 1 unit = 1 px at 100 %. */
 const FONT = 12;
-/** Gap between parallel lines of one box pair (one per cable type). */
-const PAR = 9;
 /** Viewport pointer movement threshold (px) before a press becomes a drag, so small click jitter still folds / unfolds. */
 const DRAG_START_PX = 4;
 const EMPTY_OFFSETS: Readonly<Record<string, BlockOffset>> = {};
@@ -118,9 +118,16 @@ export function TraceView({ ref, lib, designs, layout, trace, initialCollapsed }
     const clientX0 = ev.clientX;
     const clientY0 = ev.clientY;
     const start = toSvg(ev);
-    const from = saved && Object.hasOwn(saved, top.key) ? saved[top.key] : { dx: 0, dy: 0 };
-    // Blocks stay inside the drawing's top-left corner (the drawing grows to the right / down).
-    const clamp = (dx: number, dy: number) => ({ dx: Math.max(4 - top.x, dx), dy: Math.max(4 - top.y, dy) });
+    const from = { dx: shown.x - top.x, dy: shown.y - top.y };
+    const baseOffsets = saved ?? EMPTY_OFFSETS;
+    // Blocks and any left-side bracket cable trunks / count badges stay inside the drawing's top-left corner.
+    const clamp = (dx: number, dy: number) => {
+      const next = moveBlocks(base, { ...baseOffsets, [top.key]: { dx, dy } });
+      const placed = next.racks.find((r) => r.key === top.key);
+      return placed
+        ? { dx: placed.x - top.x, dy: placed.y - top.y }
+        : { dx: Math.max(TRACE_BOX_MIN_XY - top.x, dx), dy: Math.max(TRACE_BOX_MIN_XY - top.y, dy) };
+    };
     const move = (e: PointerEvent) => {
       if (pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== pointerId) return;
       if (!moved.current && Math.hypot(e.clientX - clientX0, e.clientY - clientY0) > DRAG_START_PX) {
@@ -165,35 +172,13 @@ export function TraceView({ ref, lib, designs, layout, trace, initialCollapsed }
     if (typeof ref === 'function') ref(el);
     else if (ref) (ref as { current: SVGSVGElement | null }).current = el;
   };
-  const byKey = new Map(d.nodes.map((n) => [n.key, n]));
   const G = TRACE_GEOM;
   // Each cable type in the trace gets its own colour (catalog colours repeat, e.g. two blue copper types) and its own
   // offset, so lines of different types never run on top of each other, even on a shared trunk.
   const types = d.mediaIds;
   const typeIdx = new Map(types.map((m, i) => [m, i]));
   const colorOf = (m: string) => LAYOUT_PAINT.traces[(typeIdx.get(m) ?? 0) % LAYOUT_PAINT.traces.length];
-  const parStep = Math.min(PAR, 32 / Math.max(1, types.length - 1));
-  const lines = d.edges.map((e) => {
-    const [p, q] = [byKey.get(e.a)!, byKey.get(e.b)!].sort((m, n) => m.x - n.x || m.y - n.y);
-    let pts: { x: number; y: number }[];
-    let badge: { x: number; y: number };
-    // Parallel lines of one box pair (one per cable type) sit PAR px apart, centred on the box middle.
-    const off = ((typeIdx.get(e.mediaId) ?? 0) - (types.length - 1) / 2) * parStep;
-    const [py, qy] = [p.y + p.h / 2 + off, q.y + q.h / 2 + off];
-    if (q.x < p.x + p.w + 24) {
-      // Same column (or blocks dragged over each other): a bracket out to the left on its own lane. Badge on it.
-      const x = Math.min(p.x, q.x) - G.rackPad - 12 - (e.lane ?? 0) * G.lane;
-      pts = [{ x: p.x, y: py }, { x, y: py }, { x, y: qy }, { x: q.x, y: qy }];
-      badge = { x, y: (py + qy) / 2 };
-    } else {
-      // Turn halfway across the gap between the boxes (dragged blocks keep a clean elbow).
-      const mx = (p.x + p.w + q.x) / 2 + off;
-      pts = [{ x: p.x + p.w, y: py }, { x: mx, y: py }, { x: mx, y: qy }, { x: q.x, y: qy }];
-      // On the branch into the right box (staggered per parallel line), so every line has its own label.
-      badge = { x: q.x - G.rackPad - 18 - e.index * 28, y: qy };
-    }
-    return { e, pts, badge };
-  });
+  const lines = useMemo(() => layoutTraceLines(d), [d]);
   const heading = traceDisplayName(lib, designs, layout, trace);
   const header = layoutTraceHeader(lib, d, heading);
   return (
@@ -262,16 +247,13 @@ export function TraceView({ ref, lib, designs, layout, trace, initialCollapsed }
           </g>
         );
       })}
-      {lines.map(({ e, badge: m }) => {
-        const t = `${e.cables}`;
-        return (
-          <g key={`t${edgeKey(e)}`}>
-            <title>{tip(e)}</title>
-            <rect x={m.x - 4 - t.length * 3.6} y={m.y - 7} width={8 + t.length * 7.2} height={14} rx={7} fill={paint.paper} stroke={colorOf(e.mediaId)} strokeWidth={1.5} />
-            <text x={m.x} y={m.y + 4} textAnchor="middle" fontSize={10} fill={paint.ink}>{t}</text>
-          </g>
-        );
-      })}
+      {lines.map(({ e, badge: m }) => (
+        <g key={`t${edgeKey(e)}`}>
+          <title>{tip(e)}</title>
+          <rect x={m.rectX} y={m.rectY} width={m.width} height={m.height} rx={7} fill={paint.paper} stroke={colorOf(e.mediaId)} strokeWidth={1.5} />
+          <text x={m.x} y={m.y + 4} textAnchor="middle" fontSize={10} fill={paint.ink}>{m.text}</text>
+        </g>
+      ))}
     </svg>
   );
 }

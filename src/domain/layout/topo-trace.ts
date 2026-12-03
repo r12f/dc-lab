@@ -1743,7 +1743,32 @@ export interface TraceHeaderLayout {
   legend: TraceLegendItem[];
 }
 
+export interface TraceLineBadge {
+  x: number;
+  y: number;
+  rectX: number;
+  rectY: number;
+  width: number;
+  height: number;
+  text: string;
+}
+
+export interface TraceRoutedLine {
+  e: TraceEdge;
+  pts: { x: number; y: number }[];
+  badge: TraceLineBadge;
+}
+
 export const TRACE_GEOM = { nodeW: 200, nodeH: 44, colGap: 140, rowGap: 14, rackPad: 10, rackHead: 22, margin: 24, lane: 10, groupPad: 8 } as const;
+
+/** Minimum X/Y coordinate (SVG units) for moved blocks and their left-side bracket cable lines / count badges. */
+export const TRACE_BOX_MIN_XY = 4;
+
+/** Gap between parallel lines of one box pair (one per cable type). */
+const TRACE_PARALLEL_LINE_GAP = 9;
+const TRACE_BADGE_HEIGHT = 14;
+const TRACE_BADGE_STROKE_W = 1.5;
+const TRACE_LINE_CASING_STROKE_W = 5;
 
 const LEGEND_SWATCH_TEXT_X = 28;
 const LEGEND_GAP = 20;
@@ -2871,25 +2896,178 @@ export function traceDrawing(
   };
 }
 
+function traceBadgeLeftClearance(cables: number): number {
+  const digits = `${cables}`.length;
+  return Math.ceil(Math.max(TRACE_LINE_CASING_STROKE_W / 2, 4 + digits * 3.6 + TRACE_BADGE_STROKE_W / 2));
+}
+
+/**
+ * Routes every drawn edge (same-column / overlapping left brackets and cross-column elbows) together with its
+ * cable-count badge geometry so live rendering, drag boundary clamping, and `Export SVG` share one source of truth.
+ */
+export function layoutTraceLines(d: TraceDrawing): TraceRoutedLine[] {
+  const byKey = new Map(d.nodes.map((n) => [n.key, n]));
+  const G = TRACE_GEOM;
+  const types = d.mediaIds;
+  const typeIdx = new Map(types.map((m, i) => [m, i]));
+  const parStep = Math.min(TRACE_PARALLEL_LINE_GAP, 32 / Math.max(1, types.length - 1));
+  return d.edges.map((e) => {
+    const [p, q] = [byKey.get(e.a)!, byKey.get(e.b)!].sort((m, n) => m.x - n.x || m.y - n.y);
+    let pts: { x: number; y: number }[];
+    let bx: number;
+    let by: number;
+    // Parallel lines of one box pair (one per cable type) sit PAR px apart, centred on the box middle.
+    const off = ((typeIdx.get(e.mediaId) ?? 0) - (types.length - 1) / 2) * parStep;
+    const [py, qy] = [p.y + p.h / 2 + off, q.y + q.h / 2 + off];
+    if (q.x < p.x + p.w + 24) {
+      // Same column (or blocks dragged over each other): a bracket out to the left on its own lane. Badge on it.
+      const x = Math.min(p.x, q.x) - G.rackPad - 12 - (e.lane ?? 0) * G.lane;
+      pts = [{ x: p.x, y: py }, { x, y: py }, { x, y: qy }, { x: q.x, y: qy }];
+      bx = x;
+      by = (py + qy) / 2;
+    } else {
+      // Turn halfway across the gap between the boxes (dragged blocks keep a clean elbow).
+      const mx = (p.x + p.w + q.x) / 2 + off;
+      pts = [{ x: p.x + p.w, y: py }, { x: mx, y: py }, { x: mx, y: qy }, { x: q.x, y: qy }];
+      // On the branch into the right box (staggered per parallel line), so every line has its own label.
+      bx = q.x - G.rackPad - 18 - e.index * 28;
+      by = qy;
+    }
+    const text = `${e.cables}`;
+    return {
+      e,
+      pts,
+      badge: {
+        x: bx,
+        y: by,
+        rectX: bx - 4 - text.length * 3.6,
+        rectY: by - TRACE_BADGE_HEIGHT / 2,
+        width: 8 + text.length * 7.2,
+        height: TRACE_BADGE_HEIGHT,
+        text,
+      },
+    };
+  });
+}
+
 /**
  * A drawing with top-level blocks moved by their offsets (members — inner racks and device boxes — move with their
- * block), and the bounds grown to cover every block. Members are found by geometry in the unmoved drawing.
+ * block), clamped so blocks, left-side bracket cable trunks, and cable-count badges stay inside `x >= 4, y >= 4`,
+ * and with the right/bottom bounds grown to cover every block. Members are found by geometry in the unmoved drawing.
  */
 export function moveBlocks(d: TraceDrawing, offsets: Readonly<Record<string, { dx: number; dy: number }>>): TraceDrawing {
-  const movedTops = d.racks.filter(
-    (r) => r.level === 0 && Object.hasOwn(offsets, r.key) && (offsets[r.key].dx !== 0 || offsets[r.key].dy !== 0),
-  );
-  if (!movedTops.length) return d;
+  const tops = d.racks.filter((r) => r.level === 0);
+  if (!tops.length) return d;
+  let hasAnyOffset = false;
+  for (let i = 0; i < tops.length; i++) {
+    const k = tops[i].key;
+    if (Object.hasOwn(offsets, k)) {
+      const o = offsets[k];
+      if ((Number.isFinite(o.dx) && o.dx !== 0) || (Number.isFinite(o.dy) && o.dy !== 0)) {
+        hasAnyOffset = true;
+        break;
+      }
+    }
+  }
+  if (!hasAnyOffset) return d;
+
+  const G = TRACE_GEOM;
   const inside = (b: { x: number; y: number; w: number; h: number }, t: TraceRackBox) =>
     b.x >= t.x - 0.5 && b.y >= t.y - 0.5 && b.x + b.w <= t.x + t.w + 0.5 && b.y + b.h <= t.y + t.h + 0.5;
-  const shift = <T extends { x: number; y: number; w: number; h: number }>(b: T): T => {
-    const t = movedTops.find((x) => inside(b, x));
-    const o = t ? offsets[t.key] : undefined;
-    return o ? { ...b, x: b.x + o.dx, y: b.y + o.dy } : b;
-  };
-  const racks = d.racks.map(shift);
-  const nodes = d.nodes.map(shift);
-  const G = TRACE_GEOM;
+
+  const dx = new Array<number>(tops.length);
+  const dy = new Array<number>(tops.length);
+  for (let i = 0; i < tops.length; i++) {
+    const t = tops[i];
+    const o = Object.hasOwn(offsets, t.key) ? offsets[t.key] : undefined;
+    const rawDx = o && Number.isFinite(o.dx) ? o.dx : 0;
+    const rawDy = o && Number.isFinite(o.dy) ? o.dy : 0;
+    dx[i] = Math.max(TRACE_BOX_MIN_XY - t.x, rawDx);
+    dy[i] = Math.max(TRACE_BOX_MIN_XY - t.y, rawDy);
+  }
+
+  const rackTopIdx = d.racks.map((r) => tops.findIndex((t) => inside(r, t)));
+  const nodeTopIdx = d.nodes.map((n) => tops.findIndex((t) => inside(n, t)));
+
+  if (d.edges.length > 0) {
+    const nodeIdxByKey = new Map<string, number>();
+    for (let i = 0; i < d.nodes.length; i++) nodeIdxByKey.set(d.nodes[i].key, i);
+
+    const edgeChecks: {
+      ia: number;
+      ib: number;
+      ta: number;
+      tb: number;
+      lane: number;
+      index: number;
+      badgeClearance: number;
+    }[] = [];
+    for (let i = 0; i < d.edges.length; i++) {
+      const e = d.edges[i];
+      const ia = nodeIdxByKey.get(e.a);
+      const ib = nodeIdxByKey.get(e.b);
+      if (ia === undefined || ib === undefined) continue;
+      edgeChecks.push({
+        ia,
+        ib,
+        ta: nodeTopIdx[ia],
+        tb: nodeTopIdx[ib],
+        lane: e.lane ?? 0,
+        index: e.index,
+        badgeClearance: traceBadgeLeftClearance(e.cables),
+      });
+    }
+
+    for (let pass = 0; pass <= tops.length; pass++) {
+      let changed = false;
+      for (let i = 0; i < edgeChecks.length; i++) {
+        const ec = edgeChecks[i];
+        const na = d.nodes[ec.ia];
+        const nb = d.nodes[ec.ib];
+        const ax = na.x + (ec.ta >= 0 ? dx[ec.ta] : 0);
+        const ay = na.y + (ec.ta >= 0 ? dy[ec.ta] : 0);
+        const bx = nb.x + (ec.tb >= 0 ? dx[ec.tb] : 0);
+        const by = nb.y + (ec.tb >= 0 ? dy[ec.tb] : 0);
+        const aFirst = ax < bx || (ax === bx && ay <= by);
+        const px = aFirst ? ax : bx;
+        const pw = aFirst ? na.w : nb.w;
+        const tp = aFirst ? ec.ta : ec.tb;
+        const qx = aFirst ? bx : ax;
+        const tq = aFirst ? ec.tb : ec.ta;
+
+        if (qx < px + pw + 24) {
+          const minNodeX = TRACE_BOX_MIN_XY + G.rackPad + 12 + ec.lane * G.lane + ec.badgeClearance;
+          if (px < minNodeX && tp >= 0) {
+            dx[tp] += minNodeX - px;
+            changed = true;
+          }
+          const qxAfter = (aFirst ? nb.x : na.x) + (tq >= 0 ? dx[tq] : 0);
+          if (qxAfter < minNodeX && tq >= 0) {
+            dx[tq] += minNodeX - qxAfter;
+            changed = true;
+          }
+        } else {
+          const minQx = TRACE_BOX_MIN_XY + G.rackPad + 18 + ec.index * 28 + ec.badgeClearance;
+          if (qx < minQx && tq >= 0) {
+            dx[tq] += minQx - qx;
+            changed = true;
+          }
+        }
+      }
+      if (!changed) break;
+    }
+  }
+
+  const racks = d.racks.map((r, i) => {
+    const ti = rackTopIdx[i];
+    if (ti < 0 || (dx[ti] === 0 && dy[ti] === 0)) return r;
+    return { ...r, x: r.x + dx[ti], y: r.y + dy[ti] };
+  });
+  const nodes = d.nodes.map((n, i) => {
+    const ti = nodeTopIdx[i];
+    if (ti < 0 || (dx[ti] === 0 && dy[ti] === 0)) return n;
+    return { ...n, x: n.x + dx[ti], y: n.y + dy[ti] };
+  });
   let right = d.width;
   let bottom = d.height;
   for (let i = 0; i < racks.length; i++) {
