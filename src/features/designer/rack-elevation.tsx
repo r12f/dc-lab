@@ -7,7 +7,7 @@ import { computeRackMetrics } from '../../domain/design/metrics';
 import { isFullDepth, isUnmountedPlacement, placementProblem, sameMount } from '../../domain/design/placement';
 import { formatPower, formatWeight } from '../../domain/units';
 import { RackFrame } from '../../drawing/rack-frame';
-import { rackGeometry, sideSlotAt, unitTopY } from '../../drawing/rack-geometry';
+import { bodyX, rackGeometry, sideSlotAt, unitTopY } from '../../drawing/rack-geometry';
 import { toSvgPoint } from '../../io/svg-point';
 import { DEVICE_DRAG_TYPE } from './device-palette';
 import { designIssues } from '../../domain/design/issues';
@@ -246,6 +246,8 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
   // Drop target in red when the device would not fit there.
   const dragged = activeDrag && design.placements.find((x) => x.id === activeDrag.id);
   const draggedDevice = dragged && lib.devices.get(dragged.deviceId);
+  const draggedPlaced = dragged && placedDevice(lib, design, dragged);
+  const previewUnits = draggedPlaced ? Math.max(1, unitsIn(draggedPlaced.height, rack.unitSystem)) : 1;
   const previewBad = !!(preview && draggedDevice && placementProblem(lib, design, draggedDevice, preview, activeDrag?.id));
 
   // Rack info hidden: the drawing starts just above the side element names (top 40 px cut off).
@@ -302,8 +304,17 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
               </g>
             )}
             {preview?.kind === 'rack' && preview.face === face && (
-              <rect data-export="skip" x={geoOf(face).originX + geo.railW} y={unitTopY(geo, rack, preview.position)}
-                width={geo.bodyW} height={geo.unitPx} fill="none" stroke={previewBad ? paint.danger : paint.selection} strokeWidth={2} pointerEvents="none" />
+              <rect
+                data-export="skip"
+                x={bodyX(geoOf(face))}
+                y={unitTopY(geoOf(face), rack, preview.position + previewUnits - 1)}
+                width={geoOf(face).bodyW}
+                height={previewUnits * geoOf(face).unitPx}
+                fill="none"
+                stroke={previewBad ? paint.danger : paint.selection}
+                strokeWidth={2}
+                pointerEvents="none"
+              />
             )}
           </RackFrame>
         </g>
