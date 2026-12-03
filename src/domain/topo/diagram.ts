@@ -52,6 +52,9 @@ export const M = {
   grid: { cell: 7, head: 24, left: 12 },
 } as const;
 
+/** Minimum X/Y coordinate (SVG units) for moved or dragged group boxes inside the diagram canvas. */
+export const BOX_MIN_XY = 4;
+
 /** A drawn device: label, and the partition key values and 1-based `<key>.index` positions that place it. */
 export interface DevBox {
   label: string;
@@ -93,6 +96,8 @@ export interface GroupBox {
   group: VGroup;
   tier: number;
   x: number; y: number; w: number; h: number;
+  /** Laid-out coordinates before applying `DiagramView.offsets`. */
+  baseX?: number; baseY?: number;
   /** Partition keys the box is split by, outer first (empty = none). */
   nesting: string[];
   caption: string;
@@ -348,6 +353,60 @@ export function normalizeTopology(t: Topology, prevSource?: string): Topology {
     return rest;
   }
   return nextView === t.view ? t : { ...t, view: nextView };
+}
+
+/**
+ * Clamps a dragged group box's live position `(box.x + rawDx, box.y + rawDy)` inside the diagram's top-left
+ * boundary (`x >= BOX_MIN_XY`, `y >= BOX_MIN_XY`).
+ */
+export function clampGroupBoxPosition(
+  box: Pick<GroupBox, 'x' | 'y'>,
+  rawDx: number,
+  rawDy: number,
+): { x: number; y: number } {
+  return {
+    x: Math.max(BOX_MIN_XY, box.x + rawDx),
+    y: Math.max(BOX_MIN_XY, box.y + rawDy),
+  };
+}
+
+/**
+ * Commits a completed drag delta `(rawDx, rawDy)` (SVG units) on `box` into `view`, clamping the stored offset at
+ * `BOX_MIN_XY` relative to `box`'s laid-out `(baseX, baseY)` position so travel past the top/left edge never
+ * accumulates negative debt, and returning `undefined` when `box`'s clamped position did not change.
+ */
+export function commitGroupBoxDrag(
+  view: DiagramView,
+  box: Pick<GroupBox, 'group' | 'x' | 'y' | 'baseX' | 'baseY'>,
+  rawDx: number,
+  rawDy: number,
+): DiagramView | undefined {
+  const name = box.group.name;
+  const fallbackOff = view.offsets && Object.hasOwn(view.offsets, name) ? view.offsets[name] : undefined;
+  const baseX = box.baseX ?? (box.x - (fallbackOff?.dx ?? 0));
+  const baseY = box.baseY ?? (box.y - (fallbackOff?.dy ?? 0));
+  const { x: targetX, y: targetY } = clampGroupBoxPosition(box, rawDx, rawDy);
+  const minDx = Math.floor(BOX_MIN_XY - baseX);
+  const minDy = Math.floor(BOX_MIN_XY - baseY);
+  const nextDx = targetX <= BOX_MIN_XY ? minDx : Math.max(minDx, Math.round(targetX - baseX));
+  const nextDy = targetY <= BOX_MIN_XY ? minDy : Math.max(minDy, Math.round(targetY - baseY));
+  const committedX = Math.max(BOX_MIN_XY, baseX + nextDx);
+  const committedY = Math.max(BOX_MIN_XY, baseY + nextDy);
+  if (committedX === box.x && committedY === box.y) {
+    return undefined;
+  }
+  const nextOffsets: Record<string, { dx: number; dy: number }> = {};
+  if (view.offsets) {
+    for (const [k, v] of Object.entries(view.offsets)) {
+      if (k !== name) nextOffsets[k] = v;
+    }
+  }
+  if (nextDx !== 0 || nextDy !== 0) {
+    nextOffsets[name] = { dx: nextDx, dy: nextDy };
+  }
+  const { offsets: _prevOffsets, ...rest } = view;
+  void _prevOffsets;
+  return Object.keys(nextOffsets).length > 0 ? { ...rest, offsets: nextOffsets } : rest;
 }
 
 /** Prunes per-group partition split overrides not present in `allowedGroups` (preserving reference when unchanged). */
@@ -675,14 +734,14 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
   let y = M.pad;
   for (const t of rows) {
     let x = M.pad + (widest - rowW(t, M.gapX)) / 2;
-    for (const b of t) { b.x = x; b.y = y; x += b.w + M.gapX; }
+    for (const b of t) { b.x = x; b.y = y; b.baseX = x; b.baseY = y; x += b.w + M.gapX; }
     y += Math.max(0, ...t.map((b) => b.h)) + M.gapY;
   }
   // Moved boxes: their offset, kept inside the drawing's top-left corner (the drawing grows right / down).
   const hasOffset = (name: string) => Boolean(view.offsets && Object.hasOwn(view.offsets, name));
   for (const b of boxes) {
     const off = hasOffset(b.group.name) ? view.offsets![b.group.name] : undefined;
-    if (off) { b.x = Math.max(4, b.x + off.dx); b.y = Math.max(4, b.y + off.dy); }
+    if (off) { b.x = Math.max(BOX_MIN_XY, b.x + off.dx); b.y = Math.max(BOX_MIN_XY, b.y + off.dy); }
   }
   const at = new Map(boxes.map((b) => [b.group.name, b]));
   const endCtxByGroup = new Map<string, EndDevicesContext>(
