@@ -114,8 +114,12 @@ export function FacilityForm({ lib, facilities, colo: coloProp, layout, editor }
   const kind = common(facilities, 'kind');
   const cats = kind ? FACILITY_ITEM_CATEGORIES[kind] : undefined;
   const items = cats ? lib.devices.items().filter((d) => cats.includes(d.category)) : [];
-  const commonDeviceId = common(facilities, 'deviceId');
-  const validDeviceId = commonDeviceId && items.some((d) => d.id === commonDeviceId) ? commonDeviceId : '';
+  const validItemIds = new Set(items.map((d) => d.id));
+  const normalizedDevices = facilities.map((f) => ({
+    deviceId: f.deviceId && validItemIds.has(f.deviceId) ? f.deviceId : '',
+  }));
+  const deviceMixed = isMixed(normalizedDevices, 'deviceId');
+  const sharedDeviceId = deviceMixed ? undefined : (normalizedDevices[0]?.deviceId ?? '');
   const itemMax = one ? facilityCapacityKw(lib, { ...one, capacityKw: undefined }) : undefined;
   const capacityMixed = isMixed(facilities, 'capacityKw');
   const sharedCapacity = common(facilities, 'capacityKw');
@@ -146,9 +150,13 @@ export function FacilityForm({ lib, facilities, colo: coloProp, layout, editor }
         />
       </div>
       {cats && (
-        <BatchSelect label={kind === 'pdu' ? 'DC PDU item' : 'Cooling item'} value={validDeviceId}
+        <BatchSelect
+          label={kind === 'pdu' ? 'DC PDU item' : 'Cooling item'}
+          value={sharedDeviceId}
+          mixed={deviceMixed}
           options={[{ value: '', label: '(none)' }, ...items.map((d) => ({ value: d.id, label: d.name }))]}
-          onChange={(deviceId) => set({ deviceId: deviceId || undefined })} />
+          onChange={(deviceId) => set({ deviceId: deviceId || undefined })}
+        />
       )}
       {cats && <p className="muted">Max power empty = the item's capacity. Loads are computed from the linked rows / hot aisles.</p>}
     </>
