@@ -24,6 +24,8 @@ interface Props {
 
 /** Distance (px) from the pane edge at which a drag scrolls the pane. */
 const EDGE = 32;
+/** Viewport pointer movement threshold (px) before a header press becomes a box drag, so small click jitter only selects. */
+export const DRAG_START_PX = 4;
 
 const linkColor = (i: number) => LAYOUT_PAINT.traces[i % LAYOUT_PAINT.traces.length];
 const lineSegment = (p: LinkLine) =>
@@ -71,13 +73,26 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
   const [drag, setDrag] = useState<{ group: string; dx: number; dy: number }>();
   // A drag ends with a click on the box: that click neither selects nor clears.
   const dragged = useRef(false);
-  const latestRef = useRef({ view, onView, selection, onSelect });
-  latestRef.current = { view, onView, selection, onSelect };
+  const dragCleanup = useRef<(() => void) | undefined>(undefined);
+  const clearDraggedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const latestRef = useRef({ diagram, view, onView, selection, onSelect });
+  latestRef.current = { diagram, view, onView, selection, onSelect };
+
+  useEffect(
+    () => () => {
+      dragCleanup.current?.();
+      if (clearDraggedTimer.current !== undefined) {
+        clearTimeout(clearDraggedTimer.current);
+        clearDraggedTimer.current = undefined;
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!selection) return;
     const key = (e: KeyboardEvent) => {
-      const typing = e.target instanceof Element && e.target.closest('input, textarea, select');
+      const typing = (e.target as Element | null)?.closest?.('input, textarea, select');
       if (e.key === 'Escape' && !typing) onSelect(undefined);
     };
     window.addEventListener('keydown', key);
@@ -94,8 +109,15 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
   const toSvg = useCallback((e: { clientX: number; clientY: number }) => {
     const m = svgEl.current?.getScreenCTM();
     if (!m) return { x: e.clientX, y: e.clientY };
-    const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
-    return { x: pt.x, y: pt.y };
+    if (typeof DOMPoint === 'function') {
+      const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
+      return { x: pt.x, y: pt.y };
+    }
+    const inv = m.inverse();
+    return {
+      x: e.clientX * inv.a + e.clientY * inv.c + inv.e,
+      y: e.clientX * inv.b + e.clientY * inv.d + inv.f,
+    };
   }, []);
 
   const handleToggle = useCallback((group: string) => {
@@ -105,16 +127,61 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
     emitView({ ...curView, collapsed: [...c] });
   }, []);
 
-  /** Press on a box header: dragging moves the box; a click without a move selects it (the ▾ button folds). */
-  const handleHeaderDown = useCallback((groupName: string, ev: ReactPointerEvent) => {
+  /** Press on a box header: dragging moves the box; a click without a drag selects it (the ▾ button folds). */
+  const handleHeaderDown = useCallback((groupName: string, ev: ReactPointerEvent<SVGRectElement>) => {
     if (ev.button !== 0) return;
     ev.preventDefault();
+    dragCleanup.current?.();
+    if (clearDraggedTimer.current !== undefined) {
+      clearTimeout(clearDraggedTimer.current);
+      clearDraggedTimer.current = undefined;
+    }
+    dragged.current = false;
+    const headerEl = ev.currentTarget;
+    const pointerId = ev.pointerId;
+    try {
+      headerEl.setPointerCapture?.(pointerId);
+    } catch {
+      // Synthetic pointer events in tests may not have an active pointerId.
+    }
+    const clientX0 = ev.clientX;
+    const clientY0 = ev.clientY;
     const start = toSvg(ev);
-    const curView = latestRef.current.view;
-    const from = curView.offsets && Object.hasOwn(curView.offsets, groupName) ? curView.offsets[groupName] : { dx: 0, dy: 0 };
+    const { diagram: curDiagram, view: curView } = latestRef.current;
+    const box = curDiagram.boxes.find((b) => b.group.name === groupName);
+    const from =
+      curView.offsets && Object.hasOwn(curView.offsets, groupName) ? curView.offsets[groupName] : { dx: 0, dy: 0 };
+    const clampDelta = (rawDx: number, rawDy: number) => ({
+      dx: box ? Math.max(4 - box.x, rawDx) : rawDx,
+      dy: box ? Math.max(4 - box.y, rawDy) : rawDy,
+    });
+    let moved = false;
     let last = { dx: 0, dy: 0 };
     const pane = svgEl.current?.closest('.canvas-scroll');
+    const releaseCapture = () => {
+      try {
+        if (headerEl.hasPointerCapture?.(pointerId)) {
+          headerEl.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Synthetic pointer events in tests may not have an active pointerId.
+      }
+    };
+    const detach = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      if (dragCleanup.current === abortDrag) dragCleanup.current = undefined;
+    };
+    const abortDrag = () => {
+      detach();
+      releaseCapture();
+    };
     const move = (e: PointerEvent) => {
+      if (!moved) {
+        if (Math.hypot(e.clientX - clientX0, e.clientY - clientY0) <= DRAG_START_PX) return;
+        moved = true;
+      }
       // Near the pane's bottom / right edge, scroll it along so the box stays in view.
       if (pane) {
         const r = pane.getBoundingClientRect();
@@ -122,33 +189,49 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
         if (e.clientX > r.right - EDGE) pane.scrollLeft += EDGE / 2;
       }
       const p = toSvg(e);
-      last = { dx: p.x - start.x, dy: p.y - start.y };
+      last = clampDelta(p.x - start.x, p.y - start.y);
       setDrag({ group: groupName, ...last });
     };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      setDrag(undefined);
-      dragged.current = Math.abs(last.dx) + Math.abs(last.dy) > 3;
-      // The click that follows the release comes before this runs (a release off the box sends none).
-      if (dragged.current) setTimeout(() => { dragged.current = false; }, 0);
-      if (dragged.current) {
-        const { view: vNow, onView: emitView } = latestRef.current;
-        emitView({
-          ...vNow,
-          offsets: {
-            ...vNow.offsets,
-            [groupName]: { dx: Math.round(from.dx + last.dx), dy: Math.round(from.dy + last.dy) },
-          },
-        });
-      }
+    const cancel = () => {
+      abortDrag();
+      dragged.current = false;
+      if (moved) setDrag(undefined);
     };
+    const up = () => {
+      detach();
+      if (!moved) return;
+      setDrag(undefined);
+      dragged.current = true;
+      // Suppress the synthetic click dispatched immediately after pointerup on the dragged box.
+      clearDraggedTimer.current = setTimeout(() => {
+        dragged.current = false;
+        clearDraggedTimer.current = undefined;
+      }, 0);
+      const nextDx = Math.round(from.dx + last.dx);
+      const nextDy = Math.round(from.dy + last.dy);
+      if (nextDx === from.dx && nextDy === from.dy) return;
+      const { view: vNow, onView: emitView } = latestRef.current;
+      const nextOffsets = { ...vNow.offsets };
+      if (nextDx === 0 && nextDy === 0) {
+        delete nextOffsets[groupName];
+      } else {
+        nextOffsets[groupName] = { dx: nextDx, dy: nextDy };
+      }
+      const { offsets: _prevOffsets, ...restView } = vNow;
+      void _prevOffsets;
+      emitView(Object.keys(nextOffsets).length > 0 ? { ...restView, offsets: nextOffsets } : restView);
+    };
+    dragCleanup.current = abortDrag;
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
   }, [toSvg]);
 
   const handlePickGroup = useCallback((name: string) => {
-    if (dragged.current) return;
+    if (dragged.current) {
+      dragged.current = false;
+      return;
+    }
     const { selection: curSel, onSelect: emitSelect } = latestRef.current;
     emitSelect(curSel?.kind === 'group' && curSel.name === name ? undefined : { kind: 'group', name });
   }, []);
@@ -181,8 +264,30 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
   }
 
   return (
-    <svg ref={setRef} viewBox={`0 0 ${width} ${height}`} width={width} className="drawing" fontSize={12}>
-      <rect x={0} y={0} width={width} height={height} fill={paint.paper} onClick={() => onSelect(undefined)} />
+    <svg
+      ref={setRef}
+      viewBox={`0 0 ${width} ${height}`}
+      width={width}
+      className="drawing"
+      fontSize={12}
+      onPointerDownCapture={() => {
+        dragged.current = false;
+      }}
+    >
+      <rect
+        x={0}
+        y={0}
+        width={width}
+        height={height}
+        fill={paint.paper}
+        onClick={() => {
+          if (dragged.current) {
+            dragged.current = false;
+            return;
+          }
+          onSelect(undefined);
+        }}
+      />
       {/* Click targets of the lines (a wider invisible stroke) sit under the boxes: inside a box, the box gets the click. */}
       <g style={{ cursor: 'pointer' }}>
         {[...hitPaths.entries()].map(([link, segs]) => (
@@ -257,7 +362,7 @@ interface GroupProps {
   shift?: { dx: number; dy: number };
   /** Shown in the sidebar panel: outlined. */
   selected: boolean;
-  onHeaderDown(groupName: string, e: ReactPointerEvent): void;
+  onHeaderDown(groupName: string, e: ReactPointerEvent<SVGRectElement>): void;
   onToggle(groupName: string): void;
   onSelect(groupName: string): void;
 }
@@ -278,7 +383,7 @@ const Group = memo(function Group({ b, i, shift, selected, onHeaderDown, onToggl
       </rect>
       <g style={{ cursor: 'pointer' }} onClick={(e) => { e.stopPropagation(); onToggle(g.name); }} onPointerDown={(e) => e.stopPropagation()}>
         <rect x={6} y={6} width={18} height={18} rx={3} fill="transparent" />
-        <text x={15} y={20} textAnchor="middle" fontSize={12} fill={s.text}>{b.collapsed ? '▸' : '▾'}</text>
+        <text x={15} y={20} textAnchor="middle" fontSize={12} fill={s.text} pointerEvents="none">{b.collapsed ? '▸' : '▾'}</text>
         <title>{b.collapsed ? 'Expand' : 'Collapse'}</title>
       </g>
       <text x={28} y={20} fontSize={14} fontWeight={700} fill={s.text} pointerEvents="none">{`${g.name} · ${g.count.toLocaleString('en-US')} ${g.role}`}</text>
