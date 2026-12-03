@@ -97,15 +97,41 @@ export function BatchNumber({ label, value, mixed, placeholder, min, max, onChan
   );
 }
 
+const MIXED_SELECT_VALUE = '__batch_select_mixed__';
+
 /** Select over several items; shows "mixed" when they differ. */
-export function BatchSelect<T extends string>({ label, value, options, onChange }: {
-  label: string; value: T | undefined; options: { value: T; label: string }[]; onChange(v: T): void;
+export function BatchSelect<T extends string>({
+  label,
+  value,
+  mixed,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T | undefined;
+  /** Whether the selection has conflicting values across multiple items. Defaults to `value === undefined`. */
+  mixed?: boolean;
+  options: { value: T; label: string }[];
+  onChange(v: T): void;
 }) {
+  const showMixed = mixed ?? value === undefined;
+  const selectValue = showMixed ? MIXED_SELECT_VALUE : (value ?? '');
   return (
     <Field label={label}>
-      <select value={value ?? ''} onChange={(e) => e.target.value && onChange(e.target.value as T)}>
-        {value === undefined && <option value="">mixed</option>}
-        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      <select
+        value={selectValue}
+        onChange={(e) => {
+          if (e.target.value !== MIXED_SELECT_VALUE) {
+            onChange(e.target.value as T);
+          }
+        }}
+      >
+        {showMixed && <option value={MIXED_SELECT_VALUE}>mixed</option>}
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
       </select>
     </Field>
   );
