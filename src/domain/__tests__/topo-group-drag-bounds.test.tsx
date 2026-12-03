@@ -686,6 +686,8 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
     const prevSelected = prevState.selected;
     const prevFile = prevState.file;
     const prevSavedProject = prevState.savedProject;
+    const prevPast = prevState.past;
+    const prevFuture = prevState.future;
 
     try {
       const initialProject: Project = {
@@ -835,6 +837,8 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
         selected: prevSelected,
         file: prevFile,
         savedProject: prevSavedProject,
+        past: prevPast,
+        future: prevFuture,
       });
     }
   });
@@ -850,6 +854,8 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
     const prevSelected = prevState.selected;
     const prevFile = prevState.file;
     const prevSavedProject = prevState.savedProject;
+    const prevPast = prevState.past;
+    const prevFuture = prevState.future;
 
     try {
       const withHalfIntGroup = addGroup(SAMPLE_TOPOLOGY, newGroupName(SAMPLE_TOPOLOGY), {
@@ -955,7 +961,8 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
       });
       expect(useAppStore.getState().project).toBe(useAppStore.getState().savedProject);
 
-      // 4. 1px click jitter at 25% zoom (`0.25`, which is 4 SVG units) selects the group without moving or dirtying.
+      // 4. 1px-4px (`DRAG_START_PX`) click jitter at 25% zoom (`0.25`, up to 16 SVG units) selects/toggles the group
+      //    without moving or dirtying, and releasing a border-clamped drag over the paper backdrop preserves selection.
       findDrawingSvg().ctmScale = 0.25;
       act(() => {
         findDragRect(findGroupBoxG('t1')).dispatch('pointerdown', { button: 0, clientX: 200, clientY: 200 });
@@ -965,6 +972,39 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
       });
       expect(useAppStore.getState().project).toBe(useAppStore.getState().savedProject);
       expect(container.queryAll((el) => el.tagName === 'BUTTON' && el.getAttribute('title') === 'Delete group t1')).toHaveLength(1);
+
+      act(() => {
+        findDragRect(findGroupBoxG('t1')).dispatch('pointerdown', { button: 0, clientX: 200, clientY: 200 });
+        doc.defaultView.dispatch('pointermove', { buttons: 1, clientX: 204, clientY: 200 });
+        doc.defaultView.dispatch('pointerup', { button: 0, clientX: 204, clientY: 200 });
+        findGroupBoxG('t1').click();
+      });
+      expect(useAppStore.getState().project).toBe(useAppStore.getState().savedProject);
+      expect(container.queryAll((el) => el.tagName === 'BUTTON' && el.getAttribute('title') === 'Delete group t1')).toHaveLength(0);
+
+      // Select half-integer `group` with 4px click jitter, then drag past the top-left border and release over the paper `<rect>`.
+      act(() => {
+        findDragRect(findGroupBoxG('group')).dispatch('pointerdown', { button: 0, clientX: 100, clientY: 100 });
+        doc.defaultView.dispatch('pointermove', { buttons: 1, clientX: 100, clientY: 104 });
+        doc.defaultView.dispatch('pointerup', { button: 0, clientX: 100, clientY: 104 });
+        findGroupBoxG('group').click();
+      });
+      expect(findGroupBoxG('group').getAttribute('transform')).toBe('translate(54.5,64)');
+      expect(useAppStore.getState().project).toBe(useAppStore.getState().savedProject);
+      expect(container.queryAll((el) => el.tagName === 'BUTTON' && el.getAttribute('title') === 'Delete group group')).toHaveLength(1);
+
+      act(() => {
+        const paperRect = findDrawingSvg().childNodes.find(
+          (c): c is FakeElement => c instanceof FakeElement && c.tagName === 'rect',
+        )!;
+        findDragRect(findGroupBoxG('group')).dispatch('pointerdown', { button: 0, clientX: 100, clientY: 100 });
+        doc.defaultView.dispatch('pointermove', { buttons: 1, clientX: 0, clientY: 0 });
+        doc.defaultView.dispatch('pointerup', { button: 0, clientX: 0, clientY: 0 });
+        paperRect.click();
+      });
+      expect(findGroupBoxG('group').getAttribute('transform')).toBe('translate(4,4)');
+      expect(useAppStore.getState().project.topologies[0]!.view?.offsets?.group).toEqual({ dx: -1128, dy: -929 });
+      expect(container.queryAll((el) => el.tagName === 'BUTTON' && el.getAttribute('title') === 'Delete group group')).toHaveLength(1);
     } finally {
       if (unmountActiveRoot) {
         await act(async () => {
@@ -977,6 +1017,8 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
         selected: prevSelected,
         file: prevFile,
         savedProject: prevSavedProject,
+        past: prevPast,
+        future: prevFuture,
       });
     }
   });
