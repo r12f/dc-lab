@@ -1,13 +1,13 @@
 import { unitsIn } from '../../domain/units';
-import { useMemo, useState, type DragEvent, type PointerEvent, type Ref } from 'react';
+import { useMemo, useRef, useState, type DragEvent, type PointerEvent, type Ref } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { Mount, Placement, RackDesign } from '../../domain/design/types';
 import type { PortFace } from '../../domain/device/types';
 import { computeRackMetrics } from '../../domain/design/metrics';
-import { isFullDepth, isUnmountedPlacement, placementProblem } from '../../domain/design/placement';
+import { isFullDepth, isUnmountedPlacement, placementProblem, sameMount } from '../../domain/design/placement';
 import { formatPower, formatWeight } from '../../domain/units';
 import { RackFrame } from '../../drawing/rack-frame';
-import { rackGeometry, unitTopY } from '../../drawing/rack-geometry';
+import { rackGeometry, sideSlotAt, unitTopY } from '../../drawing/rack-geometry';
 import { toSvgPoint } from '../../io/svg-point';
 import { DEVICE_DRAG_TYPE } from './device-palette';
 import { designIssues } from '../../domain/design/issues';
@@ -45,11 +45,16 @@ interface Props {
 
 interface DragState {
   id: string;
+  /** Viewport pointer position at press (px), used for the click-vs-drag threshold. */
+  clientX0: number;
+  clientY0: number;
   /** Offset from pointer to the device's top edge, in SVG units. */
   dy: number;
   /** Current pointer-derived top y. */
   y: number;
   x: number;
+  /** Current pointer y in SVG units (used when hitting side-element slots). */
+  pointerY: number;
   moved: boolean;
   /** Face (half of the drawing) the device is being dragged in. */
   face: PortFace;
@@ -57,6 +62,25 @@ interface DragState {
 
 const FACES: PortFace[] = ['front', 'rear'];
 const CABLE_GUTTER = 34;
+/** Viewport pointer movement threshold (px) before a press becomes a drag, so small click jitter only selects. */
+const DRAG_START_PX = 4;
+
+function resolveElevationSvgPoint(svg: SVGSVGElement, clientX: number, clientY: number): { x: number; y: number } {
+  if (typeof svg.getScreenCTM === 'function' && svg.getScreenCTM()) {
+    return toSvgPoint(svg, clientX, clientY);
+  }
+  const vbRaw = svg.getAttribute('viewBox');
+  const parts = vbRaw ? vbRaw.trim().split(/\s+/).map(Number) : [];
+  const vbX = Number.isFinite(parts[0]) ? parts[0]! : -10;
+  const vbY = Number.isFinite(parts[1]) ? parts[1]! : -10;
+  const vbW = Number.isFinite(parts[2]) && parts[2]! > 0 ? parts[2]! : 0;
+  const widthAttr = Number(svg.getAttribute('width'));
+  const zoomEl = svg.closest?.('.canvas-zoom') as HTMLElement | null;
+  const rawZoom = zoomEl ? Number(zoomEl.style.zoom) : NaN;
+  const zoom = Number.isFinite(rawZoom) && rawZoom > 0 ? rawZoom : 1;
+  const pxPerUnit = (widthAttr > 0 && vbW > 0 ? widthAttr / vbW : 1.4) * zoom;
+  return { x: vbX + clientX / pxPerUnit, y: vbY + clientY / pxPerUnit };
+}
 
 /**
  * Rack elevation canvas. Palette devices are dropped via HTML drag-and-drop;
@@ -76,6 +100,7 @@ export function rackDeviceOnFace(lib: Library, design: RackDesign, p: Placement,
 }
 
 export function RackElevation({ ref, lib, design, selectedId, onSelect, selectedCableId, onSelectCable, onDropDevice, onMove, showCables = true, filter, faces = FACES, showInfo = true }: Props) {
+  const pressRef = useRef<DragState | undefined>(undefined);
   const [drag, setDrag] = useState<DragState>();
   const rack = lib.racks.get(design.templateId);
   // Links follow the device / cable filters (same object when nothing is hidden, so the drawing stays memoized).
@@ -111,7 +136,8 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
 
   /** Pointer in the coordinates of the face panel it is over. */
   const svgPoint = (e: { currentTarget: Element; clientX: number; clientY: number }) => {
-    const pt = toSvgPoint((e.currentTarget as Element).closest('svg') as SVGSVGElement, e.clientX, e.clientY);
+    const svg = (e.currentTarget as Element).closest('svg') as SVGSVGElement;
+    const pt = resolveElevationSvgPoint(svg, e.clientX, e.clientY);
     const face = faceAt(pt.x);
     return { x: pt.x - offsetOf(face), y: pt.y, face };
   };
@@ -134,44 +160,93 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
 
   const startDrag = (id: string, face: PortFace) => (e: PointerEvent<SVGGElement>) => {
     e.stopPropagation();
+    if (e.button !== undefined && e.button !== 0) return;
     onSelect(id);
     const p = design.placements.find((x) => x.id === id);
     const d = p && placedDevice(lib, design, p);
-    if (!p || !d) return;
-    const pt = svgPoint(e);
+    const svg = e.currentTarget.closest('svg') as SVGSVGElement | null;
+    if (!p || !d || !svg) return;
+    const rawPt = resolveElevationSvgPoint(svg, e.clientX, e.clientY);
     const r = placementRect(p, d, rack, geoOf(face));
-    (e.currentTarget.closest('svg') as SVGSVGElement).setPointerCapture(e.pointerId);
-    setDrag({ id, dy: pt.y - r.y, y: r.y, x: pt.x, moved: false, face });
+    try {
+      svg.setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic pointer events in tests may not have an active pointerId.
+    }
+    pressRef.current = {
+      id,
+      clientX0: e.clientX,
+      clientY0: e.clientY,
+      dy: rawPt.y - r.y,
+      y: r.y,
+      x: rawPt.x - offsetOf(face),
+      pointerY: rawPt.y,
+      moved: false,
+      face,
+    };
   };
 
   const onPointerMove = (e: PointerEvent<SVGSVGElement>) => {
-    if (!drag) return;
+    const cur = pressRef.current;
+    if (!cur) return;
     const pt = svgPoint(e);
-    setDrag({ ...drag, x: pt.x, y: pt.y - drag.dy, moved: true, face: pt.face });
+    const moved = cur.moved || Math.hypot(e.clientX - cur.clientX0, e.clientY - cur.clientY0) > DRAG_START_PX;
+    const next: DragState = {
+      ...cur,
+      x: pt.x,
+      y: pt.y - cur.dy,
+      pointerY: pt.y,
+      moved,
+      face: pt.face,
+    };
+    pressRef.current = next;
+    if (moved) setDrag(next);
   };
 
-  /** Mount for the current drag: bottom unit under the device's bottom edge. */
-  const dragMount = (): Mount | undefined => {
-    if (!drag) return undefined;
-    const p = design.placements.find((x) => x.id === drag.id);
+  /** Mount for the current drag: side slot under the pointer, or bottom unit under the device's bottom edge. */
+  const dragMount = (cur: DragState | undefined): Mount | undefined => {
+    if (!cur) return undefined;
+    const p = design.placements.find((x) => x.id === cur.id);
     const d = p && placedDevice(lib, design, p);
     if (!p || !d) return undefined;
-    const r = placementRect(p, d, rack, geoOf(drag.face));
-    const mount = mountAt(geoOf(drag.face), rack, drag.face, drag.x, drag.y + r.h - geo.unitPx / 2);
-    return mount;
+    const faceGeo = geoOf(cur.face);
+    const side = sideSlotAt(faceGeo, cur.x, cur.pointerY);
+    if (side) return { kind: 'side', ...side };
+    const units = Math.max(1, unitsIn(d.height, rack.unitSystem));
+    return mountAt(faceGeo, rack, cur.face, cur.x, cur.y + units * faceGeo.unitPx - faceGeo.unitPx / 2);
   };
 
-  const onPointerUp = () => {
-    const mount = dragMount();
-    if (drag?.moved && mount) onMove(drag.id, mount);
+  const onPointerUp = (e: PointerEvent<SVGSVGElement>) => {
+    const cur = pressRef.current;
+    pressRef.current = undefined;
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Synthetic pointer events in tests may not have an active pointerId.
+    }
+    if (!cur?.moved) return;
     setDrag(undefined);
+    const p = design.placements.find((x) => x.id === cur.id);
+    const mount = dragMount(cur);
+    if (mount && (!p || !sameMount(p.mount, mount))) {
+      onMove(cur.id, mount);
+    }
   };
 
-  const preview = drag?.moved ? dragMount() : undefined;
+  const onPointerCancel = () => {
+    const cur = pressRef.current;
+    pressRef.current = undefined;
+    if (cur?.moved) setDrag(undefined);
+  };
+
+  const activeDrag = drag && design.placements.some((x) => x.id === drag.id) ? drag : undefined;
+  const preview = activeDrag?.moved ? dragMount(activeDrag) : undefined;
   // Drop target in red when the device would not fit there.
-  const dragged = drag && design.placements.find((x) => x.id === drag.id);
+  const dragged = activeDrag && design.placements.find((x) => x.id === activeDrag.id);
   const draggedDevice = dragged && lib.devices.get(dragged.deviceId);
-  const previewBad = !!(preview && draggedDevice && placementProblem(lib, design, draggedDevice, preview, drag?.id));
+  const previewBad = !!(preview && draggedDevice && placementProblem(lib, design, draggedDevice, preview, activeDrag?.id));
 
   // Rack info hidden: the drawing starts just above the side element names (top 40 px cut off).
   const top = showInfo ? -10 : 36;
@@ -191,6 +266,7 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
       onDrop={onDrop}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
     >
       <rect x={-10} y={top} width={totalW} height={h} fill={paint.paper} onPointerDown={() => { onSelect(undefined); onSelectCable(undefined); }} />
       {faces.map((face) => (
@@ -206,7 +282,7 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
               return device ? (
                 <PlacedDevice key={p.id} placement={p} device={device} rack={rack} geo={geoOf(face)}
                   ghost={p.mount.kind === 'rack' && p.mount.face !== face}
-                  dragging={drag?.id === p.id && drag.moved}
+                  dragging={activeDrag?.id === p.id && activeDrag.moved}
                   selected={p.id === selectedId} issues={issues.placements.get(p.id)} onPointerDown={startDrag(p.id, face)}
                   filteredOut={!!filter?.hiddenDevices.has(p.id)} />
               ) : null;

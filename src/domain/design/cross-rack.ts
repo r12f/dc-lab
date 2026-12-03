@@ -212,7 +212,9 @@ export function reconcileDesignPorts(lib: Library, design: RackDesign): RackDesi
   }
   const withCables = cablesChanged ? { ...base, cables: nextCables } : base;
   const nextCross = reconcileCrossRack(lib, withCables);
-  if (nextCross === (withCables.crossRack ?? [])) return withCables;
+  if (nextCross === withCables.crossRack || (nextCross.length === 0 && !withCables.crossRack)) {
+    return withCables;
+  }
   return { ...withCables, crossRack: nextCross };
 }
 

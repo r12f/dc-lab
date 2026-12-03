@@ -1,7 +1,7 @@
 import { traitsOf } from '../../domain/device/categories';
 import type { Library } from '../../domain/library/library';
 import type { CableRun, Mount, Placement, RackDesign, CableEndpoint } from '../../domain/design/types';
-import { basePlacementId, defaultMount, duplicatePlacement, nextLabel, newPlacement, placementInstanceId, placementProblem } from '../../domain/design/placement';
+import { basePlacementId, defaultMount, duplicatePlacement, nextLabel, newPlacement, placementInstanceId, placementProblem, sameMount } from '../../domain/design/placement';
 import { reconcileDesignPorts } from '../../domain/design/cross-rack';
 import { repeatCount } from '../../domain/design/sizing';
 import { uniqueId, uniqueIdAllocator } from '../../domain/ids';
@@ -12,7 +12,11 @@ import { useAppStore } from '../../state/store';
 export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
   const update = useAppStore((s) => s.update);
   const mutate = (fn: (d: RackDesign) => RackDesign) =>
-    design && update('rackDesigns', design.id, (d) => reconcileDesignPorts(lib, fn(d)));
+    design &&
+    update('rackDesigns', design.id, (d) => {
+      const next = fn(d);
+      return next === d ? d : reconcileDesignPorts(lib, next);
+    });
 
   /** Places a device; returns an error message or the new placement id. */
   const addDevice = (deviceId: string, mount?: Mount): { error?: string; id?: string } => {
@@ -33,8 +37,9 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
     const p = design?.placements.find((x) => x.id === placementId);
     const device = p && lib.devices.get(p.deviceId);
     if (!design || !p || !device) return 'Unknown placement';
+    if (sameMount(p.mount, mount)) return undefined;
     const problem = placementProblem(lib, design, device, mount, placementId);
-    if (!problem) updatePlacement(placementId, (x) => ({ ...x, mount }));
+    if (!problem) updatePlacement(placementId, (x) => (sameMount(x.mount, mount) ? x : { ...x, mount }));
     return problem;
   };
 
@@ -43,13 +48,15 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
     const p = design?.placements.find((x) => x.id === placementId);
     const device = p && lib.devices.get(p.deviceId);
     if (!design || !p || !device) return 'Unknown placement';
+    const nextRepeat = repeat > 1 ? repeat : undefined;
+    if (p.repeat === nextRepeat) return undefined;
     const problem = placementProblem(lib, design, device, p.mount, placementId, repeat);
     if (!problem) {
       const prevN = repeatCount(device, p.repeat);
       const nextN = repeatCount(device, repeat);
       mutate((d) => {
         const placements = d.placements.map((x) =>
-          x.id === placementId ? { ...x, repeat: repeat > 1 ? repeat : undefined } : x,
+          x.id === placementId ? { ...x, repeat: nextRepeat } : x,
         );
         if (nextN <= prevN || !d.crossRack?.length || p.mount.kind !== 'rack') {
           return { ...d, placements };
@@ -85,7 +92,16 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
   };
 
   const updatePlacement = (id: string, fn: (p: Placement) => Placement) =>
-    mutate((d) => ({ ...d, placements: d.placements.map((p) => (p.id === id ? fn(p) : p)) }));
+    mutate((d) => {
+      let changed = false;
+      const placements = d.placements.map((p) => {
+        if (p.id !== id) return p;
+        const next = fn(p);
+        if (next !== p) changed = true;
+        return next;
+      });
+      return changed ? { ...d, placements } : d;
+    });
 
   /** Copies a placement next to it; returns an error message or the new placement id. */
   const duplicatePlacementCmd = (id: string): { error?: string; id?: string } => {
