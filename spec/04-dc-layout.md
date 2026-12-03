@@ -248,8 +248,7 @@ for problems.
   (titled `<design name> · <rack label>`, e.g. `GPU Compute Rack · Row1-09`; inside a design group just the rack label); one line per cable TYPE per box pair, each
   type in its own colour (legend under the title; the drawing widens and wraps extra legend rows to fit both the summary heading and every cable-type legend item) and on its own offset so types never share a line; the badge is
   the number of cables, hover shows `N × <cable type> · M ports`. Cross-rack links are solid, in-rack dashed; links within one
-  column bracket out to the left, each on its own lane (shortest innermost; the column
-  widens to fit them, so no line leaves the drawing). Rack blocks collapse: click the block header (▾ / ▸) to fold it
+  column (or between blocks dragged into vertical or horizontal overlap) bracket out to the left on dedicated non-overlapping lanes (shortest innermost; columns and left-edge drag bounds reserve room to fit them, so no line or badge leaves the drawing) with non-overlapping cable-count badges. Rack blocks collapse: click the block header (▾ / ▸) to fold it
   into one summary box (`N devices`, `7x Console Server, 5x Switch…`); its links attach to the box (summed), links
   inside it are dropped from the drawn lines while the trace summary heading and cable-type legend retain the full trace's device, cable and port totals. Blocks with more than 8 devices start collapsed. Racks of one design in a column sit in a design
   group block one level up (`16x GPU Rack`); folded it shows one summary (`16 racks · 192 devices`), unfolded the
