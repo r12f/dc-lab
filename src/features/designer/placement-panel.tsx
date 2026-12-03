@@ -7,7 +7,7 @@ import { Button } from '../../ui/button';
 import { NumberField, Section, SelectField, TextField } from '../../ui/fields';
 import { DeviceDrawing } from '../devices/drawing/device-drawing';
 import { placementPortCableProblems, pruneIncompatiblePlacementCables, resolvePlacedPort } from '../../domain/design/optics';
-import { defaultMount, placementProblem } from '../../domain/design/placement';
+import { placementProblem, recoveryMount } from '../../domain/design/placement';
 import type { DesignEditor } from './use-design-editor';
 import { isRepeatable } from '../../domain/device/categories';
 import { findProfile } from '../../domain/device/breakout';
@@ -50,7 +50,7 @@ export function PlacementPanel({ lib, design, placement: p, templateId, editor, 
   const mount = p.mount;
   const problem = design ? placementProblem(lib, design, device, mount, p.id) : undefined;
   const portProblems = placementPortCableProblems(lib, device, p);
-  const fallbackMount = problem && design ? defaultMount(lib, design, device) : undefined;
+  const fallbackMount = problem && design ? recoveryMount(lib, design, p) : undefined;
   const sideOptions = mount.kind === 'side'
     ? (() => {
         const valid = (rack?.sideElements ?? [])
@@ -83,7 +83,9 @@ export function PlacementPanel({ lib, design, placement: p, templateId, editor, 
           <Button onClick={() => onError(editor.moveTo(p.id, fallbackMount))}>
             {fallbackMount.kind === 'side'
               ? `Move to free side slot (${rack?.sideElements.find((e) => e.id === fallbackMount.elementId)?.name ?? fallbackMount.elementId}, slot ${fallbackMount.slot})`
-              : `Move to free unit (${fallbackMount.position})`}
+              : mount.kind === 'rack' && fallbackMount.face !== mount.face
+                ? `Move to free unit (${fallbackMount.position}, ${fallbackMount.face === 'rear' ? 'Rear' : 'Front'})`
+                : `Move to free unit (${fallbackMount.position})`}
           </Button>
         )}
         {isRepeatable(device) && mount.kind === 'rack' && (

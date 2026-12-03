@@ -131,17 +131,19 @@ export function placementProblem(
   return undefined;
 }
 
-/** Lowest free rack position for a device, if any. */
+/** Lowest free rack position for a device on `face`, if any. */
 export function firstFreePosition(
   lib: Library,
   design: RackDesign,
   device: DeviceDefinition,
   face: PortFace = 'front',
+  ignoreId?: string,
+  repeat = design.placements.find((p) => p.id === ignoreId)?.repeat,
 ): number | undefined {
   const rack = lib.racks.get(design.templateId);
   if (!rack) return undefined;
   for (let pos = 1; pos <= rack.units; pos++) {
-    if (!placementProblem(lib, design, device, { kind: 'rack', position: pos, face })) return pos;
+    if (!placementProblem(lib, design, device, { kind: 'rack', position: pos, face }, ignoreId, repeat)) return pos;
   }
   return undefined;
 }
@@ -224,6 +226,7 @@ interface ExpandedCacheEntry {
   repeats: (number | undefined)[];
   labels: string[];
   positions: number[];
+  mountTargets: string[];
   list: PlacementInstance[];
   byId: Map<string, PlacementInstance>;
 }
@@ -247,7 +250,8 @@ function getExpandedIndex(lib: Library, design: RackDesign): ExpandedCacheEntry 
         cur.snap[i] === p &&
         cur.repeats[i] === p.repeat &&
         cur.labels[i] === p.label &&
-        cur.positions[i] === (p.mount.kind === 'rack' ? p.mount.position : p.mount.slot),
+        cur.positions[i] === (p.mount.kind === 'rack' ? p.mount.position : p.mount.slot) &&
+        cur.mountTargets[i] === (p.mount.kind === 'rack' ? p.mount.face : p.mount.elementId),
     )
   ) {
     return cur;
@@ -302,6 +306,7 @@ function getExpandedIndex(lib: Library, design: RackDesign): ExpandedCacheEntry 
     repeats: pls.map((p) => p.repeat),
     labels: pls.map((p) => p.label),
     positions: pls.map((p) => (p.mount.kind === 'rack' ? p.mount.position : p.mount.slot)),
+    mountTargets: pls.map((p) => (p.mount.kind === 'rack' ? p.mount.face : p.mount.elementId)),
     list,
     byId,
   };
@@ -383,14 +388,19 @@ export function duplicatePlacement(lib: Library, design: RackDesign, id: string,
 }
 
 /** First free side-element slot that accepts the device; the most specific space (e.g. PDU bay) first. */
-export function firstFreeSideSlot(lib: Library, design: RackDesign, device: DeviceDefinition): Mount | undefined {
+export function firstFreeSideSlot(
+  lib: Library,
+  design: RackDesign,
+  device: DeviceDefinition,
+  ignoreId?: string,
+): Mount | undefined {
   const rack = lib.racks.get(design.templateId);
   if (!rack) return undefined;
   const ordered = [...rack.sideElements].sort((a, b) => sidePriority(a) - sidePriority(b));
   for (const el of ordered) {
     for (let slot = 1; slot <= el.slots; slot++) {
       const mount: Mount = { kind: 'side', elementId: el.id, slot };
-      if (!placementProblem(lib, design, device, mount)) return mount;
+      if (!placementProblem(lib, design, device, mount, ignoreId)) return mount;
     }
   }
   return undefined;
@@ -401,4 +411,26 @@ export function defaultMount(lib: Library, design: RackDesign, device: DeviceDef
   if (device.height.units === 0) return firstFreeSideSlot(lib, design, device);
   const pos = firstFreePosition(lib, design, device);
   return pos === undefined ? undefined : { kind: 'rack', position: pos, face: 'front' };
+}
+
+/**
+ * Free mount to relocate an existing `placement` to when it has a mount problem: accounts for `placement.repeat`
+ * (ignoring `placement` itself), keeps `0U` devices in side slots, and for rack placements searches the placement's
+ * current `face` before falling back to the opposite face.
+ */
+export function recoveryMount(lib: Library, design: RackDesign, placement: Placement): Mount | undefined {
+  const device = lib.devices.get(placement.deviceId);
+  if (!device) return undefined;
+  if (device.height.units === 0) return firstFreeSideSlot(lib, design, device, placement.id);
+  if (placement.mount.kind === 'side' && repeatCount(device, placement.repeat) <= 1) {
+    const side = firstFreeSideSlot(lib, design, device, placement.id);
+    if (side) return side;
+  }
+  const faces: PortFace[] =
+    placement.mount.kind === 'rack' && placement.mount.face === 'rear' ? ['rear', 'front'] : ['front', 'rear'];
+  for (const face of faces) {
+    const pos = firstFreePosition(lib, design, device, face, placement.id, placement.repeat);
+    if (pos !== undefined) return { kind: 'rack', position: pos, face };
+  }
+  return undefined;
 }
