@@ -454,6 +454,11 @@ export function LayoutCanvas({
     },
     [startItemPress],
   );
+  const handlePointerDownCapture = useCallback((e: PointerEvent<SVGSVGElement>) => {
+    if ((e.button === undefined || e.button === 0) && !ctxRef.current.drag.dragging) {
+      pendingNarrowRef.current = undefined;
+    }
+  }, []);
   const handlePointerUp = useCallback((e: PointerEvent<SVGSVGElement>) => {
     const { onSelect: curOnSelect, drag: curDrag } = ctxRef.current;
     const pending = pendingNarrowRef.current;
@@ -516,11 +521,7 @@ export function LayoutCanvas({
         viewBox={`${-PAD} ${-PAD} ${view.w + PAD * 2} ${view.h + PAD * 2}`}
         width={(view.w + PAD * 2) * pxPerMm}
         className="drawing"
-        onPointerDownCapture={(e) => {
-          if ((e.button === undefined || e.button === 0) && !drag.dragging) {
-            pendingNarrowRef.current = undefined;
-          }
-        }}
+        onPointerDownCapture={handlePointerDownCapture}
         onPointerMove={drag.move}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
