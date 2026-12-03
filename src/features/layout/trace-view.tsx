@@ -20,6 +20,8 @@ import { categoryStyle, LAYOUT_PAINT, paint, RACK_FRAME } from '../../theme/pain
 const FONT = 12;
 /** Gap between parallel lines of one box pair (one per cable type). */
 const PAR = 9;
+/** Viewport pointer movement threshold (px) before a press becomes a drag, so small click jitter still folds / unfolds. */
+const DRAG_START_PX = 4;
 const EMPTY_OFFSETS: Readonly<Record<string, BlockOffset>> = {};
 
 const edgeKey = (e: TraceEdge) => `${e.a}|${e.b}|${e.mediaId}`;
@@ -66,8 +68,18 @@ export function TraceView({ ref, lib, designs, layout, trace, initialCollapsed }
   const drag = dragState?.traceId === trace.id ? dragState : undefined;
   const moved = useRef(false);
   const dragCleanup = useRef<(() => void) | undefined>(undefined);
+  const clearMovedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const svgEl = useRef<SVGSVGElement | null>(null);
-  useEffect(() => () => dragCleanup.current?.(), []);
+  useEffect(
+    () => () => {
+      dragCleanup.current?.();
+      if (clearMovedTimer.current !== undefined) {
+        clearTimeout(clearMovedTimer.current);
+        clearMovedTimer.current = undefined;
+      }
+    },
+    [],
+  );
 
   const offsets = useMemo(
     () => (drag ? { ...(saved ?? EMPTY_OFFSETS), [drag.key]: drag.o } : (saved ?? EMPTY_OFFSETS)),
@@ -83,44 +95,70 @@ export function TraceView({ ref, lib, designs, layout, trace, initialCollapsed }
   const toSvg = (e: { clientX: number; clientY: number }) => {
     const m = svgEl.current?.getScreenCTM();
     if (!m) return { x: e.clientX, y: e.clientY };
-    const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(m.inverse());
-    return { x: pt.x, y: pt.y };
+    const inv = m.inverse();
+    return { x: inv.a * e.clientX + inv.c * e.clientY + inv.e, y: inv.b * e.clientX + inv.d * e.clientY + inv.f };
   };
   /** Press on a block (header, body or a box in it): dragging moves the whole top-level block. */
   const startDrag = (box: { x: number; y: number; w: number; h: number }) => (ev: ReactPointerEvent) => {
+    if (clearMovedTimer.current !== undefined) {
+      clearTimeout(clearMovedTimer.current);
+      clearMovedTimer.current = undefined;
+    }
     moved.current = false;
-    if (ev.button !== 0) return;
+    if (ev.button !== undefined && ev.button !== 0) return;
     // `box` comes from the drawn (moved) drawing: find its block there, not in the unmoved one — a dragged block no
     // longer sits where it was, so looking it up in `base` failed and left `moved` stuck (clicks stopped folding).
     const shown = topBlockOf(d, box);
     const top = shown && base.racks.find((r) => r.key === shown.key);
     if (!top) return;
     dragCleanup.current?.();
+    ev.preventDefault();
     const activeTraceId = trace.id;
+    const pointerId = ev.pointerId;
+    const clientX0 = ev.clientX;
+    const clientY0 = ev.clientY;
     const start = toSvg(ev);
     const from = saved && Object.hasOwn(saved, top.key) ? saved[top.key] : { dx: 0, dy: 0 };
     // Blocks stay inside the drawing's top-left corner (the drawing grows to the right / down).
     const clamp = (dx: number, dy: number) => ({ dx: Math.max(4 - top.x, dx), dy: Math.max(4 - top.y, dy) });
     const move = (e: PointerEvent) => {
+      if (pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== pointerId) return;
+      if (!moved.current && Math.hypot(e.clientX - clientX0, e.clientY - clientY0) > DRAG_START_PX) {
+        moved.current = true;
+      }
+      if (!moved.current) return;
       const p = toSvg(e);
       const o = clamp(from.dx + p.x - start.x, from.dy + p.y - start.y);
-      if (Math.abs(p.x - start.x) + Math.abs(p.y - start.y) > 3) moved.current = true;
-      if (moved.current) setDragState({ traceId: activeTraceId, key: top.key, o });
+      setDragState({ traceId: activeTraceId, key: top.key, o });
     };
     const cleanup = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
       if (dragCleanup.current === cleanup) dragCleanup.current = undefined;
     };
     const up = (e: PointerEvent) => {
+      if (pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== pointerId) return;
       cleanup();
+      if (!moved.current) return;
+      clearMovedTimer.current = setTimeout(() => {
+        moved.current = false;
+        clearMovedTimer.current = undefined;
+      }, 0);
       const p = toSvg(e);
-      if (moved.current) setOffset(activeTraceId, top.key, clamp(from.dx + p.x - start.x, from.dy + p.y - start.y));
+      setOffset(activeTraceId, top.key, clamp(from.dx + p.x - start.x, from.dy + p.y - start.y));
+      setDragState(undefined);
+    };
+    const cancel = (e: PointerEvent) => {
+      if (pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== pointerId) return;
+      cleanup();
+      moved.current = false;
       setDragState(undefined);
     };
     dragCleanup.current = cleanup;
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
   };
   const setRef = (el: SVGSVGElement | null) => {
     svgEl.current = el;
@@ -159,7 +197,7 @@ export function TraceView({ ref, lib, designs, layout, trace, initialCollapsed }
   const heading = traceDisplayName(lib, designs, layout, trace);
   const header = layoutTraceHeader(lib, d, heading);
   return (
-    <svg ref={setRef} width={header.svgWidth} viewBox={`0 ${-header.titleHeight} ${header.svgWidth} ${header.svgHeight}`} fontSize={FONT} style={{ display: 'block' }}>
+    <svg ref={setRef} width={header.svgWidth} viewBox={`0 ${-header.titleHeight} ${header.svgWidth} ${header.svgHeight}`} fontSize={FONT} style={{ display: 'block', userSelect: 'none' }}>
       <rect x={0} y={-header.titleHeight} width={header.svgWidth} height={header.svgHeight} fill={paint.paper} />
       <text x={G.margin} y={-header.titleHeight + 18} fontSize={14} fontWeight={700} fill={paint.ink}>
         {header.summaryText}
@@ -176,7 +214,18 @@ export function TraceView({ ref, lib, designs, layout, trace, initialCollapsed }
         <g key={r.key}>
           <rect x={r.x} y={r.y} width={r.w} height={r.h} rx={6} fill={RACK_FRAME.side} stroke={RACK_FRAME.sideLine}
             strokeWidth={r.racks > 1 ? 1.5 : 1} style={{ cursor: drag ? 'grabbing' : 'grab' }} onPointerDown={startDrag(r)} />
-          <g style={{ cursor: 'pointer' }} onPointerDown={startDrag(r)} onClick={() => { if (!moved.current) toggle(r.key); }}>
+          <g style={{ cursor: 'pointer' }} onPointerDown={startDrag(r)} onClick={(ev) => {
+            if (ev.button !== undefined && ev.button !== 0) return;
+            if (moved.current) {
+              moved.current = false;
+              if (clearMovedTimer.current !== undefined) {
+                clearTimeout(clearMovedTimer.current);
+                clearMovedTimer.current = undefined;
+              }
+              return;
+            }
+            toggle(r.key);
+          }}>
             <title>{r.racks > 1 ? (r.collapsed ? 'Expand: show each rack' : 'Collapse the racks into one summary') : r.collapsed ? 'Expand: show every device' : 'Collapse into a device summary'}</title>
             <rect x={r.x} y={r.y} width={r.w} height={G.rackHead} fill="none" pointerEvents="all" />
             <text x={r.x + 8} y={r.y + 15} fontWeight={700} fill={RACK_FRAME.sideText}>
