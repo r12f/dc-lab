@@ -28,7 +28,15 @@ import { facilityCapacityKw } from '../../domain/layout/facility-load';
 import { computeFloorPlan, tileRect, trayRect, trayRunsEastWest, type FloorPlan } from '../../domain/layout/floor-plan';
 import { rectOutsideRoom } from '../../domain/layout/geometry';
 import { tileWidthOf } from '../../domain/layout/tiles';
-import { clickSelect, clickTile, isSelected, type DragKind, type LayoutSelection } from './selection';
+import {
+  clickSelect,
+  clickTile,
+  isSelected,
+  singleSelection,
+  type DragKind,
+  type ElementKind,
+  type LayoutSelection,
+} from './selection';
 import type { LayoutEditor } from './use-layout-editor';
 import { LOD_ZOOM_THRESHOLD, MemoRowDrawing } from './row-drawing';
 import { AreaDrawing } from './area-drawing';
@@ -402,38 +410,69 @@ export function LayoutCanvas({
 
   const ctxRef = useRef({ selection, onSelect, onDropRack, drag });
   ctxRef.current = { selection, onSelect, onDropRack, drag };
+  const pendingNarrowRef = useRef<
+    { kind: ElementKind | 'assignment'; id: string; pointerId?: number } | undefined
+  >(undefined);
 
-  const handleElementDrag = useCallback((kind: DragKind, id: string, e: PointerEvent<SVGElement>) => {
+  const startItemPress = useCallback((kind: DragKind, id: string, e: PointerEvent<SVGElement>) => {
     e.stopPropagation();
+    if (e.button !== undefined && e.button !== 0) return;
     const { selection: curSel, onSelect: curOnSelect, drag: curDrag } = ctxRef.current;
     const additive = e.ctrlKey || e.metaKey || e.shiftKey;
-    const sel = kind === 'aisle-width' ? 'aisle' : kind;
-    if (additive || !isSelected(curSel, sel, id)) curOnSelect(clickSelect(curSel, sel, id, additive));
+    const sel: ElementKind | 'assignment' = kind === 'aisle-width' ? 'aisle' : kind;
+    let next = curSel;
+    if (additive || !isSelected(curSel, sel, id)) {
+      pendingNarrowRef.current = undefined;
+      next = clickSelect(curSel, sel, id, additive);
+      curOnSelect(next);
+    } else if (curSel && 'ids' in curSel && curSel.ids.length > 1) {
+      pendingNarrowRef.current = { kind: sel, id, pointerId: e.pointerId };
+    } else {
+      pendingNarrowRef.current = undefined;
+    }
     setHover(undefined);
-    curDrag.start(kind, id)(e);
+    if (isSelected(next, sel, id)) {
+      curDrag.start(kind, id, next && 'ids' in next ? next.ids : [id])(e);
+    }
   }, []);
-  const handleRowHeaderDown = useCallback((rowId: string, e: PointerEvent<SVGElement>) => {
-    e.stopPropagation();
-    const { selection: curSel, onSelect: curOnSelect, drag: curDrag } = ctxRef.current;
-    const additive = e.ctrlKey || e.metaKey || e.shiftKey;
-    if (additive || !isSelected(curSel, 'row', rowId)) curOnSelect(clickSelect(curSel, 'row', rowId, additive));
-    setHover(undefined);
-    curDrag.start('row', rowId)(e);
-  }, []);
+
+  const handleElementDrag = startItemPress;
+  const handleRowHeaderDown = useCallback(
+    (rowId: string, e: PointerEvent<SVGElement>) => {
+      startItemPress('row', rowId, e);
+    },
+    [startItemPress],
+  );
   const handleTileClick = useCallback((rowId: string, tile: number, mods: { toggle: boolean; range: boolean }) => {
     const { selection: curSel, onSelect: curOnSelect } = ctxRef.current;
     curOnSelect(clickTile(curSel, rowId, tile, mods));
   }, []);
-  /** Press on a rack: select it (Ctrl/Shift adds or removes; pressing a selected one keeps the selection) and drag. */
-  const handleRackDown = useCallback((id: string, e: PointerEvent<SVGElement>) => {
-    e.stopPropagation();
-    const { selection: curSel, onSelect: curOnSelect, drag: curDrag } = ctxRef.current;
-    const additive = e.ctrlKey || e.metaKey || e.shiftKey;
-    let next = curSel;
-    if (additive || !isSelected(curSel, 'assignment', id)) next = clickSelect(curSel, 'assignment', id, additive);
-    curOnSelect(next);
-    setHover(undefined);
-    if (next?.kind === 'assignment' && next.ids.includes(id)) curDrag.start('assignment', id, next.ids)(e);
+  /** Press on a rack: select it (Ctrl/Shift adds or removes; pressing a selected one keeps the selection while dragging, or narrows to it on plain click). */
+  const handleRackDown = useCallback(
+    (id: string, e: PointerEvent<SVGElement>) => {
+      startItemPress('assignment', id, e);
+    },
+    [startItemPress],
+  );
+  const handlePointerUp = useCallback((e: PointerEvent<SVGSVGElement>) => {
+    const { onSelect: curOnSelect, drag: curDrag } = ctxRef.current;
+    const pending = pendingNarrowRef.current;
+    if (pending && pending.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== pending.pointerId) {
+      curDrag.end(e);
+      return;
+    }
+    pendingNarrowRef.current = undefined;
+    const dragged = curDrag.end(e);
+    if (!dragged && pending && !(e.ctrlKey || e.metaKey || e.shiftKey)) {
+      curOnSelect(singleSelection(pending.kind, pending.id));
+    }
+  }, []);
+  const handlePointerCancel = useCallback((e: PointerEvent<SVGSVGElement>) => {
+    const pending = pendingNarrowRef.current;
+    if (!pending || pending.pointerId === undefined || e.pointerId === undefined || e.pointerId === pending.pointerId) {
+      pendingNarrowRef.current = undefined;
+    }
+    ctxRef.current.drag.cancel(e);
   }, []);
   const handleRackHover = useCallback((id: string | undefined, box?: DOMRect) => {
     setHover((prev) => {
@@ -477,8 +516,14 @@ export function LayoutCanvas({
         viewBox={`${-PAD} ${-PAD} ${view.w + PAD * 2} ${view.h + PAD * 2}`}
         width={(view.w + PAD * 2) * pxPerMm}
         className="drawing"
+        onPointerDownCapture={(e) => {
+          if ((e.button === undefined || e.button === 0) && !drag.dragging) {
+            pendingNarrowRef.current = undefined;
+          }
+        }}
         onPointerMove={drag.move}
-        onPointerUp={drag.end}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
       >
         <rect x={-PAD} y={-PAD} width={view.w + PAD * 2} height={view.h + PAD * 2} fill={paint.paper} onClick={() => onSelect(undefined)} />
         <text x={0} y={-PAD / 2} fontSize={300} fontWeight={700} fill={paint.ink}>

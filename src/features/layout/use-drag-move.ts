@@ -16,6 +16,7 @@ interface Drag {
   id: string;
   /** Racks dragged together (the selection, when the pressed rack is in it). */
   ids: string[];
+  pointerId?: number;
   /** Pointer position at press (mm). */
   x0: number;
   y0: number;
@@ -95,7 +96,7 @@ export function useDragMove(
   };
 
   const start = (kind: DragKind, id: string, ids: string[] = [id]) => (e: PointerEvent<SVGElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== undefined && e.button !== 0) return;
     const svg = e.currentTarget.closest('svg') as SVGSVGElement | null;
     if (!svg) return;
     const pt = resolvePlanPoint(svg, e.clientX, e.clientY, rotation, colo.room.widthMm, colo.room.depthMm);
@@ -104,12 +105,25 @@ export function useDragMove(
     } catch {
       // Synthetic pointer events in tests may not have an active pointerId.
     }
-    pressRef.current = { kind, id, ids, x0: pt.x, y0: pt.y, x: pt.x, y: pt.y, moved: false, dRow: 0, dTile: 0 };
+    pressRef.current = {
+      kind,
+      id,
+      ids,
+      pointerId: e.pointerId,
+      x0: pt.x,
+      y0: pt.y,
+      x: pt.x,
+      y: pt.y,
+      moved: false,
+      dRow: 0,
+      dTile: 0,
+    };
   };
 
   const move = (e: PointerEvent<SVGSVGElement>) => {
     const cur = pressRef.current;
     if (!cur) return;
+    if (cur.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== cur.pointerId) return;
     const pt = resolvePlanPoint(e.currentTarget, e.clientX, e.clientY, rotation, colo.room.widthMm, colo.room.depthMm);
     const moved = cur.moved || Math.hypot(pt.x - cur.x0, pt.y - cur.y0) > DRAG_START_MM;
     let dRow = cur.dRow ?? 0;
@@ -214,10 +228,12 @@ export function useDragMove(
   const preview = (): DcLayout => evaluated.layout;
 
   /** Commits the drag. Returns true when something was dragged (callers then skip the click). */
-  const end = (): boolean => {
+  const end = (e?: PointerEvent<SVGSVGElement>): boolean => {
     const d = pressRef.current;
+    if (!d) return false;
+    if (d.pointerId !== undefined && e?.pointerId !== undefined && e.pointerId !== d.pointerId) return false;
     pressRef.current = undefined;
-    if (!d?.moved) return false;
+    if (!d.moved) return false;
     setDrag(undefined);
     if (d.kind === 'assignment') {
       const step = computeRackStep(d.y0, d.x, d.y, d.id);
@@ -244,8 +260,24 @@ export function useDragMove(
     return true;
   };
 
+  const cancel = (e?: PointerEvent<SVGSVGElement>): void => {
+    const d = pressRef.current;
+    if (!d) return;
+    if (d.pointerId !== undefined && e?.pointerId !== undefined && e.pointerId !== d.pointerId) return;
+    pressRef.current = undefined;
+    try {
+      const svg = e?.currentTarget;
+      if (d.pointerId !== undefined && svg?.hasPointerCapture?.(d.pointerId)) {
+        svg.releasePointerCapture(d.pointerId);
+      }
+    } catch {
+      // Synthetic pointer events in tests may not have an active pointerId.
+    }
+    if (d.moved) setDrag(undefined);
+  };
+
   /** While dragging racks: why they cannot go where the pointer is (shown on the canvas). */
   const rackProblem = (): string | undefined => evaluated.rackError;
 
-  return { start, move, end, preview, rackProblem, dragging: drag?.moved ? drag : undefined };
+  return { start, move, end, cancel, preview, rackProblem, dragging: drag?.moved ? drag : undefined };
 }

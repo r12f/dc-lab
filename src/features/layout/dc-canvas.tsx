@@ -28,6 +28,7 @@ export function formatColoKw(kw: number): string {
 
 interface DcDragState {
   ids: readonly string[];
+  narrowToId?: string;
   pointerId?: number;
   captureEl: SVGElement;
   clientX0: number;
@@ -226,21 +227,29 @@ export function DcCanvas({
     draggedRef.current = false;
     const additive = e.ctrlKey || e.metaKey || e.shiftKey;
     let nextSel: string[];
+    let narrowToId: string | undefined;
     if (additive) {
       nextSel = selectedSet.has(coloId)
         ? selectedColoIds.filter((id) => id !== coloId)
         : [...selectedColoIds, coloId];
+      onSelectColos(nextSel);
     } else if (selectedSet.has(coloId)) {
       nextSel = [...selectedColoIds];
+      if (selectedColoIds.length > 1) {
+        narrowToId = coloId;
+      }
     } else {
       nextSel = [coloId];
+      onSelectColos(nextSel);
     }
-    onSelectColos(nextSel);
     setCableTip(undefined);
     if (!nextSel.includes(coloId)) return;
     const captureEl = e.currentTarget;
     const svg = captureEl.closest('svg') as SVGSVGElement | null;
-    if (!svg) return;
+    if (!svg) {
+      if (narrowToId) onSelectColos([narrowToId]);
+      return;
+    }
     const pt = resolveDcWorldPoint(svg, e.clientX, e.clientY, pxPerMm, rotation);
     try {
       captureEl.setPointerCapture?.(e.pointerId);
@@ -249,6 +258,7 @@ export function DcCanvas({
     }
     pressRef.current = {
       ids: nextSel,
+      narrowToId,
       pointerId: e.pointerId,
       captureEl,
       clientX0: e.clientX,
@@ -277,7 +287,12 @@ export function DcCanvas({
     if (!d) return;
     if (d.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== d.pointerId) return;
     pressRef.current = undefined;
-    if (!d.moved) return;
+    if (!d.moved) {
+      if (d.narrowToId && !(e.ctrlKey || e.metaKey || e.shiftKey)) {
+        onSelectColos([d.narrowToId]);
+      }
+      return;
+    }
     setDrag(undefined);
     draggedRef.current = true;
     clearDraggedTimerRef.current = setTimeout(() => {
@@ -321,6 +336,11 @@ export function DcCanvas({
         viewBox={`${-pad} ${-pad} ${totalW} ${totalH}`}
         width={totalW * pxPerMm}
         className="drawing"
+        onPointerDownCapture={(e) => {
+          if ((e.button === undefined || e.button === 0) && !pressRef.current?.moved) {
+            pressRef.current = undefined;
+          }
+        }}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
@@ -331,7 +351,9 @@ export function DcCanvas({
           width={totalW}
           height={totalH}
           fill={paint.paper}
-          onClick={() => onSelectColos([])}
+          onClick={() => {
+            if (!draggedRef.current) onSelectColos([]);
+          }}
         />
         <text x={0} y={-pad * 0.42} fontSize={headerFont} fontWeight={700} fill={paint.ink}>
           {stored.name}
