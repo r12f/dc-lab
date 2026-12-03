@@ -10,7 +10,7 @@ import { newPlacement } from '../design/placement';
 import { toggleCrossRack } from '../design/cross-rack';
 import type { RackDesign } from '../design/types';
 import { assignTiles } from '../layout/assign';
-import { applicableCrossCables, estimateRackPairLengthM } from '../layout/cross-cables';
+import { applicableCrossCables, crossRackLayout, estimateRackPairLengthM } from '../layout/cross-cables';
 import { traceTopology } from '../layout/topo-trace';
 import { newLayout, withColo } from '../layout/factory';
 import { addAisleAfter, addRowAfter, addTrayOver } from '../layout/insert';
@@ -764,6 +764,277 @@ describe('cross cabling panel', () => {
       expect(liveLayout.crossCables).toHaveLength(1);
       const traced = traceTopology(lib, designs, liveLayout, { assignmentId: rackA.id });
       expect(traced.links).toHaveLength(3);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      for (const k of keys) {
+        const v = saved.get(k);
+        if (v === undefined) delete g[k];
+        else g[k] = v;
+      }
+    }
+  });
+
+  it('renders per-port connector slots in mixed multi-connector, direct-attach, single-connector optic, and empty-cage port groups', async () => {
+    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+
+    let mixedRack = newDesign('mixed-rack', 'New rack design', 'network-48ru-600', 'NEW');
+    mixedRack.placements.push({
+      ...newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+      portSettings: {
+        'osfp/1': { reach: '2xDR4' },
+        'osfp/2': { reach: 'AEC' },
+        'osfp/3': { reach: 'DR8' },
+        'osfp/5': { reach: '2xDR4' },
+      },
+    });
+    mixedRack = {
+      ...mixedRack,
+      crossRack: toggleCrossRack(
+        mixedRack,
+        [
+          { placementId: 'sw1', portRef: 'osfp/1', connector: 1 },
+          { placementId: 'sw1', portRef: 'osfp/1', connector: 2 },
+          { placementId: 'sw1', portRef: 'osfp/2' },
+          { placementId: 'sw1', portRef: 'osfp/3', connector: 1 },
+          { placementId: 'sw1', portRef: 'osfp/4' },
+        ],
+        lib,
+      ).crossRack,
+    };
+
+    // Also verify a 2-connector port (`2xDR4`) where ONLY leg 1 (`1A`) is marked cross-rack in the group:
+    // port 1 must still show `1A` (button) + `1B` (blank), while single-connector ports stay single-slot.
+    let singleLegMarkedRack = newDesign('half-2xdr4', 'Half 2xDR4', 'network-48ru-600', 'HLF');
+    singleLegMarkedRack.placements.push({
+      ...newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+      portSettings: {
+        'osfp/1': { reach: '2xDR4' },
+      },
+    });
+    singleLegMarkedRack = {
+      ...singleLegMarkedRack,
+      crossRack: toggleCrossRack(
+        singleLegMarkedRack,
+        [{ placementId: 'sw1', portRef: 'osfp/1', connector: 1 }],
+        lib,
+      ).crossRack,
+    };
+    const halfRow = addRowAfter(newLayout('dc-half', 'Half Hall'));
+    const halfLayout = assignTiles(
+      lib,
+      (id) => (id === singleLegMarkedRack.id ? singleLegMarkedRack : undefined),
+      halfRow.layout,
+      [
+        { rowId: halfRow.id!, tile: 0 },
+        { rowId: halfRow.id!, tile: 1 },
+      ],
+      singleLegMarkedRack.id,
+    ).layout;
+    const halfHtml = renderToStaticMarkup(
+      <CrossCablingPanel
+        lib={lib}
+        designs={(id) => (id === singleLegMarkedRack.id ? singleLegMarkedRack : undefined)}
+        layout={halfLayout}
+        sides={{ a: halfLayout.assignments[0]!.id, b: halfLayout.assignments[1]!.id }}
+        onSides={() => {}}
+        onChange={() => {}}
+      />,
+    );
+    expect(halfHtml).toContain('<button type="button" title="SW1 1A" class="cross-port">1A</button>');
+    expect(halfHtml).toContain('title="1B — not cross-rack">1B</span>');
+    expect(halfHtml).toContain('title="2 — not cross-rack">2</span>');
+    expect(halfHtml).not.toContain('title="2A — not cross-rack"');
+
+    // Verify `crossRackLayout` exposes per-port connector legs (`[1, 2]`, `[undefined]`, `[1]`, `[undefined]`, `[1, 2]`, `[undefined]`).
+    const [crossDev] = crossRackLayout(lib, mixedRack);
+    const osfpGroup = crossDev!.faces[0]!.groups.find((g) => g.group.id === 'osfp')!;
+    expect(osfpGroup.portLegs.slice(0, 6)).toEqual([
+      [1, 2],
+      [undefined],
+      [1],
+      [undefined],
+      [1, 2],
+      [undefined],
+    ]);
+
+    const designs = (id: string) => (id === mixedRack.id ? mixedRack : undefined);
+    const r = addRowAfter(newLayout('dc-mixed', 'Mixed Hall'));
+    let liveLayout = assignTiles(
+      lib,
+      designs,
+      r.layout,
+      [
+        { rowId: r.id!, tile: 0 },
+        { rowId: r.id!, tile: 1 },
+      ],
+      mixedRack.id,
+    ).layout;
+    const [rackA, rackB] = liveLayout.assignments;
+
+    const { FakeDocument, FakeElement, FakeIFrameElement } = createFakeDom();
+    const g = globalThis as Record<string, unknown>;
+    const saved = new Map<string, unknown>();
+    const keys = [
+      'IS_REACT_ACT_ENVIRONMENT',
+      'document',
+      'window',
+      'PointerEvent',
+      'HTMLElement',
+      'HTMLInputElement',
+      'HTMLSelectElement',
+      'HTMLDetailsElement',
+      'HTMLIFrameElement',
+    ];
+    for (const k of keys) saved.set(k, g[k]);
+
+    const doc = new FakeDocument();
+    class FakePointerEvent {}
+    g.IS_REACT_ACT_ENVIRONMENT = true;
+    g.document = doc;
+    g.window = doc.defaultView;
+    g.PointerEvent = FakePointerEvent;
+    (doc.defaultView as Record<string, unknown>).PointerEvent = FakePointerEvent;
+    g.HTMLElement = FakeElement;
+    g.HTMLInputElement = FakeElement;
+    g.HTMLSelectElement = FakeElement;
+    g.HTMLDetailsElement = FakeElement;
+    g.HTMLIFrameElement = FakeIFrameElement;
+
+    const { createRoot } = await import('react-dom/client');
+    const host = doc.createElement('div');
+    doc.body.appendChild(host);
+    const root = createRoot(host as unknown as Element);
+
+    try {
+      let sides: CrossSides = { a: rackA!.id, b: rackB!.id };
+      const renderPanel = () => {
+        root.render(
+          <CrossCablingPanel
+            lib={lib}
+            designs={designs}
+            layout={liveLayout}
+            sides={sides}
+            onSides={(next) => {
+              sides = next;
+              renderPanel();
+            }}
+            onChange={(crossCables: CrossRackCable[]) => {
+              liveLayout = { ...liveLayout, crossCables };
+              renderPanel();
+            }}
+          />,
+        );
+      };
+
+      const sideCols = () => host.queryAll((el) => el.className.split(/\s+/).includes('cross-side'));
+      const assignBtn = () =>
+        host.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.startsWith('Assign'))[0]!;
+      const clickPort = async (sideIdx: 0 | 1, portLabel: string) => {
+        const btn = sideCols()[sideIdx]!.queryAll(
+          (el) => el.tagName === 'BUTTON' && el.className.includes('cross-port') && el.textContent === portLabel,
+        )[0];
+        expect(btn, `missing cross-port button ${portLabel} on side ${sideIdx}`).toBeDefined();
+        await act(async () => {
+          btn!.dispatch('pointerdown', { button: 0, pointerId: 1, pointerType: 'mouse', clientX: 50, clientY: 50 });
+          doc.defaultView.dispatchEvent('pointerup', { pointerId: 1, pointerType: 'mouse', clientX: 50, clientY: 50 });
+        });
+      };
+
+      await act(async () => {
+        renderPanel();
+      });
+
+      // Inspect ports 1..6 in `.cross-cell` on Side A:
+      const osfpCells = sideCols()[0]!.queryAll((el) => el.className.split(/\s+/).includes('cross-cell')).slice(0, 6);
+      const describeCell = (cell: InstanceType<typeof FakeElement>) =>
+        cell.childNodes
+          .filter((n): n is InstanceType<typeof FakeElement> => n instanceof FakeElement)
+          .map((el) => `${el.tagName}:${el.textContent}:${el.getAttribute('title')}`);
+
+      expect(describeCell(osfpCells[0]!)).toEqual([
+        'BUTTON:1A:SW1 1A',
+        'BUTTON:1B:SW1 1B',
+      ]);
+      expect(describeCell(osfpCells[1]!)).toEqual([
+        'BUTTON:2:SW1 2',
+      ]);
+      expect(describeCell(osfpCells[2]!)).toEqual([
+        'BUTTON:3:SW1 3',
+      ]);
+      expect(describeCell(osfpCells[3]!)).toEqual([
+        'BUTTON:4:SW1 4',
+      ]);
+      expect(describeCell(osfpCells[4]!)).toEqual([
+        'SPAN:5A:5A — not cross-rack',
+        'SPAN:5B:5B — not cross-rack',
+      ]);
+      expect(describeCell(osfpCells[5]!)).toEqual([
+        'SPAN:6:6 — not cross-rack',
+      ]);
+
+      // Wire all five cross-rack endpoints (`1A`, `1B`, `2`, `3`, `4`) end-to-end across Side A and Side B:
+      // 1) Port 1 (`1A`, `1B` — `2xDR4`)
+      await clickPort(0, '1A');
+      await clickPort(0, '1B');
+      await clickPort(1, '1A');
+      await clickPort(1, '1B');
+      expect(assignBtn().textContent).toBe('Assign 2 cables');
+      expect(assignBtn().disabled).toBe(false);
+      await act(async () => {
+        assignBtn().dispatch('click');
+      });
+
+      // 2) Port 2 (`2` — `AEC` direct-attach)
+      await clickPort(0, '2');
+      await clickPort(1, '2');
+      expect(assignBtn().textContent).toBe('Assign 1 cable');
+      expect(assignBtn().disabled).toBe(false);
+      await act(async () => {
+        assignBtn().dispatch('click');
+      });
+
+      // 3) Port 3 (`3` — `DR8` single-connector optic)
+      await clickPort(0, '3');
+      await clickPort(1, '3');
+      expect(assignBtn().textContent).toBe('Assign 1 cable');
+      expect(assignBtn().disabled).toBe(false);
+      await act(async () => {
+        assignBtn().dispatch('click');
+      });
+
+      // 4) Port 4 (`4` — empty cage)
+      await clickPort(0, '4');
+      await clickPort(1, '4');
+      expect(assignBtn().textContent).toBe('Assign 1 cable');
+      expect(assignBtn().disabled).toBe(false);
+      await act(async () => {
+        assignBtn().dispatch('click');
+      });
+
+      expect(liveLayout.crossCables).toHaveLength(5);
+      expect(liveLayout.crossCables!.map((c) => [c.from[0]!.portRef, c.from[0]!.connector])).toEqual([
+        ['osfp/1', 1],
+        ['osfp/1', 2],
+        ['osfp/2', undefined],
+        ['osfp/3', 1],
+        ['osfp/4', undefined],
+      ]);
+
+      // All 5 endpoints now show as cabled (`— cabled`) and trace end-to-end in `traceTopology`.
+      const updatedCells = sideCols()[0]!.queryAll((el) => el.className.split(/\s+/).includes('cross-cell')).slice(0, 4);
+      expect(describeCell(updatedCells[0]!)).toEqual([
+        'BUTTON:1A:SW1 1A — cabled',
+        'BUTTON:1B:SW1 1B — cabled',
+      ]);
+      expect(describeCell(updatedCells[1]!)).toEqual(['BUTTON:2:SW1 2 — cabled']);
+      expect(describeCell(updatedCells[2]!)).toEqual(['BUTTON:3:SW1 3 — cabled']);
+      expect(describeCell(updatedCells[3]!)).toEqual(['BUTTON:4:SW1 4 — cabled']);
+
+      const traced = traceTopology(lib, designs, liveLayout, { assignmentId: rackA!.id }, { assignmentId: rackB!.id });
+      expect(traced.links.filter((l) => l.kind === 'cross')).toHaveLength(5);
     } finally {
       await act(async () => {
         root.unmount();
