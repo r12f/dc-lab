@@ -2296,10 +2296,18 @@ function getPreparedTraceDrawing(
       }
     }
 
-    // Device-level edges (links inside one device, e.g. pass-through, are not drawn) + device adjacency.
+    // Device-level edges (internal pass-through twin links are not physical cables and are not drawn) + device adjacency.
     const rawDevEdges = new Map<
       string,
-      { a: string; b: string; mediaId: string; ends: [Set<string>, Set<string>]; cables: Set<string>; kinds: TraceLinkKind[] }
+      {
+        a: string;
+        b: string;
+        mediaId: string;
+        ends: [Set<string>, Set<string>];
+        selfEndsByCable?: Map<string, [Set<string>, Set<string>]>;
+        cables: Set<string>;
+        kinds: TraceLinkKind[];
+      }
     >();
     const devNeighbors = new Map<string, Set<string>>();
     const addDevNeighbor = (u: string, v: string) => {
@@ -2312,11 +2320,13 @@ function getPreparedTraceDrawing(
     };
     for (let i = 0; i < traceLinks.length; i++) {
       const l = traceLinks[i];
+      if (l.kind === 'pass' || l.a === l.b) continue;
       const x = deviceKey(l.a);
       const y = deviceKey(l.b);
-      if (x === y) continue;
-      addDevNeighbor(x, y);
-      addDevNeighbor(y, x);
+      if (x !== y) {
+        addDevNeighbor(x, y);
+        addDevNeighbor(y, x);
+      }
       const a = x <= y ? x : y;
       const b = x <= y ? y : x;
       const mediaId = l.mediaId ?? '';
@@ -2326,7 +2336,20 @@ function getPreparedTraceDrawing(
         e = { a, b, mediaId, ends: [new Set(), new Set()], cables: new Set(), kinds: [] };
         rawDevEdges.set(ek, e);
       }
-      if (x === a) {
+      if (x === y && l.cable) {
+        const selfGroupKey =
+          l.cable.startsWith('chain/') && l.cable.endsWith(`/${l.a}/${l.b}`)
+            ? l.cable.slice(0, -(l.a.length + l.b.length + 2))
+            : l.cable;
+        if (!e.selfEndsByCable) e.selfEndsByCable = new Map();
+        let pair = e.selfEndsByCable.get(selfGroupKey);
+        if (!pair) {
+          pair = [new Set(), new Set()];
+          e.selfEndsByCable.set(selfGroupKey, pair);
+        }
+        pair[0].add(l.a);
+        pair[1].add(l.b);
+      } else if (x === a) {
         e.ends[0].add(l.a);
         e.ends[1].add(l.b);
       } else {
@@ -2516,7 +2539,13 @@ function getPreparedTraceDrawing(
     let totalPorts = 0;
     const mediaSet = new Set<string>();
     for (const e of rawDevEdges.values()) {
-      const portSpan = Math.max(e.ends[0].size, e.ends[1].size);
+      let selfCableSpan = 0;
+      if (e.selfEndsByCable) {
+        for (const [sa, sb] of e.selfEndsByCable.values()) {
+          selfCableSpan += Math.max(sa.size, sb.size);
+        }
+      }
+      const portSpan = selfCableSpan + Math.max(e.ends[0].size, e.ends[1].size);
       devEdges.push({
         a: e.a,
         b: e.b,
@@ -2682,9 +2711,11 @@ export function traceDrawing(
   const cablesOf = new Map<string, Set<string>>();
   for (let i = 0; i < prepared.devEdges.length; i++) {
     const e = prepared.devEdges[i];
-    const x = nodeOf.get(e.a)!.key;
-    const y = nodeOf.get(e.b)!.key;
-    if (x === y) continue;
+    const nx = nodeOf.get(e.a)!;
+    const ny = nodeOf.get(e.b)!;
+    const x = nx.key;
+    const y = ny.key;
+    if (x === y && nx.devices !== undefined) continue;
     const a = x <= y ? x : y;
     const b = x <= y ? y : x;
     const ek = `${a}|${b}|${e.mediaId}`;
@@ -3156,7 +3187,141 @@ export function layoutTraceLines(d: TraceDrawing): TraceRoutedLine[] {
   const placedBadges: TraceLineBadge[] = [];
   const routed = new Array<TraceRoutedLine | undefined>(d.edges.length);
 
+  // Partition left-border attachment Y slots on any node that also carries same-device loopback / hairpin brackets so
+  // peer links entering that node's left edge never cross its self-loop trunk or collide with its cable-count badge.
+  const selfIndicesByNode = new Map<string, number[]>();
+  for (let i = 0; i < d.edges.length; i++) {
+    const e = d.edges[i];
+    if (e.a === e.b && byKey.has(e.a) && brackets.has(i)) {
+      let list = selfIndicesByNode.get(e.a);
+      if (!list) {
+        list = [];
+        selfIndicesByNode.set(e.a, list);
+      }
+      list.push(i);
+    }
+  }
+  const peerLeftY = new Map<string, number>();
+  const selfLoopGeom = new Map<number, { py: number; qy: number; yMid: number; yLo: number; yHi: number }>();
+  if (selfIndicesByNode.size > 0) {
+    for (const [nodeKey, selfIndices] of selfIndicesByNode) {
+      const n = byKey.get(nodeKey)!;
+      selfIndices.sort((ia, ib) => d.edges[ia].index - d.edges[ib].index || ia - ib);
+      const upperPeers: number[] = [];
+      const lowerPeers: number[] = [];
+      const nCy = n.y + n.h / 2;
+      for (let i = 0; i < d.edges.length; i++) {
+        const e = d.edges[i];
+        if (e.a === e.b || (e.a !== nodeKey && e.b !== nodeKey)) continue;
+        const na = byKey.get(e.a);
+        const nb = byKey.get(e.b);
+        if (!na || !nb) continue;
+        let other: TraceNode;
+        if (brackets.has(i)) {
+          other = e.a === nodeKey ? nb : na;
+        } else {
+          const [p, q] = [na, nb].sort((u, v) => u.x - v.x || u.y - v.y || (u.key < v.key ? -1 : 1));
+          if (q.key !== nodeKey) continue;
+          other = p;
+        }
+        if (other.y + other.h / 2 <= nCy) upperPeers.push(i);
+        else lowerPeers.push(i);
+      }
+      const byMediaOrder = (ia: number, ib: number) =>
+        (typeIdx.get(d.edges[ia].mediaId) ?? 0) - (typeIdx.get(d.edges[ib].mediaId) ?? 0) || ia - ib;
+      upperPeers.sort(byMediaOrder);
+      lowerPeers.sort(byMediaOrder);
+
+      const U = upperPeers.length;
+      const L = lowerPeers.length;
+      const S = selfIndices.length;
+      if (U > 0 && L === 0) {
+        for (let k = 0; k < U; k++) {
+          peerLeftY.set(`${upperPeers[k]}:${nodeKey}`, U === 1 ? n.y + 8 : n.y + 5 + (k * 6) / (U - 1));
+        }
+        const yMid = S === 1 ? n.y + 29 : n.y + 27.5;
+        for (let idx = 0; idx < S; idx++) {
+          const half = S === 1 ? 9 : 8.5 + (idx * 4) / (S - 1);
+          selfLoopGeom.set(selfIndices[idx], {
+            py: yMid - half,
+            qy: yMid + half,
+            yMid,
+            yLo: S === 1 ? yMid - 2 : yMid - 9,
+            yHi: S === 1 ? yMid + 2 : yMid + 9,
+          });
+        }
+      } else if (U === 0 && L > 0) {
+        for (let k = 0; k < L; k++) {
+          peerLeftY.set(`${lowerPeers[k]}:${nodeKey}`, L === 1 ? n.y + 36 : n.y + 33 + (k * 6) / (L - 1));
+        }
+        const yMid = S === 1 ? n.y + 15 : n.y + 16.5;
+        for (let idx = 0; idx < S; idx++) {
+          const half = S === 1 ? 9 : 8.5 + (idx * 4) / (S - 1);
+          selfLoopGeom.set(selfIndices[idx], {
+            py: yMid - half,
+            qy: yMid + half,
+            yMid,
+            yLo: S === 1 ? yMid - 2 : yMid - 9,
+            yHi: S === 1 ? yMid + 2 : yMid + 9,
+          });
+        }
+      } else if (U > 0 && L > 0) {
+        for (let k = 0; k < U; k++) {
+          peerLeftY.set(`${upperPeers[k]}:${nodeKey}`, U === 1 ? n.y + 6.5 : n.y + 4.5 + (k * 4) / (U - 1));
+        }
+        for (let k = 0; k < L; k++) {
+          peerLeftY.set(`${lowerPeers[k]}:${nodeKey}`, L === 1 ? n.y + 37.5 : n.y + 35.5 + (k * 4) / (L - 1));
+        }
+        const yMid = nCy;
+        for (let idx = 0; idx < S; idx++) {
+          const half = S === 1 ? 9 : 8 + (idx * 3.5) / (S - 1);
+          selfLoopGeom.set(selfIndices[idx], {
+            py: yMid - half,
+            qy: yMid + half,
+            yMid,
+            yLo: S === 1 ? yMid - 2 : yMid - 9,
+            yHi: S === 1 ? yMid + 2 : yMid + 9,
+          });
+        }
+      } else {
+        const yMid = nCy;
+        for (let idx = 0; idx < S; idx++) {
+          const half = S === 1 ? 12 : 12 + (idx * 5) / (S - 1);
+          selfLoopGeom.set(selfIndices[idx], {
+            py: yMid - half,
+            qy: yMid + half,
+            yMid,
+            yLo: S === 1 ? yMid - 5 : yMid - 9,
+            yHi: S === 1 ? yMid + 5 : yMid + 9,
+          });
+        }
+      }
+    }
+  }
+
   // 1. Route side-by-side S-elbow edges first.
+  const minBracketLeftByNodeIdx = new Map<number, { lo: number; hi: number; left: number }[]>();
+  for (const [bIdx, br] of brackets) {
+    const be = d.edges[bIdx];
+    const bna = byKey.get(be.a);
+    const bnb = byKey.get(be.b);
+    if (!bna || !bnb) continue;
+    const lo = Math.min(bna.y, bnb.y);
+    const hi = Math.max(bna.y + bna.h, bnb.y + bnb.h);
+    const left = br.trunkX - traceBadgeLeftClearance(be.cables);
+    for (let m = 0; m < br.memberNodeIndices.length; m++) {
+      const ni = br.memberNodeIndices[m];
+      let list = minBracketLeftByNodeIdx.get(ni);
+      if (!list) {
+        list = [];
+        minBracketLeftByNodeIdx.set(ni, list);
+      }
+      list.push({ lo, hi, left });
+    }
+  }
+  const nodeIndexMap = new Map<string, number>();
+  for (let i = 0; i < d.nodes.length; i++) nodeIndexMap.set(d.nodes[i].key, i);
+
   for (let i = 0; i < d.edges.length; i++) {
     if (brackets.has(i)) continue;
     const e = d.edges[i];
@@ -3165,7 +3330,8 @@ export function layoutTraceLines(d: TraceDrawing): TraceRoutedLine[] {
     if (!na || !nb) continue;
     const [p, q] = [na, nb].sort((m, n) => m.x - n.x || m.y - n.y || (m.key < n.key ? -1 : 1));
     const off = ((typeIdx.get(e.mediaId) ?? 0) - (types.length - 1) / 2) * parStep;
-    const [py, qy] = [p.y + p.h / 2 + off, q.y + q.h / 2 + off];
+    const py = p.y + p.h / 2 + off;
+    const qy = peerLeftY.get(`${i}:${q.key}`) ?? q.y + q.h / 2 + off;
     const mx = (p.x + p.w + q.x) / 2 + off;
     const pts = [
       { x: p.x + p.w, y: py },
@@ -3173,7 +3339,23 @@ export function layoutTraceLines(d: TraceDrawing): TraceRoutedLine[] {
       { x: mx, y: qy },
       { x: q.x, y: qy },
     ];
-    const branchX = q.x - G.rackPad - 18 - e.index * 28;
+    let baseBranchX = q.x - G.rackPad - 18;
+    const qIdx = nodeIndexMap.get(q.key);
+    const qSpans = qIdx !== undefined ? minBracketLeftByNodeIdx.get(qIdx) : undefined;
+    if (qSpans) {
+      const eClear = traceBadgeLeftClearance(e.cables);
+      for (let s = 0; s < qSpans.length; s++) {
+        const sp = qSpans[s];
+        if (qy + TRACE_BADGE_HEIGHT / 2 >= sp.lo && qy - TRACE_BADGE_HEIGHT / 2 <= sp.hi) {
+          const cleared = sp.left - 4 - eClear;
+          if (cleared < baseBranchX) baseBranchX = cleared;
+        }
+      }
+      if (Math.abs(qy - py) < 20) {
+        baseBranchX = Math.max(p.x + p.w + 4 + eClear, baseBranchX);
+      }
+    }
+    const branchX = baseBranchX - e.index * 28;
     const branchBadge = makeLineBadge(branchX, qy, e.cables);
     let badge: TraceLineBadge;
     if (
@@ -3207,9 +3389,23 @@ export function layoutTraceLines(d: TraceDrawing): TraceRoutedLine[] {
     const na = byKey.get(e.a);
     const nb = byKey.get(e.b);
     if (!na || !nb) continue;
+    if (na.key === nb.key) {
+      const sg = selfLoopGeom.get(i)!;
+      const pts = [
+        { x: na.x, y: sg.py },
+        { x: br.trunkX, y: sg.py },
+        { x: br.trunkX, y: sg.qy },
+        { x: na.x, y: sg.qy },
+      ];
+      const yPref = e.of > 1 ? sg.yMid + (br.lane % 2 === 0 ? -9 : 9) : sg.yMid;
+      const badge = placeBadgeAlongY(br.trunkX, e.cables, yPref, sg.yLo, sg.yHi, placedBadges);
+      routed[i] = { e, pts, badge };
+      continue;
+    }
     const [p, q] = [na, nb].sort((m, n) => m.x - n.x || m.y - n.y || (m.key < n.key ? -1 : 1));
     const off = ((typeIdx.get(e.mediaId) ?? 0) - (types.length - 1) / 2) * parStep;
-    const [py, qy] = [p.y + p.h / 2 + off, q.y + q.h / 2 + off];
+    const py = peerLeftY.get(`${i}:${p.key}`) ?? p.y + p.h / 2 + off;
+    const qy = peerLeftY.get(`${i}:${q.key}`) ?? q.y + q.h / 2 + off;
     const pts = [
       { x: p.x, y: py },
       { x: br.trunkX, y: py },
