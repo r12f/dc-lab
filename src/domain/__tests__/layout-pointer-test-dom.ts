@@ -201,6 +201,7 @@ export class FakeElement extends FakeNode {
   namespaceURI: string;
   style: Record<string, string> = {};
   disabled = false;
+  open = false;
   checked = false;
   selected = false;
   defaultSelected = false;
@@ -264,6 +265,8 @@ export class FakeElement extends FakeNode {
       this.classList.syncFrom(str);
     } else if (name === 'disabled') {
       this.disabled = true;
+    } else if (name === 'open') {
+      this.open = true;
     } else if (name === 'value') {
       this._value = str;
     } else if (name === 'type') {
@@ -271,8 +274,16 @@ export class FakeElement extends FakeNode {
     }
   }
 
+  get attributes(): { name: string; value: string }[] {
+    return [...this.attrs.entries()].map(([name, value]) => ({ name, value }));
+  }
+
   getAttribute(name: string): string | null {
     return this.attrs.get(name) ?? null;
+  }
+
+  getAttributeNames(): string[] {
+    return [...this.attrs.keys()];
   }
 
   hasAttribute(name: string): boolean {
@@ -286,6 +297,8 @@ export class FakeElement extends FakeNode {
       this.classList.syncFrom('');
     } else if (name === 'disabled') {
       this.disabled = false;
+    } else if (name === 'open') {
+      this.open = false;
     }
   }
 

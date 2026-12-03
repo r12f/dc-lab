@@ -1,25 +1,32 @@
 import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, CableRoute, CableRun, Placement, RackDesign } from '../../domain/design/types';
 import type { PortFace } from '../../domain/device/types';
-import { findGroup, parsePortRef } from '../../domain/device/ports';
+import { cableGroupsOnFace, findGroup, parsePortRef } from '../../domain/device/ports';
 import { onFace } from '../../domain/rack/side-elements';
 import type { RackTemplate } from '../../domain/rack/types';
-import type { RackGeometry } from '../../drawing/rack-geometry';
+import type { RackGeometry, Rect } from '../../drawing/rack-geometry';
 import { placementRect } from './placed-device';
-import { basePlacementId, isUnmountedPlacement, resolveBasePlacement } from '../../domain/design/placement';
-import { sizedDevice } from '../../domain/design/sizing';
+import { deviceFaceSeenFrom } from '../../domain/design/cable-assign';
+import {
+  findPlacementInstance,
+  isFullDepth,
+  isUnmountedPlacementInstance,
+  resolveBasePlacement,
+} from '../../domain/design/placement';
+import { placedDevice, sizedDevice } from '../../domain/design/sizing';
 
 /** Lane pitch in the cable channel: at most LANE_MAX, at least LANE_MIN (the channel widens to keep it). */
 export const LANE_MAX = 6;
 export const LANE_MIN = 2.5;
 
 /**
- * A link on the elevation: every cable run joining the same devices on the same side channel, drawn as one line.
- * A plain cable joins one device pair; a breakout (e.g. a shuffle to 4 switches) joins all the devices it touches.
- * Runs on the left and on the right channel are separate links (they are separate bundles).
+ * A link on the elevation: every cable run joining the same physical device instances on the same side channel, drawn
+ * as one line. A plain cable joins one device pair (including stacked copies of a repeatable placement); a same-device
+ * loopback / hairpin forms a U-loop on that device; a breakout (e.g. a shuffle to 4 switches) joins all the devices it
+ * touches. Runs on the left and on the right channel are separate links (they are separate bundles).
  */
 export interface CableLink {
-  /** Sorted placement ids joined, `|`-separated, then the route and the faces. */
+  /** Sorted physical placement instance ids joined, `|`-separated, then the route and the faces. */
   key: string;
   placementIds: string[];
   route: CableRoute;
@@ -34,7 +41,7 @@ export interface CableLink {
  * (reachable from both faces).
  */
 export function endpointFace(lib: Library, design: RackDesign, ep: CableEndpoint): PortFace | undefined {
-  const p = resolveBasePlacement(design, ep.placementId);
+  const p = findPlacementInstance(lib, design, ep.placementId) ?? resolveBasePlacement(design, ep.placementId);
   if (!p) return undefined;
   if (p.mount.kind === 'side') {
     const id = p.mount.elementId;
@@ -48,11 +55,12 @@ export function endpointFace(lib: Library, design: RackDesign, ep: CableEndpoint
   return p.mount.face === 'rear' ? (g.face === 'front' ? 'rear' : 'front') : g.face;
 }
 
-/** Groups the design's cable runs into links: one per set of devices joined, side channel and faces. */
+/** Groups the design's cable runs into links: one per set of physical device instances joined, side channel and faces. */
 export function cableLinks(lib: Library, design: RackDesign): CableLink[] {
   const byKey = new Map<string, CableLink>();
   for (const run of design.cables) {
-    const ids = [...new Set([...run.from, ...run.to].map((e) => basePlacementId(e.placementId)))].sort();
+    const ids = [...new Set([...run.from, ...run.to].map((e) => e.placementId).filter(Boolean))].sort();
+    if (ids.length === 0) continue;
     const faces = [...new Set([...run.from, ...run.to].map((e) => endpointFace(lib, design, e)).filter((f): f is PortFace => !!f))].sort();
     const key = `${ids.join('|')}#${run.route}#${faces.join('+')}`;
     let link = byKey.get(key);
@@ -75,45 +83,94 @@ export function cableGutter(lib: Library, design: RackDesign, base: number): num
 
 export interface RoutedLink {
   link: CableLink;
-  /** Spine in the lane first, then one stub per device. */
+  /** Spine in the lane first, then one stub per device end. */
   paths: [number, number][][];
 }
 
-/**
- * Where a cable leaves a device toward the channel on `route`: the device edge on that side, near its top
- * (unit numbers sit at the bottom of each unit, so the stub across the rail does not cover them).
- */
-function exitPoint(lib: Library, rack: RackTemplate, geo: RackGeometry, p: Placement, route: CableRoute): [number, number] | undefined {
-  const raw = lib.devices.get(p.deviceId);
-  if (!raw) return undefined;
-  const r = placementRect(p, sizedDevice(raw, rack, p.repeat), rack, geo);
-  if (r.w === 0) return undefined;
-  const y = r.y + Math.min(4, r.h / 2);
+function exitX(p: Placement, r: Rect, geo: RackGeometry, route: CableRoute): number {
   if (p.mount.kind === 'side') {
     // Side devices exit toward the rack body.
     const leftOfBody = r.x + r.w / 2 < geo.originX;
-    return [leftOfBody ? r.x + r.w : r.x, y];
+    return leftOfBody ? r.x + r.w : r.x;
   }
-  return [route === 'left' ? r.x : r.x + r.w, y];
+  return route === 'left' ? r.x : r.x + r.w;
+}
+
+/**
+ * Primary y where a cable leaves a device toward the channel: near its top edge
+ * (unit numbers sit at `y + unitPx - 5`, so the stub across the rail stays above them).
+ */
+function primaryExitY(r: Rect): number {
+  return r.y + Math.min(4, r.h / 2);
+}
+
+/**
+ * Return y for a loopback / hairpin returning to the same unit footprint: sits in the clear lower band of the top unit
+ * cell (below the rail unit number baseline at `y + unitPx - 5`), keeping `span < unitPx` so same-device loops always
+ * take the innermost lane without crossing peer links.
+ */
+function returnExitY(r: Rect, geo: RackGeometry): number {
+  const y1 = primaryExitY(r);
+  const maxOffset = Math.min(geo.unitPx - 2.5, r.h - Math.min(2.5, r.h / 4));
+  return r.y + Math.max(y1 - r.y + 2, maxOffset);
+}
+
+function instanceBox(
+  lib: Library,
+  design: RackDesign,
+  rack: RackTemplate,
+  geo: RackGeometry,
+  id: string,
+  face?: PortFace,
+): { inst: Placement; rect: Rect } | undefined {
+  if (isUnmountedPlacementInstance(lib, design, id)) return undefined;
+  const inst = findPlacementInstance(lib, design, id);
+  const raw = inst && lib.devices.get(inst.deviceId);
+  if (!inst || !raw) return undefined;
+  if (face) {
+    if (inst.mount.kind === 'side') {
+      const el = rack.sideElements.find((e) => e.id === (inst.mount as { elementId: string }).elementId);
+      if (!el || !onFace(el, face)) return undefined;
+    } else if (inst.mount.face !== face) {
+      const d = placedDevice(lib, design, inst);
+      if (!d || !(isFullDepth(d, rack) || cableGroupsOnFace(d, deviceFaceSeenFrom(inst, face)).length > 0)) {
+        return undefined;
+      }
+    }
+  }
+  const rect = placementRect(inst, sizedDevice(raw, rack, inst.repeat), rack, geo);
+  return rect.w === 0 ? undefined : { inst, rect };
 }
 
 /**
  * Polylines for every link drawn on `face` (all when omitted): any end on that face puts the link there. A device
- * not drawn on the face (e.g. a PDU in a rear-only bay seen from the front) gets no stub. One stub per device into the link's lane in the cable channel outside the rails
- * (unit numbers stay visible), and a spine joining them. Per side, lanes are assigned by vertical span (longest
- * link outermost) so nested links never cross.
+ * not drawn on the face (e.g. a PDU in a rear-only bay seen from the front) gets no stub. One stub per device end into
+ * the link's lane in the cable channel outside the rails (unit numbers stay visible), and a spine joining them.
+ * Per side, lanes are assigned by vertical span (longest link outermost) so nested links never cross.
  */
 export function routeCables(lib: Library, design: RackDesign, rack: RackTemplate, geo: RackGeometry, face?: PortFace): RoutedLink[] {
-  const find = (id: string) => design.placements.find((p) => p.id === id);
   const placed = cableLinks(lib, design).filter((l) => !face || linkOnFace(l, face)).map((link) => {
-    const ends = link.placementIds
-      .map((id) => {
-        const p = find(id);
-        return p && !isUnmountedPlacement(lib, design, p) ? exitPoint(lib, rack, geo, p, link.route) : undefined;
-      })
-      .filter((e): e is [number, number] => !!e);
-    // A device not drawn on this face (e.g. a PDU in a rear-only bay) leaves no end; a link needs two.
-    if (ends.length < 2) return undefined;
+    let ends: [number, number][];
+    if (link.placementIds.length === 1) {
+      if (!link.runs.some((run) => run.from.length + run.to.length >= 2)) return undefined;
+      const box = instanceBox(lib, design, rack, geo, link.placementIds[0]!, face);
+      if (!box) return undefined;
+      const x = exitX(box.inst, box.rect, geo, link.route);
+      ends = [
+        [x, primaryExitY(box.rect)],
+        [x, returnExitY(box.rect, geo)],
+      ];
+    } else {
+      const boxes = link.placementIds
+        .map((id) => instanceBox(lib, design, rack, geo, id, face))
+        .filter((b): b is NonNullable<typeof b> => !!b);
+      // A device not drawn on this face (e.g. a PDU in a rear-only bay) leaves no end; a multi-device link needs two.
+      if (boxes.length < 2) return undefined;
+      ends = boxes.map((b) => [exitX(b.inst, b.rect, geo, link.route), primaryExitY(b.rect)]);
+      if (ends.length === 2 && ends[0]![0] === ends[1]![0] && ends[0]![1] === ends[1]![1]) {
+        ends = [ends[0]!, [ends[1]![0], returnExitY(boxes[1]!.rect, geo)]];
+      }
+    }
     const ys = ends.map((p) => p[1]);
     return { link, ends, span: Math.max(...ys) - Math.min(...ys) };
   }).filter((x): x is NonNullable<typeof x> => !!x);
