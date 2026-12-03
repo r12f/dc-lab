@@ -17,6 +17,15 @@ export function isFullDepth(device: DeviceDefinition, rack: RackTemplate): boole
   return device.depthMm > rack.depthMm / 2;
 }
 
+export function sameMount(a: Mount, b: Mount): boolean {
+  if (a.kind === 'rack') {
+    return b.kind === 'rack' && a.position === b.position && a.face === b.face;
+  }
+  const _: 'side' = a.kind;
+  void _;
+  return b.kind === 'side' && a.elementId === b.elementId && a.slot === b.slot;
+}
+
 /** Units and faces a rack-mounted device blocks; undefined for side mounts. */
 export function spanOf(device: DeviceDefinition, rack: RackTemplate, mount: Mount): UnitSpan | undefined {
   if (mount.kind !== 'rack') return undefined;
