@@ -582,7 +582,15 @@ export function TopoModule() {
   const handleBomChange = useCallback(
     (b: TopoBomSettings) => {
       const curTopo = topoRef.current;
-      if (curTopo) update('topologies', curTopo.id, (t) => ({ ...t, bom: b.items ? b : undefined }));
+      if (!curTopo) return;
+      update('topologies', curTopo.id, (t) => {
+        const nextBom = b.items && Object.keys(b.items).length > 0 ? b : undefined;
+        if (nextBom === undefined && !Object.hasOwn(t, 'bom')) return t;
+        if (nextBom === t.bom) return t;
+        const { bom: _prevBom, ...rest } = t;
+        void _prevBom;
+        return nextBom ? { ...rest, bom: nextBom } : rest;
+      });
     },
     [update],
   );
@@ -693,7 +701,9 @@ export function TopoModule() {
                   aria-label="Topology name"
                   title="Topology name"
                   value={topo.name}
-                  onChange={(e) => update('topologies', topo.id, (t) => ({ ...t, name: e.target.value }))}
+                  onChange={(e) =>
+                    update('topologies', topo.id, (t) => (t.name === e.target.value ? t : { ...t, name: e.target.value }))
+                  }
                 />
               </div>
             )
