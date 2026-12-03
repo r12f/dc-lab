@@ -9,7 +9,7 @@ import type { CableMedia } from '../../domain/optics/types';
 import { endpointKey, pickDefaultCable } from '../../domain/design/cable-assign';
 import { canonicalEndpoint, crossRackKeys } from '../../domain/design/cross-rack';
 import { expandPlacements, isUnmountedPlacementInstance } from '../../domain/design/placement';
-import { faceRows, groupCols, portCell, portName } from '../../domain/device/ports';
+import { faceRows, formatPortRef, groupCols, portCell, portName } from '../../domain/device/ports';
 import { uniqueIdAllocator } from '../../domain/ids';
 import { Button } from '../../ui/button';
 import { Section, SelectField } from '../../ui/fields';
@@ -60,14 +60,23 @@ export function CrossCablingPanel({ lib, designs, layout, selectedRackId, sides,
         .map((p) => p.id),
     );
     const validMarks = crossRackKeys(design, lib);
-    return ends
-      .map((e) => {
-        const canon = canonicalEndpoint(lib, design, e);
-        return canon.connector === e.connector
-          ? e
-          : { assignmentId: e.assignmentId, placementId: e.placementId, portRef: e.portRef, connector: canon.connector };
-      })
-      .filter((e) => e.assignmentId === rack.id && validPlacements.has(e.placementId) && validMarks.has(endpointKey(e)));
+    const out: CrossRackEnd[] = [];
+    const seen = new Set<string>();
+    for (const raw of ends) {
+      const canon = canonicalEndpoint(lib, design, raw);
+      const e: CrossRackEnd =
+        canon.connector === raw.connector
+          ? raw
+          : canon.connector === undefined
+            ? { assignmentId: raw.assignmentId, placementId: raw.placementId, portRef: raw.portRef }
+            : { assignmentId: raw.assignmentId, placementId: raw.placementId, portRef: raw.portRef, connector: canon.connector };
+      if (e.assignmentId !== rack.id || !validPlacements.has(e.placementId) || !validMarks.has(endpointKey(e))) continue;
+      const k = crossEndKey(e);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(e);
+    }
+    return out;
   };
 
   const selA = filterValidEnds(sideA, sel.a);
@@ -251,13 +260,11 @@ function SideColumn({ lib, designs, layout, rowById, coloByRowId, side, rackId, 
           {d.faces.length > 1 && <div className="muted cross-face-name">{face}</div>}
           {faceRows(groups.map((x) => x.group)).map((line) => groups.filter((x) => line.includes(x.group))).map((line) => (
           <div key={line[0].group.id} className="cross-face-groups">
-          {line.map(({ group, ports }) => {
+          {line.map(({ group, ports, portLegs: groupPortLegs }) => {
             // Same grid as the faceplate / cabling view (portCell: fill order, holes, bottom-up, mirrored);
             // ports without a cross-rack connector are blank cells so positions stay recognisable.
             const rows = Math.max(1, group.rows);
             const cols = groupCols(group, rows);
-            const legsPer = Math.max(group.connectorsPerPort ?? 1, ...[...ports.values()].flat().map((c) => c ?? 1));
-            const stacked = group.connectorLayout === 'stacked' && legsPer > 1;
             return (
               <div key={group.id} className="cross-group">
                 <div className="muted">{group.label}</div>
@@ -267,15 +274,21 @@ function SideColumn({ lib, designs, layout, rowById, coloByRowId, side, rackId, 
                     const { col, row } = portCell(group, i, rows);
                     const marked = ports.get(index);
                     const name = portName(group, index);
-                    // One-leg ports keep the mark's own connector (fiber ports and module cages mark leg 1, RJ45 none);
-                    // only multi-leg ports get a letter per leg.
-                    const legs = legsPer > 1 ? Array.from({ length: legsPer }, (_, k) => k + 1) : [marked?.[0]];
+                    // Each port uses its own physical connector layout: single-connector ports keep their leg
+                    // (`1` for optics / fiber ports, `undefined` for empty cages / DAC / AEC / RJ45), while only
+                    // multi-connector ports split into `A` / `B` sub-slots.
+                    const legs = groupPortLegs[i]?.length ? groupPortLegs[i] : [marked?.[0]];
+                    const multi = legs.length > 1;
+                    const stacked = group.connectorLayout === 'stacked' && multi;
+                    const portRef = formatPortRef({ groupId: group.id, index });
                     return (
                       <div key={index} className={`cross-cell${stacked ? ' stacked' : ''}`} style={{ gridColumn: col + 1, gridRow: row + 1 }}>
                         {legs.map((c) => {
-                          const label = `${name}${c && legsPer > 1 ? String.fromCharCode(64 + c) : ''}`;
+                          const label = `${name}${c && multi ? String.fromCharCode(64 + c) : ''}`;
                           if (!marked?.includes(c)) return <span key={c ?? 0} className="cross-port blank" title={`${label} — not cross-rack`}>{label}</span>;
-                          const e: CrossRackEnd = { assignmentId: rack.id, placementId: d.placement.id, portRef: `${group.id}/${index}`, connector: c };
+                          const e: CrossRackEnd = c !== undefined
+                            ? { assignmentId: rack.id, placementId: d.placement.id, portRef, connector: c }
+                            : { assignmentId: rack.id, placementId: d.placement.id, portRef };
                           const k = crossEndKey(e);
                           return (
                             <button key={k} type="button" title={`${d.placement.label} ${label}${used.has(k) ? ' — cabled' : ''}`}

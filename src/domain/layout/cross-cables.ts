@@ -4,18 +4,18 @@ import type { CableMedia } from '../optics/types';
 import { isDirectAttach, isFiber, isFiberShuffle } from '../optics/cable-types';
 import { defaultFibers } from '../optics/connectors';
 import { fiberMap } from '../optics/fiber-map';
-import { minEndpointReach, type EndpointReachLimit, type PortLeg } from '../ports/legs';
+import { minEndpointReach, portLegs, type EndpointReachLimit, type PortLeg } from '../ports/legs';
 import { directAttachPlugGbps } from '../ports/optic-match';
 import { cablePowerWPerEnd } from '../items/variants';
 import { bomItem } from '../design/bom-items';
 import { isBusbarFedDevice } from '../design/metrics';
-import { addPortCableSideEnd, designPortCableUsage, emptyPortCableSidePlugs, unwiredPortCableLegs, type PortCableSidePlugs } from '../design/optics';
+import { addPortCableSideEnd, designPortCableUsage, emptyPortCableSidePlugs, resolvePlacedPort, unwiredPortCableLegs, type PortCableSidePlugs } from '../design/optics';
 import { endFits, endpointKey, endpointLeg, usedConnectors } from '../design/cable-assign';
 import { canonicalEndpoint, crossRackKeys, reconcileCrossRack } from '../design/cross-rack';
 import { basePlacementId, expandPlacements, isUnmountedPlacement, isUnmountedPlacementInstance, placementInstanceLabel, resolveBasePlacement } from '../design/placement';
 import { placedDevice } from '../design/sizing';
 import { unitsIn } from '../units';
-import { cableGroupsOnFace, drawOrder, parsePortRef } from '../device/ports';
+import { cableGroupsOnFace, drawOrder, formatPortRef, parsePortRef } from '../device/ports';
 import type { PortGroup } from '../device/types';
 import {
   buildRowMaps,
@@ -47,6 +47,8 @@ export interface CrossPortGroup {
   group: PortGroup;
   /** Port index -> its cross-rack connectors (1-based leg numbers; undefined = port-level). */
   ports: Map<number, (number | undefined)[]>;
+  /** Physical connector legs of each port in `1 .. group.count` order (`[undefined]` = port-level, `[1]` = single-connector, `[1, 2]` = multi-connector). */
+  portLegs: (number | undefined)[][];
 }
 
 export interface CrossFace {
@@ -93,7 +95,10 @@ export function crossRackLayout(lib: Library, design: RackDesign): CrossDevice[]
           list.push(m.connector);
           ports.set(r.index, list.sort((a, b) => (a ?? 0) - (b ?? 0)));
         }
-        groups.push({ group: g, ports });
+        const resolvedLegs = Array.from({ length: g.count }, (_, i) =>
+          portLegs(g, resolvePlacedPort(lib, device, p, formatPortRef({ groupId: g.id, index: i + 1 }))).map((l) => l.index),
+        );
+        groups.push({ group: g, ports, portLegs: resolvedLegs });
       }
       if (groups.some((g) => g.ports.size)) faces.push({ face, groups });
     }
