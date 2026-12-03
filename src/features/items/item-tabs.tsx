@@ -13,9 +13,12 @@ interface Props {
   children: ReactNode;
 }
 
-/** Inspector with an "Item type" tab and a separate "Items (n)" tab (Devices, Optics & Cables). */
+/** Inspector with an "Item type" tab and a separate "Items (n)" tab (Devices, Optics & Cables, Racks). */
 export function ItemTabs({ items, itemCount, itemSelected, onLeaveItem, children }: Props) {
-  const [tab, setTab] = useState<'type' | 'items'>('type');
+  const [tab, setTab] = useState<'type' | 'items'>(itemSelected ? 'items' : 'type');
+  if (itemSelected && tab !== 'items') {
+    setTab('items');
+  }
   // Opening an item (from the sidebar or the list) shows the Items tab.
   const showItems = tab === 'items' || itemSelected;
   return (
