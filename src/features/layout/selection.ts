@@ -58,12 +58,17 @@ export function clickTile(s: LayoutSelection | undefined, rowId: string, tile: n
   return { kind: 'tile', tiles: [{ rowId, tile }] };
 }
 
+export function singleSelection(kind: ElementKind | 'assignment', id: string): LayoutSelection {
+  return kind === 'assignment' ? { kind: 'assignment', ids: [id] } : { kind, ids: [id] };
+}
+
 /**
  * Click on an element or rack: plain click selects only it; Ctrl/Shift-click adds or removes it (same kind,
  * else starts a new selection).
  */
 export function clickSelect(s: LayoutSelection | undefined, kind: ElementKind | 'assignment', id: string, additive: boolean): LayoutSelection | undefined {
-  if (!additive || !s || s.kind !== kind || !('ids' in s)) return { kind, ids: [id] } as LayoutSelection;
+  if (!additive || !s || s.kind !== kind || !('ids' in s)) return singleSelection(kind, id);
   const ids = s.ids.includes(id) ? s.ids.filter((x) => x !== id) : [...s.ids, id];
-  return ids.length ? ({ kind, ids } as LayoutSelection) : undefined;
+  if (!ids.length) return undefined;
+  return kind === 'assignment' ? { kind: 'assignment', ids } : { kind, ids };
 }
