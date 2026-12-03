@@ -4,7 +4,7 @@ import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, CableRoute, Placement, RackDesign } from '../../domain/design/types';
 import type { DeviceDefinition, PortFace, PortGroup } from '../../domain/device/types';
 import { applicableCables, deviceFaceSeenFrom, endpointKey, endpointLeg, pickDefaultCable, planCable, splitSelection, usedConnectors } from '../../domain/design/cable-assign';
-import { cableRunEndOrientation, estimateLengthM } from '../../domain/design/cabling';
+import { cableRunEndOrientation, compatibleCableAssemblies, estimateLengthM, type ResolvedCableAssembly } from '../../domain/design/cabling';
 import { endpointLabel } from '../../domain/design/connectors';
 import { designIssues } from '../../domain/design/issues';
 import { expandPlacements, isUnmountedPlacement, isUnmountedPlacementInstance } from '../../domain/design/placement';
@@ -27,7 +27,7 @@ import type { SideName } from '../../domain/rack/side-elements';
 import { memoByDesign } from '../../domain/design/memo';
 import { deviceShown, isUnfiltered, runShown, type ViewFilter } from '../../domain/design/device-filter';
 import { canonicalEndpoint, crossRackKeys, toggleCrossRack } from '../../domain/design/cross-rack';
-import { focusedRuns, routeCablingLines, type CablingFace, type CablingLine, type LegAnchor } from './cabling-lines';
+import { focusedRuns, routeCablingLines, type CablingFace, type CablingLine, type LegAnchor, type RoutableCableRun } from './cabling-lines';
 
 interface Props {
   ref?: Ref<SVGSVGElement>;
@@ -183,6 +183,7 @@ interface CablingLayout {
   legOrder: Map<string, number>;
   /** endpointKey -> connector, for event delegation and tooltips. */
   epByKey: Map<string, LegBox>;
+  assemblyEnds: Map<string, { from: readonly CableEndpoint[]; to: readonly CableEndpoint[] }>;
   lines: CablingLine[];
   faces: readonly PortFace[];
   leftX: number; frontX: number; rearX: number; rightX: number;
@@ -285,9 +286,47 @@ export function computeCablingLayout(
         exitY: l.y + l.h + 2 });
     }
   }
-  const shownCables = unfiltered ? design.cables : design.cables.filter((c) => runShown(lib, c, filter));
+  const assemblies = compatibleCableAssemblies(lib, design);
+  const assembliesByRunId = new Map<string, ResolvedCableAssembly[]>();
+  for (const asm of assemblies) {
+    let list = assembliesByRunId.get(asm.runId);
+    if (!list) {
+      list = [];
+      assembliesByRunId.set(asm.runId, list);
+    }
+    list.push(asm);
+  }
+  const routableRuns: RoutableCableRun[] = [];
+  const fromSideByAssemblyId = new Map<string, 'a' | 'b'>();
+  const assemblyEnds = new Map<string, { from: readonly CableEndpoint[]; to: readonly CableEndpoint[] }>();
+  for (const c of design.cables) {
+    if (!unfiltered && filter.hiddenCables.has(c.mediaId)) continue;
+    const asms = assembliesByRunId.get(c.id);
+    if (asms) {
+      for (const asm of asms) {
+        if (!unfiltered && [...asm.from, ...asm.to].some((e) => !deviceShown(e.placementId, filter))) continue;
+        routableRuns.push({
+          id: asm.id,
+          runId: c.id,
+          mediaId: asm.mediaId,
+          route: c.route,
+          quantity: 1,
+          lengthM: c.lengthM,
+          from: [...asm.from],
+          to: [...asm.to],
+        });
+        fromSideByAssemblyId.set(asm.id, asm.fromSide ?? 'a');
+        assemblyEnds.set(asm.id, { from: asm.from, to: asm.to });
+      }
+      continue;
+    }
+    if (!unfiltered && !runShown(lib, c, filter)) continue;
+    routableRuns.push(c);
+    fromSideByAssemblyId.set(c.id, cableRunEndOrientation(lib, design, c).fromSide);
+    assemblyEnds.set(c.id, { from: c.from, to: c.to });
+  }
   const lines = routeCablingLines(
-    shownCables,
+    routableRuns,
     anchors,
     (ep) => endpointKey(canonicalEndpoint(lib, design, ep)),
     channels,
@@ -298,13 +337,13 @@ export function computeCablingLayout(
         lib.cableMedia.get(r.mediaId),
         r.from.length,
         r.to.length,
-        cableRunEndOrientation(lib, design, r).fromSide,
+        fromSideByAssemblyId.get(r.id) ?? cableRunEndOrientation(lib, design, r).fromSide,
       ),
   );
   // Tall enough for every device and every routed line (lines below the last device turn in the gap under it).
   const height = Math.max(y, SECTION_H + 30, ...devices.map((d) => d.y + d.h + ROW_GAP),
     ...lines.flatMap((l) => l.points.map(([, py]) => py + 6)));
-  return { faces, used, cross, runColor, devices, leftSide, rightSide, legOrder, epByKey, lines, leftX, frontX, rearX, rightX, width, height, channels };
+  return { faces, used, cross, runColor, devices, leftSide, rightSide, legOrder, epByKey, assemblyEnds, lines, leftX, frontX, rearX, rightX, width, height, channels };
 }
 
 /** One connector block: fill, outline and its three text lines (lanes / reach / connector). */
@@ -377,7 +416,7 @@ const CablingBase = memo(function CablingBase({ L, light }: { L: CablingLayout; 
       })}
       {/* Assigned cables: one line per A-B connector pair, in the cable's colour. */}
       {L.lines.map((ln) => (
-        <polyline key={ln.key} data-run={ln.runId} points={ln.points.map((pt) => pt.join(',')).join(' ')} fill="none"
+        <polyline key={ln.key} data-run={ln.runId} data-asm={ln.assemblyId} points={ln.points.map((pt) => pt.join(',')).join(' ')} fill="none"
           stroke={light ? ls.tint(L.runColor.get(ln.runId)!) : L.runColor.get(ln.runId)} strokeOpacity={light ? undefined : 0.85} strokeWidth={1.5} strokeLinejoin="round" style={{ cursor: 'pointer' }} />
       ))}
     </>
@@ -543,8 +582,9 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
       const runId = used.get(k);
       setHover(l && `${endpointLabel(design, l.ep)} · ${l.leg.label}${runId ? ' · cabled' : ''}${cross.has(k) ? ' · cross-rack' : ''}`);
     } else if (run) {
-      const c = design.cables.find((x) => x.id === run);
-      setHover(c && `${c.from.map((x) => endpointLabel(design, x)).join(', ')} ↔ ${c.to.map((x) => endpointLabel(design, x)).join(', ')}`);
+      const asm = t?.getAttribute('data-asm');
+      const ends = (asm ? L.assemblyEnds.get(asm) : undefined) ?? design.cables.find((x) => x.id === run);
+      setHover(ends && `${ends.from.map((x) => endpointLabel(design, x)).join(', ')} ↔ ${ends.to.map((x) => endpointLabel(design, x)).join(', ')}`);
     } else setHover(undefined);
   };
 

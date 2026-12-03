@@ -5,7 +5,7 @@ import { endpointLegs } from './connectors';
 import { canonicalEndpoint, crossRackKeys, endpointKey, hasLiveRunEndpoints, isEndpointPortPresent, resolvedPortLegs } from './cross-rack';
 import { expandPlacements, isUnmountedPlacementInstance, placementInstanceLabel } from './placement';
 import { placedDevice } from './sizing';
-import { estimateLengthM } from './cabling';
+import { compatibleCableAssemblies, estimateLengthM } from './cabling';
 import type { CableEndpoint, CableRoute, CableRun, Placement, RackDesign } from './types';
 import type { CableMedia } from '../optics/types';
 import { endFits, type PortLeg } from '../ports/legs';
@@ -34,15 +34,28 @@ export function placementConnectors(lib: Library, design: RackDesign, placement:
   return out;
 }
 
-/** endpointKey -> run id for every connector already used by a run. */
+/** endpointKey -> run id for every connector already used by a run (including resolved `Port: any` assemblies when `lib` is supplied). */
 export function usedConnectors(design: RackDesign, lib?: Library): Map<string, string> {
   const used = new Map<string, string>();
+  let hasUnbound = false;
   for (const c of design.cables) {
     if (lib && !hasLiveRunEndpoints(lib, design, c)) continue;
     for (const ep of [...c.from, ...c.to]) {
-      if (!ep.portRef) continue;
+      if (!ep.portRef) {
+        hasUnbound = true;
+        continue;
+      }
       if (lib && !isEndpointPortPresent(lib, design, ep)) continue;
       used.set(endpointKey(lib ? canonicalEndpoint(lib, design, ep) : ep), c.id);
+    }
+  }
+  if (lib && hasUnbound) {
+    for (const asm of compatibleCableAssemblies(lib, design)) {
+      for (const ep of [...asm.from, ...asm.to]) {
+        if (!ep.portRef || !isEndpointPortPresent(lib, design, ep)) continue;
+        const k = endpointKey(canonicalEndpoint(lib, design, ep));
+        if (!used.has(k)) used.set(k, asm.runId);
+      }
     }
   }
   return used;
