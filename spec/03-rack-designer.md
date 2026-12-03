@@ -213,7 +213,7 @@ face's channel on the same route side and comes down there. Side PDUs (both side
 never cross. Drawn on top of the devices; hover shows
 both ends; clicking a line opens its run.
 **Highlight**: every run on a selected connector plus the run selected in the Cables tab is highlighted
-(hover changes nothing) — its lines drawn thick on top, its connectors outlined — and dims every other run. Clicking the selected run again, clicking empty space
+(hover changes nothing) — its lines drawn thick on top, its connectors outlined — and dims every other run. Selecting free connectors clears any active cable-run selection not backed by a selected connector; clicking the selected run again, clicking Clear, clicking empty space
 or pressing Escape clears the selected run (and the connector selection), so nothing stays highlighted.
 
 **Cabling view, line exits**: every cable (fiber, copper, power) ends at the bottom edge of its connector (not its
