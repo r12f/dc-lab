@@ -17,7 +17,7 @@ import { placedDevice } from './sizing';
 import { findProfile } from '../device/breakout';
 import { resolvePort, type ResolvedPort } from '../device/port-settings';
 import type { PortGroup } from '../device/types';
-import { cablePortRefs, findGroup, parsePortRef } from '../device/ports';
+import { cablePortRefs, findGroup, formatPortRef, parsePortRef, withPassThrough } from '../device/ports';
 import { isDirectAttach } from '../optics/cable-types';
 import { genderedConnector } from '../optics/connectors';
 import type { CableMedia } from '../optics/types';
@@ -164,6 +164,8 @@ interface PlacementPortSlot {
   legs: readonly PortLeg[];
   legsCount: number;
   totalCap: number;
+  peerPortRef: string | undefined;
+  peerLegs: readonly PortLeg[] | undefined;
 }
 
 interface CompatibleCablesCacheEntry {
@@ -259,7 +261,8 @@ function resolveSrcPortLegs(
     const cached = legsBySrcPort.get(cacheKey);
     if (cached !== undefined) return cached;
   }
-  const d = lib.devices.get(src.deviceId);
+  const raw = lib.devices.get(src.deviceId);
+  const d = raw ? withPassThrough(raw) : undefined;
   const ref = d ? parsePortRef(portRef) : undefined;
   const g = d && ref && ref.index >= 1 ? findGroup(d, ref.groupId) : undefined;
   let legs: PortLeg[] | null;
@@ -558,11 +561,20 @@ function getCompatibleCablesIndex(lib: Library, design: RackDesign): CompatibleC
       const existing = slotsBySrcId.get(srcId);
       if (existing) return existing;
       const src = srcById.get(srcId);
-      const d = src && !unmountedSrcIds?.has(src.id) ? lib.devices.get(src.deviceId) : undefined;
+      const rawDev = src && !unmountedSrcIds?.has(src.id) ? lib.devices.get(src.deviceId) : undefined;
+      const d = rawDev ? withPassThrough(rawDev) : undefined;
       const insts = src ? instancesBySrcId.get(src.id) : undefined;
       if (!src || !d || !insts || !insts.length) {
         slotsBySrcId.set(srcId, []);
         return [];
+      }
+      let peerGroupByGroup: Map<string, string> | undefined;
+      for (const g of d.ports) {
+        if (g.passThroughOf) {
+          peerGroupByGroup ??= new Map();
+          peerGroupByGroup.set(g.id, g.passThroughOf);
+          peerGroupByGroup.set(g.passThroughOf, g.id);
+        }
       }
       const copies = insts.length;
       const profile = findProfile(d, src.breakoutProfileId);
@@ -581,6 +593,7 @@ function getCompatibleCablesIndex(lib: Library, design: RackDesign): CompatibleC
           legsBySrcPort.set(sk, legs);
         }
         if (!legs.length) continue;
+        const peerGroupId = peerGroupByGroup?.get(group.id);
         out.push({
           srcId: src.id,
           portRef,
@@ -591,7 +604,16 @@ function getCompatibleCablesIndex(lib: Library, design: RackDesign): CompatibleC
           legs,
           legsCount: legs.length,
           totalCap: copies * legs.length,
+          peerPortRef: peerGroupId !== undefined ? formatPortRef({ groupId: peerGroupId, index: ref.index }) : undefined,
+          peerLegs: undefined,
         });
+      }
+      if (peerGroupByGroup) {
+        for (const s of out) {
+          if (s.peerPortRef !== undefined) {
+            s.peerLegs = legsBySrcPort.get(`${src.id}#${s.peerPortRef}`) ?? undefined;
+          }
+        }
       }
       out.sort((a, b) => slotRoleRank(a.group) - slotRoleRank(b.group));
       slotsBySrcId.set(srcId, out);
@@ -833,6 +855,23 @@ function getCompatibleCablesIndex(lib: Library, design: RackDesign): CompatibleC
           }
 
           const reachPasses = fiberRunLen > 0 ? [false, true] : [true];
+          const peerPasses =
+            usedLegKeys.size > 0 && matchingSlots.some((s) => s.peerPortRef !== undefined && !!s.peerLegs?.length)
+              ? [true, false]
+              : [false];
+          const hasActivePassThroughPeer = (instId: string, s: PlacementPortSlot, lIdx: number): boolean => {
+            const peerPortRef = s.peerPortRef;
+            const peerLegs = s.peerLegs;
+            if (!peerPortRef || !peerLegs || !peerLegs.length) return false;
+            const isPeerLegActive = (peerLeg: PortLeg): boolean => {
+              const peerLk = `${instId}|${peerPortRef}|${peerLeg.index ?? ''}`;
+              return usedLegKeys.has(peerLk) && !seenBoundKeys.has(peerLk) && !takenLegKeys.has(peerLk);
+            };
+            if (peerLegs.length === s.legs.length) return isPeerLegActive(peerLegs[lIdx]);
+            if (s.legs.length === 1) return peerLegs.some(isPeerLegActive);
+            if (peerLegs.length === 1) return isPeerLegActive(peerLegs[0]);
+            return lIdx < peerLegs.length ? isPeerLegActive(peerLegs[lIdx]) : false;
+          };
           const allInsts = instancesBySrcId.get(dem.srcId) ?? [];
           for (const req of dem.requests) {
             const pickedEndpoints: CableEndpoint[] = [];
@@ -844,32 +883,37 @@ function getCompatibleCablesIndex(lib: Library, design: RackDesign): CompatibleC
               if (!insts.length || remNeed <= 0) return;
               for (const allowShortReach of reachPasses) {
                 if (remNeed <= 0) break;
-                for (let targetTier = 0; targetTier < 5 && remNeed > 0; targetTier++) {
-                  for (const inst of insts) {
-                    if (remNeed <= 0) break;
-                    for (const s of matchingSlots) {
+                for (const requirePairedPeer of peerPasses) {
+                  if (remNeed <= 0) break;
+                  for (let targetTier = 0; targetTier < 5 && remNeed > 0; targetTier++) {
+                    for (const inst of insts) {
                       if (remNeed <= 0) break;
-                      if (slotBaseTier(s, media) !== targetTier) continue;
-                      if (!allowShortReach && s.leg.reachM && s.leg.reachM > 0 && s.leg.reachM < fiberRunLen) continue;
-                      let tookOnSlot = false;
-                      for (let lIdx = 0; lIdx < s.legs.length && remNeed > 0; lIdx++) {
-                        const leg = s.legs[lIdx];
-                        const lk = `${inst.id}|${s.portRef}|${leg.index ?? ''}`;
-                        if (usedLegKeys.has(lk) || seenBoundKeys.has(lk) || takenLegKeys.has(lk)) continue;
-                        takenLegKeys.add(lk);
-                        slotDelta.set(s, (slotDelta.get(s) ?? 0) + 1);
-                        pickedEndpoints.push(
-                          s.legs.length > 1
-                            ? { placementId: inst.id, portRef: s.portRef, connector: leg.index ?? lIdx + 1 }
-                            : leg.index !== undefined
-                              ? { placementId: inst.id, portRef: s.portRef, connector: leg.index }
-                              : { placementId: inst.id, portRef: s.portRef },
-                        );
-                        tookOnSlot = true;
-                        remNeed -= 1;
-                      }
-                      if (tookOnSlot) {
-                        allocatedLegs.push(s.leg);
+                      for (const s of matchingSlots) {
+                        if (remNeed <= 0) break;
+                        if (requirePairedPeer && (!s.peerPortRef || !s.peerLegs?.length)) continue;
+                        if (slotBaseTier(s, media) !== targetTier) continue;
+                        if (!allowShortReach && s.leg.reachM && s.leg.reachM > 0 && s.leg.reachM < fiberRunLen) continue;
+                        let tookOnSlot = false;
+                        for (let lIdx = 0; lIdx < s.legs.length && remNeed > 0; lIdx++) {
+                          const leg = s.legs[lIdx];
+                          const lk = `${inst.id}|${s.portRef}|${leg.index ?? ''}`;
+                          if (usedLegKeys.has(lk) || seenBoundKeys.has(lk) || takenLegKeys.has(lk)) continue;
+                          if (requirePairedPeer && !hasActivePassThroughPeer(inst.id, s, lIdx)) continue;
+                          takenLegKeys.add(lk);
+                          slotDelta.set(s, (slotDelta.get(s) ?? 0) + 1);
+                          pickedEndpoints.push(
+                            s.legs.length > 1
+                              ? { placementId: inst.id, portRef: s.portRef, connector: leg.index ?? lIdx + 1 }
+                              : leg.index !== undefined
+                                ? { placementId: inst.id, portRef: s.portRef, connector: leg.index }
+                                : { placementId: inst.id, portRef: s.portRef },
+                          );
+                          tookOnSlot = true;
+                          remNeed -= 1;
+                        }
+                        if (tookOnSlot) {
+                          allocatedLegs.push(s.leg);
+                        }
                       }
                     }
                   }
