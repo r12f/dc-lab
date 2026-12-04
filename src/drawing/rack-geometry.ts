@@ -38,20 +38,32 @@ const MIN_BODY_PX = 220;
 /** Inset of a side slot from its element box's left and right edges. */
 const SLOT_PAD = 3;
 
-function sideWidth(elements: SideElement[]): number {
-  return elements.reduce((n, e) => n + Math.max(12, e.widthMm * PX_PER_MM) + SIDE_GAP, 0);
+export interface RackGeometryExtra {
+  /** Extra vertical room above the rack frame for overhead cable bypass lanes (default 0). */
+  readonly topBand?: number;
+  /** Extra vertical room below the rack frame (above the dimension footer) for bottom cable bypass lanes (default 0). */
+  readonly bottomBand?: number;
+  /** Minimum inward gap width per side element id for vertical cable risers (default SIDE_GAP). */
+  readonly riserGaps?: ReadonlyMap<string, number>;
+}
+
+function sideWidth(elements: SideElement[], gapOf: (e: SideElement) => number): number {
+  return elements.reduce((n, e) => n + Math.max(12, e.widthMm * PX_PER_MM) + gapOf(e), 0);
 }
 
 /** `gutter`: room for cable lanes outside the rails on each side (Rack Designer); 0 = none. */
-export function rackGeometry(rack: RackTemplate, gutter = 0): RackGeometry {
+export function rackGeometry(rack: RackTemplate, gutter = 0, extra?: RackGeometryExtra): RackGeometry {
   const unitPx = 18;
+  const topBand = Math.max(0, extra?.topBand ?? 0);
+  const bottomBand = Math.max(0, extra?.bottomBand ?? 0);
+  const gapOf = (e: SideElement): number => Math.max(SIDE_GAP, extra?.riserGaps?.get(e.id) ?? SIDE_GAP);
   const left = elementsOn(rack.sideElements, 'left');
   const right = elementsOn(rack.sideElements, 'right');
   const bodyOuter = Math.max(MIN_BODY_PX + RAIL_W * 2, rack.widthMm * PX_PER_MM);
   const bodyW = bodyOuter - RAIL_W * 2;
-  const originX = sideWidth(left) + gutter;
+  const originX = sideWidth(left, gapOf) + gutter;
   // Title (y 14) and subtitle (y 30) above; side element names sit 8px over the body — keep them clear.
-  const originY = 60;
+  const originY = 60 + topBand;
   const bodyH = rack.units * unitPx;
 
   const sideBoxes: SideElementBox[] = [];
@@ -62,8 +74,9 @@ export function rackGeometry(rack: RackTemplate, gutter = 0): RackGeometry {
     // Ordered from the body outward.
     let edge = side === 'left' ? originX - gutter : originX + bodyOuter + gutter;
     for (const element of list) {
+      const gap = gapOf(element);
       const w = Math.max(12, element.widthMm * PX_PER_MM);
-      const x = side === 'left' ? edge - SIDE_GAP - w : edge + SIDE_GAP;
+      const x = side === 'left' ? edge - gap - w : edge + gap;
       sideBoxes.push({ element, x, y: originY - 4, w, h: bodyH + 8, slots: element.slots.map((s) => slotRect(x, w, s)) });
       edge = side === 'left' ? x : x + w;
     }
@@ -73,8 +86,8 @@ export function rackGeometry(rack: RackTemplate, gutter = 0): RackGeometry {
 
   return {
     unitPx, railW: RAIL_W, bodyW, originX, originY, bodyH, sideBoxes, gutter,
-    width: originX + bodyOuter + gutter + sideWidth(right),
-    height: originY + bodyH + 30,
+    width: originX + bodyOuter + gutter + sideWidth(right, gapOf),
+    height: originY + bodyH + 30 + bottomBand,
   };
 }
 

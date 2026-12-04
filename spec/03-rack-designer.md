@@ -191,7 +191,7 @@ overlaps no rack device gets its own row in top-unit order. E.g. a left panel at
 2RU switch at RU 35–36: `[PL1][SW1][PR1]`.
 
 **Elevation cables**: when no cable is drawn (none, or all hidden by the Devices / Cables filters) the channels are dropped too; runs use a cable channel (gutter) outside the rails on each side, between the frame and the side elements,
-so the unit numbers on the rails stay visible; stubs leave each device near its top edge.
+so the unit numbers on the rails stay visible; stubs leave each device near its top edge. When a side-mounted endpoint is separated from its chosen side channel by an inner side bay or by the rack frame (an outer sidepod beside a PDU bay, or a side device routed to the opposite side channel), its stub rises in the vertical gap next to its own bay and crosses in the clear band above or below the bays and rails (whichever end is closer; intra-bay loops stay in that bay's riser gap), widening the riser gap and bypass band with the link count so cables never cut across intervening bays, device faceplates, labels, or rail unit numbers.
 
 **Duplicate device**: next to the toolbar's ✕ Delete button, an icon-only ⧉ button (Ctrl+D; tooltip names the device) copies the device selected in the
 Elevation view (disabled in the Cabling view and while a cable run is selected) — same item, height, breakout profile and port settings — with the next free label (SW1 -> SW2), mounted

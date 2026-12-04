@@ -44,7 +44,7 @@ export function RackFrame({ rack, geo, title, subtitle, children, selectedElemen
           onClick={onElementClick && (() => onElementClick(b.element.id))} />
       ))}
       {children}
-      <text x={geo.width / 2} y={geo.originY + bodyH + 22} fontSize={10} textAnchor="middle" fill={paint.inkMuted}>
+      <text x={geo.width / 2} y={geo.height - 8} fontSize={10} textAnchor="middle" fill={paint.inkMuted}>
         {`${rack.units}${rack.unitSystem} · ${rack.widthMm}x${rack.depthMm}x${rack.heightMm} mm`}
       </text>
     </g>
