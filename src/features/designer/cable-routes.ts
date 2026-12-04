@@ -49,8 +49,9 @@ function rackFaceOfGroup(placement: Placement, groupFace: PortFace): PortFace {
 
 /**
  * Rack face a cable end is on: its port group's face (or sole cable-port face when `portRef` is unbound), flipped for a
- * rear-mounted device; a device in a rear-only side element open to one face only (PDU bay: rear) is on that face.
- * Undefined when unknown (unbound on a dual-face device without run context) or for `both`-face side elements.
+ * rear-mounted device; a device in a single-face side element (PDU bay: rear; patch-panel holder: front) is on that
+ * face, while a `both`-face side element (sidepod) uses the port group's face. Undefined when unknown (unbound on a
+ * dual-face device without run context, or missing placement / side element / port group).
  */
 export function endpointFace(lib: Library, design: RackDesign, ep: CableEndpoint): PortFace | undefined {
   const p = findPlacementInstance(lib, design, ep.placementId) ?? resolveBasePlacement(design, ep.placementId);
@@ -58,7 +59,8 @@ export function endpointFace(lib: Library, design: RackDesign, ep: CableEndpoint
   if (p.mount.kind === 'side') {
     const id = p.mount.elementId;
     const el = lib.racks.get(design.templateId)?.sideElements.find((e) => e.id === id);
-    return !el || el.faces === 'both' ? undefined : onFace(el, 'front') ? 'front' : 'rear';
+    if (!el) return undefined;
+    if (el.faces !== 'both') return onFace(el, 'front') ? 'front' : 'rear';
   }
   const d = placedDevice(lib, design, p);
   if (!d) return undefined;
@@ -88,7 +90,8 @@ function unresolvedEndpointFaces(
   if (p.mount.kind === 'side') {
     const id = p.mount.elementId;
     const el = lib.racks.get(design.templateId)?.sideElements.find((e) => e.id === id);
-    return !el || el.faces === 'both' ? [] : [onFace(el, 'front') ? 'front' : 'rear'];
+    if (!el) return [];
+    if (el.faces !== 'both') return [onFace(el, 'front') ? 'front' : 'rear'];
   }
   const d = placedDevice(lib, design, p);
   if (!d) return [];
@@ -135,7 +138,7 @@ function unresolvedEndpointFaces(
   if (allGroups.length > 0) {
     return [...new Set(allGroups.map((g) => rackFaceOfGroup(p, g.face)))];
   }
-  return [p.mount.face];
+  return p.mount.kind === 'rack' ? [p.mount.face] : ['front', 'rear'];
 }
 
 /** Groups the design's cable runs into links: one per set of physical device instances joined, side channel and faces. */
@@ -181,12 +184,12 @@ export function cableLinks(lib: Library, design: RackDesign, filter?: ViewFilter
     } else {
       const rawEps = [...run.from, ...run.to];
       ids = [...new Set(rawEps.map((e) => e.placementId).filter(Boolean))].sort();
-      const hasUnboundOrUnknownRackPort = rawEps.some((e) => {
+      const hasUnboundOrUnknownPort = rawEps.some((e) => {
         if (!e.portRef) return true;
         const p = findPlacementInstance(lib, design, e.placementId) ?? resolveBasePlacement(design, e.placementId);
-        return p?.mount.kind === 'rack' && !endpointFace(lib, design, e);
+        return !!p && !endpointFace(lib, design, e);
       });
-      if (hasUnboundOrUnknownRackPort) {
+      if (hasUnboundOrUnknownPort) {
         const orient = cableRunEndOrientation(lib, design, run);
         faces = [
           ...new Set([
