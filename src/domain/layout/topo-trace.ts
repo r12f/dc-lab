@@ -16,10 +16,15 @@ import {
 import { placedDevice } from '../design/sizing';
 import { unitsIn } from '../units';
 import { CATEGORY_TRAITS } from '../device/categories';
-import { cableConnectorPairs, cablePairs } from '../optics/fiber-map';
+import {
+  cableConnectorPairs,
+  cableConnectorSpans,
+  cablePairs,
+  type CableConnectorSpan,
+} from '../optics/fiber-map';
 import { crossCableEndOrientation, pruneCrossCables } from './cross-cables';
 
-export { cableConnectorPairs, cablePairs };
+export { cableConnectorPairs, cableConnectorSpans, cablePairs, type CableConnectorSpan };
 
 /** A port of a device in a rack of the layout. */
 export interface TracePort { assignmentId: string; placementId: string; portRef: string; connector?: number }
@@ -244,11 +249,68 @@ interface RunSnap {
   toSnap: EndpointSnap[];
 }
 
+interface LinkSpan {
+  readonly unit: 'fiber' | 'norm';
+  readonly aLo: number;
+  readonly aHi: number;
+  readonly aTotal: number;
+  readonly bLo: number;
+  readonly bHi: number;
+  readonly bTotal: number;
+}
+
+const FULL_NORM_SPAN: LinkSpan = {
+  unit: 'norm',
+  aLo: 0,
+  aHi: 1,
+  aTotal: 1,
+  bLo: 0,
+  bHi: 1,
+  bTotal: 1,
+};
+
+function toLinkSpan(s: CableConnectorSpan): LinkSpan {
+  if (
+    s.unit === 'norm' &&
+    s.fromLo === 0 &&
+    s.fromHi === 1 &&
+    s.fromTotal === 1 &&
+    s.toLo === 0 &&
+    s.toHi === 1 &&
+    s.toTotal === 1
+  ) {
+    return FULL_NORM_SPAN;
+  }
+  return {
+    unit: s.unit,
+    aLo: s.fromLo,
+    aHi: s.fromHi,
+    aTotal: s.fromTotal,
+    bLo: s.toLo,
+    bHi: s.toHi,
+    bTotal: s.toTotal,
+  };
+}
+
+function swapLinkSpan(s: LinkSpan): LinkSpan {
+  if (s === FULL_NORM_SPAN) return s;
+  return {
+    unit: s.unit,
+    aLo: s.bLo,
+    aHi: s.bHi,
+    aTotal: s.bTotal,
+    bLo: s.aLo,
+    bHi: s.aHi,
+    bTotal: s.aTotal,
+  };
+}
+
 interface DesignCableLinkTemplate {
   aSuffix: string;
   bSuffix: string;
   mediaId: string;
   runId: string;
+  span: LinkSpan;
 }
 
 interface DesignPassThroughPair {
@@ -481,11 +543,11 @@ class DesignTraceInfo {
     for (let aIdx = 0; aIdx < assemblies.length; aIdx++) {
       const asm = assemblies[aIdx];
       const m = this.lib.cableMedia.get(asm.mediaId);
-      const pairs = cableConnectorPairs(m, asm.from.length, asm.to.length, asm.fromSide ?? 'a');
-      for (let k = 0; k < pairs.length; k++) {
-        const [i, j] = pairs[k];
-        const x = asm.from[i];
-        const y = asm.to[j];
+      const spans = cableConnectorSpans(m, asm.from.length, asm.to.length, asm.fromSide ?? 'a');
+      for (let k = 0; k < spans.length; k++) {
+        const sp = spans[k];
+        const x = asm.from[sp.fromIndex];
+        const y = asm.to[sp.toIndex];
         if (!x?.portRef || !y?.portRef) continue;
         if (!this.endpointExists(x) || !this.endpointExists(y)) continue;
         const aSuffix = this.endSuffix(x);
@@ -494,7 +556,7 @@ class DesignTraceInfo {
         const dk = canonLinkKey(aSuffix, bSuffix, 'cable');
         if (seen.has(dk)) continue;
         seen.add(dk);
-        out.push({ aSuffix, bSuffix, mediaId: asm.mediaId, runId: asm.id });
+        out.push({ aSuffix, bSuffix, mediaId: asm.mediaId, runId: asm.id, span: toLinkSpan(sp) });
       }
     }
     this.inRackLinksCache = out;
@@ -1025,16 +1087,18 @@ function buildSubgraph(
   ctx: LayoutTraceContext,
   soloSides: readonly ReadonlySet<string>[] = [],
   rackScope?: ReadonlySet<string>,
-): { adj: Adj; links: TraceLink[] } {
+): { adj: Adj; links: TraceLink[]; spans: Map<TraceLink, LinkSpan> } {
   const adj: Adj = new Map();
   const links: TraceLink[] = [];
+  const spans = new Map<TraceLink, LinkSpan>();
   const seen = new Set<string>();
-  const add = (link: TraceLink) => {
+  const add = (link: TraceLink, span?: LinkSpan) => {
     if (link.a === link.b) return;
     const k = canonLinkKey(link.a, link.b, link.kind);
     if (seen.has(k)) return;
     seen.add(k);
     links.push(link);
+    if (span) spans.set(link, span);
     let la = adj.get(link.a);
     if (!la) {
       la = [];
@@ -1064,13 +1128,16 @@ function buildSubgraph(
     const inRack = dInfo.getInRackLinks();
     for (let i = 0; i < inRack.length; i++) {
       const t = inRack[i];
-      add({
-        kind: 'cable',
-        mediaId: t.mediaId,
-        cable: `${a.id}/${t.runId}`,
-        a: `${a.id}#${t.aSuffix}`,
-        b: `${a.id}#${t.bSuffix}`,
-      });
+      add(
+        {
+          kind: 'cable',
+          mediaId: t.mediaId,
+          cable: `${a.id}/${t.runId}`,
+          a: `${a.id}#${t.aSuffix}`,
+          b: `${a.id}#${t.bSuffix}`,
+        },
+        t.span,
+      );
     }
   }
 
@@ -1099,21 +1166,24 @@ function buildSubgraph(
       const infoB = ctx.designInfoForRack(ib);
       if (!infoA || !infoB) continue;
       const m = ctx.lib.cableMedia.get(c.mediaId);
-      const pairs = cableConnectorPairs(m, c.from.length, c.to.length, fromSide);
+      const cableSpans = cableConnectorSpans(m, c.from.length, c.to.length, fromSide);
       const cableId = `x/${c.id}`;
-      for (let k = 0; k < pairs.length; k++) {
-        const [i, j] = pairs[k];
-        const x = c.from[i];
-        const y = c.to[j];
+      for (let k = 0; k < cableSpans.length; k++) {
+        const sp = cableSpans[k];
+        const x = c.from[sp.fromIndex];
+        const y = c.to[sp.toIndex];
         if (!x?.portRef || !y?.portRef) continue;
         if (!infoA.endpointExists(x) || !infoB.endpointExists(y)) continue;
-        add({
-          kind: 'cross',
-          mediaId: c.mediaId,
-          cable: cableId,
-          a: `${ia}#${infoA.endSuffix(x)}`,
-          b: `${ib}#${infoB.endSuffix(y)}`,
-        });
+        add(
+          {
+            kind: 'cross',
+            mediaId: c.mediaId,
+            cable: cableId,
+            a: `${ia}#${infoA.endSuffix(x)}`,
+            b: `${ib}#${infoB.endSuffix(y)}`,
+          },
+          toLinkSpan(sp),
+        );
       }
     }
   }
@@ -1144,7 +1214,7 @@ function buildSubgraph(
       }
     }
   }
-  return { adj, links };
+  return { adj, links, spans };
 }
 
 /** Port graph of the whole layout: in-rack cables, cross-rack cables and active pass-through twins. */
@@ -1229,90 +1299,740 @@ function nodeFnCtx(ctx: LayoutTraceContext, pinnedDevices: ReadonlySet<string> =
   };
 }
 
-/**
- * Breadth-first walk from `start`: a port reached joins the set; reaching a device (any port of it) reaches all its
- * cabled ports, so the walk goes through switches and servers. A port already in the set is not walked again. Returns
- * the ports reached and every link walked.
- */
-function expand(adj: Adj, start: string[], nodeOf: NodeOf): { ports: Set<string>; links: TraceLink[] } {
-  const members = new Map<string, string[]>();
-  for (const k of adj.keys()) {
-    const n = nodeOf(k);
-    let list = members.get(n);
-    if (!list) {
-      list = [];
-      members.set(n, list);
-    }
-    list.push(k);
-  }
-  const ports = new Set<string>();
-  const nodes = new Set<string>();
-  const links = new Set<TraceLink>();
-  const queue: string[] = [];
-  const reach = (k: string) => {
-    if (ports.has(k)) return;
-    ports.add(k);
-    queue.push(k);
-    const n = nodeOf(k);
-    if (nodes.has(n)) return;
-    nodes.add(n);
-    const ms = members.get(n);
-    if (ms) for (let i = 0; i < ms.length; i++) reach(ms[i]);
+function passGroupLookupCtx(ctx: LayoutTraceContext | undefined): (portKey: string) => boolean {
+  if (!ctx) return () => false;
+  return (portKey: string) => {
+    const h1 = portKey.indexOf('#');
+    if (h1 < 0) return false;
+    const h2 = portKey.indexOf('#', h1 + 1);
+    if (h2 < 0) return false;
+    const aid = portKey.slice(0, h1);
+    const pid = portKey.slice(h1 + 1, h2);
+    const dInfo = ctx.designInfoForRack(aid);
+    const pl = dInfo?.byPlacementId.get(pid);
+    const d = pl ? ctx.lib.devices.get(pl.deviceId) : undefined;
+    return d ? getDeviceRoleInfo(d).passGroupIds.has(groupOfRef(portKey.slice(h2 + 1))) : false;
   };
-  for (let i = 0; i < start.length; i++) reach(start[i]);
-  for (let qi = 0; qi < queue.length; qi++) {
-    const u = queue[qi];
-    const edges = adj.get(u);
-    if (!edges) continue;
-    for (let i = 0; i < edges.length; i++) {
-      links.add(edges[i].link);
-      reach(edges[i].to);
+}
+
+function inferSpansFromLinks(
+  lib: Library,
+  links: readonly TraceLink[],
+  isPassPort: (portKey: string) => boolean,
+  baseSpans?: ReadonlyMap<TraceLink, LinkSpan>,
+): Map<TraceLink, LinkSpan> {
+  const out = new Map<TraceLink, LinkSpan>();
+  const byCable = new Map<string, TraceLink[]>();
+  for (let i = 0; i < links.length; i++) {
+    const l = links[i];
+    if (l.kind === 'pass') continue;
+    const known = baseSpans?.get(l);
+    if (known) {
+      out.set(l, known);
+      continue;
+    }
+    if (l.cable) {
+      let grp = byCable.get(l.cable);
+      if (!grp) {
+        grp = [];
+        byCable.set(l.cable, grp);
+      }
+      grp.push(l);
+    } else {
+      const m = l.mediaId ? lib.cableMedia.get(l.mediaId) : undefined;
+      const s = m ? cableConnectorSpans(m, 1, 1, 'a')[0] : undefined;
+      out.set(l, s ? toLinkSpan(s) : FULL_NORM_SPAN);
     }
   }
-  return { ports, links: [...links] };
+  for (const grp of byCable.values()) {
+    const mediaId = grp[0].mediaId;
+    const m = mediaId ? lib.cableMedia.get(mediaId) : undefined;
+    if (grp.length === 1) {
+      const l = grp[0];
+      let fromSide: 'a' | 'b' = 'a';
+      if (m && m.ends.a.count !== m.ends.b.count) {
+        const pa = isPassPort(l.a);
+        const pb = isPassPort(l.b);
+        if (pb && !pa && m.ends.a.count < m.ends.b.count) fromSide = 'b';
+        else if (pa && !pb && m.ends.b.count < m.ends.a.count) fromSide = 'b';
+      }
+      const s = m ? cableConnectorSpans(m, 1, 1, fromSide)[0] : undefined;
+      out.set(l, s ? toLinkSpan(s) : FULL_NORM_SPAN);
+      continue;
+    }
+    let as: string[] = [];
+    let bs: string[] = [];
+    const aSet = new Set<string>();
+    const bSet = new Set<string>();
+    for (let i = 0; i < grp.length; i++) {
+      const { a, b } = grp[i];
+      if (!aSet.has(a)) {
+        aSet.add(a);
+        as.push(a);
+      }
+      if (!bSet.has(b)) {
+        bSet.add(b);
+        bs.push(b);
+      }
+    }
+    let mixedSides = false;
+    for (let i = 0; i < as.length; i++) {
+      if (bSet.has(as[i])) {
+        mixedSides = true;
+        break;
+      }
+    }
+    if (mixedSides) {
+      const deg = new Map<string, number>();
+      for (let i = 0; i < grp.length; i++) {
+        deg.set(grp[i].a, (deg.get(grp[i].a) ?? 0) + 1);
+        deg.set(grp[i].b, (deg.get(grp[i].b) ?? 0) + 1);
+      }
+      as = [];
+      bs = [];
+      aSet.clear();
+      bSet.clear();
+      for (let i = 0; i < grp.length; i++) {
+        const { a, b } = grp[i];
+        const da = deg.get(a) ?? 1;
+        const db = deg.get(b) ?? 1;
+        const [u, v] = db > da ? [b, a] : [a, b];
+        if (!aSet.has(u)) {
+          aSet.add(u);
+          as.push(u);
+        }
+        if (!bSet.has(v)) {
+          bSet.add(v);
+          bs.push(v);
+        }
+      }
+    }
+    let fromSide: 'a' | 'b' = 'a';
+    if (m) {
+      const aFits = as.length <= m.ends.a.count && bs.length <= m.ends.b.count;
+      const bFits = as.length <= m.ends.b.count && bs.length <= m.ends.a.count;
+      if (!aFits && bFits) fromSide = 'b';
+    }
+    const spans = cableConnectorSpans(m, as.length, bs.length, fromSide);
+    const pairSpan = new Map<string, LinkSpan>();
+    for (let k = 0; k < spans.length; k++) {
+      const sp = spans[k];
+      pairSpan.set(`${as[sp.fromIndex]}\0${bs[sp.toIndex]}`, toLinkSpan(sp));
+    }
+    for (let i = 0; i < grp.length; i++) {
+      const l = grp[i];
+      const direct = pairSpan.get(`${l.a}\0${l.b}`);
+      if (direct) {
+        out.set(l, direct);
+        continue;
+      }
+      const flipped = pairSpan.get(`${l.b}\0${l.a}`);
+      if (flipped) {
+        out.set(l, swapLinkSpan(flipped));
+        continue;
+      }
+      const fallback = m ? cableConnectorSpans(m, 1, 1, fromSide)[0] : undefined;
+      out.set(l, fallback ? toLinkSpan(fallback) : FULL_NORM_SPAN);
+    }
+  }
+  return out;
+}
+
+interface PassChannelPartition {
+  readonly intervalsByPort: ReadonlyMap<string, readonly (readonly [number, number])[]>;
+  effectiveSpan(l: TraceLink): LinkSpan;
+}
+
+const LANE_EPS = 1e-9;
+const MAX_PORT_CUTS = 64;
+
+function findIntervalIndex(intervals: readonly (readonly [number, number])[], mid: number): number {
+  for (let i = 0; i < intervals.length; i++) {
+    const iv = intervals[i];
+    if (mid > iv[0] && mid < iv[1]) return i;
+  }
+  return -1;
 }
 
 /**
- * Distance from the nodes of `start` to every node reached, counted in DEVICES crossed (node-weighted, 0-1 breadth
- * first): pass-through ports and the nodes of the two sides themselves weigh 0, so SW -> FH -> trunk -> FH -> SW is
- * one hop, as on the drawing.
+ * Splits every pass-through port in `passPorts` into elementary non-overlapping fiber/lane intervals `[lo, hi)`
+ * propagated across `pass` twins and pass-to-pass trunks so multi-end breakouts (`1:2` Y-cables, `1:4` breakouts,
+ * `10x -> 20x` trunks, conversion trunks, shuffles) preserve per-leg fiber continuity without cross-leg leakage.
  */
-function hops(adj: Adj, start: string[], nodeOf: NodeOf, free: ReadonlySet<string>): Map<string, number> {
-  const members = new Map<string, string[]>();
-  for (const k of adj.keys()) {
-    const n = nodeOf(k);
-    let list = members.get(n);
+function partitionPassThroughChannels(
+  links: readonly TraceLink[],
+  spanOf: ReadonlyMap<TraceLink, LinkSpan>,
+  passPorts: ReadonlySet<string>,
+): PassChannelPartition {
+  const intervalsByPort = new Map<string, readonly (readonly [number, number])[]>();
+  if (!passPorts.size) {
+    return {
+      intervalsByPort,
+      effectiveSpan: (l) => spanOf.get(l) ?? FULL_NORM_SPAN,
+    };
+  }
+
+  // Normalize to `[0, 1)` within any pass-through component that touches a non-fiber (`'norm'`) link; pure optical
+  // components keep exact integer fiber coordinates `[0, F)`.
+  const parent = new Map<string, string>();
+  const find = (x: string): string => {
+    const p = parent.get(x) ?? x;
+    if (p === x) return x;
+    const r = find(p);
+    parent.set(x, r);
+    return r;
+  };
+  for (let i = 0; i < links.length; i++) {
+    const l = links[i];
+    if (passPorts.has(l.a) && passPorts.has(l.b)) parent.set(find(l.a), find(l.b));
+  }
+  const normRoots = new Set<string>();
+  for (let i = 0; i < links.length; i++) {
+    const l = links[i];
+    if (l.kind === 'pass') continue;
+    const pa = passPorts.has(l.a);
+    const pb = passPorts.has(l.b);
+    if (!pa && !pb) continue;
+    const raw = spanOf.get(l) ?? FULL_NORM_SPAN;
+    if (raw.unit === 'norm') {
+      if (pa) normRoots.add(find(l.a));
+      if (pb) normRoots.add(find(l.b));
+    }
+  }
+  const normPorts = new Set<string>();
+  if (normRoots.size) {
+    for (const p of passPorts) {
+      if (normRoots.has(find(p))) normPorts.add(p);
+    }
+  }
+
+  const effectiveSpan = (l: TraceLink): LinkSpan => {
+    const raw = spanOf.get(l) ?? FULL_NORM_SPAN;
+    if (raw.unit === 'norm' || !normPorts.size) return raw;
+    if (!normPorts.has(l.a) && !normPorts.has(l.b)) return raw;
+    const aTot = raw.aTotal > 0 ? raw.aTotal : 1;
+    const bTot = raw.bTotal > 0 ? raw.bTotal : 1;
+    return {
+      unit: 'norm',
+      aLo: raw.aLo / aTot,
+      aHi: raw.aHi / aTot,
+      aTotal: 1,
+      bLo: raw.bLo / bTot,
+      bHi: raw.bHi / bTot,
+      bTotal: 1,
+    };
+  };
+
+  interface CutTransferEdge {
+    readonly to: string;
+    readonly identity: boolean;
+    readonly uLo: number;
+    readonly uHi: number;
+    readonly vLo: number;
+    readonly vHi: number;
+  }
+
+  const cutsByPort = new Map<string, number[]>();
+  const addCut = (port: string, rawVal: number): boolean => {
+    if (!Number.isFinite(rawVal) || rawVal < -LANE_EPS) return false;
+    const val = rawVal < 0 ? 0 : rawVal;
+    let arr = cutsByPort.get(port);
+    if (!arr) {
+      arr = [];
+      cutsByPort.set(port, arr);
+    }
+    for (let i = 0; i < arr.length; i++) {
+      if (Math.abs(arr[i] - val) <= LANE_EPS) return false;
+    }
+    if (arr.length >= MAX_PORT_CUTS) return false;
+    arr.push(val);
+    return true;
+  };
+
+  const passAdj = new Map<string, CutTransferEdge[]>();
+  const pushTransfer = (u: string, edge: CutTransferEdge) => {
+    let list = passAdj.get(u);
     if (!list) {
       list = [];
-      members.set(n, list);
+      passAdj.set(u, list);
     }
-    list.push(k);
+    list.push(edge);
+  };
+
+  for (let i = 0; i < links.length; i++) {
+    const l = links[i];
+    const pa = passPorts.has(l.a);
+    const pb = passPorts.has(l.b);
+    if (!pa && !pb) continue;
+    if (l.kind === 'pass') {
+      if (pa && pb) {
+        pushTransfer(l.a, { to: l.b, identity: true, uLo: 0, uHi: 0, vLo: 0, vHi: 0 });
+        pushTransfer(l.b, { to: l.a, identity: true, uLo: 0, uHi: 0, vLo: 0, vHi: 0 });
+      }
+      continue;
+    }
+    const sp = effectiveSpan(l);
+    if (pa) {
+      addCut(l.a, 0);
+      addCut(l.a, sp.aLo);
+      addCut(l.a, sp.aHi);
+      addCut(l.a, sp.aTotal);
+    }
+    if (pb) {
+      addCut(l.b, 0);
+      addCut(l.b, sp.bLo);
+      addCut(l.b, sp.bHi);
+      addCut(l.b, sp.bTotal);
+    }
+    if (pa && pb) {
+      pushTransfer(l.a, { to: l.b, identity: false, uLo: sp.aLo, uHi: sp.aHi, vLo: sp.bLo, vHi: sp.bHi });
+      pushTransfer(l.b, { to: l.a, identity: false, uLo: sp.bLo, uHi: sp.bHi, vLo: sp.aLo, vHi: sp.aHi });
+    }
   }
-  const dist = new Map<string, number>();
-  const deque = new Deque<string>(start.length + 16);
-  for (const n of new Set(start.map(nodeOf))) {
-    dist.set(n, free.has(n) ? 0 : 1);
-    deque.push(n);
+
+  const inQueue = new Set<string>();
+  const queue: string[] = [];
+  for (const p of cutsByPort.keys()) {
+    inQueue.add(p);
+    queue.push(p);
   }
-  while (deque.length) {
-    const n = deque.shift()!;
-    const dn = dist.get(n)!;
-    const ms = members.get(n);
-    if (!ms) continue;
-    for (let i = 0; i < ms.length; i++) {
-      const edges = adj.get(ms[i]);
-      if (!edges) continue;
-      for (let j = 0; j < edges.length; j++) {
-        const m = nodeOf(edges[j].to);
-        const w = free.has(m) ? 0 : 1;
-        if (dn + w >= (dist.get(m) ?? Infinity)) continue;
-        dist.set(m, dn + w);
-        if (w === 0) deque.unshift(m);
-        else deque.push(m);
+  for (let qi = 0; qi < queue.length; qi++) {
+    const u = queue[qi];
+    inQueue.delete(u);
+    const uCuts = cutsByPort.get(u);
+    const edges = passAdj.get(u);
+    if (!uCuts || !edges) continue;
+    const snapLen = uCuts.length;
+    for (let eIdx = 0; eIdx < edges.length; eIdx++) {
+      const e = edges[eIdx];
+      let changed = false;
+      if (e.identity) {
+        for (let k = 0; k < snapLen; k++) {
+          if (addCut(e.to, uCuts[k])) changed = true;
+        }
+      } else {
+        const uSpan = e.uHi - e.uLo;
+        const vSpan = e.vHi - e.vLo;
+        if (uSpan > LANE_EPS && vSpan > LANE_EPS) {
+          for (let k = 0; k < snapLen; k++) {
+            const x = uCuts[k];
+            if (x < e.uLo - LANE_EPS || x > e.uHi + LANE_EPS) continue;
+            const cx = x <= e.uLo + LANE_EPS ? e.uLo : x >= e.uHi - LANE_EPS ? e.uHi : x;
+            const y = uSpan === vSpan ? e.vLo + (cx - e.uLo) : e.vLo + ((cx - e.uLo) * vSpan) / uSpan;
+            if (addCut(e.to, y)) changed = true;
+          }
+        }
+      }
+      if (changed && !inQueue.has(e.to)) {
+        inQueue.add(e.to);
+        queue.push(e.to);
       }
     }
   }
-  return dist;
+
+  const unitFallback: readonly (readonly [number, number])[] = [[0, 1]];
+  for (const p of passPorts) {
+    const cuts = cutsByPort.get(p);
+    if (!cuts || cuts.length < 2) {
+      intervalsByPort.set(p, unitFallback);
+      continue;
+    }
+    cuts.sort((a, b) => a - b);
+    const iv: [number, number][] = [];
+    let prev = cuts[0];
+    for (let i = 1; i < cuts.length; i++) {
+      if (cuts[i] - prev > LANE_EPS) {
+        iv.push([prev, cuts[i]]);
+        prev = cuts[i];
+      }
+    }
+    intervalsByPort.set(p, iv.length ? iv : unitFallback);
+  }
+
+  return { intervalsByPort, effectiveSpan };
+}
+
+/**
+ * Directed involution-symmetric (`dual(s) = s ^ 1`) state graph over devices, endpoint ports, and elementary
+ * pass-through fiber/lane channels:
+ * - For every entity `id`, state `2 * id` is its `enter` / `afterCable` state and `2 * id + 1` is its `leave` / `afterPass` state.
+ * - `cable` / `cross` links step `(2 * u + 1) -> (2 * v)` and `(2 * v + 1) -> (2 * u)` (cost 0).
+ * - `pass` links step `(2 * p) -> (2 * q + 1)` and `(2 * q) -> (2 * p + 1)` (cost 0), enforcing face alternation so
+ *   a signal entering a pass-through port from a cable must cross the panel to its opposite-face twin and can never
+ *   hairpin across sibling breakout legs on the same face.
+ * - Active transit devices (`entityKind === 0`) have internal fabric arc `(2 * dev) -> (2 * dev + 1)` (cost 1 unless free);
+ *   endpoint ports (`entityKind === 1`) and pass-through channels (`entityKind === 2 | 3`) do not.
+ */
+interface TraceStateGraph {
+  readonly numEntities: number;
+  readonly numStates: number;
+  entitiesOfPorts(ports: readonly string[]): number[];
+  expandFrom(startPorts: readonly string[]): { visited: Uint8Array; links: TraceLink[] };
+  shortestPathLinks(startPorts: readonly string[], endPorts: readonly string[]): TraceLink[];
+  deviceColumnDistances(startPorts: readonly string[], col: Map<string, number>): void;
+}
+
+const TRACE_DIST_INF = 0x3fffffff;
+
+function buildTraceStateGraph(
+  links: readonly TraceLink[],
+  spanOf: ReadonlyMap<TraceLink, LinkSpan>,
+  nodeOf: NodeOf,
+  isModelPass: (portKey: string) => boolean,
+): TraceStateGraph {
+  const passPorts = new Set<string>();
+  const activePassPorts = new Set<string>();
+  for (let i = 0; i < links.length; i++) {
+    const l = links[i];
+    if (l.kind === 'pass') {
+      passPorts.add(l.a);
+      passPorts.add(l.b);
+      activePassPorts.add(l.a);
+      activePassPorts.add(l.b);
+      continue;
+    }
+    if (isModelPass(l.a)) passPorts.add(l.a);
+    if (isModelPass(l.b)) passPorts.add(l.b);
+  }
+
+  const partition = partitionPassThroughChannels(links, spanOf, passPorts);
+  let numEntities = 0;
+  // 0 = transit device, 1 = endpoint port, 2 = single-face pass-through port, 3 = active pass-through port (`kind === 'pass'`)
+  const entityKinds: number[] = [];
+  const entityDevKeys: string[] = [];
+  const nonPassEntityByNode = new Map<string, number>();
+  const passEntityBaseByPort = new Map<string, { baseId: number; count: number }>();
+
+  for (const [p, iv] of partition.intervalsByPort) {
+    const baseId = numEntities;
+    const kind = activePassPorts.has(p) ? 3 : 2;
+    const dk = deviceKey(p);
+    for (let m = 0; m < iv.length; m++) {
+      numEntities++;
+      entityKinds.push(kind);
+      entityDevKeys.push(dk);
+    }
+    passEntityBaseByPort.set(p, { baseId, count: iv.length });
+  }
+
+  const getNonPassEntity = (portKey: string): number => {
+    const n = nodeOf(portKey);
+    let id = nonPassEntityByNode.get(n);
+    if (id === undefined) {
+      id = numEntities++;
+      nonPassEntityByNode.set(n, id);
+      const isTransit = n !== portKey;
+      entityKinds.push(isTransit ? 0 : 1);
+      entityDevKeys.push(isTransit ? n : deviceKey(portKey));
+    }
+    return id;
+  };
+
+  for (let i = 0; i < links.length; i++) {
+    const l = links[i];
+    if (!passPorts.has(l.a)) getNonPassEntity(l.a);
+    if (!passPorts.has(l.b)) getNonPassEntity(l.b);
+  }
+
+  const arcSrc: number[] = [];
+  const arcDst: number[] = [];
+  const arcLinkIdx: number[] = [];
+  const pushArc = (src: number, dst: number, linkIdx: number) => {
+    arcSrc.push(src);
+    arcDst.push(dst);
+    arcLinkIdx.push(linkIdx);
+  };
+
+  for (let id = 0; id < numEntities; id++) {
+    if (entityKinds[id] === 0) {
+      pushArc(2 * id, 2 * id + 1, -1);
+    }
+  }
+
+  for (let linkIdx = 0; linkIdx < links.length; linkIdx++) {
+    const l = links[linkIdx];
+    if (l.kind === 'pass') {
+      const pa = passEntityBaseByPort.get(l.a);
+      const pb = passEntityBaseByPort.get(l.b);
+      const ivA = partition.intervalsByPort.get(l.a);
+      const ivB = partition.intervalsByPort.get(l.b);
+      if (!pa || !pb || !ivA || !ivB) continue;
+      for (let mA = 0; mA < ivA.length; mA++) {
+        const mid = (ivA[mA][0] + ivA[mA][1]) * 0.5;
+        const mB = findIntervalIndex(ivB, mid);
+        if (mB >= 0) {
+          const idA = pa.baseId + mA;
+          const idB = pb.baseId + mB;
+          pushArc(2 * idA, 2 * idB + 1, linkIdx);
+          pushArc(2 * idB, 2 * idA + 1, linkIdx);
+        }
+      }
+      continue;
+    }
+
+    const isA = passPorts.has(l.a);
+    const isB = passPorts.has(l.b);
+    if (!isA && !isB) {
+      const idA = getNonPassEntity(l.a);
+      const idB = getNonPassEntity(l.b);
+      pushArc(2 * idA + 1, 2 * idB, linkIdx);
+      pushArc(2 * idB + 1, 2 * idA, linkIdx);
+    } else if (isA && !isB) {
+      const sp = partition.effectiveSpan(l);
+      const pa = passEntityBaseByPort.get(l.a)!;
+      const ivA = partition.intervalsByPort.get(l.a)!;
+      const idB = getNonPassEntity(l.b);
+      for (let mA = 0; mA < ivA.length; mA++) {
+        const mid = (ivA[mA][0] + ivA[mA][1]) * 0.5;
+        if (mid > sp.aLo && mid < sp.aHi) {
+          const idA = pa.baseId + mA;
+          pushArc(2 * idA + 1, 2 * idB, linkIdx);
+          pushArc(2 * idB + 1, 2 * idA, linkIdx);
+        }
+      }
+    } else if (!isA && isB) {
+      const sp = partition.effectiveSpan(l);
+      const pb = passEntityBaseByPort.get(l.b)!;
+      const ivB = partition.intervalsByPort.get(l.b)!;
+      const idA = getNonPassEntity(l.a);
+      for (let mB = 0; mB < ivB.length; mB++) {
+        const mid = (ivB[mB][0] + ivB[mB][1]) * 0.5;
+        if (mid > sp.bLo && mid < sp.bHi) {
+          const idB = pb.baseId + mB;
+          pushArc(2 * idA + 1, 2 * idB, linkIdx);
+          pushArc(2 * idB + 1, 2 * idA, linkIdx);
+        }
+      }
+    } else {
+      const sp = partition.effectiveSpan(l);
+      const aSpan = sp.aHi - sp.aLo;
+      const bSpan = sp.bHi - sp.bLo;
+      if (aSpan <= LANE_EPS || bSpan <= LANE_EPS) continue;
+      const pa = passEntityBaseByPort.get(l.a)!;
+      const ivA = partition.intervalsByPort.get(l.a)!;
+      const pb = passEntityBaseByPort.get(l.b)!;
+      const ivB = partition.intervalsByPort.get(l.b)!;
+      for (let mA = 0; mA < ivA.length; mA++) {
+        const midA = (ivA[mA][0] + ivA[mA][1]) * 0.5;
+        if (midA > sp.aLo && midA < sp.aHi) {
+          const midB = aSpan === bSpan ? sp.bLo + (midA - sp.aLo) : sp.bLo + ((midA - sp.aLo) * bSpan) / aSpan;
+          const mB = findIntervalIndex(ivB, midB);
+          if (mB >= 0) {
+            const idA = pa.baseId + mA;
+            const idB = pb.baseId + mB;
+            pushArc(2 * idA + 1, 2 * idB, linkIdx);
+            pushArc(2 * idB + 1, 2 * idA, linkIdx);
+          }
+        }
+      }
+    }
+  }
+
+  const numStates = numEntities * 2;
+  const head = new Int32Array(numStates);
+  head.fill(-1);
+  const nextArc = new Int32Array(arcSrc.length);
+  for (let e = arcSrc.length - 1; e >= 0; e--) {
+    const u = arcSrc[e];
+    nextArc[e] = head[u];
+    head[u] = e;
+  }
+
+  const entitiesOfPorts = (ports: readonly string[]): number[] => {
+    const seen = new Uint8Array(numEntities);
+    const out: number[] = [];
+    for (let i = 0; i < ports.length; i++) {
+      const k = ports[i];
+      const passInfo = passEntityBaseByPort.get(k);
+      if (passInfo) {
+        for (let m = 0; m < passInfo.count; m++) {
+          const id = passInfo.baseId + m;
+          if (!seen[id]) {
+            seen[id] = 1;
+            out.push(id);
+          }
+        }
+      } else {
+        const id = nonPassEntityByNode.get(nodeOf(k));
+        if (id !== undefined && !seen[id]) {
+          seen[id] = 1;
+          out.push(id);
+        }
+      }
+    }
+    return out;
+  };
+
+  return {
+    numEntities,
+    numStates,
+    entitiesOfPorts,
+
+    expandFrom(startPorts: readonly string[]) {
+      const visited = new Uint8Array(numStates);
+      const usedLink = new Uint8Array(links.length);
+      const queue = new Int32Array(numStates);
+      let qHead = 0;
+      let qTail = 0;
+      const startEntities = entitiesOfPorts(startPorts);
+      for (let i = 0; i < startEntities.length; i++) {
+        const s0 = 2 * startEntities[i];
+        const s1 = s0 + 1;
+        if (!visited[s0]) {
+          visited[s0] = 1;
+          queue[qTail++] = s0;
+        }
+        if (!visited[s1]) {
+          visited[s1] = 1;
+          queue[qTail++] = s1;
+        }
+      }
+      while (qHead < qTail) {
+        const u = queue[qHead++];
+        for (let e = head[u]; e >= 0; e = nextArc[e]) {
+          const li = arcLinkIdx[e];
+          if (li >= 0) usedLink[li] = 1;
+          const v = arcDst[e];
+          if (!visited[v]) {
+            visited[v] = 1;
+            queue[qTail++] = v;
+          }
+        }
+      }
+      const outLinks: TraceLink[] = [];
+      for (let i = 0; i < links.length; i++) {
+        if (usedLink[i]) outLinks.push(links[i]);
+      }
+      return { visited, links: outLinks };
+    },
+
+    shortestPathLinks(startPorts: readonly string[], endPorts: readonly string[]) {
+      if (!numStates) return [];
+      const startEntities = entitiesOfPorts(startPorts);
+      const endEntities = entitiesOfPorts(endPorts);
+      if (!startEntities.length || !endEntities.length) return [];
+
+      const freeEntity = new Uint8Array(numEntities);
+      for (let id = 0; id < numEntities; id++) {
+        if (entityKinds[id] === 3) freeEntity[id] = 1;
+      }
+      for (let i = 0; i < startEntities.length; i++) freeEntity[startEntities[i]] = 1;
+      for (let i = 0; i < endEntities.length; i++) freeEntity[endEntities[i]] = 1;
+
+      const run01Bfs = (seeds: readonly number[]): Int32Array => {
+        const dist = new Int32Array(numStates);
+        dist.fill(TRACE_DIST_INF);
+        const dq = new Deque<number>(seeds.length * 2 + 16);
+        for (let i = 0; i < seeds.length; i++) {
+          const s0 = 2 * seeds[i];
+          const s1 = s0 + 1;
+          if (dist[s0] !== 0) {
+            dist[s0] = 0;
+            dq.push(s0);
+          }
+          if (dist[s1] !== 0) {
+            dist[s1] = 0;
+            dq.push(s1);
+          }
+        }
+        while (dq.length) {
+          const u = dq.shift()!;
+          const du = dist[u];
+          for (let e = head[u]; e >= 0; e = nextArc[e]) {
+            const li = arcLinkIdx[e];
+            const w = li < 0 && !freeEntity[u >> 1] ? 1 : 0;
+            const v = arcDst[e];
+            const nd = du + w;
+            if (nd >= dist[v]) continue;
+            dist[v] = nd;
+            if (w === 0) dq.unshift(v);
+            else dq.push(v);
+          }
+        }
+        return dist;
+      };
+
+      const dA = run01Bfs(startEntities);
+      let goal = TRACE_DIST_INF;
+      for (let i = 0; i < endEntities.length; i++) {
+        const id = endEntities[i];
+        if (dA[2 * id] < goal) goal = dA[2 * id];
+        if (dA[2 * id + 1] < goal) goal = dA[2 * id + 1];
+      }
+      if (goal >= TRACE_DIST_INF) return [];
+
+      const dB = run01Bfs(endEntities);
+      const usedLink = new Uint8Array(links.length);
+      for (let e = 0; e < arcSrc.length; e++) {
+        const li = arcLinkIdx[e];
+        if (li < 0 || usedLink[li]) continue;
+        const da = dA[arcSrc[e]];
+        const db = dB[arcDst[e] ^ 1];
+        if (da < TRACE_DIST_INF && db < TRACE_DIST_INF && da + db === goal) {
+          usedLink[li] = 1;
+        }
+      }
+
+      // Inside each side, everything cabled within it is shown too (a rack side's servers behind its fiber housing):
+      // the path reaches the side's nearest port, the side's own links show how it fans out to the rest.
+      const sideA = new Set(startPorts);
+      const sideB = new Set(endPorts);
+      const out: TraceLink[] = [];
+      for (let i = 0; i < links.length; i++) {
+        const l = links[i];
+        if (usedLink[i] || (sideA.has(l.a) && sideA.has(l.b)) || (sideB.has(l.a) && sideB.has(l.b))) {
+          out.push(l);
+        }
+      }
+      return out;
+    },
+
+    deviceColumnDistances(startPorts: readonly string[], col: Map<string, number>) {
+      if (!numStates) return;
+      const startEntities = entitiesOfPorts(startPorts);
+      if (!startEntities.length) return;
+      const isStart = new Uint8Array(numEntities);
+      const dist = new Int32Array(numStates);
+      dist.fill(TRACE_DIST_INF);
+      const dq = new Deque<number>(startEntities.length * 2 + 16);
+      for (let i = 0; i < startEntities.length; i++) {
+        const id = startEntities[i];
+        isStart[id] = 1;
+        const s0 = 2 * id;
+        const s1 = s0 + 1;
+        if (dist[s0] !== 0) {
+          dist[s0] = 0;
+          dq.push(s0);
+        }
+        if (dist[s1] !== 0) {
+          dist[s1] = 0;
+          dq.push(s1);
+        }
+      }
+      while (dq.length) {
+        const u = dq.shift()!;
+        const du = dist[u];
+        for (let e = head[u]; e >= 0; e = nextArc[e]) {
+          const li = arcLinkIdx[e];
+          const v = arcDst[e];
+          const dstId = v >> 1;
+          const wm = li < 0 || links[li].kind === 'pass' || entityKinds[dstId] === 3 || isStart[dstId] ? 0 : 1;
+          const nd = du + wm;
+          if (nd >= dist[v]) continue;
+          dist[v] = nd;
+          if (wm === 0) dq.unshift(v);
+          else dq.push(v);
+        }
+      }
+      for (let id = 0; id < numEntities; id++) {
+        const best = dist[2 * id] < dist[2 * id + 1] ? dist[2 * id] : dist[2 * id + 1];
+        if (best >= TRACE_DIST_INF) continue;
+        const dk = entityDevKeys[id];
+        const prev = col.get(dk);
+        if (prev !== undefined && best < prev) col.set(dk, best);
+      }
+    },
+  };
 }
 
 function reachableRacksFrom(ctx: LayoutTraceContext, startRackId: string): Set<string> {
@@ -1359,45 +2079,12 @@ function traceTopologyWithCtx(
   const soloSides: ReadonlySet<string>[] = [];
   if (a.ports?.length) soloSides.push(new Set(start));
   if (b?.ports?.length && end) soloSides.push(new Set(end));
-  const { adj, links: subgraphLinks } = buildSubgraph(ctx, soloSides, reachable);
+  const { links: subgraphLinks, spans } = buildSubgraph(ctx, soloSides, reachable);
   const pinned = pinnedDevicesForCtx(ctx, [a, b]);
   const nodeOf = nodeFnCtx(ctx, pinned);
-  if (!b || !end) return { start, links: expand(adj, start, nodeOf).links };
-
-  const free = new Set<string>();
-  for (let i = 0; i < subgraphLinks.length; i++) {
-    const l = subgraphLinks[i];
-    if (l.kind === 'pass') {
-      free.add(l.a);
-      free.add(l.b);
-    }
-  }
-  for (let i = 0; i < start.length; i++) free.add(nodeOf(start[i]));
-  for (let i = 0; i < end.length; i++) free.add(nodeOf(end[i]));
-
-  const dA = hops(adj, start, nodeOf, free);
-  const dB = hops(adj, end, nodeOf, free);
-  let goal = Infinity;
-  for (const n of new Set(end.map(nodeOf))) {
-    const d = dA.get(n) ?? Infinity;
-    if (d < goal) goal = d;
-  }
-  // A link u-v is on a shortest path when the devices crossed from A up to u plus from v on to B add up to the goal.
-  if (!Number.isFinite(goal)) return { start, links: [] };
-  // Inside each side, everything cabled within it is shown too (a rack side's servers behind its fiber housing):
-  // the path reaches the side's nearest port, the side's own links show how it fans out to the rest.
-  const sideA = new Set(start);
-  const sideB = new Set(end);
-  const seen = new Set<TraceLink>();
-  for (let i = 0; i < subgraphLinks.length; i++) {
-    const l = subgraphLinks[i];
-    const u = nodeOf(l.a);
-    const v = nodeOf(l.b);
-    const on = (x: string, y: string) => (dA.get(x) ?? Infinity) + (dB.get(y) ?? Infinity) === goal;
-    const within = (s: Set<string>) => s.has(l.a) && s.has(l.b);
-    if (on(u, v) || on(v, u) || within(sideA) || within(sideB)) seen.add(l);
-  }
-  return { start, links: [...seen] };
+  const stateGraph = buildTraceStateGraph(subgraphLinks, spans, nodeOf, passGroupLookupCtx(ctx));
+  if (!b || !end) return { start, links: stateGraph.expandFrom(start).links };
+  return { start, links: stateGraph.shortestPathLinks(start, end) };
 }
 
 /**
@@ -1866,29 +2553,15 @@ export function layoutTraceHeader(lib: Library, d: TraceDrawing, heading: string
 /** Rack blocks with more devices than this start collapsed. */
 export const TRACE_COLLAPSE_OVER = 8;
 
-function passGroupLookupCtx(ctx: LayoutTraceContext | undefined): (portKey: string) => boolean {
-  if (!ctx) return () => false;
-  return (portKey: string) => {
-    const h1 = portKey.indexOf('#');
-    if (h1 < 0) return false;
-    const h2 = portKey.indexOf('#', h1 + 1);
-    if (h2 < 0) return false;
-    const aid = portKey.slice(0, h1);
-    const pid = portKey.slice(h1 + 1, h2);
-    const dInfo = ctx.designInfoForRack(aid);
-    const pl = dInfo?.byPlacementId.get(pid);
-    const d = pl ? ctx.lib.devices.get(pl.deviceId) : undefined;
-    return d ? getDeviceRoleInfo(d).passGroupIds.has(groupOfRef(portKey.slice(h2 + 1))) : false;
-  };
-}
-
-function bypassPassThroughWithLookup(
+function bypassPassThroughWithSpans(
   lib: Library,
   links: TraceLink[],
   isModelPass: (portKey: string) => boolean,
+  baseSpans?: ReadonlyMap<TraceLink, LinkSpan>,
 ): TraceLink[] {
   const pass = new Set<string>();
-  for (const l of links) {
+  for (let i = 0; i < links.length; i++) {
+    const l = links[i];
     if (l.kind === 'pass') {
       pass.add(l.a);
       pass.add(l.b);
@@ -1898,7 +2571,11 @@ function bypassPassThroughWithLookup(
     if (isModelPass(l.b)) pass.add(l.b);
   }
   if (!pass.size) return links;
-  // Union-find over pass-through ports joined by any link between two of them.
+
+  const isPass = (k: string) => pass.has(k);
+  const spanOf = inferSpansFromLinks(lib, links, isPass, baseSpans);
+
+  // Coarse union-find over pass-through ports for deterministic `chain/${root}/...` group keys.
   const parent = new Map<string, string>();
   const find = (x: string): string => {
     const p = parent.get(x) ?? x;
@@ -1907,68 +2584,257 @@ function bypassPassThroughWithLookup(
     parent.set(x, r);
     return r;
   };
-  for (const l of links) if (pass.has(l.a) && pass.has(l.b)) parent.set(find(l.a), find(l.b));
-  // Sides of a chain: pass-through ports joined WITHOUT crossing a panel (a cable between two housings, not the
-  // front ↔ rear step). Two ends meet only through a panel — ends on the same side (S1 and S2 on the two legs of one Y
-  // cable into the same housing port) are not linked to each other.
-  const sideParent = new Map<string, string>();
-  const sideOf = (x: string): string => {
-    const p = sideParent.get(x) ?? x;
-    if (p === x) return x;
-    const r = sideOf(p);
-    sideParent.set(x, r);
-    return r;
+  for (let i = 0; i < links.length; i++) {
+    const l = links[i];
+    if (pass.has(l.a) && pass.has(l.b)) parent.set(find(l.a), find(l.b));
+  }
+
+  const partition = partitionPassThroughChannels(links, spanOf, pass);
+  let numChans = 0;
+  const passBaseByPort = new Map<string, { baseId: number; count: number }>();
+  for (const [p, iv] of partition.intervalsByPort) {
+    passBaseByPort.set(p, { baseId: numChans, count: iv.length });
+    numChans += iv.length;
+  }
+
+  // Directed pass-through state graph:
+  // - `2 * ch` = `afterCable` (just entered pass-through channel `ch` from an outside or trunk cable)
+  // - `2 * ch + 1` = `afterPass` (just crossed a panel twin into `ch`, ready to exit onto a cable)
+  const numStates = numChans * 2;
+  const arcSrc: number[] = [];
+  const arcDst: number[] = [];
+  const arcLinkIdx: number[] = [];
+  const pushArc = (src: number, dst: number, linkIdx: number) => {
+    arcSrc.push(src);
+    arcDst.push(dst);
+    arcLinkIdx.push(linkIdx);
   };
-  for (const l of links) if (l.kind !== 'pass' && pass.has(l.a) && pass.has(l.b)) sideParent.set(sideOf(l.a), sideOf(l.b));
-  // Per chain: the outside ports touching it (with the side they touch), the cable types, whether any part is cross-rack.
-  const chains = new Map<string, { ends: Map<string, Set<string>>; media: Set<string>; cross: boolean }>();
-  const chain = (k: string) => {
-    const r = find(k);
-    let c = chains.get(r);
-    if (!c) {
-      c = { ends: new Map(), media: new Set(), cross: false };
-      chains.set(r, c);
-    }
-    return c;
-  };
+
+  interface OutsideAttachment {
+    readonly endPort: string;
+    readonly chanId: number;
+    readonly linkIdx: number;
+    readonly root: string;
+  }
+
   const out: TraceLink[] = [];
-  for (const l of links) {
+  const rootOrder: string[] = [];
+  const seenRoots = new Set<string>();
+  const recordRoot = (r: string) => {
+    if (!seenRoots.has(r)) {
+      seenRoots.add(r);
+      rootOrder.push(r);
+    }
+  };
+  const atts: OutsideAttachment[] = [];
+  const attsByAfterPass = new Map<number, number[]>();
+
+  for (let linkIdx = 0; linkIdx < links.length; linkIdx++) {
+    const l = links[linkIdx];
     const pa = pass.has(l.a);
     const pb = pass.has(l.b);
     if (!pa && !pb) {
       out.push(l);
       continue;
     }
-    const c = chain(pa ? l.a : l.b);
-    if (pa !== pb) {
-      const end = pa ? l.b : l.a;
-      let s = c.ends.get(end);
-      if (!s) {
-        s = new Set();
-        c.ends.set(end, s);
+    const r = find(pa ? l.a : l.b);
+    recordRoot(r);
+
+    if (l.kind === 'pass') {
+      const infoA = passBaseByPort.get(l.a);
+      const infoB = passBaseByPort.get(l.b);
+      const ivA = partition.intervalsByPort.get(l.a);
+      const ivB = partition.intervalsByPort.get(l.b);
+      if (!infoA || !infoB || !ivA || !ivB) continue;
+      for (let mA = 0; mA < ivA.length; mA++) {
+        const mid = (ivA[mA][0] + ivA[mA][1]) * 0.5;
+        const mB = findIntervalIndex(ivB, mid);
+        if (mB >= 0) {
+          const chA = infoA.baseId + mA;
+          const chB = infoB.baseId + mB;
+          pushArc(2 * chA, 2 * chB + 1, linkIdx);
+          pushArc(2 * chB, 2 * chA + 1, linkIdx);
+        }
       }
-      s.add(sideOf(pa ? l.a : l.b));
+      continue;
     }
-    if (l.mediaId) c.media.add(lib.cableMedia.get(l.mediaId)?.name ?? l.mediaId);
-    if (l.kind === 'cross') c.cross = true;
-  }
-  for (const [r, c] of chains) {
-    const ends = [...c.ends.keys()].sort();
-    const via = [...c.media].sort().join(' + ') || 'pass-through';
-    for (let i = 0; i < ends.length; i++) {
-      for (let j = i + 1; j < ends.length; j++) {
-        // Same side only (no panel between them): not connected through the chain.
-        const si = c.ends.get(ends[i])!;
-        const sj = c.ends.get(ends[j])!;
-        if (si.size === sj.size && [...si].every((s) => sj.has(s))) continue;
-        out.push({
-          a: ends[i],
-          b: ends[j],
-          kind: c.cross ? 'cross' : 'cable',
-          mediaId: `via:${via}`,
-          cable: `chain/${r}/${ends[i]}/${ends[j]}`,
-        });
+
+    const sp = partition.effectiveSpan(l);
+    if (pa && pb) {
+      const aSpan = sp.aHi - sp.aLo;
+      const bSpan = sp.bHi - sp.bLo;
+      if (aSpan <= LANE_EPS || bSpan <= LANE_EPS) continue;
+      const infoA = passBaseByPort.get(l.a)!;
+      const ivA = partition.intervalsByPort.get(l.a)!;
+      const infoB = passBaseByPort.get(l.b)!;
+      const ivB = partition.intervalsByPort.get(l.b)!;
+      for (let mA = 0; mA < ivA.length; mA++) {
+        const midA = (ivA[mA][0] + ivA[mA][1]) * 0.5;
+        if (midA > sp.aLo && midA < sp.aHi) {
+          const midB = aSpan === bSpan ? sp.bLo + (midA - sp.aLo) : sp.bLo + ((midA - sp.aLo) * bSpan) / aSpan;
+          const mB = findIntervalIndex(ivB, midB);
+          if (mB >= 0) {
+            const chA = infoA.baseId + mA;
+            const chB = infoB.baseId + mB;
+            pushArc(2 * chA + 1, 2 * chB, linkIdx);
+            pushArc(2 * chB + 1, 2 * chA, linkIdx);
+          }
+        }
       }
+    } else {
+      const passPort = pa ? l.a : l.b;
+      const endPort = pa ? l.b : l.a;
+      const pLo = pa ? sp.aLo : sp.bLo;
+      const pHi = pa ? sp.aHi : sp.bHi;
+      const info = passBaseByPort.get(passPort)!;
+      const iv = partition.intervalsByPort.get(passPort)!;
+      for (let m = 0; m < iv.length; m++) {
+        const mid = (iv[m][0] + iv[m][1]) * 0.5;
+        if (mid > pLo && mid < pHi) {
+          const chanId = info.baseId + m;
+          const attIdx = atts.length;
+          atts.push({ endPort, chanId, linkIdx, root: r });
+          const targetState = 2 * chanId + 1;
+          let list = attsByAfterPass.get(targetState);
+          if (!list) {
+            list = [];
+            attsByAfterPass.set(targetState, list);
+          }
+          list.push(attIdx);
+        }
+      }
+    }
+  }
+
+  if (atts.length < 2 || !numStates) return out;
+
+  const fwdHead = new Int32Array(numStates);
+  fwdHead.fill(-1);
+  const fwdNext = new Int32Array(arcSrc.length);
+  const revHead = new Int32Array(numStates);
+  revHead.fill(-1);
+  const revNext = new Int32Array(arcSrc.length);
+  for (let e = arcSrc.length - 1; e >= 0; e--) {
+    const u = arcSrc[e];
+    const v = arcDst[e];
+    fwdNext[e] = fwdHead[u];
+    fwdHead[u] = e;
+    revNext[e] = revHead[v];
+    revHead[v] = e;
+  }
+
+  const fwdStamp = new Int32Array(numStates);
+  const revStamp = new Int32Array(numStates);
+  const queue = new Int32Array(numStates);
+  let curFwd = 0;
+  let curRev = 0;
+
+  interface BypassedPair {
+    readonly a: string;
+    readonly b: string;
+    readonly root: string;
+    readonly media: Set<string>;
+    cross: boolean;
+  }
+
+  const pairsByRoot = new Map<string, Map<string, BypassedPair>>();
+  const addMediaOfLink = (mediaSet: Set<string>, l: TraceLink) => {
+    if (l.mediaId) mediaSet.add(lib.cableMedia.get(l.mediaId)?.name ?? l.mediaId);
+  };
+
+  for (let idx1 = 0; idx1 < atts.length; idx1++) {
+    const att1 = atts[idx1];
+    const sStart = 2 * att1.chanId;
+    curFwd++;
+    let qHead = 0;
+    let qTail = 0;
+    fwdStamp[sStart] = curFwd;
+    queue[qTail++] = sStart;
+    const reachedTargets: number[] = [];
+
+    while (qHead < qTail) {
+      const u = queue[qHead++];
+      if ((u & 1) === 1) {
+        const hits = attsByAfterPass.get(u);
+        if (hits) {
+          for (let h = 0; h < hits.length; h++) {
+            if (hits[h] > idx1) reachedTargets.push(hits[h]);
+          }
+        }
+      }
+      for (let e = fwdHead[u]; e >= 0; e = fwdNext[e]) {
+        const v = arcDst[e];
+        if (fwdStamp[v] !== curFwd) {
+          fwdStamp[v] = curFwd;
+          queue[qTail++] = v;
+        }
+      }
+    }
+
+    for (let t = 0; t < reachedTargets.length; t++) {
+      const att2 = atts[reachedTargets[t]];
+      if (att1.endPort === att2.endPort) continue;
+      const [endA, endB] = att1.endPort <= att2.endPort ? [att1.endPort, att2.endPort] : [att2.endPort, att1.endPort];
+      let rootMap = pairsByRoot.get(att1.root);
+      if (!rootMap) {
+        rootMap = new Map();
+        pairsByRoot.set(att1.root, rootMap);
+      }
+      const pairKey = `${endA}\0${endB}`;
+      let rec = rootMap.get(pairKey);
+      if (!rec) {
+        rec = { a: endA, b: endB, root: att1.root, media: new Set(), cross: false };
+        rootMap.set(pairKey, rec);
+      }
+      const l1 = links[att1.linkIdx];
+      const l2 = links[att2.linkIdx];
+      addMediaOfLink(rec.media, l1);
+      addMediaOfLink(rec.media, l2);
+      if (l1.kind === 'cross' || l2.kind === 'cross') rec.cross = true;
+
+      // Walk reverse arcs from `2 * att2.chanId + 1` restricted to states visited from `sStart` to attribute only
+      // cables/trunks that actually lie on valid connecting sub-channels between `att1` and `att2`.
+      curRev++;
+      let rHead = 0;
+      let rTail = 0;
+      const sEnd = 2 * att2.chanId + 1;
+      revStamp[sEnd] = curRev;
+      queue[rTail++] = sEnd;
+      while (rHead < rTail) {
+        const v = queue[rHead++];
+        for (let e = revHead[v]; e >= 0; e = revNext[e]) {
+          const u = arcSrc[e];
+          if (fwdStamp[u] !== curFwd) continue;
+          const li = arcLinkIdx[e];
+          if (li >= 0) {
+            const pl = links[li];
+            addMediaOfLink(rec.media, pl);
+            if (pl.kind === 'cross') rec.cross = true;
+          }
+          if (revStamp[u] !== curRev) {
+            revStamp[u] = curRev;
+            queue[rTail++] = u;
+          }
+        }
+      }
+    }
+  }
+
+  for (let rIdx = 0; rIdx < rootOrder.length; rIdx++) {
+    const r = rootOrder[rIdx];
+    const rootMap = pairsByRoot.get(r);
+    if (!rootMap?.size) continue;
+    const sorted = [...rootMap.values()].sort((x, y) => (x.a < y.a ? -1 : x.a > y.a ? 1 : x.b < y.b ? -1 : x.b > y.b ? 1 : 0));
+    for (let i = 0; i < sorted.length; i++) {
+      const rec = sorted[i];
+      const via = [...rec.media].sort().join(' + ') || 'pass-through';
+      out.push({
+        a: rec.a,
+        b: rec.b,
+        kind: rec.cross ? 'cross' : 'cable',
+        mediaId: `via:${via}`,
+        cable: `chain/${r}/${rec.a}/${rec.b}`,
+      });
     }
   }
   return out;
@@ -1986,8 +2852,46 @@ export function bypassPassThrough(
   designs?: DesignLookup,
   layout?: DcLayout,
 ): TraceLink[] {
+  if (!links.length) return links;
   const ctx = designs && layout ? new LayoutTraceContext(lib, designs, layout) : undefined;
-  return bypassPassThroughWithLookup(lib, links, passGroupLookupCtx(ctx));
+  const isModelPass = passGroupLookupCtx(ctx);
+  let hasAnyPass = false;
+  for (let i = 0; i < links.length; i++) {
+    const l = links[i];
+    if (l.kind === 'pass' || isModelPass(l.a) || isModelPass(l.b)) {
+      hasAnyPass = true;
+      break;
+    }
+  }
+  if (!hasAnyPass) return links;
+
+  let baseSpans: Map<TraceLink, LinkSpan> | undefined;
+  if (ctx) {
+    const touchedRacks = new Set<string>();
+    for (let i = 0; i < links.length; i++) {
+      const ia = assignmentIdOfKey(links[i].a);
+      const ib = assignmentIdOfKey(links[i].b);
+      if (ctx.layoutIdx.assignmentById.has(ia)) touchedRacks.add(ia);
+      if (ctx.layoutIdx.assignmentById.has(ib)) touchedRacks.add(ib);
+    }
+    const sub = buildSubgraph(ctx, [], touchedRacks);
+    const liveByKey = new Map<string, TraceLink>();
+    for (let i = 0; i < sub.links.length; i++) {
+      const sl = sub.links[i];
+      liveByKey.set(canonLinkKey(sl.a, sl.b, sl.kind), sl);
+    }
+    baseSpans = new Map<TraceLink, LinkSpan>();
+    for (let i = 0; i < links.length; i++) {
+      const l = links[i];
+      if (l.kind === 'pass') continue;
+      const sl = liveByKey.get(canonLinkKey(l.a, l.b, l.kind));
+      const sp = sl ? sub.spans.get(sl) : undefined;
+      if (sp && sl) {
+        baseSpans.set(l, l.a === sl.a ? sp : swapLinkSpan(sp));
+      }
+    }
+  }
+  return bypassPassThroughWithSpans(lib, links, isModelPass, baseSpans);
 }
 
 /** "7x Console Server, 5x Switch": device count per category, largest first. */
@@ -2146,12 +3050,14 @@ function getPreparedTraceDrawing(
   }
 
   const existingLinks: TraceLink[] = [];
+  const existingSpans = new Map<TraceLink, LinkSpan>();
   const existingSeen = new Set<string>();
-  const pushExisting = (link: TraceLink) => {
+  const pushExisting = (link: TraceLink, span?: LinkSpan) => {
     const k = canonLinkKey(link.a, link.b, link.kind);
     if (existingSeen.has(k)) return;
     existingSeen.add(k);
     existingLinks.push(link);
+    if (span) existingSpans.set(link, span);
   };
   let shiftedInRackCable = false;
   for (let i = 0; i < trace0.links.length; i++) {
@@ -2160,10 +3066,13 @@ function getPreparedTraceDrawing(
     if (validPortKey(l.a) && validPortKey(l.b)) {
       const curLink = liveByKey.get(canonLinkKey(l.a, l.b, l.kind));
       if (curLink) {
+        const curSpan = liveSub.spans.get(curLink);
+        const orientedSpan = curSpan ? (l.a === curLink.a ? curSpan : swapLinkSpan(curSpan)) : undefined;
         pushExisting(
           l.cable && curLink.cable === l.cable && curLink.mediaId !== l.mediaId
             ? { ...l, mediaId: curLink.mediaId }
             : l,
+          orientedSpan,
         );
         continue;
       }
@@ -2172,7 +3081,9 @@ function getPreparedTraceDrawing(
       const shifted = liveLinksByCable.get(l.cable);
       if (shifted) {
         shiftedInRackCable = true;
-        for (let j = 0; j < shifted.length; j++) pushExisting(shifted[j]);
+        for (let j = 0; j < shifted.length; j++) {
+          pushExisting(shifted[j], liveSub.spans.get(shifted[j]));
+        }
       }
     }
   }
@@ -2196,30 +3107,16 @@ function getPreparedTraceDrawing(
   // Filter to links still reachable from `liveStart` (and `sideB` when `start` still reaches `end`) so cut hops drop cleanly.
   const pinned = pinnedDevicesForCtx(ctx, [trace0.a, trace0.b]);
   const liveWalkNode = nodeFnCtx(ctx, pinned);
-  const subAdj: Adj = new Map();
-  for (let i = 0; i < existingLinks.length; i++) {
-    const l = existingLinks[i];
-    let la = subAdj.get(l.a);
-    if (!la) {
-      la = [];
-      subAdj.set(l.a, la);
-    }
-    la.push({ to: l.b, link: l });
-    let lb = subAdj.get(l.b);
-    if (!lb) {
-      lb = [];
-      subAdj.set(l.b, lb);
-    }
-    lb.push({ to: l.a, link: l });
-  }
-  const reachedFromStart = expand(subAdj, liveStart, liveWalkNode);
+  const isModelPass = passGroupLookupCtx(ctx);
+  const existingStateGraph = buildTraceStateGraph(existingLinks, existingSpans, liveWalkNode, isModelPass);
+  const reachedFromStart = existingStateGraph.expandFrom(liveStart);
   const reachedLinks = new Set<TraceLink>(reachedFromStart.links);
   if (liveEnd) {
-    const reachedNodes = new Set<string>();
-    for (const p of reachedFromStart.ports) reachedNodes.add(liveWalkNode(p));
+    const endEntities = existingStateGraph.entitiesOfPorts(liveEnd);
     let reachesB = false;
-    for (let i = 0; i < liveEnd.length; i++) {
-      if (reachedNodes.has(liveWalkNode(liveEnd[i]))) {
+    for (let i = 0; i < endEntities.length; i++) {
+      const id = endEntities[i];
+      if (reachedFromStart.visited[2 * id] || reachedFromStart.visited[2 * id + 1]) {
         reachesB = true;
         break;
       }
@@ -2236,7 +3133,6 @@ function getPreparedTraceDrawing(
   }
 
   const liveLinks = existingLinks.filter((l) => reachedLinks.has(l));
-  const isModelPass = passGroupLookupCtx(ctx);
   const explicitPass = new Set<string>();
   if (hidePass) {
     for (let i = 0; i < liveLinks.length; i++) {
@@ -2248,7 +3144,7 @@ function getPreparedTraceDrawing(
     }
   }
   const isPassPort = (k: string) => explicitPass.has(k) || isModelPass(k);
-  const traceLinks = hidePass ? bypassPassThroughWithLookup(lib, liveLinks, isModelPass) : liveLinks;
+  const traceLinks = hidePass ? bypassPassThroughWithSpans(lib, liveLinks, isModelPass, existingSpans) : liveLinks;
   const traceStart = hidePass ? liveStart.filter((k) => !isPassPort(k)) : liveStart;
 
   const ports = new Map<string, Set<string>>();
@@ -2360,75 +3256,17 @@ function getPreparedTraceDrawing(
       if (!e.kinds.includes(l.kind)) e.kinds.push(l.kind);
     }
 
-    // Columns: devices crossed from A, measured on the PORT graph (a housing is many independent ports, not one hub).
-    const walkNode = liveWalkNode;
-    const passPort = new Set<string>();
-    const portAdj = new Map<string, string[]>();
-    for (let i = 0; i < traceLinks.length; i++) {
-      const l = traceLinks[i];
-      if (l.kind === 'pass') {
-        passPort.add(l.a);
-        passPort.add(l.b);
-      }
-      let la = portAdj.get(l.a);
-      if (!la) {
-        la = [];
-        portAdj.set(l.a, la);
-      }
-      la.push(l.b);
-      let lb = portAdj.get(l.b);
-      if (!lb) {
-        lb = [];
-        portAdj.set(l.b, lb);
-      }
-      lb.push(l.a);
-    }
-    const members = new Map<string, string[]>();
-    for (const k of portAdj.keys()) {
-      const n = walkNode(k);
-      let list = members.get(n);
-      if (!list) {
-        list = [];
-        members.set(n, list);
-      }
-      list.push(k);
-    }
-    const startNodes = new Set(traceStart.map(walkNode));
-    const dist = new Map<string, number>();
-    const dq = new Deque<string>(startNodes.size + 16);
-    for (const n of startNodes) {
-      if (members.has(n)) {
-        dist.set(n, 0);
-        dq.push(n);
-      }
-    }
-    while (dq.length) {
-      const n = dq.shift()!;
-      const dn = dist.get(n)!;
-      const ms = members.get(n);
-      if (!ms) continue;
-      for (let i = 0; i < ms.length; i++) {
-        const neighbors = portAdj.get(ms[i]);
-        if (!neighbors) continue;
-        for (let j = 0; j < neighbors.length; j++) {
-          const m = walkNode(neighbors[j]);
-          const wm = passPort.has(m) || startNodes.has(m) ? 0 : 1;
-          const c = dn + wm;
-          if (c >= (dist.get(m) ?? Infinity)) continue;
-          dist.set(m, c);
-          if (wm === 0) dq.unshift(m);
-          else dq.push(m);
-        }
-      }
-    }
-
+    // Columns: devices crossed from A, measured on the channel/state graph so pass-through ports neither merge
+    // unrelated ports of one housing nor short-circuit across sibling breakout legs on the same face.
     const col = new Map<string, number>();
     for (const k of ports.keys()) col.set(k, Infinity);
-    for (const [n, c] of dist) {
-      const dk = deviceKey(n);
-      const prev = col.get(dk);
-      if (prev !== undefined && c < prev) col.set(dk, c);
-    }
+    const colStateGraph = buildTraceStateGraph(
+      traceLinks,
+      hidePass ? new Map<TraceLink, LinkSpan>() : existingSpans,
+      liveWalkNode,
+      hidePass ? () => false : isModelPass,
+    );
+    colStateGraph.deviceColumnDistances(traceStart, col);
 
     // A pass-through device sits with the device it serves in its rack (nearest column), not where its far side lands.
     for (const k of ports.keys()) {
