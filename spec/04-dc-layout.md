@@ -153,7 +153,7 @@ A layout (`schema: "dc-lab/layout@2"`) models a whole data center (`DC › colo 
     - hot aisle heat = demand of the rows whose rear (exhaust) faces it, minus the cooling capacity of the
       **in-row chiller** racks in those rows; an aisle served by n units puts 1/n on each;
     - a PDU / cooling unit whose summed share exceeds its max power is a warning.
-    Links are drawn as dashed lines (PDU → row header, cooling → hot aisle) labelled with the computed kW;
+    Links are drawn as dashed lines from each facility to the facing end of its target row (the north row header when Row labels are shown, else the visible row boundary) or hot aisle, labelled with upright non-overlapping computed kW pills;
     a selected row / hot aisle shows its demand / heat and who serves it. Deleting rows / aisles drops links.
   - **In-row chiller racks** (rack kind `chiller`, full-height In-Row Chiller device): draw air from the hot
     aisle and blow it cooled into the cold aisle; drawn teal "CHILLER" in the row.

@@ -633,7 +633,7 @@ export function LayoutCanvas({
                 </g>
               );
             })}
-            <MemoFeedLines colo={colo} plan={plan} loads={feedLoads} highlightedIds={feedHighlightIds} />
+            <MemoFeedLines colo={colo} plan={plan} loads={feedLoads} highlightedIds={feedHighlightIds} showHeader={showHeader} />
             <TraysLayer
               trays={colo.trays}
               plan={plan}
