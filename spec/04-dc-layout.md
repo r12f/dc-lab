@@ -221,7 +221,7 @@ for problems.
 ## Topo tracing
 
 - **Tracing** (third segment of the `Layout | Cabling | Tracing` view switch) traces what is connected over compatible in-rack
-  cables (both port-bound and `Port: any` runs), cross-rack cables, pass-through port groups (from the device model: port i continues as port i on the other face only) and
+  cables (both port-bound and `Port: any` runs), cross-rack cables, pass-through port groups (from the device model: port i continues as port i on the other face only, preserving per-leg fiber/lane slices without U-turning across sibling breakout legs on the same face) and
   through devices on their DATA ports across any colos in the DC: a switch or server reached on a data port continues on all its other data
   ports. Mgmt, console and power ports are endpoints (a switch's mgmt port does not forward to its data ports, so the
   management network and PDUs never join otherwise separate paths).

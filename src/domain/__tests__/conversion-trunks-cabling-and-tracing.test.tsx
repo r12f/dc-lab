@@ -708,18 +708,19 @@ describe('Straight non-multiple conversion trunks across Optics & Cables, Rack D
       ['osfp/4', 'fc1/6'],
     ]);
 
-    // Open-ended walk from SW1 port 1 stays inside its 2x3 fiber component ({osfp/1, osfp/2} <-> {fc1/1..3}, 4 links)
-    // and never bleeds into the disjoint {osfp/3, osfp/4} <-> {fc1/4..6} component; A -> B shortest path to PP1 keeps
-    // only SW1 port 1's 2 direct fiber segments (fc1/1 and fc1/2).
+    // Open-ended walk from SW1 port 1 stays on its own 2 spliced fiber segments (fc1/1 [0..8) and fc1/2 [0..4))
+    // without hairpinning across fc1/2 [4..8) into SW1 port 2 or bleeding into {osfp/3, osfp/4} <-> {fc1/4..6};
+    // A -> B shortest path to PP1 likewise keeps SW1 port 1's 2 direct fiber segments (fc1/1 and fc1/2).
     const ppAllPicks = [1, 2, 3, 4, 5, 6].map((i) => ({ placementId: 'pp1', portRef: `fc1/${i}` }));
     const port1Component = traceTopology(lib, designs, dcLayout, {
       assignmentId: rackId,
       ports: [{ placementId: 'sw1', portRef: 'osfp/1' }],
     });
-    expect(port1Component.links).toHaveLength(4);
-    expect(
-      port1Component.links.every((l) => !l.a.includes('fc1/4') && !l.b.includes('fc1/4') && !l.a.includes('osfp/3') && !l.b.includes('osfp/3')),
-    ).toBe(true);
+    expect(port1Component.links).toHaveLength(2);
+    expect(port1Component.links.map((l) => (l.a.includes('#pp1#') ? l.a : l.b)).sort()).toEqual([
+      tracePortKey({ assignmentId: rackId, placementId: 'pp1', portRef: 'fc1/1' }),
+      tracePortKey({ assignmentId: rackId, placementId: 'pp1', portRef: 'fc1/2' }),
+    ]);
 
     const port1ToPp = traceTopology(
       lib,
