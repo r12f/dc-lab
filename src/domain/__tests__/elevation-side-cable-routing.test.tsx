@@ -637,6 +637,42 @@ describe('Rack Designer Elevation obstacle-free side bay & sidepod cable routing
     assertLinksClearObstaclesAndDoNotCross(lib, mixDesign, 'rear', mixRearGeo, mixRouted, {
       allowGutterCrossings: true,
     });
+
+    // 3. Multi-device breakout touching two slots of the same blocked sidepod (`Sidepod L`, slots 1 & 2 -> `SRV1`)
+    // emits a single non-folding riser leg with zero self-overlapping segments.
+    const yBreakout = lib.cableMedia.items().find((c) => c.ends.a.count >= 1 && c.ends.b.count >= 2)!;
+    const breakoutDesign = newDesign('d-breakout-sidepod', 'Breakout Multi-Slot Sidepod', rack.id);
+    const bSrv = newPlacement('b-srv', srvDef.id, 'SRV1', { kind: 'rack', face: 'front', position: 47 });
+    const bSpp1 = newPlacement('b-spp1', sidepodDef.id, 'SPP1', { kind: 'side', elementId: sidepodL.id, slot: 1 });
+    const bSpp2 = newPlacement('b-spp2', sidepodDef.id, 'SPP2', { kind: 'side', elementId: sidepodL.id, slot: 2 });
+    breakoutDesign.placements.push(bSrv, bSpp1, bSpp2);
+    breakoutDesign.cables.push({
+      id: 'c-breakout',
+      mediaId: yBreakout.id,
+      quantity: 1,
+      route: 'left',
+      from: [{ placementId: bSrv.id, portRef: 'qsfp28/1' }],
+      to: [
+        { placementId: bSpp1.id, portRef: 'mpo-r/1' },
+        { placementId: bSpp2.id, portRef: 'mpo-r/1' },
+      ],
+    });
+    const bGutter = cableGutter(lib, breakoutDesign, 16);
+    const bBypass = elevationBypassPadding(lib, breakoutDesign, rack, bGutter);
+    const bRearGeo = rackGeometry(
+      { ...rack, sideElements: rack.sideElements.filter((e) => onFace(e, 'rear')) },
+      bGutter,
+      { topBand: bBypass.topBand, bottomBand: bBypass.bottomBand, riserGaps: bBypass.riserGapsByFace.rear },
+    );
+    const bRouted = routeCables(lib, breakoutDesign, rack, bRearGeo, 'rear');
+    expect(bRouted).toHaveLength(1);
+    assertLinksClearObstaclesAndDoNotCross(lib, breakoutDesign, 'rear', bRearGeo, bRouted);
+    const bSegs = polylineSegments(bRouted[0]!.paths);
+    for (let i = 0; i < bSegs.length; i++) {
+      for (let j = i + 1; j < bSegs.length; j++) {
+        expect(segmentsCollinearlyOverlap(bSegs[i]!, bSegs[j]!)).toBe(false);
+      }
+    }
   });
 
   it('renders obstacle-free REAR Elevation cable polylines and exports clean standalone SVG through the full UI flow', async () => {

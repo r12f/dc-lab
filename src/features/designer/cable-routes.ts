@@ -733,8 +733,20 @@ export function routeCables(
     }
 
     const entryYs: number[] = [];
-    const routedRiserDirs = new Set<string>();
-    const stubs: [number, number][][] = p.endpoints.map((ep) => {
+    const carrierIdxByRiserDir = new Map<string, number>();
+    p.endpoints.forEach((ep, idx) => {
+      if (!ep.detour) return;
+      const riserDirKey = `${ep.detour.box.element.id}|${ep.detour.dir}`;
+      const curIdx = carrierIdxByRiserDir.get(riserDirKey);
+      if (curIdx === undefined) {
+        carrierIdxByRiserDir.set(riserDirKey, idx);
+        return;
+      }
+      const curY = p.endpoints[curIdx]!.exit[1];
+      const isFarther = ep.detour.dir === 'top' ? ep.exit[1] > curY : ep.exit[1] < curY;
+      if (isFarther) carrierIdxByRiserDir.set(riserDirKey, idx);
+    });
+    const stubs: [number, number][][] = p.endpoints.map((ep, idx) => {
       if (!ep.detour) {
         entryYs.push(ep.exit[1]);
         return [ep.exit, [anchorX, ep.exit[1]]];
@@ -744,23 +756,8 @@ export function routeCables(
       const by = ep.detour.dir === 'top' ? byp!.top! : byp!.bottom!;
       entryYs.push(by);
       const riserDirKey = `${elId}|${ep.detour.dir}`;
-      if (routedRiserDirs.has(riserDirKey)) {
-        // Another endpoint of the same link in the same bay already carries the riser-to-bypass leg;
-        // find the farthest exit among siblings sharing `(elId, dir)` so the primary stub spans the full riser.
+      if (carrierIdxByRiserDir.get(riserDirKey) !== idx) {
         return [ep.exit, [rx, ep.exit[1]]];
-      }
-      routedRiserDirs.add(riserDirKey);
-      const siblings = p.endpoints.filter(
-        (o) => o.detour?.box.element.id === elId && o.detour.dir === ep.detour!.dir,
-      );
-      if (siblings.length > 1) {
-        const farY =
-          ep.detour.dir === 'top'
-            ? Math.max(...siblings.map((s) => s.exit[1]))
-            : Math.min(...siblings.map((s) => s.exit[1]));
-        if (farY !== ep.exit[1]) {
-          return [ep.exit, [rx, ep.exit[1]], [rx, farY], [rx, by], [anchorX, by]];
-        }
       }
       return [ep.exit, [rx, ep.exit[1]], [rx, by], [anchorX, by]];
     });
