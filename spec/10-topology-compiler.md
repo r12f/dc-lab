@@ -178,7 +178,9 @@ The topology sets no breakout or mode. Each group runs the breakout profile of i
 that gives what its pools need, each cage resolved as a Rack Designer placement with that profile resolves it:
 
 - every pool port exists — a cage the profile breaks out n ways gives sub-ports `<port>a`, `<port>b`, …
-  (`etp3a` … `etp3h` at 8x100G), an unsplit cage the plain name;
+  (`etp3a` … `etp3h` at 8x100G), an unsplit cage the plain name, and a passive multi-connector port (`connectorsPerPort > 1`)
+  accepts either the plain name (connector 1) or connector sub-ports `<port>a`, `<port>b`, … up to `connectorsPerPort`
+  (exported as `<cage>.1`, `<cage>.2`, … in Connections CSV);
 - a pool's optic carries its cages' mode (an 800G module runs 2x400G or 8x100G; a 400G module 1x400G or 1x200G);
 - both ends of every link run one speed (the sub-port speed of their pools) — linked groups are matched together.
 
@@ -420,9 +422,11 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
     `To Mode`, `To Optic`, `Links`, `Cable`, `Vendor / Model (PN)`, custom properties, `Qty`, `Power/pcs`, `Total W`). `Cable` is picked
     inline (`no cable` plus compatible cables from Optics & Cables, rewriting `topo[].cable` in YAML; disabled while
     the YAML does not parse), and `Vendor / Model (PN)` is picked per link spec (`link:<link name>` or `link:<link name>#<n>` for duplicate occurrences, reconciled across link edits, renames, insertions, deletions, and reorderings; falling back to
-    `items[<cableId>]`). Qty = links / the links one cable carries at its oriented end = its connectors there x the
-    lanes each optic connector holds (fanout / connectors per cage: 2x400G on 2xDR4 = 1, 8x100G = 4; a 1 MPO to 4 LC
-    breakout = 4);
+    `items[<cableId>]`). Qty = links / the links one cable carries at its oriented end (bounded below by physical
+    receptacle packing): on active ports, its connectors there x the lanes each optic connector holds (fanout /
+    connectors per cage: 2x400G on 2xDR4 = 1, 8x100G = 4; a 1 MPO to 4 LC breakout = 4), capped by any passive peer's
+    per-receptacle duplex fiber capacity (`fibers / 2`); on passive-to-passive links, the cable's connected `(ends.a, ends.b)`
+    connector pairs capped by both ends' passive duplex fiber capacity;
   - cable lengths, fiber housings, trunks, racks and power distribution depend on the DC layout and are not estimated.
 
 The YAML reader covers block maps / lists, flow `{}` / `[]` (may span lines), quoted and plain scalars and `#`

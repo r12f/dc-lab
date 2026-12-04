@@ -111,10 +111,16 @@ export interface StreamTopoConnectionsOptions {
 
 function formatPhysicalPort(poolPort: string, dp: DevicePort | undefined): string {
   if (!dp) return '';
-  if (dp.fanout <= 1) return dp.cage;
-  const parsed = portNumber(poolPort);
-  const lane = parsed?.lane !== undefined ? String.fromCharCode(97 + parsed.lane) : '';
-  return lane ? `${dp.cage} (lane ${lane})` : dp.cage;
+  if (dp.fanout > 1) {
+    const parsed = portNumber(poolPort);
+    const lane = parsed?.lane !== undefined ? String.fromCharCode(97 + parsed.lane) : '';
+    return lane ? `${dp.cage} (lane ${lane})` : dp.cage;
+  }
+  if ((dp.group.connectorsPerPort ?? 1) > 1) {
+    const parsed = portNumber(poolPort);
+    if (parsed?.lane !== undefined) return `${dp.cage}.${parsed.lane + 1}`;
+  }
+  return dp.cage;
 }
 
 function needsCsvQuotes(s: string): boolean {
