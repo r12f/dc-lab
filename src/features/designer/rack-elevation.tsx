@@ -1,5 +1,5 @@
 import { unitsIn } from '../../domain/units';
-import { useMemo, useRef, useState, type DragEvent, type PointerEvent, type Ref } from 'react';
+import { useRef, useState, type DragEvent, type PointerEvent, type Ref } from 'react';
 import type { Library } from '../../domain/library/library';
 import type { Mount, Placement, RackDesign } from '../../domain/design/types';
 import type { PortFace } from '../../domain/device/types';
@@ -17,7 +17,7 @@ import { paint } from '../../theme/paint';
 import { cableGutter, routeCables } from './cable-routes';
 import { CableRoutesDrawing } from './cable-routes-drawing';
 import { onFace } from '../../domain/rack/side-elements';
-import { visibleCables, type ViewFilter } from '../../domain/design/device-filter';
+import { runShown, type ViewFilter } from '../../domain/design/device-filter';
 import { placedDevice } from '../../domain/design/sizing';
 import { cableGroupsOnFace } from '../../domain/device/ports';
 import { deviceFaceSeenFrom } from '../../domain/design/cable-assign';
@@ -103,14 +103,13 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
   const pressRef = useRef<DragState | undefined>(undefined);
   const [drag, setDrag] = useState<DragState>();
   const rack = lib.racks.get(design.templateId);
-  // Links follow the device / cable filters (same object when nothing is hidden, so the drawing stays memoized).
-  const cableDesign = useMemo(() => (filter ? visibleCables(lib, design, filter) : design), [lib, design, filter]);
   if (!rack) return <p className="muted">{`Unknown rack template "${design.templateId}" — select a Rack template in the inspector.`}</p>;
   // Cable channels outside the rails on both sides, so runs never cover the unit numbers.
   // The channels widen with the run count so every run keeps its own lane.
   // PDU bays are on the rear: the front panel leaves them out (and the PDUs in them).
   // No cable drawn (all filtered out / hidden): no channels either.
-  const gutter = showCables && cableDesign.cables.length > 0 ? cableGutter(lib, cableDesign, CABLE_GUTTER) : 0;
+  const hasVisibleCables = showCables && design.cables.some((c) => !filter || runShown(lib, c, filter));
+  const gutter = hasVisibleCables ? cableGutter(lib, design, CABLE_GUTTER, filter) : 0;
   // Each face shows only the side spaces open to it (a PDU bay: rear; a cable manager: front).
   const rackRear = { ...rack, sideElements: rack.sideElements.filter((e) => onFace(e, 'rear')) };
   const rackFront = { ...rack, sideElements: rack.sideElements.filter((e) => onFace(e, 'front')) };
@@ -290,7 +289,7 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
               ) : null;
             })}
             {showCables && (
-              <CableRoutesDrawing lib={lib} design={design} routes={routeCables(lib, cableDesign, rack, geoOf(face), face)} selectedId={selectedCableId}
+              <CableRoutesDrawing lib={lib} design={design} routes={routeCables(lib, design, rack, geoOf(face), face, filter)} selectedId={selectedCableId}
                 errorIds={new Set(issues.cables.keys())} onSelect={onSelectCable} />
             )}
             {/* Rack-wide problems: red frame around the rack body and the messages under the title. */}

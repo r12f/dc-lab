@@ -1,12 +1,15 @@
 import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, CableRoute, CableRun, Placement, RackDesign } from '../../domain/design/types';
 import type { PortFace } from '../../domain/device/types';
-import { cableGroupsOnFace, findGroup, parsePortRef } from '../../domain/device/ports';
+import { cableGroupsOnFace, findGroup, formatPortRef, parsePortRef, powerInletGroup } from '../../domain/device/ports';
 import { onFace } from '../../domain/rack/side-elements';
 import type { RackTemplate } from '../../domain/rack/types';
 import type { RackGeometry, Rect } from '../../drawing/rack-geometry';
 import { placementRect } from './placed-device';
-import { deviceFaceSeenFrom } from '../../domain/design/cable-assign';
+import { deviceFaceSeenFrom, endFits } from '../../domain/design/cable-assign';
+import { cableRunEndOrientation, compatibleCableAssemblies, type ResolvedCableAssembly } from '../../domain/design/cabling';
+import { deviceShown, isUnfiltered, runShown, type ViewFilter } from '../../domain/design/device-filter';
+import { resolvePlacedPort } from '../../domain/design/optics';
 import {
   findPlacementInstance,
   isFullDepth,
@@ -14,6 +17,7 @@ import {
   resolveBasePlacement,
 } from '../../domain/design/placement';
 import { placedDevice, sizedDevice } from '../../domain/design/sizing';
+import { portLegs } from '../../domain/ports/legs';
 
 /** Lane pitch in the cable channel: at most LANE_MAX, at least LANE_MIN (the channel widens to keep it). */
 export const LANE_MAX = 6;
@@ -35,10 +39,18 @@ export interface CableLink {
   runs: CableRun[];
 }
 
+function rackFaceOfGroup(placement: Placement, groupFace: PortFace): PortFace {
+  return placement.mount.kind === 'rack' && placement.mount.face === 'rear'
+    ? groupFace === 'front'
+      ? 'rear'
+      : 'front'
+    : groupFace;
+}
+
 /**
- * Rack face a cable end is on: its port group's face, flipped for a rear-mounted device; a device in a rear-only
- * side element open to one face only (PDU bay: rear) is on that face. Undefined when unknown (no port picked) or for other side elements
- * (reachable from both faces).
+ * Rack face a cable end is on: its port group's face (or sole cable-port face when `portRef` is unbound), flipped for a
+ * rear-mounted device; a device in a rear-only side element open to one face only (PDU bay: rear) is on that face.
+ * Undefined when unknown (unbound on a dual-face device without run context) or for `both`-face side elements.
  */
 export function endpointFace(lib: Library, design: RackDesign, ep: CableEndpoint): PortFace | undefined {
   const p = findPlacementInstance(lib, design, ep.placementId) ?? resolveBasePlacement(design, ep.placementId);
@@ -48,23 +60,157 @@ export function endpointFace(lib: Library, design: RackDesign, ep: CableEndpoint
     const el = lib.racks.get(design.templateId)?.sideElements.find((e) => e.id === id);
     return !el || el.faces === 'both' ? undefined : onFace(el, 'front') ? 'front' : 'rear';
   }
-  const d = lib.devices.get(p.deviceId);
+  const d = placedDevice(lib, design, p);
+  if (!d) return undefined;
+  if (!ep.portRef) {
+    const nonLaserFaces = new Set(
+      [...d.ports.filter((g) => g.role !== 'laser'), ...(powerInletGroup(d) ? [powerInletGroup(d)!] : [])].map((g) =>
+        rackFaceOfGroup(p, g.face),
+      ),
+    );
+    return nonLaserFaces.size === 1 ? [...nonLaserFaces][0] : undefined;
+  }
   const ref = parsePortRef(ep.portRef);
-  const g = d && ref && findGroup(d, ref.groupId);
+  const g = ref ? findGroup(d, ref.groupId) : undefined;
   if (!g) return undefined;
-  return p.mount.face === 'rear' ? (g.face === 'front' ? 'rear' : 'front') : g.face;
+  return rackFaceOfGroup(p, g.face);
+}
+
+function unresolvedEndpointFaces(
+  lib: Library,
+  design: RackDesign,
+  run: CableRun,
+  ep: CableEndpoint,
+  cableSide: 'a' | 'b',
+): PortFace[] {
+  const p = findPlacementInstance(lib, design, ep.placementId) ?? resolveBasePlacement(design, ep.placementId);
+  if (!p) return [];
+  if (p.mount.kind === 'side') {
+    const id = p.mount.elementId;
+    const el = lib.racks.get(design.templateId)?.sideElements.find((e) => e.id === id);
+    return !el || el.faces === 'both' ? [] : [onFace(el, 'front') ? 'front' : 'rear'];
+  }
+  const d = placedDevice(lib, design, p);
+  if (!d) return [];
+  if (ep.portRef) {
+    const ref = parsePortRef(ep.portRef);
+    const g = ref ? findGroup(d, ref.groupId) : undefined;
+    if (g) return [rackFaceOfGroup(p, g.face)];
+  }
+  const allGroups = [
+    ...d.ports.filter((g) => g.role !== 'laser'),
+    ...(powerInletGroup(d) ? [powerInletGroup(d)!] : []),
+  ];
+  const media = lib.cableMedia.get(run.mediaId);
+  if (!ep.portRef && media) {
+    const matchingFacesForSide = (side: 'a' | 'b'): PortFace[] => {
+      const faces = new Set<PortFace>();
+      for (const g of allGroups) {
+        if (faces.size === 2) break;
+        for (let i = 1; i <= g.count; i++) {
+          const portRef = formatPortRef({ groupId: g.id, index: i });
+          const legs = portLegs(g, resolvePlacedPort(lib, d, p, portRef));
+          if (legs.some((leg) => endFits(media, side, leg))) {
+            faces.add(rackFaceOfGroup(p, g.face));
+            break;
+          }
+        }
+      }
+      return [...faces];
+    };
+    const primary = matchingFacesForSide(cableSide);
+    if (primary.length > 0) return primary;
+    const alt = matchingFacesForSide(cableSide === 'a' ? 'b' : 'a');
+    if (alt.length > 0) return alt;
+
+    const roleGroups = allGroups.filter((g) =>
+      media.type === 'power'
+        ? g.role === 'inlet' || g.role === 'outlet'
+        : g.role !== 'inlet' && g.role !== 'outlet',
+    );
+    if (roleGroups.length > 0) {
+      return [...new Set(roleGroups.map((g) => rackFaceOfGroup(p, g.face)))];
+    }
+  }
+  if (allGroups.length > 0) {
+    return [...new Set(allGroups.map((g) => rackFaceOfGroup(p, g.face)))];
+  }
+  return [p.mount.face];
 }
 
 /** Groups the design's cable runs into links: one per set of physical device instances joined, side channel and faces. */
-export function cableLinks(lib: Library, design: RackDesign): CableLink[] {
+export function cableLinks(lib: Library, design: RackDesign, filter?: ViewFilter): CableLink[] {
+  const filtered = Boolean(filter && !isUnfiltered(filter));
+  const shownRuns = filtered ? design.cables.filter((c) => runShown(lib, c, filter!)) : design.cables;
+  if (shownRuns.length === 0) return [];
+
+  let assembliesByRunId: Map<string, ResolvedCableAssembly[]> | undefined;
+  if (shownRuns.some((r) => r.from.some((e) => !e.portRef) || r.to.some((e) => !e.portRef))) {
+    assembliesByRunId = new Map();
+    for (const asm of compatibleCableAssemblies(lib, design)) {
+      let list = assembliesByRunId.get(asm.runId);
+      if (!list) {
+        list = [];
+        assembliesByRunId.set(asm.runId, list);
+      }
+      list.push(asm);
+    }
+  }
+
   const byKey = new Map<string, CableLink>();
-  for (const run of design.cables) {
-    const ids = [...new Set([...run.from, ...run.to].map((e) => e.placementId).filter(Boolean))].sort();
+  for (const run of shownRuns) {
+    const rawAsms = assembliesByRunId?.get(run.id);
+    const asms =
+      rawAsms && filtered
+        ? rawAsms.filter((asm) => [...asm.from, ...asm.to].every((e) => deviceShown(e.placementId, filter!)))
+        : rawAsms;
+    if (rawAsms && rawAsms.length > 0 && (!asms || asms.length === 0)) continue;
+
+    let ids: string[];
+    let faces: PortFace[];
+    if (asms && asms.length > 0) {
+      const resolvedEps = asms.flatMap((asm) => [...asm.from, ...asm.to]);
+      ids = [...new Set(resolvedEps.map((e) => e.placementId).filter(Boolean))].sort();
+      faces = [
+        ...new Set(
+          resolvedEps
+            .map((e) => endpointFace(lib, design, e))
+            .filter((f): f is PortFace => !!f),
+        ),
+      ].sort();
+    } else {
+      const rawEps = [...run.from, ...run.to];
+      ids = [...new Set(rawEps.map((e) => e.placementId).filter(Boolean))].sort();
+      const hasUnboundOrUnknownRackPort = rawEps.some((e) => {
+        if (!e.portRef) return true;
+        const p = findPlacementInstance(lib, design, e.placementId) ?? resolveBasePlacement(design, e.placementId);
+        return p?.mount.kind === 'rack' && !endpointFace(lib, design, e);
+      });
+      if (hasUnboundOrUnknownRackPort) {
+        const orient = cableRunEndOrientation(lib, design, run);
+        faces = [
+          ...new Set([
+            ...run.from.flatMap((e) => unresolvedEndpointFaces(lib, design, run, e, orient.fromSide)),
+            ...run.to.flatMap((e) => unresolvedEndpointFaces(lib, design, run, e, orient.toSide)),
+          ]),
+        ].sort();
+      } else {
+        faces = [
+          ...new Set(
+            rawEps
+              .map((e) => endpointFace(lib, design, e))
+              .filter((f): f is PortFace => !!f),
+          ),
+        ].sort();
+      }
+    }
     if (ids.length === 0) continue;
-    const faces = [...new Set([...run.from, ...run.to].map((e) => endpointFace(lib, design, e)).filter((f): f is PortFace => !!f))].sort();
     const key = `${ids.join('|')}#${run.route}#${faces.join('+')}`;
     let link = byKey.get(key);
-    if (!link) { link = { key, placementIds: ids, route: run.route, faces, runs: [] }; byKey.set(key, link); }
+    if (!link) {
+      link = { key, placementIds: ids, route: run.route, faces, runs: [] };
+      byKey.set(key, link);
+    }
     link.runs.push(run);
   }
   return [...byKey.values()];
@@ -74,8 +220,8 @@ export function cableLinks(lib: Library, design: RackDesign): CableLink[] {
 export const linkOnFace = (link: CableLink, face: PortFace) => link.faces.length === 0 || link.faces.includes(face);
 
 /** Channel width that keeps every lane at least LANE_MIN apart: the busiest side channel of either face decides. */
-export function cableGutter(lib: Library, design: RackDesign, base: number): number {
-  const links = cableLinks(lib, design);
+export function cableGutter(lib: Library, design: RackDesign, base: number, filter?: ViewFilter): number {
+  const links = cableLinks(lib, design, filter);
   const n = Math.max(0, ...(['front', 'rear'] as const).flatMap((f) =>
     (['left', 'right'] as const).map((s) => links.filter((l) => l.route === s && linkOnFace(l, f)).length)));
   return Math.max(base, 10 + n * LANE_MIN);
@@ -148,8 +294,15 @@ function instanceBox(
  * the link's lane in the cable channel outside the rails (unit numbers stay visible), and a spine joining them.
  * Per side, lanes are assigned by vertical span (longest link outermost) so nested links never cross.
  */
-export function routeCables(lib: Library, design: RackDesign, rack: RackTemplate, geo: RackGeometry, face?: PortFace): RoutedLink[] {
-  const placed = cableLinks(lib, design).filter((l) => !face || linkOnFace(l, face)).map((link) => {
+export function routeCables(
+  lib: Library,
+  design: RackDesign,
+  rack: RackTemplate,
+  geo: RackGeometry,
+  face?: PortFace,
+  filter?: ViewFilter,
+): RoutedLink[] {
+  const placed = cableLinks(lib, design, filter).filter((l) => !face || linkOnFace(l, face)).map((link) => {
     let ends: [number, number][];
     if (link.placementIds.length === 1) {
       if (!link.runs.some((run) => run.from.length + run.to.length >= 2)) return undefined;
