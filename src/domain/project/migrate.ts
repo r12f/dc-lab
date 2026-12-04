@@ -1,7 +1,7 @@
 import { isFiber } from '../optics/cable-types';
 import { isMultiFiber } from '../optics/connectors';
 import type { CableType } from '../optics/types';
-import { migrateSideKind } from '../rack/side-elements';
+import { equalSideSlots, migrateSideKind, migrateSideSlots } from '../rack/side-elements';
 import { abbrFromName, cleanAbbr } from '../design/abbr';
 import { LAYOUT_SCHEMA } from '../layout/types';
 import type { PortRole } from '../device/types';
@@ -172,19 +172,28 @@ export function migratePlacement(p0: Json): Json {
   return { ...rest, portSettings, groupSettings };
 }
 
-/** Old `sidePods: { left, right }` slot counts -> one sidepod element per side holding those slots. */
+/**
+ * Old `sidePods: { left, right }` slot counts -> one sidepod element per side holding those slots. Side element slot
+ * counts (`slots: n`, n equal divisions of the rack height, slot 1 at the top) -> the slot list, so slot numbers used
+ * by placements keep their position.
+ */
 export function migrateRack(r0: Json): Json {
   // Footprint tiles are computed from the dimensions now; a stored value is dropped.
   const { footprintTiles: _f, ...r } = r0;
   void _f;
+  // Same floor as `normalizeRack`: whole units, at least 1.
+  const rawUnits = Number(r.units);
+  const units = Number.isFinite(rawUnits) ? Math.max(1, Math.round(rawUnits)) : 1;
   // Side element `kind` -> what it accepts, which faces it is open to, inside the enclosure or not.
-  if (Array.isArray(r.sideElements)) return { ...r, sideElements: (r.sideElements as Json[]).map(migrateSideKind) };
+  if (Array.isArray(r.sideElements)) {
+    return { ...r, sideElements: (r.sideElements as Json[]).map((e) => migrateSideSlots(migrateSideKind(e), units)) };
+  }
   const pods = (r.sidePods as { left?: number; right?: number }) ?? {};
   const sideElements = (['left', 'right'] as const)
     .filter((side) => (pods[side] ?? 0) > 0)
     .map((side) => ({
       id: `sidepod-${side}`, name: `Sidepod ${side === 'left' ? 'L' : 'R'}`, faces: 'both', side,
-      widthMm: 100, depthMm: Number(r.depthMm ?? 1200), slots: pods[side], weightKg: 0,
+      widthMm: 100, depthMm: Number(r.depthMm ?? 1200), slots: equalSideSlots(Number(pods[side]), units), weightKg: 0,
     }));
   const { sidePods: _s, ...rest } = r;
   void _s;

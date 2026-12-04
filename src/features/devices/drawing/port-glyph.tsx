@@ -1,6 +1,6 @@
 import { genderedConnector } from '../../../domain/optics/connectors';
 import { groupConnector } from '../../../domain/device/port-label';
-import { portName } from '../../../domain/device/ports';
+import { isStackedLayout, portName, stackedConnectorRow } from '../../../domain/device/ports';
 import type { PortBox } from './faceplate-layout';
 import type { DrawingContext } from './types';
 import { LEG_STYLE, modeColor, roleColor, speedLabel } from './port-style';
@@ -34,8 +34,8 @@ const GAP = 2;
 function LegCells({ box, legs, color, light }: { box: PortBox; legs: PortLeg[]; color?: string; light: boolean }) {
   const ls = LEG_STYLE[light ? 'light' : 'dark'];
   const n = legs.length;
-  // Stacked connectors (housing slots): connector 1 at the bottom, the rest above it.
-  const stacked = box.group.connectorLayout === 'stacked' && n > 1;
+  // Stacked connectors (housing slots): one above the other, in the group's order (1 at the bottom or at the top).
+  const stacked = isStackedLayout(box.group) && n > 1;
   const w = stacked ? box.w - INSET * 2 : (box.w - INSET * 2 - GAP * (n - 1)) / n;
   const top = box.y + CELL_TOP;
   const areaH = box.h - CELL_TOP - INSET;
@@ -46,12 +46,17 @@ function LegCells({ box, legs, color, light }: { box: PortBox; legs: PortLeg[]; 
     <g pointerEvents="none">
       {legs.map((l, i) => {
         const x = stacked ? box.x + INSET : box.x + INSET + i * (w + GAP);
-        const y = stacked ? top + (n - 1 - i) * (h + GAP) : top;
+        const y = stacked ? top + stackedConnectorRow(box.group, i + 1, n) * (h + GAP) : top;
         const reach = stacked ? '' : l.reach ?? '';
+        // A tall stack leaves cells too short for the connector type (already on the port's second line): each
+        // shows its connector number instead, sized to the cell, so the order (1 at the top or bottom) reads.
+        const compact = stacked && h < 12;
+        const label = compact ? String(l.index ?? i + 1) : genderedConnector(l.connector, l.cableGender);
+        const size = compact ? Math.max(4, Math.min(8, h - 1)) : fit(label, 8);
         return (
           <g key={i}>
             <rect x={x} y={y} width={w} height={h} rx={2} fill={color ? ls.tint(color) : ls.empty} stroke={ls.line} strokeWidth={0.8} />
-            <text x={x + w / 2} y={y + h * (reach ? 0.42 : 0.62)} fontSize={fit(genderedConnector(l.connector, l.cableGender), 8)} textAnchor="middle" fill={ink} fontWeight={700}>{genderedConnector(l.connector, l.cableGender)}</text>
+            <text x={x + w / 2} y={compact ? y + h / 2 + size * 0.35 : y + h * (reach ? 0.42 : 0.62)} fontSize={size} textAnchor="middle" fill={ink} fontWeight={700}>{label}</text>
             {reach && <text x={x + w / 2} y={y + h * 0.85} fontSize={fit(reach, 8)} textAnchor="middle" fill={ink} fontWeight={500}>{reach}</text>}
           </g>
         );

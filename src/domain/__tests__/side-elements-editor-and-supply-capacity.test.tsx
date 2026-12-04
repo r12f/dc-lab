@@ -334,7 +334,7 @@ describe('SideElementsEditor UX & invalid placement SUPPLY/COOLING CAPACITY guar
     expect(uniqueName('Sidepod L', [])).toBe('Sidepod L');
     expect(uniqueName('Sidepod L', ['Sidepod L'])).toBe('Sidepod L 2');
     expect(uniqueName('Sidepod L', ['Sidepod L', 'Sidepod L 2'])).toBe('Sidepod L 3');
-    expect(newSideElement('sidepod-left-2', 'sidepod', 'left', 1200, ['PDU bay L', 'Sidepod L']).name).toBe('Sidepod L 2');
+    expect(newSideElement('sidepod-left-2', 'sidepod', 'left', { depthMm: 1200, units: 48 }, ['PDU bay L', 'Sidepod L']).name).toBe('Sidepod L 2');
 
     const doc = new FakeDocument();
     g.IS_REACT_ACT_ENVIRONMENT = true;
@@ -389,7 +389,7 @@ describe('SideElementsEditor UX & invalid placement SUPPLY/COOLING CAPACITY guar
     const getDetailsCards = () => container.queryAll((el) => el.tagName === 'DETAILS');
     const firstDetails = () => getDetailsCards()[0]!;
 
-    // 1. `L1 · PDU bay L` starts with `Accepts = 'some'` (`Only these categories…`) and 16 category checkboxes:
+    // 1. `L1 · PDU bay L` starts with `Accepts = 'some'` (`Only these categories…`) and 17 category checkboxes:
     const getAcceptsSelect = (detailsEl: FakeElement) =>
       detailsEl.queryAll((el) => el.tagName === 'LABEL' && el.textContent.startsWith('Accepts'))[0]!
         .queryAll((el) => el.tagName === 'SELECT')[0]!;
@@ -397,7 +397,7 @@ describe('SideElementsEditor UX & invalid placement SUPPLY/COOLING CAPACITY guar
       detailsEl.queryAll((el) => el.className === 'check-grid')[0]?.queryAll((el) => el.tagName === 'INPUT' && el.type === 'checkbox') ?? [];
 
     expect(getAcceptsSelect(firstDetails()).value).toBe('some');
-    expect(getCategoryCheckboxes(firstDetails())).toHaveLength(16);
+    expect(getCategoryCheckboxes(firstDetails())).toHaveLength(17);
 
     // Find the `PDU` checkbox inside `.check-grid` and uncheck it:
     const toggleFakeCheckbox = (cb: FakeElement, nextChecked: boolean) => {
@@ -416,10 +416,10 @@ describe('SideElementsEditor UX & invalid placement SUPPLY/COOLING CAPACITY guar
       toggleFakeCheckbox(pduCheckbox, false);
     });
 
-    // `accepts` is now `[]` (`takes nothing`), yet `Accepts` stays `'some'` and all 16 checkboxes remain mounted!
+    // `accepts` is now `[]` (`takes nothing`), yet `Accepts` stays `'some'` and all 17 checkboxes remain mounted!
     expect(latestRack.sideElements.find((e) => e.id === 'pdu-bay-l')!.accepts).toEqual([]);
     expect(getAcceptsSelect(firstDetails()).value).toBe('some');
-    expect(getCategoryCheckboxes(firstDetails())).toHaveLength(16);
+    expect(getCategoryCheckboxes(firstDetails())).toHaveLength(17);
 
     // User can immediately check `Patch / Fiber Housing` without re-selecting `Only these categories…`:
     const ppLabel = firstDetails().queryAll(
@@ -535,7 +535,7 @@ describe('SideElementsEditor UX & invalid placement SUPPLY/COOLING CAPACITY guar
     // Case B: `PDU bay L` changed to `Slots = 0`:
     const rackZeroSlots: RackTemplate = {
       ...customRack,
-      sideElements: customRack.sideElements.map((e) => (e.id === 'pdu-bay-l' ? { ...e, slots: 0 } : e)),
+      sideElements: customRack.sideElements.map((e) => (e.id === 'pdu-bay-l' ? { ...e, slots: [] } : e)),
     };
     const zeroSlotsLib = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), racks: [rackZeroSlots] });
     const zeroSlotsMetrics = computeRackMetrics(zeroSlotsLib, design);

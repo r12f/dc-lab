@@ -26,7 +26,7 @@ export function isBusbarFedDevice(device: DeviceDefinition): boolean {
     traits.suppliesPower ||
     traits.filler ||
     isCoolingCategory(device.category) ||
-    device.category === 'patch-panel'
+    traits.passive
   ) {
     return false;
   }

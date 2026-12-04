@@ -69,7 +69,8 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
     const customRack: RackTemplate = {
       ...newRack('new-rack'),
       units: 42,
-      sideElements: [{ ...newSideElement('sidepod-left', 'sidepod', 'left', 1200), slots: 3 }],
+      // Three equal slots (top, middle, bottom thirds of the 42 units), as the old `slots: 3` meant.
+      sideElements: [{ ...newSideElement('sidepod-left', 'sidepod', 'left', { depthMm: 1200, units: 42 }), slots: [{ position: 29, units: 14 }, { position: 15, units: 14 }, { position: 1, units: 14 }] }],
     };
     const design = newDesign('compute-rack', 'Compute Rack', customRack.id, 'CMP');
     design.placements.push(
@@ -91,7 +92,7 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
     const shrunkRack: RackTemplate = {
       ...customRack,
       units: 32,
-      sideElements: customRack.sideElements.map((e) => ({ ...e, slots: 1 })),
+      sideElements: customRack.sideElements.map((e) => ({ ...e, slots: [{ position: 1, units: 32 }] })),
     };
     const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), racks: [shrunkRack] });
 
@@ -255,7 +256,7 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
       emptyWeightKg: -200,
       maxLoadKg: -500,
       maxPowerW: -1000,
-      sideElements: [{ ...newSideElement('sp-l', 'sidepod', 'left', 1200), widthMm: -80, depthMm: -20, slots: -3, weightKg: -40 }],
+      sideElements: [{ ...newSideElement('sp-l', 'sidepod', 'left', { depthMm: 1200, units: 42 }), widthMm: -80, depthMm: -20, slots: [{ position: -3, units: 0.4 }, { position: Number.NaN, units: 2.6 }], weightKg: -40 }],
     });
     const stored = projectStore.getState().project.racks[0]!;
     expect(stored).toMatchObject({
@@ -267,7 +268,8 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
       maxLoadKg: 0,
       maxPowerW: 0,
     });
-    expect(stored.sideElements[0]).toMatchObject({ widthMm: 1, depthMm: 1, slots: 0, weightKg: 0 });
+    // Slots keep their count and order (placements refer to them by number): whole units, at least 1.
+    expect(stored.sideElements[0]).toMatchObject({ widthMm: 1, depthMm: 1, slots: [{ position: 1, units: 1 }, { position: 1, units: 3 }], weightKg: 0 });
 
     projectStore.getState().update('racks', stored.id, (r) => ({ ...r, widthMm: -25, emptyWeightKg: -10 }));
     expect(projectStore.getState().project.racks[0]).toMatchObject({ widthMm: 1, emptyWeightKg: 0 });

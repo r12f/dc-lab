@@ -3,7 +3,7 @@ import type { Library } from '../../domain/library/library';
 import { buildRowMaps, type Colo, type DcLayout, type RackAssignment, type Row } from '../../domain/layout/types';
 import { displayRackLabel } from '../../domain/layout/assign';
 import type { DesignLookup } from '../../domain/layout/tiles';
-import { faceRows, formatPortRef, groupCols, portCell, portName } from '../../domain/device/ports';
+import { faceRows, formatPortRef, groupCols, isStackedLayout, portCell, portName, stackedConnectorRow } from '../../domain/device/ports';
 import {
   defaultTraceName,
   normalizeTracePicks,
@@ -190,14 +190,16 @@ function SideColumn({ lib, designs, layout, assignmentById, rowById, coloByRowId
                               const portRef = formatPortRef({ groupId: group.id, index });
                               const pks = portPicksFor(d.placement.id, portRef);
                               const baseName = portName(group, index);
-                              const stacked = group.connectorLayout === 'stacked' && pks.length > 1;
+                              const stacked = isStackedLayout(group) && pks.length > 1;
                               return (
-                                <div key={portRef} className={`cross-cell${stacked ? ' stacked' : ''}`} style={{ gridColumn: col + 1, gridRow: row + 1 }}>
+                                <div key={portRef} className="cross-cell" style={{ gridColumn: col + 1, gridRow: row + 1 }}>
                                   {pks.map((pk) => {
                                     const k = pickKey(pk);
                                     const legLabel = pk.connector && pks.length > 1 ? `${baseName}${String.fromCharCode(64 + pk.connector)}` : baseName;
+                                    // Stacked connectors sit as on the faceplate (A at the bottom, or at the top when top-down).
+                                    const order = stacked ? { order: stackedConnectorRow(group, pk.connector ?? 1, pks.length) } : undefined;
                                     return (
-                                      <button key={k} type="button" title={`${d.placement.label} ${group.label} ${legLabel}`}
+                                      <button key={k} type="button" style={order} title={`${d.placement.label} ${group.label} ${legLabel}`}
                                         className={`cross-port${sel.has(k) ? ' selected' : ''}`}
                                         onPointerDown={(ev) => {
                                           if (ev.button !== 0) return;

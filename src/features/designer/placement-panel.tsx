@@ -7,14 +7,14 @@ import { Button } from '../../ui/button';
 import { NumberField, Section, SelectField, TextField } from '../../ui/fields';
 import { DeviceDrawing } from '../devices/drawing/device-drawing';
 import { placementPortCableProblems, pruneIncompatiblePlacementCables, resolvePlacedPort } from '../../domain/design/optics';
-import { placementProblem, recoveryMount } from '../../domain/design/placement';
+import { fitsSideSlot, placementProblem, recoveryMount, sideSlotOf } from '../../domain/design/placement';
 import type { DesignEditor } from './use-design-editor';
 import { isRepeatable } from '../../domain/device/categories';
 import { findProfile } from '../../domain/device/breakout';
 import { findGroup, parsePortRef } from '../../domain/device/ports';
 import { bomItem } from '../../domain/design/bom-items';
 import { repeatCount, sizedDevice } from '../../domain/design/sizing';
-import { sideAccepts } from '../../domain/rack/side-elements';
+import { sideAccepts, sideSlotLabel } from '../../domain/rack/side-elements';
 import { deviceTypicalW, withItemSpecs } from '../../domain/items/variants';
 import { GroupOpticsEditor } from './group-optics-editor';
 import { PortConfigEditor } from './port-config-editor';
@@ -51,22 +51,22 @@ export function PlacementPanel({ lib, design, placement: p, templateId, editor, 
   const problem = design ? placementProblem(lib, design, device, mount, p.id) : undefined;
   const portProblems = placementPortCableProblems(lib, device, p);
   const fallbackMount = problem && design ? recoveryMount(lib, design, p) : undefined;
-  const sideOptions = mount.kind === 'side'
+  // Side slots the device fits (accepted category, tall enough), each with its unit range: "Sidepod L, slot 3 (RU 27–28)".
+  const sideOptions = mount.kind === 'side' && rack
     ? (() => {
-        const valid = (rack?.sideElements ?? [])
+        const valid = rack.sideElements
           .filter((el) => sideAccepts(el, device))
           .flatMap((el) =>
-            Array.from({ length: el.slots }, (_, i) => ({
-              value: `${el.id}:${i + 1}`,
-              label: el.slots > 1 ? `${el.name}, slot ${i + 1}` : el.name,
-            })),
+            el.slots.flatMap((s, i) => (fitsSideSlot(device, s, rack)
+              ? [{ value: `${el.id}:${i + 1}`, label: sideSlotLabel(el, i + 1, rack.unitSystem) }]
+              : [])),
           );
         const curKey = `${mount.elementId}:${mount.slot}`;
         if (valid.some((o) => o.value === curKey)) return valid;
-        const curEl = rack?.sideElements.find((e) => e.id === mount.elementId);
-        const curLabel = curEl?.name ?? mount.elementId;
-        const status = curEl && mount.slot >= 1 && mount.slot <= curEl.slots ? 'incompatible' : 'missing';
-        return [{ value: curKey, label: `${curLabel}, slot ${mount.slot} (${status})` }, ...valid];
+        const curEl = rack.sideElements.find((e) => e.id === mount.elementId);
+        const curLabel = curEl && sideSlotOf(curEl, mount.slot) ? sideSlotLabel(curEl, mount.slot, rack.unitSystem) : `${curEl?.name ?? mount.elementId}, slot ${mount.slot}`;
+        const status = curEl && sideSlotOf(curEl, mount.slot) ? 'incompatible' : 'missing';
+        return [{ value: curKey, label: `${curLabel} (${status})` }, ...valid];
       })()
     : [];
 
@@ -82,7 +82,10 @@ export function PlacementPanel({ lib, design, placement: p, templateId, editor, 
         {fallbackMount && (
           <Button onClick={() => onError(editor.moveTo(p.id, fallbackMount))}>
             {fallbackMount.kind === 'side'
-              ? `Move to free side slot (${rack?.sideElements.find((e) => e.id === fallbackMount.elementId)?.name ?? fallbackMount.elementId}, slot ${fallbackMount.slot})`
+              ? `Move to free side slot: ${(() => {
+                const el = rack?.sideElements.find((e) => e.id === fallbackMount.elementId);
+                return el && rack ? sideSlotLabel(el, fallbackMount.slot, rack.unitSystem) : `${fallbackMount.elementId}, slot ${fallbackMount.slot}`;
+              })()}`
               : mount.kind === 'rack' && fallbackMount.face !== mount.face
                 ? `Move to free unit (${fallbackMount.position}, ${fallbackMount.face === 'rear' ? 'Rear' : 'Front'})`
                 : `Move to free unit (${fallbackMount.position})`}

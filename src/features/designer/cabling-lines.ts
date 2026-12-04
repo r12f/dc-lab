@@ -1,4 +1,4 @@
-import type { CableEndpoint, CableRun } from '../../domain/design/types';
+import type { CableEndpoint, CableRoute, CableRun } from '../../domain/design/types';
 import { cablePairs } from '../../domain/optics/fiber-map';
 
 export type CablingFace = 'front' | 'rear';
@@ -14,6 +14,12 @@ export interface LegAnchor {
   face: CablingFace;
   /** Turns sideways to the channel at this y (just below the connector, side PDU strips) instead of via a device gap. */
   exitY?: number;
+  /**
+   * Per route side: another device box of the same row stands between the connector and that channel (a sidepod
+   * panel beside a switch). The line then runs along its exit y to `x` (the gap between the row's device columns),
+   * drops to `y` (the gap below the row) and runs to the channel there — never across the neighbour's ports.
+   */
+  detour?: Partial<Record<CableRoute, { x: number; y: number }>>;
 }
 
 /** Cable channels of one face block: x where its left / right channel starts, and their width. */
@@ -41,8 +47,9 @@ export interface CablingLine {
 
 /**
  * Routes every assigned cable as in the elevation, front and rear each with their own left and right channels:
- * out of each connector to the gap above or below its device (the nearer), along the gap to the route's channel
- * of its own face block, along its lane, and back in. A front-rear run goes up its lane to the band above the
+ * out of each connector to its exit (`exitY`, else the gap above or below its device, the nearer), around a
+ * neighbouring box of the same row when one is in the way (`detour`), sideways to the route's channel of its own
+ * face block, along its lane, and back in. A front-rear run goes up its lane to the band above the
  * devices, across to the other face's channel on the same route side, and down its lane there.
  * Per channel, runs get nested lanes by vertical span (shortest innermost), so runs in one channel never cross.
  */
@@ -56,6 +63,14 @@ export function routeCablingLines(
   pairsForRun?: (run: CableRun) => readonly (readonly [number, number])[],
 ): CablingLine[] {
   const turn = (a: LegAnchor) => (a.exitY !== undefined ? a.exitY : a.y - a.gapAbove <= a.gapBelow - a.y ? a.gapAbove : a.gapBelow);
+  /** y where the line reaches its lane: the row gap after a detour, else where it turns sideways. */
+  const entry = (a: LegAnchor, side: CableRoute) => a.detour?.[side]?.y ?? turn(a);
+  /** From the connector to where the line runs sideways into its lane (around a neighbour box when needed). */
+  const leave = (a: LegAnchor, side: CableRoute): [number, number][] => {
+    const y = turn(a);
+    const d = a.detour?.[side];
+    return d ? [[a.x, a.y], [a.x, y], [d.x, y], [d.x, d.y]] : [[a.x, a.y], [a.x, y]];
+  };
   const placed = runs.map((run) => {
     const rawPairs = pairsForRun ? pairsForRun(run) : cablePairs(run.from.length, run.to.length, isShuffle?.(run) ?? false);
     const pairs = rawPairs
@@ -68,7 +83,7 @@ export function routeCablingLines(
       })
       .filter((x): x is NonNullable<typeof x> => !!x);
     const cross = pairs.some((p) => p.a.face !== p.b.face);
-    const ys = pairs.flatMap((p) => [turn(p.a), turn(p.b)]);
+    const ys = pairs.flatMap((p) => [entry(p.a, run.route), entry(p.b, run.route)]);
     // A front-rear run climbs to the band: its span reaches from its lowest end to the band.
     const span = ys.length ? Math.max(...ys) - (cross ? bandY : Math.min(...ys)) : 0;
     return { run, pairs, span, faces: new Set(pairs.flatMap((p) => [p.a.face, p.b.face])) };
@@ -91,8 +106,8 @@ export function routeCablingLines(
   const out: CablingLine[] = [];
   for (const { run, pairs } of placed) {
     for (const p of pairs) {
-      const ya = turn(p.a);
-      const yb = turn(p.b);
+      const ya = entry(p.a, run.route);
+      const yb = entry(p.b, run.route);
       const la = laneOf.get(`${p.a.face}|${run.id}`)!;
       const lb = laneOf.get(`${p.b.face}|${run.id}`)!;
       const mid: [number, number][] = p.a.face === p.b.face
@@ -101,7 +116,7 @@ export function routeCablingLines(
       const logicalRunId = run.runId ?? run.id;
       out.push({
         key: `${run.id}:${p.i}:${p.j}`, runId: logicalRunId, assemblyId: run.id, a: p.fa, b: p.tb,
-        points: [[p.a.x, p.a.y], [p.a.x, ya], ...mid, [p.b.x, yb], [p.b.x, p.b.y]],
+        points: [...leave(p.a, run.route), ...mid, ...leave(p.b, run.route).reverse()],
       });
     }
   }

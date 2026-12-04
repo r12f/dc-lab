@@ -7,7 +7,7 @@ import { computeRackMetrics } from '../../domain/design/metrics';
 import { isFullDepth, isUnmountedPlacement, placementProblem, sameMount } from '../../domain/design/placement';
 import { formatPower, formatWeight } from '../../domain/units';
 import { RackFrame } from '../../drawing/rack-frame';
-import { bodyX, rackGeometry, sideSlotAt, unitTopY } from '../../drawing/rack-geometry';
+import { bodyX, rackGeometry, sideBox, sideSlotAt, sideSlotRect, unitTopY } from '../../drawing/rack-geometry';
 import { toSvgPoint } from '../../io/svg-point';
 import { DEVICE_DRAG_TYPE } from './device-palette';
 import { designIssues } from '../../domain/design/issues';
@@ -360,6 +360,15 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
                 ))}
               </g>
             )}
+            {/* Side slot under a dragged device: the whole slot, red when the device cannot go there. */}
+            {preview?.kind === 'side' && activeDrag?.face === face && (() => {
+              const box = sideBox(geoOf(face), preview.elementId);
+              const r = box && sideSlotRect(box, preview.slot);
+              return r ? (
+                <rect data-export="skip" x={r.x} y={r.y} width={r.w} height={r.h} fill="none"
+                  stroke={previewBad ? paint.danger : paint.selection} strokeWidth={2} pointerEvents="none" />
+              ) : null;
+            })()}
             {preview?.kind === 'rack' && preview.face === face && (
               <rect
                 data-export="skip"

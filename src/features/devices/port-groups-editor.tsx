@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { formatGbps } from '../../domain/units';
-import type { DeviceDefinition, OpticalEngine, Phase, PortFace, PortGroup, PortRole } from '../../domain/device/types';
+import type { ConnectorLayout, DeviceDefinition, OpticalEngine, Phase, PortFace, PortGroup, PortRole } from '../../domain/device/types';
 import { FORM_FACTORS, formFactorSpec, HEAT_SINKS, heatSinkOf, type HeatSink } from '../../domain/ports/form-factors';
 import { newPortGroup } from '../../domain/device/factory';
 import { normalizePortGroup, PSU_GROUP_ID, supportsBreakoutModes } from '../../domain/device/ports';
@@ -219,9 +219,13 @@ function PortGroupForm({
         <div className="row2">
           <NumberField label="Connectors per port" value={group.connectorsPerPort ?? 1} min={1}
             onChange={(n) => set({ connectorsPerPort: n > 1 ? n : undefined })} />
-          <SelectField label="Connector layout" value={group.connectorLayout ?? 'side-by-side'}
-            options={[{ value: 'side-by-side', label: 'Side by side (1 left)' }, { value: 'stacked', label: 'Stacked (1 at the bottom)' }]}
-            onChange={(v) => set({ connectorLayout: v === 'stacked' ? 'stacked' : undefined })} />
+          <SelectField<ConnectorLayout> label="Connector layout" value={group.connectorLayout ?? 'side-by-side'}
+            options={[
+              { value: 'side-by-side', label: 'Side by side (1 left)' },
+              { value: 'stacked', label: 'Stacked (1 at the bottom)' },
+              { value: 'stacked-top-down', label: 'Stacked (1 at the top)' },
+            ]}
+            onChange={(v) => set({ connectorLayout: v === 'side-by-side' ? undefined : v })} />
         </div>
       )}
       {formFactorSpec(group.formFactor).kind === 'fiber' && <EngineFields group={group} set={set} />}

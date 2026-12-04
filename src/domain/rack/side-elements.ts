@@ -1,11 +1,21 @@
 import type { DeviceDefinition, DeviceCategory } from '../device/types';
 import { DEVICE_CATEGORIES, traitsOf } from '../device/categories';
 import { uniqueName } from '../ids';
+import type { UnitSystem } from '../units';
 
 export type SideName = 'left' | 'right';
 
 /** Rack faces a side space is open to. */
 export type SideFaces = 'both' | 'front' | 'rear';
+
+/**
+ * A mounting position inside a side element: the unit it starts at (`position`, 1 = bottom of the rack) and its
+ * height (`units`), both in the rack's unit system (RU or OU).
+ */
+export interface SideSlot {
+  position: number;
+  units: number;
+}
 
 /**
  * A space attached to the left or right of the rack body. All spaces are the same thing — a box of some width that
@@ -21,28 +31,38 @@ export interface SideElement {
   side: SideName;
   widthMm: number;
   depthMm: number;
-  /** Vertical mounting positions inside the box. */
-  slots: number;
+  /**
+   * Mounting positions inside the box. A placement names its slot by the 1-based index in this list, in stored
+   * order — never re-sorted (that would move mounted devices to other slots).
+   */
+  slots: SideSlot[];
   weightKg: number;
   accepts?: DeviceCategory[];
   faces: SideFaces;
   inside?: boolean;
 }
 
+/** The rack a side element is built for: its depth, and its height for a full-height slot. */
+export interface SideHost {
+  depthMm: number;
+  units: number;
+}
+
 /** Presets for "+ Left / + Right": starting values only — every field stays editable. */
 export interface SidePreset {
   label: string;
-  values: Omit<SideElement, 'id' | 'name' | 'side' | 'depthMm'>;
+  /** `fullHeightSlot`: one slot over the whole rack height; otherwise no slot (a space only). */
+  values: Omit<SideElement, 'id' | 'name' | 'side' | 'depthMm' | 'slots'> & { fullHeightSlot: boolean };
 }
 
 export const SIDE_PRESETS = {
-  sidepod: { label: 'Sidepod', values: { widthMm: 300, slots: 1, weightKg: 40, faces: 'both' } },
-  'pdu-bay': { label: 'PDU bay', values: { widthMm: 100, slots: 1, weightKg: 5, faces: 'rear', inside: true, accepts: ['pdu'] } },
-  'cable-manager': { label: 'Cable manager', values: { widthMm: 150, slots: 0, weightKg: 15, faces: 'front', accepts: [] } },
-  'patch-panel-holder': { label: 'Patch panel holder', values: { widthMm: 150, slots: 1, weightKg: 10, faces: 'front', accepts: ['patch-panel'] } },
-  'side-panel': { label: 'Side panel', values: { widthMm: 20, slots: 0, weightKg: 15, faces: 'both', accepts: [] } },
-  manifold: { label: 'Manifold', values: { widthMm: 100, slots: 0, weightKg: 20, faces: 'rear', inside: true, accepts: [] } },
-  'power-busbar': { label: 'Power busbar', values: { widthMm: 80, slots: 0, weightKg: 15, faces: 'rear', inside: true, accepts: [] } },
+  sidepod: { label: 'Sidepod', values: { widthMm: 300, fullHeightSlot: true, weightKg: 40, faces: 'both' } },
+  'pdu-bay': { label: 'PDU bay', values: { widthMm: 100, fullHeightSlot: true, weightKg: 5, faces: 'rear', inside: true, accepts: ['pdu'] } },
+  'cable-manager': { label: 'Cable manager', values: { widthMm: 150, fullHeightSlot: false, weightKg: 15, faces: 'front', accepts: [] } },
+  'patch-panel-holder': { label: 'Patch panel holder', values: { widthMm: 150, fullHeightSlot: true, weightKg: 10, faces: 'front', accepts: ['patch-panel'] } },
+  'side-panel': { label: 'Side panel', values: { widthMm: 20, fullHeightSlot: false, weightKg: 15, faces: 'both', accepts: [] } },
+  manifold: { label: 'Manifold', values: { widthMm: 100, fullHeightSlot: false, weightKg: 20, faces: 'rear', inside: true, accepts: [] } },
+  'power-busbar': { label: 'Power busbar', values: { widthMm: 80, fullHeightSlot: false, weightKg: 15, faces: 'rear', inside: true, accepts: [] } },
 } satisfies Record<string, SidePreset>;
 export type SidePresetId = keyof typeof SIDE_PRESETS;
 export const SIDE_PRESET_IDS = Object.keys(SIDE_PRESETS) as SidePresetId[];
@@ -50,12 +70,12 @@ export const SIDE_PRESET_IDS = Object.keys(SIDE_PRESETS) as SidePresetId[];
 export const FACE_LABELS: Record<SideFaces, string> = { both: 'Front + rear', front: 'Front only', rear: 'Rear only' };
 
 /** Network racks: a PDU bay on each side; `sidepods` adds a sidepod outside each bay ("(w/ Sidepods)" templates). */
-export function defaultSideElements(kind: string, depthMm: number, sidepods = false): SideElement[] {
+export function defaultSideElements(kind: string, rack: SideHost, sidepods = false): SideElement[] {
   if (kind !== 'network') return [];
   return (['left', 'right'] as const).flatMap((side) => {
     const s = side === 'left' ? 'l' : 'r';
-    const bay = newSideElement(`pdu-bay-${s}`, 'pdu-bay', side, depthMm);
-    return sidepods ? [bay, newSideElement(`sidepod-${s}`, 'sidepod', side, depthMm)] : [bay];
+    const bay = newSideElement(`pdu-bay-${s}`, 'pdu-bay', side, rack);
+    return sidepods ? [bay, newSideElement(`sidepod-${s}`, 'sidepod', side, rack)] : [bay];
   });
 }
 
@@ -63,12 +83,85 @@ export function newSideElement(
   id: string,
   preset: SidePresetId,
   side: SideName,
-  depthMm: number,
+  rack: SideHost,
   existingNames: Iterable<string> = [],
 ): SideElement {
   const p: SidePreset = SIDE_PRESETS[preset];
+  const { fullHeightSlot, ...values } = structuredClone(p.values);
   const baseName = `${p.label} ${side === 'left' ? 'L' : 'R'}`;
-  return { id, name: uniqueName(baseName, existingNames), side, depthMm, ...structuredClone(p.values) };
+  return {
+    id, name: uniqueName(baseName, existingNames), side, depthMm: rack.depthMm, ...values,
+    slots: fullHeightSlot ? [{ position: 1, units: rack.units }] : [],
+  };
+}
+
+/** Top unit of a slot (inclusive). */
+export const slotTop = (s: SideSlot): number => s.position + s.units - 1;
+
+/** "RU 27–28" (a one-unit range: "RU 27"). */
+export function unitRangeLabel(s: SideSlot, system: UnitSystem): string {
+  return s.units > 1 ? `${system} ${s.position}–${slotTop(s)}` : `${system} ${s.position}`;
+}
+
+/** A slot in pickers and messages: "Sidepod L, slot 3 (RU 27–28)" (its range is left out when the slot does not exist). */
+export function sideSlotLabel(el: Pick<SideElement, 'name' | 'slots'>, n: number, system: UnitSystem): string {
+  const s = el.slots[n - 1];
+  const range = s ? ` (${unitRangeLabel(s, system)})` : '';
+  return `${el.name}, slot ${n}${range}`;
+}
+
+/**
+ * The older `slots: n` (a count): n equal divisions of the full rack height, slot 1 at the top. Slot k covers units
+ * floor((n-k)·U/n)+1 … floor((n-k+1)·U/n) of a U-unit rack; 0 = no slot.
+ */
+export function equalSideSlots(n: number, rackUnits: number): SideSlot[] {
+  const count = Number.isFinite(n) ? Math.max(0, Math.round(n)) : 0;
+  return Array.from({ length: count }, (_, i) => {
+    const k = i + 1;
+    const bottom = Math.floor(((count - k) * rackUnits) / count) + 1;
+    const top = Math.floor(((count - k + 1) * rackUnits) / count);
+    return { position: bottom, units: Math.max(1, top - bottom + 1) };
+  });
+}
+
+const slotsOverlap = (a: SideSlot, b: SideSlot): boolean => a.position <= slotTop(b) && b.position <= slotTop(a);
+
+/** True when the slot lies inside the rack's units. */
+export const slotInRack = (s: SideSlot, rackUnits: number): boolean => s.position >= 1 && slotTop(s) <= rackUnits;
+
+/**
+ * What is wrong with slot `n` (1-based) of `el` on a rack: it reaches outside the rack's units, or it overlaps another
+ * slot of the element. Slots are never moved or clamped to fix this — the Racks editor and the placements report it.
+ */
+export function sideSlotProblem(
+  el: Pick<SideElement, 'name' | 'slots'>,
+  n: number,
+  rack: { units: number; unitSystem: UnitSystem },
+): string | undefined {
+  const s = el.slots[n - 1];
+  if (!s) return undefined;
+  if (!slotInRack(s, rack.units)) {
+    return `${el.name} slot ${n} (${unitRangeLabel(s, rack.unitSystem)}) is outside the rack (${unitRangeLabel({ position: 1, units: rack.units }, rack.unitSystem)})`;
+  }
+  const other = el.slots.findIndex((o, i) => i !== n - 1 && slotsOverlap(s, o));
+  return other < 0 ? undefined : `${el.name} slot ${n} (${unitRangeLabel(s, rack.unitSystem)}) overlaps slot ${other + 1} (${unitRangeLabel(el.slots[other], rack.unitSystem)})`;
+}
+
+/**
+ * Units a side-mounted device takes in its slot: a 0U device (vertical PDU) fills the slot; a device `deviceUnits`
+ * high (e.g. a 2RU sidepod patch panel) sits at the TOP of the slot. Drawing and cable lengths both use this.
+ */
+export function sideMountSpan(slot: SideSlot, deviceUnits: number): SideSlot {
+  if (deviceUnits <= 0) return slot;
+  return { position: slotTop(slot) - deviceUnits + 1, units: deviceUnits };
+}
+
+/** A new one-unit slot at the highest unit no slot of the element covers, if any. */
+export function nextFreeSideSlot(el: Pick<SideElement, 'slots'>, rackUnits: number): SideSlot | undefined {
+  for (let u = rackUnits; u >= 1; u--) {
+    if (!el.slots.some((s) => s.position <= u && u <= slotTop(s))) return { position: u, units: 1 };
+  }
+  return undefined;
 }
 
 /** Elements on one side, ordered from the rack body outward. */
@@ -96,11 +189,30 @@ export const onFace = (e: Pick<SideElement, 'faces'>, face: 'front' | 'rear'): b
 /** True when the element sits inside the rack enclosure (PDU bay) and takes no floor space. */
 export const isInternal = (e: Pick<SideElement, 'inside'>): boolean => !!e.inside;
 
+const wholeUnit = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.max(1, Math.round(v)) : 1);
+
+/**
+ * Slots with whole positions and heights of at least 1 (non-finite -> 1). A slot is never dropped, moved inside the
+ * rack or reordered: that would shift the slot numbers placements use. Unchanged input is returned as is.
+ */
+export function normalizeSideSlots(slots: SideSlot[]): SideSlot[] {
+  if (!Array.isArray(slots)) return [];
+  let changed = false;
+  const out = slots.map((s: Partial<SideSlot> | undefined): SideSlot => {
+    const position = wholeUnit(s?.position);
+    const units = wholeUnit(s?.units);
+    if (s && position === s.position && units === s.units) return { ...s, position, units };
+    changed = true;
+    return { position, units };
+  });
+  return changed ? out : slots;
+}
+
 /** Footprints, presets, and numeric bounds for side elements. */
 export function normalizeSideElement(e: SideElement): SideElement {
   const widthMm = typeof e.widthMm === 'number' ? (Number.isFinite(e.widthMm) ? Math.max(1, e.widthMm) : 1) : e.widthMm;
   const depthMm = typeof e.depthMm === 'number' ? (Number.isFinite(e.depthMm) ? Math.max(1, e.depthMm) : 1) : e.depthMm;
-  const slots = typeof e.slots === 'number' ? (Number.isFinite(e.slots) ? Math.max(0, Math.round(e.slots)) : 0) : e.slots;
+  const slots = normalizeSideSlots(e.slots);
   const weightKg = typeof e.weightKg === 'number' ? (Number.isFinite(e.weightKg) ? Math.max(0, e.weightKg) : 0) : e.weightKg;
   if (widthMm === e.widthMm && depthMm === e.depthMm && slots === e.slots && weightKg === e.weightKg) return e;
   return { ...e, widthMm, depthMm, slots, weightKg };
@@ -141,4 +253,9 @@ export function migrateSideKind(e: Record<string, unknown>): Record<string, unkn
     other: { faces: 'both', accepts: zeroU },
   };
   return { ...rest, ...(by[String(kind)] ?? { faces: 'both' }) };
+}
+
+/** Older `slots: n` (a count of equal full-height divisions) -> the slot list, on a rack of `rackUnits` units. */
+export function migrateSideSlots(e: Record<string, unknown>, rackUnits: number): Record<string, unknown> {
+  return Array.isArray(e.slots) ? e : { ...e, slots: equalSideSlots(Number(e.slots ?? 0), rackUnits) };
 }

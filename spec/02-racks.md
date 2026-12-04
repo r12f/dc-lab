@@ -28,7 +28,7 @@ cable manager is only its fields:
 | `inside` | Sits inside the rack enclosure (between rails and side panel): adds no width |
 | `side` | `left` or `right` |
 | `widthMm`, `depthMm` | Physical size; width is drawn to scale next to the rack |
-| `slots` | Vertical mounting positions inside the box (0 = nothing mounts) |
+| `slots` | Mounting positions inside the box: a list of `{ position, units }` (see [Slots](#slots)); `[]` = nothing mounts |
 | `weightKg` | Empty weight, added to the rack weight |
 
 Elements on one side are ordered from the rack body outward (first = adjacent to the rack). The rack's overall width
@@ -47,14 +47,37 @@ specific space first (fewest accepted categories: a PDU bay before a sidepod tak
 | Manifold | 100 | nothing | rear | yes |
 | Power busbar | 80 | nothing | rear | yes |
 
+Presets that hold devices (sidepod, PDU bay, patch panel holder) start with one full-height slot; the others with
+none.
+
 Older files: `kind` loads as these fields (`pdu-bay` → PDUs, rear, inside; `cable-manager` → nothing, front;
 `sidepod` → any, both; `other` → zero-U capable categories, both).
+
+### Slots
+
+Each slot is `{ position, units }` in the rack's unit system (RU or OU): `position` is the unit its bottom sits in
+(1 = bottom of the rack), `units` its height. A placement names its slot by the **1-based index in this list, in
+stored order** (`{ kind: 'side', elementId, slot }`); the list is never re-sorted, so slot numbers stay put when
+slots are edited or added (removing a slot renumbers the ones after it).
+
+- **Sanitising** (load and edit): positions and heights become whole numbers `≥ 1` (non-finite → 1). Slots are
+  never moved, clamped or dropped.
+- **Problems**: a slot reaching outside the rack (`position < 1` or top unit `> units`) or overlapping another slot of
+  the same element is reported — in the Racks editor (the range turns red with the reason as tooltip, the element's
+  summary gets ⚠, the drawing outlines it red) and as a placement problem for a device mounted in it.
+- **Fit**: a 0U device (vertical PDU) fills any slot. A device with a height must fit: its height, converted to the
+  rack's units, `≤` the slot's `units` (else "Too tall for Sidepod L slot 3 (1RU)"). It is drawn at its own height at
+  the **top** of the slot; cable lengths use the same geometry (endpoint at the device's middle).
+- **Older files**: `slots: n` (a count) meant n equal divisions of the full rack height, slot 1 at the top. It loads
+  as a list on the rack's `units` U: slot k covers units `floor((n-k)·U/n)+1` … `floor((n-k+1)·U/n)` (48 units,
+  2 slots → `[{25, 24}, {1, 24}]`; 1 slot → `[{1, 48}]`; 0 → `[]`), so existing placements keep their slot. Rack
+  files, project racks and the built-in templates all use the list.
 
 Defaults by rack kind (built-in templates follow these):
 
 | Rack kind | Side elements |
 |---|---|
-| `network` | each side: PDU bay (100 mm, 1 slot, inside the enclosure); the **(w/ Sidepods)** templates add a sidepod (300 mm, 1 slot, outside) each side |
+| `network` | each side: PDU bay (100 mm, one full-height slot, inside the enclosure); the **(w/ Sidepods)** templates add a sidepod (300 mm, one full-height slot, outside) each side |
 | `server`, `mgx`, `orv3`, `orw` | none |
 | `power`, `cdu`, `chiller` | none |
 
@@ -80,7 +103,8 @@ for a sidepod outside it. The former built-in `network-48ru-800` is now `network
 
 Drawing: a space taking any device has a dashed outline, one holding nothing is hatched, others solid.
 
-Empty slots are drawn as dashed boxes inside the element; slots exist only where the user defines them.
+Empty slots are drawn as dashed boxes inside the element, each at its own unit range and height (numbered when the
+element has more than one); slots exist only where the user defines them. A slot with a problem is outlined red.
 
 ## UI
 
@@ -89,7 +113,9 @@ Empty slots are drawn as dashed boxes inside the element; slots exist only where
 - Canvas: front elevation with side elements drawn to scale (units numbered bottom-up), and a
   top-down footprint showing the rack body and side elements over floor tiles.
 - Inspector: all fields; custom properties (editable on built-ins too; manage definitions inline); side elements section with "+ Left" / "+ Right" (pick kind), per-element
-  editor, move toward/away from the rack, remove.
+  editor, move toward/away from the rack, remove. The per-element editor ends with its **slot list**: one compact row
+  per slot (number, unit range, bottom unit `RU`/`OU`, `Height`, icon-only ✕ with tooltip); **+ Slot** appends a
+  1-unit slot at the highest unit no slot covers (disabled when every unit has one).
 - Export SVG.
 
 **Built-in templates cannot be deleted**: ✕ is disabled for them (tooltip "Built-in items cannot be deleted");

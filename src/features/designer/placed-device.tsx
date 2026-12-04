@@ -1,11 +1,11 @@
 import type { PointerEvent } from 'react';
 import type { DeviceDefinition } from '../../domain/device/types';
 import type { Placement } from '../../domain/design/types';
-import { unitSystemProblem } from '../../domain/design/placement';
-import { sideAccepts } from '../../domain/rack/side-elements';
+import { sideSlotOf, unitSystemProblem } from '../../domain/design/placement';
+import { sideAccepts, sideMountSpan, slotTop } from '../../domain/rack/side-elements';
 import type { RackTemplate } from '../../domain/rack/types';
 import { unitsIn } from '../../domain/units';
-import { bodyX, sideBox, sideSlotRect, unitTopY, type RackGeometry } from '../../drawing/rack-geometry';
+import { bodyX, sideBox, unitTopY, type RackGeometry } from '../../drawing/rack-geometry';
 import { categoryStyle, paint } from '../../theme/paint';
 import { traitsOf } from '../../domain/device/categories';
 
@@ -32,9 +32,12 @@ export function placementRect(p: Placement, device: DeviceDefinition, rack: Rack
   }
   if (p.mount.kind === 'side') {
     const box = sideBox(geo, p.mount.elementId);
-    return box && p.mount.slot >= 1 && p.mount.slot <= box.element.slots && sideAccepts(box.element, device)
-      ? sideSlotRect(box, p.mount.slot)
-      : { x: 0, y: 0, w: 0, h: 0 };
+    const slot = box && sideSlotOf(box.element, p.mount.slot);
+    const r = slot && box.slots[p.mount.slot - 1];
+    if (!box || !slot || !r || !sideAccepts(box.element, device)) return { x: 0, y: 0, w: 0, h: 0 };
+    // A 0U strip fills its slot; an RU-high device is drawn at its own height, at the top of the slot.
+    const span = sideMountSpan(slot, unitsIn(device.height, rack.unitSystem));
+    return { x: r.x, y: unitTopY(geo, rack, slotTop(span)), w: r.w, h: span.units * geo.unitPx };
   }
   if (unitSystemProblem(device, rack)) {
     return { x: 0, y: 0, w: 0, h: 0 };
@@ -54,9 +57,15 @@ export function PlacedDevice({ placement, device, rack, geo, selected, ghost, dr
   // Pastel fill, outline and text of the category's hue; fillers grey, reserved rose (dashed).
   const cs = categoryStyle(device.category);
   const reserved = filler === 'reserved';
-  const vertical = placement.mount.kind === 'side';
+  const side = placement.mount.kind === 'side';
+  // Side devices: a tall narrow box (vertical PDU strip) takes a rotated label; a wide one (sidepod panel) a level one.
+  const vertical = side && r.h > r.w;
   const cx = r.x + r.w / 2;
   const cy = r.y + r.h / 2;
+  const fontSize = side ? 9 : 10;
+  const full = `${placement.label} · ${device.name}${placement.repeat && placement.repeat > 1 ? ` ×${placement.repeat}` : ''}`;
+  // A side box is narrow: the name only when it fits, else just the label.
+  const text = vertical || (side && full.length * fontSize * 0.6 > r.w - 6) ? placement.label : full;
   return (
     <g onPointerDown={onPointerDown} style={{ cursor: 'grab' }} opacity={dragging ? 0.4 : filteredOut ? 0.3 : 1}>
       <title>{[`${placement.label} — ${device.name}`, ...(issues ?? []).map((i) => `⚠ ${i}`)].join('\n')}</title>
@@ -65,9 +74,9 @@ export function PlacedDevice({ placement, device, rack, geo, selected, ghost, dr
         fill={cs.fill} fillOpacity={ghost ? 0.35 : 1}
         stroke={selected ? paint.selection : cs.stroke} strokeWidth={selected ? 3 : 1.1}
         strokeDasharray={ghost || reserved ? '4 2' : undefined} />
-      <text x={cx} y={cy + 4} fontSize={vertical ? 9 : 10} textAnchor="middle" fill={cs.text} fillOpacity={ghost ? 0.7 : 1}
+      <text x={cx} y={cy + 4} fontSize={fontSize} textAnchor="middle" fill={cs.text} fillOpacity={ghost ? 0.7 : 1}
         fontWeight={filler && !reserved ? 400 : 600} transform={vertical ? `rotate(-90 ${cx} ${cy})` : undefined} pointerEvents="none">
-        {vertical ? placement.label : `${placement.label} · ${device.name}${placement.repeat && placement.repeat > 1 ? ` ×${placement.repeat}` : ''}`}
+        {text}
       </text>
       {/* Error: red outline over the device and a red badge; the selection outline stays inside it. */}
       {issues && issues.length > 0 && (

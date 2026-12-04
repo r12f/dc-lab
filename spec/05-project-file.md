@@ -33,6 +33,10 @@ A single JSON file (`*.dclab.json`):
 `hiddenBuiltins` is kept for file compatibility and always loads empty: built-in items cannot be deleted, and
 ones hidden by older versions come back.
 
+Older shapes migrate on load (project files and standalone item files alike); saving writes the current shape.
+E.g. a rack's side element `slots` count becomes the explicit slot list `[{ position, units }]` computed from the
+rack's `units` (see [02-racks.md](02-racks.md#slots)); placements keep their slot numbers.
+
 ## Custom properties
 
 `propertyDefs[]` defines project-wide custom properties. A definition applies to every device and/or

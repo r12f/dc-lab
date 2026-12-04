@@ -8,7 +8,7 @@ import { formatGbps, unitsIn } from '../units';
 import { cableRunEndOrientation, effectiveLengthM, estimateLengthM, isCompatibleCableRun, unboundCableRunDiagnostics } from './cabling';
 import { resolvePlacedPort } from './optics';
 import { canonicalEndpoint, crossRackKeys, endpointKey, resolvedPortLegs } from './cross-rack';
-import { findPlacementInstance, isUnmountedPlacement, placementInstanceLabel, placementProblem, resolveBasePlacement } from './placement';
+import { findPlacementInstance, isUnmountedPlacement, placementInstanceLabel, placementProblem, resolveBasePlacement, sideSlotOf } from './placement';
 import { placedDevice } from './sizing';
 import type { CableEndpoint, CableRun, RackDesign } from './types';
 
@@ -159,7 +159,7 @@ export function cableIssues(lib: Library, design: RackDesign, run: CableRun): st
       if (!el) {
         issues.push(`${label}: ${src.label} is in unknown side element "${mount.elementId}"`);
         hasUnmountedEndpoint = true;
-      } else if (mount.slot < 1 || mount.slot > el.slots) {
+      } else if (!sideSlotOf(el, mount.slot)) {
         issues.push(`${label}: ${el.name} has no slot ${mount.slot}`);
         hasUnmountedEndpoint = true;
       } else if (isUnmountedPlacement(lib, design, src)) {

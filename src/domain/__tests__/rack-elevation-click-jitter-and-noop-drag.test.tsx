@@ -1112,8 +1112,8 @@ describe('Rack Designer Elevation click jitter and no-op mount drag', () => {
         (b) => pduPlacement.mount.kind === 'side' && b.element.id === pduPlacement.mount.elementId,
       )!;
       const dstBox = curSideBoxes.find((b) => b.element.id !== srcBox.element.id)!;
-      const srcSlotRect = sideSlotRect(srcBox, 1);
-      const dstSlotRect = sideSlotRect(dstBox, 1);
+      const srcSlotRect = sideSlotRect(srcBox, 1)!;
+      const dstSlotRect = sideSlotRect(dstBox, 1)!;
 
       const pduStartPt = elevationPointToClient(
         getSvg(),

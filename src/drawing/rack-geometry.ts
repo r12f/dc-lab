@@ -1,5 +1,5 @@
 import type { RackTemplate } from '../domain/rack/types';
-import { elementsOn, type SideElement, type SideName } from '../domain/rack/side-elements';
+import { elementsOn, slotTop, type SideElement, type SideName, type SideSlot } from '../domain/rack/side-elements';
 
 export interface Rect {
   x: number;
@@ -10,6 +10,8 @@ export interface Rect {
 
 export interface SideElementBox extends Rect {
   element: SideElement;
+  /** One rect per slot of `element.slots` (same order): its own units, inset from the box edges. */
+  slots: Rect[];
 }
 
 /** Pixel geometry of a rack elevation drawing (shared by Racks and Rack Designer). */
@@ -33,6 +35,8 @@ export const PX_PER_MM = 0.5;
 const RAIL_W = 26;
 const SIDE_GAP = 4;
 const MIN_BODY_PX = 220;
+/** Inset of a side slot from its element box's left and right edges. */
+const SLOT_PAD = 3;
 
 function sideWidth(elements: SideElement[]): number {
   return elements.reduce((n, e) => n + Math.max(12, e.widthMm * PX_PER_MM) + SIDE_GAP, 0);
@@ -51,13 +55,16 @@ export function rackGeometry(rack: RackTemplate, gutter = 0): RackGeometry {
   const bodyH = rack.units * unitPx;
 
   const sideBoxes: SideElementBox[] = [];
+  // A slot spans its own units at the rack's unit scale, like a rack-mounted device (no vertical clamping).
+  const slotRect = (x: number, w: number, s: SideSlot): Rect =>
+    ({ x: x + SLOT_PAD, y: originY + (rack.units - slotTop(s)) * unitPx, w: w - SLOT_PAD * 2, h: s.units * unitPx });
   const place = (list: SideElement[], side: SideName) => {
     // Ordered from the body outward.
     let edge = side === 'left' ? originX - gutter : originX + bodyOuter + gutter;
     for (const element of list) {
       const w = Math.max(12, element.widthMm * PX_PER_MM);
       const x = side === 'left' ? edge - SIDE_GAP - w : edge + SIDE_GAP;
-      sideBoxes.push({ element, x, y: originY - 4, w, h: bodyH + 8 });
+      sideBoxes.push({ element, x, y: originY - 4, w, h: bodyH + 8, slots: element.slots.map((s) => slotRect(x, w, s)) });
       edge = side === 'left' ? x : x + w;
     }
   };
@@ -90,20 +97,14 @@ export function sideBox(g: RackGeometry, elementId: string): SideElementBox | un
   return g.sideBoxes.find((b) => b.element.id === elementId);
 }
 
-const SLOT_PAD = 3;
-
-/** Slot `slot` (1 = top) inside a side element box. */
-export function sideSlotRect(box: SideElementBox, slot: number): Rect {
-  const n = Math.max(1, box.element.slots);
-  const h = (box.h - SLOT_PAD * 2) / n;
-  return { x: box.x + SLOT_PAD, y: box.y + SLOT_PAD + (slot - 1) * h, w: box.w - SLOT_PAD * 2, h };
+/** Rect of slot `slot` (1-based index into `element.slots`) inside a side element box, if the slot exists. */
+export function sideSlotRect(box: SideElementBox, slot: number): Rect | undefined {
+  return Number.isInteger(slot) && slot >= 1 ? box.slots[slot - 1] : undefined;
 }
 
-/** Side element and slot under an svg point, if any. */
+/** Side element and slot under an svg point, if any (overlapping slots: the first in stored order). */
 export function sideSlotAt(g: RackGeometry, x: number, y: number): { elementId: string; slot: number } | undefined {
   const box = g.sideBoxes.find((b) => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
-  if (!box || box.element.slots < 1) return undefined;
-  const h = (box.h - SLOT_PAD * 2) / box.element.slots;
-  const slot = Math.min(box.element.slots, Math.max(1, Math.floor((y - box.y - SLOT_PAD) / h) + 1));
-  return { elementId: box.element.id, slot };
+  const i = box ? box.slots.findIndex((r) => y >= r.y && y <= r.y + r.h) : -1;
+  return box && i >= 0 ? { elementId: box.element.id, slot: i + 1 } : undefined;
 }

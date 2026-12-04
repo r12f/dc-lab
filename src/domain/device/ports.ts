@@ -52,6 +52,20 @@ export function portCell(g: PortGroup, i: number, rows = Math.max(1, g.rows)): {
   return { col, row: g.bottomUp ? rows - 1 - row : row };
 }
 
+/** True when a port's connectors stand one above the other (`stacked`, `stacked-top-down`), not side by side. */
+export function isStackedLayout(g: Pick<PortGroup, 'connectorLayout'>): boolean {
+  return g.connectorLayout === 'stacked' || g.connectorLayout === 'stacked-top-down';
+}
+
+/**
+ * Row from the top (0-based) of connector `k` (1-based) among a port's `n` stacked connectors: `stacked` counts
+ * upward (connector 1 at the bottom), `stacked-top-down` downward (connector 1 at the top). Every view that draws
+ * stacked connectors (faceplate, cabling view, cross-rack and trace pickers) places them by this.
+ */
+export function stackedConnectorRow(g: Pick<PortGroup, 'connectorLayout'>, k: number, n: number): number {
+  return g.connectorLayout === 'stacked-top-down' ? k - 1 : n - k;
+}
+
 /**
  * Display name of port `index` (1-based) of a group: a plain number, or with `subPorts` a number + letter
  * (subPorts 4: 1A 1B 1C 1D 2A…), counting from `firstNumber`; `portNumbers` overrides the number of each port.

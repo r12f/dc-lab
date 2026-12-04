@@ -323,7 +323,7 @@ describe('NumberField mid-keystroke keyboard entry & unmounted device exclusion 
       let rack: RackTemplate = {
         ...newRack('new-rack'),
         widthMm: 600,
-        sideElements: [{ ...newSideElement('sidepod-left', 'sidepod', 'left', 1000), slots: 2 }],
+        sideElements: [{ ...newSideElement('sidepod-left', 'sidepod', 'left', { depthMm: 1000, units: 42 }), slots: [{ position: 22, units: 21 }, { position: 1, units: 21 }] }],
       };
       let cableLen = 2;
 
@@ -462,7 +462,7 @@ describe('NumberField mid-keystroke keyboard entry & unmounted device exclusion 
     const shrunkRack: RackTemplate = {
       ...newRack('new-rack'),
       units: 32,
-      sideElements: [{ ...newSideElement('sidepod-left', 'sidepod', 'left', 1000), slots: 1 }],
+      sideElements: [newSideElement('sidepod-left', 'sidepod', 'left', { depthMm: 1000, units: 32 })],
     };
     const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), racks: [shrunkRack] });
 

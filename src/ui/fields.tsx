@@ -46,7 +46,8 @@ function clampNumberBounds(n: number, min?: number, max?: number): number {
   return out;
 }
 
-function NumberInput({ value, onChange, min, max, step, disabled }: Omit<NumberFieldProps, 'label'>) {
+/** A number input without its own label (e.g. a cell of a compact grid with column headings); `ariaLabel` names it. */
+export function NumberInput({ value, onChange, min, max, step, disabled, ariaLabel }: Omit<NumberFieldProps, 'label'> & { ariaLabel?: string }) {
   const safeValue = Number.isFinite(value) ? value : 0;
   const [draft, setDraft] = useState(() => String(safeValue));
   const [focused, setFocused] = useState(false);
@@ -85,6 +86,7 @@ function NumberInput({ value, onChange, min, max, step, disabled }: Omit<NumberF
   return (
     <input
       type="number"
+      aria-label={ariaLabel}
       value={focused ? draft : String(safeValue)}
       min={min}
       max={max}

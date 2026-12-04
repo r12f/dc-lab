@@ -19,6 +19,10 @@ export interface CategoryTraits {
   repeatable?: boolean;
   /** Room-level equipment (DC Layout facility), not rack-mounted: hidden from the Device Palette. */
   facility?: boolean;
+  /** Mounts only in side-element slots (e.g. a sidepod), never on the rack body rails. */
+  sideOnly?: boolean;
+  /** Passive cabling hardware (patch panels, fiber housings): draws no power, never a busbar consumer. */
+  passive?: boolean;
 }
 
 const MISC = 'Misc';
@@ -27,7 +31,7 @@ export const CATEGORY_TRAITS: Record<DeviceCategory, CategoryTraits> = {
   switch: { label: 'Switch', labelPrefix: 'SW', suppliesPower: false, allowsZeroU: false },
   server: { label: 'Server', labelPrefix: 'SRV', suppliesPower: false, allowsZeroU: false },
   pdu: { label: 'PDU', labelPrefix: 'PDU', suppliesPower: true, allowsZeroU: true },
-  'patch-panel': { label: 'Patch / Fiber Housing', labelPrefix: 'PP', suppliesPower: false, allowsZeroU: true },
+  'patch-panel': { label: 'Patch / Fiber Housing', labelPrefix: 'PP', suppliesPower: false, allowsZeroU: true, passive: true },
   ocs: { label: 'OCS', labelPrefix: 'OCS', suppliesPower: false, allowsZeroU: false },
   'power-shelf': { label: 'Power Shelf', labelPrefix: 'PS', suppliesPower: true, allowsZeroU: false },
   storage: { label: 'Storage', labelPrefix: 'STG', suppliesPower: false, allowsZeroU: false },
@@ -43,6 +47,8 @@ export const CATEGORY_TRAITS: Record<DeviceCategory, CategoryTraits> = {
   'dc-pdu': { label: 'PDU', labelPrefix: 'DPDU', suppliesPower: true, allowsZeroU: false, facility: true },
   'brush-panel': { label: 'Brush Panel', labelPrefix: 'BR', suppliesPower: false, allowsZeroU: false, filler: 'brush', folder: MISC, repeatable: true },
   reserved: { label: 'Empty (Reserved)', labelPrefix: 'RSV', suppliesPower: false, allowsZeroU: false, filler: 'reserved', folder: MISC, repeatable: true },
+  // Patch panels that mount in a sidepod slot beside the rack body (never on its rails).
+  'sidepod-patch-panel': { label: 'Sidepod Patch Panel', labelPrefix: 'SPP', suppliesPower: false, allowsZeroU: false, sideOnly: true, passive: true },
 };
 
 export const DEVICE_CATEGORIES = Object.keys(CATEGORY_TRAITS) as DeviceCategory[];

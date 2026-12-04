@@ -2,7 +2,7 @@ import type { DeviceDefinition, PortFace } from '../device/types';
 import { categoryPickerLabel, traitsOf } from '../device/categories';
 import { repeatCount, sizedDevice } from './sizing';
 import type { RackTemplate } from '../rack/types';
-import { acceptsLabel, sideAccepts, sidePriority } from '../rack/side-elements';
+import { acceptsLabel, sideAccepts, sidePriority, sideSlotProblem, slotInRack, type SideElement, type SideSlot } from '../rack/side-elements';
 import { unitsIn } from '../units';
 import type { Library } from '../library/library';
 import type { Mount, Placement, RackDesign } from './types';
@@ -36,11 +36,30 @@ export function spanOf(device: DeviceDefinition, rack: RackTemplate, mount: Moun
 
 /**
  * RU devices go into RU racks, OU devices into OU racks (19" vs 21" mounting); 0U devices (side-mounted
- * PDUs, patch panels) fit either.
+ * PDUs, patch panels) and side-only devices (sidepod patch panels) fit either: they mount beside the rails.
  */
 export function unitSystemProblem(device: DeviceDefinition, rack: RackTemplate): string | undefined {
-  if (device.height.units === 0 || device.height.system === rack.unitSystem || traitsOf(device.category).filler) return undefined;
+  const traits = traitsOf(device.category);
+  if (device.height.units === 0 || device.height.system === rack.unitSystem || traits.filler || traits.sideOnly) return undefined;
   return `${device.height.system} device does not fit a ${rack.unitSystem} rack`;
+}
+
+/**
+ * True when the device mounts only in a side-element slot: a 0U device (vertical PDU) or a side-only category
+ * (sidepod patch panel). Such devices default to, and are recovered into, a free side slot.
+ */
+export function needsSideSlot(device: Pick<DeviceDefinition, 'category' | 'height'>): boolean {
+  return device.height.units === 0 || !!traitsOf(device.category).sideOnly;
+}
+
+/** Slot `n` (1-based) of a side element, if it exists. */
+export function sideSlotOf(el: Pick<SideElement, 'slots'>, n: number): SideSlot | undefined {
+  return Number.isInteger(n) && n >= 1 ? el.slots[n - 1] : undefined;
+}
+
+/** True when the device (0U: any height) fits the slot's height, in the rack's units. */
+export function fitsSideSlot(device: Pick<DeviceDefinition, 'height'>, slot: SideSlot, rack: Pick<RackTemplate, 'unitSystem'>): boolean {
+  return unitsIn(device.height, rack.unitSystem) <= slot.units;
 }
 
 /** Devices that can go into `rack` (non-facility, same unit system or 0U). */
@@ -55,7 +74,8 @@ function spansOverlap(a: UnitSpan, b: UnitSpan): boolean {
 /**
  * True when `p` cannot be drawn at a physical unit or side-element slot on the design's rack template:
  * missing template, room-level facility or invalid 0U device, removed/incompatible side element (`!sideAccepts`),
- * side slot outside `1..el.slots`, RU/OU unit-system mismatch, or rack unit span outside `1..rack.units`.
+ * unknown side slot (not in `el.slots`), a slot reaching outside the rack, a device too tall for its slot, a
+ * side-only device on the rack body, RU/OU unit-system mismatch, or rack unit span outside `1..rack.units`.
  */
 export function isUnmountedPlacement(lib: Library, design: RackDesign, p: Placement): boolean {
   const rack = lib.racks.get(design.templateId);
@@ -69,9 +89,11 @@ export function isUnmountedPlacement(lib: Library, design: RackDesign, p: Placem
   const mount = p.mount;
   if (mount.kind === 'side') {
     const el = rack.sideElements.find((e) => e.id === mount.elementId);
-    if (!el || mount.slot < 1 || mount.slot > el.slots) return true;
-    return Boolean(raw && !sideAccepts(el, raw));
+    const slot = el && sideSlotOf(el, mount.slot);
+    if (!el || !slot || !slotInRack(slot, rack.units)) return true;
+    return Boolean(raw && (!sideAccepts(el, raw) || !fitsSideSlot(raw, slot, rack)));
   }
+  if (raw && traitsOf(raw.category).sideOnly) return true;
   const sized = raw ? sizedDevice(raw, rack, p.repeat) : undefined;
   if (sized && unitSystemProblem(sized, rack)) return true;
   const units = sized ? Math.max(1, unitsIn(sized.height, rack.unitSystem)) : 1;
@@ -104,7 +126,11 @@ export function placementProblem(
     const el = rack.sideElements.find((e) => e.id === mount.elementId);
     if (!el) return 'Unknown side element';
     if (!sideAccepts(el, resolved)) return `${el.name} does not accept ${traits.label} (takes ${acceptsLabel(el)})`;
-    if (mount.slot < 1 || mount.slot > el.slots) return `${el.name} has no slot ${mount.slot}`;
+    const slot = sideSlotOf(el, mount.slot);
+    if (!slot) return `${el.name} has no slot ${mount.slot}`;
+    const slotProblem = sideSlotProblem(el, mount.slot, rack);
+    if (slotProblem) return slotProblem;
+    if (!fitsSideSlot(resolved, slot, rack)) return `Too tall for ${el.name} slot ${mount.slot} (${slot.units}${rack.unitSystem})`;
     const taken = design.placements.some(
       (p) =>
         p.id !== ignoreId &&
@@ -115,6 +141,7 @@ export function placementProblem(
     );
     return taken ? 'Side slot occupied' : undefined;
   }
+  if (traits.sideOnly) return `${categoryPickerLabel(resolved.category)} mounts only in a side element slot (sidepod), not on the rack body`;
   device = sizedDevice(resolved, rack, repeat);
   if (device.height.units === 0) return '0U device mounts in a side element (PDU bay / sidepod), not in the rack body';
   const sys = unitSystemProblem(device, rack);
@@ -369,7 +396,7 @@ export function duplicatePlacement(lib: Library, design: RackDesign, id: string,
   const rack = lib.racks.get(design.templateId);
   if (!src || !device || !rack) return undefined;
   let mount: Mount | undefined;
-  if (src.mount.kind === 'rack') {
+  if (src.mount.kind === 'rack' && !needsSideSlot(device)) {
     const face = src.mount.face;
     const h = sizedDevice(device, rack, src.repeat).height.units;
     const fits = (pos: number) => pos >= 1 && pos <= rack.units
@@ -387,7 +414,10 @@ export function duplicatePlacement(lib: Library, design: RackDesign, id: string,
   return { ...structuredClone(src), id: newId, label, mount };
 }
 
-/** First free side-element slot that accepts the device; the most specific space (e.g. PDU bay) first. */
+/**
+ * First free side-element slot that accepts the device and is tall enough for it (and is itself inside the rack and
+ * clear of other slots); the most specific space (e.g. PDU bay) first, then slots in stored order.
+ */
 export function firstFreeSideSlot(
   lib: Library,
   design: RackDesign,
@@ -398,7 +428,7 @@ export function firstFreeSideSlot(
   if (!rack) return undefined;
   const ordered = [...rack.sideElements].sort((a, b) => sidePriority(a) - sidePriority(b));
   for (const el of ordered) {
-    for (let slot = 1; slot <= el.slots; slot++) {
+    for (let slot = 1; slot <= el.slots.length; slot++) {
       const mount: Mount = { kind: 'side', elementId: el.id, slot };
       if (!placementProblem(lib, design, device, mount, ignoreId)) return mount;
     }
@@ -406,22 +436,25 @@ export function firstFreeSideSlot(
   return undefined;
 }
 
-/** Default mount: zero-U devices go to a free side slot (never the rack body), everything else to the lowest free unit. */
+/**
+ * Default mount: zero-U and side-only devices go to a free side slot that fits them (never the rack body), everything
+ * else to the lowest free unit.
+ */
 export function defaultMount(lib: Library, design: RackDesign, device: DeviceDefinition): Mount | undefined {
-  if (device.height.units === 0) return firstFreeSideSlot(lib, design, device);
+  if (needsSideSlot(device)) return firstFreeSideSlot(lib, design, device);
   const pos = firstFreePosition(lib, design, device);
   return pos === undefined ? undefined : { kind: 'rack', position: pos, face: 'front' };
 }
 
 /**
  * Free mount to relocate an existing `placement` to when it has a mount problem: accounts for `placement.repeat`
- * (ignoring `placement` itself), keeps `0U` devices in side slots, and for rack placements searches the placement's
- * current `face` before falling back to the opposite face.
+ * (ignoring `placement` itself), keeps `0U` and side-only devices in side slots, and for rack placements searches the
+ * placement's current `face` before falling back to the opposite face.
  */
 export function recoveryMount(lib: Library, design: RackDesign, placement: Placement): Mount | undefined {
   const device = lib.devices.get(placement.deviceId);
   if (!device) return undefined;
-  if (device.height.units === 0) return firstFreeSideSlot(lib, design, device, placement.id);
+  if (needsSideSlot(device)) return firstFreeSideSlot(lib, design, device, placement.id);
   if (placement.mount.kind === 'side' && repeatCount(device, placement.repeat) <= 1) {
     const side = firstFreeSideSlot(lib, design, device, placement.id);
     if (side) return side;

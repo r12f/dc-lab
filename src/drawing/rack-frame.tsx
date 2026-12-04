@@ -40,7 +40,7 @@ export function RackFrame({ rack, geo, title, subtitle, children, selectedElemen
         );
       })}
       {geo.sideBoxes.map((b) => (
-        <SideElementDrawing key={b.element.id} box={b} selected={b.element.id === selectedElementId}
+        <SideElementDrawing key={b.element.id} box={b} rack={rack} selected={b.element.id === selectedElementId}
           onClick={onElementClick && (() => onElementClick(b.element.id))} />
       ))}
       {children}

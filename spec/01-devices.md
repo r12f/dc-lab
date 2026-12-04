@@ -8,7 +8,7 @@ Single-device definitions. One device = one JSON file (`schema: "dc-lab/device@1
 |---|---|
 | `id`, `name`, `vendor`, `model` | Identity. `id` is unique across built-in + project. `model` is shown as **Model / Vendor PN**. |
 | `properties` | Values of project-wide custom properties (see [05-project-file.md](05-project-file.md#custom-properties)) |
-| `category` | `switch`, `server`, `pdu`, `patch-panel` (Patch / Fiber Housing), `ocs`, `power-shelf`, `storage`, `tester`, `console-server`, `cdu`, `other`, `blanking-panel`, `stiffener`, `brush-panel`, `reserved` |
+| `category` | `switch`, `server`, `pdu`, `patch-panel` (Patch / Fiber Housing), `ocs`, `power-shelf`, `storage`, `tester`, `console-server`, `cdu`, `other`, `blanking-panel`, `stiffener`, `brush-panel`, `reserved`, `sidepod-patch-panel` (Sidepod Patch Panel) |
 | `height` | `{ units, system: "RU" \| "OU" }`; `0` units = zero-U (vertical PDU, side-pod device) |
 | `depthMm`, `weightKg` | Physical metrics |
 | `power` | `{ typicalW, maxW, capacityW? }`. `capacityW` is set for power *suppliers* (PDU, power shelf). |
@@ -21,8 +21,10 @@ Single-device definitions. One device = one JSON file (`schema: "dc-lab/device@1
 
 Each category has traits used by the rest of the app (a fixed calm color — never red/amber, which mean
 warnings —, whether it supplies power, whether it may
-mount zero-U in a side pod). Suppliers' `typicalW/maxW` is their own loss; `capacityW` counts toward
-rack supply capacity.
+mount zero-U in a side pod, whether it mounts **only** in side-element slots (`sideOnly`), whether it is passive
+cabling hardware that is never a busbar consumer (`passive`)). Suppliers' `typicalW/maxW` is their own loss;
+`capacityW` counts toward rack supply capacity. New categories are appended to the end of the list, so existing
+palette colours keep their index.
 
 ### Port groups
 
@@ -172,6 +174,11 @@ Drawing strategy is selected by device shape:
   the former fixed-size built-ins (`blanking-panel-2ru`, `reserved-4ru`, `stiffener-1ou`…) migrate to these
   with the old height.
 - **Patch / Fiber Housing** (category `patch-panel`): fiber patch panels and housings; its own folder.
+- **Sidepod Patch Panel** (category `sidepod-patch-panel`, label prefix `SPP`, trait `sideOnly`, passive):
+  patch panels that mount in a side-element slot (a sidepod) beside the rack body, never on its rails; they fit
+  RU and OU racks alike (they do not use the rack's rails). Not 0U: a height in RU/OU that must fit the slot. Same
+  lavender colours as patch panels. No built-in item: create one in the project (e.g. 2RU, front MMC-16 ports with
+  `connectorsPerPort` 6 `stacked-top-down`, passing through to female rear adapters).
 - **Blanking panel / stiffener** (categories `blanking-panel`, `stiffener` — passive "filler" hardware with
   no ports, PSUs or power): a single front panel at true scale (19" wide, height from RU/OU) with
   mounting ears; blanking panels dark, stiffeners steel grey with a rib. They occupy units in Rack
@@ -237,8 +244,12 @@ bottom up, subPorts 4, firstNumber 1 / 7 / 13 / 19.
 
 **Connectors per port** (fiber connector ports): `connectorsPerPort` (default 1) cable connectors in one port —
 a fiber-housing slot holding 2x MMC-16 — each a connector leg cables attach to (endpoint `connector` 1..n), and
-`connectorLayout`: `side-by-side` (default, 1 on the left) or `stacked` (1 at the bottom, upwards). The
-faceplate and the cabling view draw the connectors that way.
+`connectorLayout`: `side-by-side` (default, 1 on the left), `stacked` (1 at the bottom, upwards) or
+`stacked-top-down` (stacked, 1 at the **top**, counting downward — a ganged MMC connector standing upright with
+positions 1..6 top to bottom). The faceplate, the cabling view and the cross-rack cabling / trace panels draw the
+connectors that way, all through one helper (`stackedConnectorRow`). When a stack leaves faceplate cells too short
+for the connector type, each cell shows its connector number instead. The port group editor offers all three
+("Side by side (1 left)", "Stacked (1 at the bottom)", "Stacked (1 at the top)").
 
 **Empty grid cells (`holes`)**: a port group may list grid cells (column-major indices over its `rows`) left
 empty; ports fill the remaining cells in order. Used for modules whose faceplate is not a full grid — e.g. a

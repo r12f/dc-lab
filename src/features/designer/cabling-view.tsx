@@ -7,9 +7,9 @@ import { applicableCables, deviceFaceSeenFrom, endpointKey, endpointLeg, pickDef
 import { cableRunEndOrientation, compatibleCableAssemblies, estimateLengthM, type ResolvedCableAssembly } from '../../domain/design/cabling';
 import { endpointLabel } from '../../domain/design/connectors';
 import { designIssues } from '../../domain/design/issues';
-import { expandPlacements, isUnmountedPlacement, isUnmountedPlacementInstance } from '../../domain/design/placement';
+import { expandPlacements, isUnmountedPlacement, isUnmountedPlacementInstance, sideSlotOf } from '../../domain/design/placement';
 import { resolvePlacedPort } from '../../domain/design/optics';
-import { cableGroupsOnFace, drawOrder, faceRows, formatPortRef, groupCols, portCell, portName } from '../../domain/device/ports';
+import { cableGroupsOnFace, drawOrder, faceRows, formatPortRef, groupCols, isStackedLayout, portCell, portName, stackedConnectorRow } from '../../domain/device/ports';
 import { isDirectAttach } from '../../domain/optics/cable-types';
 import { cableConnectorPairs } from '../../domain/optics/fiber-map';
 import { minEndpointReach, portLegs, type PortLeg } from '../../domain/ports/legs';
@@ -23,11 +23,11 @@ import { ROLE_TRAITS } from '../../domain/device/roles';
 import { Button } from '../../ui/button';
 import { SelectField } from '../../ui/fields';
 import type { DesignEditor } from './use-design-editor';
-import type { SideName } from '../../domain/rack/side-elements';
+import { sideMountSpan, slotTop, type SideName } from '../../domain/rack/side-elements';
 import { memoByDesign } from '../../domain/design/memo';
 import { deviceShown, isUnfiltered, runShown, type ViewFilter } from '../../domain/design/device-filter';
 import { canonicalEndpoint, crossRackKeys, toggleCrossRack } from '../../domain/design/cross-rack';
-import { focusedRuns, routeCablingLines, type CablingFace, type CablingLine, type LegAnchor, type RoutableCableRun } from './cabling-lines';
+import { focusedRuns, routeCablingLines, type CablingFace, type CablingLine, type FaceChannels, type LegAnchor, type RoutableCableRun } from './cabling-lines';
 
 interface Props {
   ref?: Ref<SVGSVGElement>;
@@ -52,6 +52,8 @@ const PORT_HEAD = 11;
 const LEG_W = 42;
 const LEG_H = 32;
 const LEG_GAP = 2;
+/** Gap between stacked connectors: a cable from an upper connector runs sideways through it, clear of the ones below. */
+const STACK_GAP = 6;
 const PORT_PAD = 2;
 
 const GAP = 3;
@@ -71,6 +73,8 @@ const CHANNEL_W = 100;
 const BAND_Y = SECTION_H - 3;
 /** Gap between device rows: cables run along it to their channel. */
 const ROW_GAP = 10;
+/** Gap between a row's columns (left side devices | rack devices | right side devices): blocked lines drop through it. */
+const COLUMN_GAP = 16;
 
 interface LegBox { ep: CableEndpoint; leg: PortLeg; x: number; y: number; w: number; h: number }
 interface PortBox { group: PortGroup; index: number; mode: string; x: number; y: number; w: number; h: number }
@@ -98,14 +102,73 @@ function hasCablePorts(lib: Library, design: RackDesign, p: Placement): boolean 
   return !!d && (cableGroupsOnFace(d, 'front').length > 0 || cableGroupsOnFace(d, 'rear').length > 0);
 }
 
-/** Side-mounted devices (vertical PDUs) on one side of the rack, top slot first — as in the elevation; unmounted placements are excluded. */
-function sideOrder(lib: Library, design: RackDesign, side: SideName) {
+/** Height of a placed device in the rack's units (0 = a 0U device, or no rack / device). */
+function placedUnits(lib: Library, design: RackDesign, p: Placement): number {
   const rack = lib.racks.get(design.templateId);
-  const elOf = (p: Placement) => (p.mount.kind === 'side' ? rack?.sideElements.find((e) => e.id === (p.mount as { elementId: string }).elementId) : undefined);
-  return design.placements
-    .filter((p) => !isUnmountedPlacement(lib, design, p) && elOf(p)?.side === side)
-    .sort((a, b) => (rack?.sideElements.indexOf(elOf(a)!) ?? 0) - (rack?.sideElements.indexOf(elOf(b)!) ?? 0)
-      || (a.mount as { slot: number }).slot - (b.mount as { slot: number }).slot);
+  const d = placedDevice(lib, design, p);
+  return d && rack ? unitsIn(d.height, rack.unitSystem) : 0;
+}
+
+/** A mounted side placement with its element and slot (undefined for rack mounts and unmounted ones). */
+function sideMountOf(lib: Library, design: RackDesign, p: Placement) {
+  const rack = lib.racks.get(design.templateId);
+  if (p.mount.kind !== 'side' || !rack || isUnmountedPlacement(lib, design, p)) return undefined;
+  const { elementId, slot: n } = p.mount;
+  const el = rack.sideElements.find((e) => e.id === elementId);
+  const slot = el && sideSlotOf(el, n);
+  return el && slot ? { rack, el, slot } : undefined;
+}
+
+/** Vertical PDUs (0U side devices) on one side of the rack, top slot first — as in the elevation; unmounted placements are excluded. */
+function sideOrder(lib: Library, design: RackDesign, side: SideName) {
+  const strips = design.placements.flatMap((p) => {
+    const m = sideMountOf(lib, design, p);
+    return m && m.el.side === side && placedUnits(lib, design, p) === 0 ? [{ p, ...m }] : [];
+  });
+  return strips
+    .sort((a, b) => a.rack.sideElements.indexOf(a.el) - b.rack.sideElements.indexOf(b.el) || slotTop(b.slot) - slotTop(a.slot))
+    .map((s) => s.p);
+}
+
+/** Column of a cabling-view row: left side devices | rack devices | right side devices (FRONT and REAR alike). */
+type RowColumn = 'left' | 'middle' | 'right';
+interface RowItem { p: Placement; column: RowColumn; top: number; bottom: number }
+
+/**
+ * The cabling view's rows, top first. Every rack device starts its own row (top unit first, as before); an RU-high
+ * side device (e.g. a sidepod patch panel) joins the row of the devices whose units it overlaps — rows it bridges
+ * merge — in the row's left or right column by its element's side, or gets its own row in top-unit order. Its units
+ * are where the elevation draws it (`sideMountSpan`: the top of its slot). Vertical PDUs (0U) are not in rows.
+ */
+function cablingRows(lib: Library, design: RackDesign, shown: (p: Placement) => boolean): RowItem[][] {
+  const rows = rackOrder(lib, design).filter(shown).map((p): { top: number; bottom: number; items: RowItem[] } => {
+    const bottom = p.mount.kind === 'rack' ? p.mount.position : 1;
+    const top = bottom + Math.max(1, placedUnits(lib, design, p)) - 1;
+    return { top, bottom, items: [{ p, column: 'middle', top, bottom }] };
+  });
+  const sides = design.placements.flatMap((p): RowItem[] => {
+    const m = sideMountOf(lib, design, p);
+    const units = placedUnits(lib, design, p);
+    if (!m || units === 0 || !hasCablePorts(lib, design, p) || !shown(p)) return [];
+    const span = sideMountSpan(m.slot, units);
+    return [{ p, column: m.el.side, top: slotTop(span), bottom: span.position }];
+  }).sort((a, b) => b.top - a.top);
+  for (const s of sides) {
+    const hit = rows.flatMap((r, i) => (r.bottom <= s.top && s.bottom <= r.top ? [i] : []));
+    if (!hit.length) {
+      const at = rows.findIndex((r) => r.top < s.top);
+      rows.splice(at < 0 ? rows.length : at, 0, { top: s.top, bottom: s.bottom, items: [s] });
+      continue;
+    }
+    const first = Math.min(...hit);
+    const merged = rows.slice(first, Math.max(...hit) + 1);
+    rows.splice(first, merged.length, {
+      top: Math.max(s.top, ...merged.map((r) => r.top)),
+      bottom: Math.min(s.bottom, ...merged.map((r) => r.bottom)),
+      items: [...merged.flatMap((r) => r.items), s],
+    });
+  }
+  return rows.map((r) => r.items);
 }
 
 /**
@@ -138,13 +201,13 @@ function layoutDevice(lib: Library, design: RackDesign, p: Placement, face: Port
     const resolved = Array.from({ length: g.count }, (_, i) => resolvePlacedPort(lib, device, p, formatPortRef({ groupId: g.id, index: i + 1 })));
     const legList = resolved.map((r) => portLegs(g, r));
     const maxLegs = Math.max(1, ...legList.map((l) => l.length));
-    // Stacked connectors (housing slots) sit one above the other, connector 1 at the bottom.
-    const stacked = g.connectorLayout === 'stacked' && maxLegs > 1;
+    // Stacked connectors (housing slots) sit one above the other, in the group's order (1 at the bottom or the top).
+    const stacked = isStackedLayout(g) && maxLegs > 1;
     const across = stacked ? 1 : maxLegs;
     const down = stacked ? maxLegs : 1;
     // Every port of a group gets the same block size (the widest port's), so columns line up.
     const portW = PORT_PAD * 2 + across * LEG_W + (across - 1) * LEG_GAP;
-    const h = PORT_HEAD + down * LEG_H + (down - 1) * LEG_GAP + PORT_PAD;
+    const h = PORT_HEAD + down * LEG_H + (down - 1) * STACK_GAP + PORT_PAD;
     // Vertical: SIDE_COLS ports per line, filled row-major top to bottom.
     const rows = vertical ? Math.ceil(g.count / SIDE_COLS) : Math.max(1, g.rows);
     const cols = vertical ? Math.ceil(g.count / rows) : groupCols(g, rows);
@@ -160,7 +223,7 @@ function layoutDevice(lib: Library, design: RackDesign, p: Placement, face: Port
       legList[i].forEach((leg, k) => {
         legs.push({ ep: { placementId: p.id, portRef, connector: leg.index }, leg,
           x: px + PORT_PAD + (stacked ? 0 : k * (LEG_W + LEG_GAP)),
-          y: py + PORT_HEAD + (stacked ? (down - 1 - k) * (LEG_H + LEG_GAP) : 0), w: LEG_W, h: LEG_H });
+          y: py + PORT_HEAD + (stacked ? stackedConnectorRow(g, k + 1, down) * (LEG_H + STACK_GAP) : 0), w: LEG_W, h: LEG_H });
       });
       bottom = Math.max(bottom, py + h);
       right = Math.max(right, px + portW);
@@ -242,30 +305,55 @@ export function computeCablingLayout(
   const rightSide = showRear ? stackSide('right') : [];
   const sideW = (xs: DeviceLayout[]) => (xs.length ? Math.max(...xs.map((d) => d.w)) + 8 : 0);
   const leftW = sideW(leftSide);
-  // Columns: ch | FRONT | ch || left PDUs | ch | REAR | ch | right PDUs.
+  // Columns: ch | FRONT | ch || left PDUs | ch | REAR | ch | right PDUs. Inside FRONT and REAR, each row is
+  // [left side devices | rack devices | right side devices] (RU-high side devices such as sidepod patch panels sit
+  // beside the rack devices they overlap); rows line up across both blocks.
   const frontX = CHANNEL_W;
-  const front: DeviceLayout[] = [];
-  const rear: DeviceLayout[] = [];
+  interface Cell { d: DeviceLayout; column: RowColumn; rowBottom: number }
+  const front: Cell[] = [];
+  const rear: Cell[] = [];
   let y = SECTION_H;
-  for (const p of rackOrder(lib, design)) {
-    if (!unfiltered && !deviceShown(p.id, filter)) continue;
-    const f = showFront ? layoutDevice(lib, design, p, 'front', frontX, y) : undefined;
-    const r = showRear ? layoutDevice(lib, design, p, 'rear', 0, y) : undefined;
-    if ((showFront && !f) || (showRear && !r)) continue;
-    if (f) front.push(f);
-    if (r) rear.push(r);
-    y += Math.max(f?.h ?? 0, r?.h ?? 0) + ROW_GAP;
+  for (const row of cablingRows(lib, design, (p) => unfiltered || deviceShown(p.id, filter))) {
+    const colY: Record<RowColumn, number> = { left: y, middle: y, right: y };
+    const placed: Cell[] = [];
+    for (const { p, column } of row) {
+      const f = showFront ? layoutDevice(lib, design, p, 'front', 0, colY[column]) : undefined;
+      const r = showRear ? layoutDevice(lib, design, p, 'rear', 0, colY[column]) : undefined;
+      if ((showFront && !f) || (showRear && !r)) continue;
+      if (f) placed.push({ d: f, column, rowBottom: 0 });
+      if (r) placed.push({ d: r, column, rowBottom: 0 });
+      // Front and rear of a device share its y, so rows stay aligned across both blocks.
+      colY[column] += Math.max(f?.h ?? 0, r?.h ?? 0) + ROW_GAP;
+    }
+    if (!placed.length) continue;
+    const bottom = Math.max(colY.left, colY.middle, colY.right) - ROW_GAP;
+    for (const c of placed) {
+      c.rowBottom = bottom;
+      (c.d.face === 'rear' ? rear : front).push(c);
+    }
+    y = bottom + ROW_GAP;
   }
-  const frontW = showFront ? Math.max(240, ...front.map((d) => d.w)) + 8 : 0;
+  /** Column x offsets and widths in a block; the rack-device column keeps the old 240 px minimum block width. */
+  const columnsOf = (cells: Cell[]) => {
+    const w = (c: RowColumn) => Math.max(0, ...cells.filter((x) => x.column === c).map((x) => x.d.w));
+    const width: Record<RowColumn, number> = { left: w('left'), middle: w('middle'), right: w('right') };
+    const mx = width.left > 0 ? width.left + COLUMN_GAP : 0;
+    const rx = mx + width.middle + (width.right > 0 && width.middle > 0 ? COLUMN_GAP : 0);
+    return { x: { left: 0, middle: mx, right: rx } as Record<RowColumn, number>, width, blockW: Math.max(240, rx + width.right) + 8 };
+  };
+  const frontCols = columnsOf(front);
+  const frontW = showFront ? frontCols.blockW : 0;
+  front.forEach((c) => shift(c.d, frontX + frontCols.x[c.column]));
   // PDU bays are on the rear: the side PDUs flank the rear block (which starts at the left edge when alone).
   const leftX = showFront ? frontX + frontW + CHANNEL_W + BLOCK_GAP : 0;
   leftSide.forEach((d) => shift(d, leftX));
   const rearX = leftX + leftW + CHANNEL_W;
-  rear.forEach((d) => shift(d, rearX));
-  const rearW = showRear ? Math.max(240, ...rear.map((d) => d.w)) + 8 : 0;
+  const rearCols = columnsOf(rear);
+  rear.forEach((c) => shift(c.d, rearX + rearCols.x[c.column]));
+  const rearW = showRear ? rearCols.blockW : 0;
   const rightX = rearX + rearW + CHANNEL_W;
   rightSide.forEach((d) => shift(d, rightX));
-  const devices = [...leftSide, ...front, ...rear, ...rightSide];
+  const devices = [...leftSide, ...front.map((c) => c.d), ...rear.map((c) => c.d), ...rightSide];
   const legOrder = new Map(devices.flatMap((d) => d.legs.map((l, i) => [endpointKey(l.ep), i + (d.face === 'rear' ? 100000 : 0)] as const)));
   const width = showRear ? rightX + sideW(rightSide) : frontX + frontW + CHANNEL_W;
   const channels = {
@@ -276,14 +364,48 @@ export function computeCablingLayout(
   const epByKey = new Map<string, LegBox>();
   // Side PDUs sit in the rear block and use its channels.
   const blockOf = (d: DeviceLayout): CablingFace => (leftSide.includes(d) || rightSide.includes(d) ? 'rear' : d.face);
+  /**
+   * A line running sideways at `exitY` toward a channel would cross another box of its row (a sidepod panel beside the
+   * switch): it turns down in the gap next to its own column instead and reaches the channel along the row gap below.
+   */
+  const detourOf = (cells: Cell[], cols: ReturnType<typeof columnsOf>, blockX: number, ch: FaceChannels, c: Cell, l: LegBox): LegAnchor['detour'] => {
+    const exitY = l.y + l.h + 2;
+    const out: NonNullable<LegAnchor['detour']> = {};
+    for (const side of ['left', 'right'] as const) {
+      const x0 = l.x + l.w / 2;
+      const x1 = side === 'left' ? ch.left + ch.width : ch.right;
+      const [lo, hi] = x0 < x1 ? [x0, x1] : [x1, x0];
+      const blocked = cells.some((o) => o !== c && o.d.x < hi && o.d.x + o.d.w > lo && o.d.y <= exitY && exitY <= o.d.y + o.d.h);
+      if (!blocked) continue;
+      const colX = blockX + cols.x[c.column];
+      out[side] = { x: side === 'left' ? colX - COLUMN_GAP / 2 : colX + cols.width[c.column] + COLUMN_GAP / 2, y: c.rowBottom + ROW_GAP / 2 };
+    }
+    return out.left || out.right ? out : undefined;
+  };
+  const cellBlocks = [
+    { cells: front, cols: frontCols, blockX: frontX, ch: channels.front },
+    { cells: rear, cols: rearCols, blockX: rearX, ch: channels.rear },
+  ];
+  const detours = new Map<LegBox, NonNullable<LegAnchor['detour']>>();
+  for (const { cells, cols, blockX, ch } of cellBlocks) {
+    // Only rows with side devices have neighbours in the way.
+    if (cells.every((c) => c.column === 'middle')) continue;
+    for (const c of cells) {
+      for (const l of c.d.legs) {
+        const dt = detourOf(cells, cols, blockX, ch, c, l);
+        if (dt) detours.set(l, dt);
+      }
+    }
+  }
   for (const d of devices) {
     for (const l of d.legs) {
       const k = endpointKey(l.ep);
       epByKey.set(k, l);
       // Every cable drops just below its own connector, then runs sideways to the channel (never across other ports).
       // Lines end at the connector's bottom edge, so they never cover its label.
+      const detour = detours.get(l);
       anchors.set(k, { x: l.x + l.w / 2, y: l.y + l.h, gapAbove: d.y - ROW_GAP / 2, gapBelow: d.y + d.h + ROW_GAP / 2, face: blockOf(d),
-        exitY: l.y + l.h + 2 });
+        exitY: l.y + l.h + 2, ...(detour ? { detour } : {}) });
     }
   }
   const assemblies = compatibleCableAssemblies(lib, design);

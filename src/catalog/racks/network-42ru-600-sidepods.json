@@ -18,7 +18,12 @@
       "side": "left",
       "widthMm": 100,
       "depthMm": 1200,
-      "slots": 1,
+      "slots": [
+        {
+          "position": 1,
+          "units": 42
+        }
+      ],
       "weightKg": 5,
       "faces": "rear",
       "inside": true,
@@ -32,7 +37,12 @@
       "side": "left",
       "widthMm": 300,
       "depthMm": 1200,
-      "slots": 1,
+      "slots": [
+        {
+          "position": 1,
+          "units": 42
+        }
+      ],
       "weightKg": 40,
       "faces": "both"
     },
@@ -42,7 +52,12 @@
       "side": "right",
       "widthMm": 100,
       "depthMm": 1200,
-      "slots": 1,
+      "slots": [
+        {
+          "position": 1,
+          "units": 42
+        }
+      ],
       "weightKg": 5,
       "faces": "rear",
       "inside": true,
@@ -56,7 +71,12 @@
       "side": "right",
       "widthMm": 300,
       "depthMm": 1200,
-      "slots": 1,
+      "slots": [
+        {
+          "position": 1,
+          "units": 42
+        }
+      ],
       "weightKg": 40,
       "faces": "both"
     }

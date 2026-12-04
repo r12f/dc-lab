@@ -22,9 +22,17 @@ export type DeviceCategory =
   | 'blanking-panel'
   | 'stiffener'
   | 'reserved'
-  | 'brush-panel';
+  | 'brush-panel'
+  | 'sidepod-patch-panel';
 
 export type PortFace = 'front' | 'rear';
+
+/**
+ * How a multi-connector port's connectors sit: `side-by-side` (1 on the left), `stacked` (one above the other,
+ * 1 at the bottom, counting upward) or `stacked-top-down` (stacked, 1 at the top, counting downward — a ganged
+ * MMC connector standing upright).
+ */
+export type ConnectorLayout = 'side-by-side' | 'stacked' | 'stacked-top-down';
 
 export type PortRole = 'data' | 'mgmt' | 'console' | 'service' | 'laser' | 'outlet' | 'inlet';
 
@@ -83,8 +91,8 @@ export interface PortGroup {
    * connector leg cables attach to (endpoint `connector` 1..n).
    */
   connectorsPerPort?: number;
-  /** How a port's connectors sit: `side-by-side` (default, 1 left) or `stacked` (1 at the bottom, upwards). */
-  connectorLayout?: 'side-by-side' | 'stacked';
+  /** How a port's connectors sit (see `ConnectorLayout`); default `side-by-side`. */
+  connectorLayout?: ConnectorLayout;
   /** Pluggable cages: module heat sink the cage takes (IHS or RHS, not interchangeable); unset = RHS. */
   heatSink?: HeatSink;
   /**

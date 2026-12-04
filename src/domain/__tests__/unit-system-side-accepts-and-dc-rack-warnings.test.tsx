@@ -215,8 +215,8 @@ describe('RU/OU unit-system & SideElement Accepts invalidation across Rack Desig
         onError={() => {}}
       />,
     );
-    expect(pduInspectorHtml).toContain('PDU bay L, slot 1 (incompatible)');
-    expect(pduInspectorHtml).toContain('Move to free side slot (PDU bay R, slot 1)');
+    expect(pduInspectorHtml).toContain('PDU bay L, slot 1 (OU 1–42) (incompatible)');
+    expect(pduInspectorHtml).toContain('Move to free side slot: PDU bay R, slot 1 (OU 1–42)');
 
     // 8. When `PDU bay L` is converted to `Accepts = Patch / Fiber Housing`, unmounted `PDU1` does not block mounting a valid 0U patch panel in slot 1:
     const rackAcceptsPatch: RackTemplate = {

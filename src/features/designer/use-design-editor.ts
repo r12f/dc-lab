@@ -1,7 +1,7 @@
 import { traitsOf } from '../../domain/device/categories';
 import type { Library } from '../../domain/library/library';
 import type { CableRun, Mount, Placement, RackDesign, CableEndpoint } from '../../domain/design/types';
-import { basePlacementId, defaultMount, duplicatePlacement, nextLabel, newPlacement, placementInstanceId, placementProblem, sameMount } from '../../domain/design/placement';
+import { basePlacementId, defaultMount, duplicatePlacement, needsSideSlot, nextLabel, newPlacement, placementInstanceId, placementProblem, sameMount } from '../../domain/design/placement';
 import { reconcileDesignPorts } from '../../domain/design/cross-rack';
 import { repeatCount } from '../../domain/design/sizing';
 import { uniqueId, uniqueIdAllocator } from '../../domain/ids';
@@ -23,7 +23,13 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
     const device = lib.devices.get(deviceId);
     if (!design || !device) return { error: 'Unknown device' };
     const target = mount ?? defaultMount(lib, design, device);
-    if (!target) return { error: device.height.units === 0 ? 'No free side slot for a 0U device' : 'No free space in rack' };
+    if (!target) {
+      return {
+        error: device.height.units === 0
+          ? 'No free side slot for a 0U device'
+          : needsSideSlot(device) ? 'No free side slot that takes this device and is tall enough' : 'No free space in rack',
+      };
+    }
     const problem = placementProblem(lib, design, device, target);
     if (problem) return { error: problem };
     const id = uniqueId('p', design.placements.map((p) => p.id));

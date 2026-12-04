@@ -33,8 +33,8 @@ const sideSignature = (els: { side: string; faces: string; inside?: boolean; wid
 
 /** Changing kind swaps in that kind's default side elements, unless the user customised them. */
 function withKind(r: RackTemplate, kind: RackKind): Partial<RackTemplate> {
-  const untouched = sideSignature(r.sideElements) === sideSignature(defaultSideElements(r.kind, r.depthMm));
-  return untouched ? { kind, sideElements: defaultSideElements(kind, r.depthMm) } : { kind };
+  const untouched = sideSignature(r.sideElements) === sideSignature(defaultSideElements(r.kind, r));
+  return untouched ? { kind, sideElements: defaultSideElements(kind, r) } : { kind };
 }
 
 export function RackInspector({ lib, variants, rack: r, readOnly, onChange, onDuplicate, selectedElementId, onSelectElement }: Props) {

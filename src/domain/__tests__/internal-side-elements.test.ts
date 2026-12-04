@@ -19,12 +19,13 @@ describe('PDU bays are inside the rack', () => {
     const d = newDesign('d', 'D', 'network-42ru-600-sidepods');
     d.placements.push(
       newPlacement('s', 'switch-48x1g-mgmt', 'S', { kind: 'side', elementId: 'sidepod-l', slot: 1 }),
-      newPlacement('r', 'switch-48x1g-mgmt', 'R', { kind: 'rack', position: 28, face: 'front' }),
+      newPlacement('r', 'switch-48x1g-mgmt', 'R', { kind: 'rack', position: 35, face: 'front' }),
     );
     const run = (from: string) => ({ from: [{ placementId: from, portRef: '' }], to: [{ placementId: 'r', portRef: '' }], route: 'left' as const });
-    // Sidepod centre: 150 mm (half its width), not 100 + 150 through the PDU bay.
-    // sidepod 150 + rack half body 300 + vertical (27.5 - 21) RU = 289 mm + 0.2 slack = 0.939 -> 1.0 m
-    // (through the bay it would be 1.039 -> 1.5 m)
+    // Sidepod centre: 150 mm (half its width), not 100 + 150 through the PDU bay. The 1RU side device sits at the
+    // top of its full-height slot (RU 42, middle 41.5).
+    // sidepod 150 + rack half body 300 + vertical (41.5 - 34.5) RU = 311 mm + 0.2 slack = 0.961 -> 1.0 m
+    // (through the bay it would be 1.061 -> 1.5 m)
     expect(estimateLengthM(lib, d, run('s'))).toBe(1);
   });
 });

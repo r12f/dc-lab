@@ -8,7 +8,8 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
 - `placements[]` — a device instance:
   - `deviceId`, `label` (instance id, e.g. `T0-1`)
   - `mount`: `{ kind: "rack", position, face }` (bottom unit, 1-based) or `{ kind: "side", elementId, slot }`
-    (slot in a rack side element, 1 = top)
+    (slot = 1-based index into the side element's `slots` list, in stored order — see
+    [02-racks.md](02-racks.md#slots))
   - `units` — size-adjustable fillers only (Misc: blanking / brush panel, stiffener, Empty): height in the
     rack's units; set in the Device tab ("Height"), rejected when it would overlap or leave the rack
   - `breakoutProfileId` — one of the device's profiles (optional); supplies default mode/optic/cable per port
@@ -30,9 +31,17 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
   must not overlap another device on the same face (full-depth devices block both faces:
   a device is full-depth when `depthMm > template.depthMm / 2`).
 - Zero-U devices (vertical PDUs, 0U patch panels) only go into side element slots, never the rack body.
-- Side mounts go into a side element slot; the element kind decides which devices it accepts.
-  Zero-U devices default to the first free accepting slot, dedicated kinds first (PDU bay, other,
-  then sidepod).
+- **Side-only devices** (category trait `sideOnly`: Sidepod Patch Panel) also go only into side element slots — in
+  RU or OU racks alike; on the rack body they are a placement problem ("Sidepod Patch Panel mounts only in a side
+  element slot (sidepod), not on the rack body") and count as unmounted. Feature code reads the trait, never the
+  category id.
+- Side mounts go into a side element slot; the element's `accepts` decides which devices it takes, and the slot
+  must hold the device: a 0U device fills any slot, a device with a height needs `height ≤ slot units` (in the
+  rack's units; else "Too tall for <element> slot n (2RU)"). A slot outside the rack or overlapping another slot
+  is a problem for the device in it. Zero-U and side-only devices default to (and are moved back to) the first
+  free accepting slot that is tall enough, dedicated spaces first (PDU bay, then sidepod), slots in stored order.
+- An RU-high side device is drawn at its own height at the **top** of its slot (a 2RU panel in a 2RU slot fills
+  it); a 0U strip fills its slot.
 - Optic connector must match the port group connector; port-attached `cableId` overrides in `groupSettings` / `portSettings` must fit the resolved port/optic connector, fiber type, gender, and direct-attach speed/kind (changing `Speed / breakout`, `Module Type`, `Module`, or `Breakout profile` in `designer.right.device` clears invalidated `cableId` overrides, while stale incompatible `cableId` entries from catalog edits or loaded JSON are surfaced as `(incompatible)` in `designer.right.device` and flagged in `designer.right.bom-metrics` and `layout.right.bom-metrics` without billing incompatible cables or active-cable power).
 
 ## In-rack cabling
@@ -40,7 +49,9 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
 - **Estimated length** (auto mode): horizontal run from each endpoint to the chosen side channel
   (half the rack body width for rack-mounted devices; for side-mounted devices the distance through the
   side elements to the body edge, plus the full body width when they sit on the opposite side), plus the
-  vertical distance between the endpoints' heights (RU/OU centre or side-slot centre), plus 0.2 m slack
+  vertical distance between the endpoints' heights (RU/OU centre; a side device: the middle of where it is drawn —
+  an RU-high device's own units at the top of its slot, a vertical PDU outlet at its own height down its slot,
+  any other 0U device the slot's middle), plus 0.2 m slack
   (bend radius at both ends; rounding up adds the rest);
   rounded up to the next 0.5 m. A manual length overrides it.
 - **Drawing**: the elevation draws **links**, not single cables: all runs joining the same set of physical device instances on
@@ -102,9 +113,15 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
   brighter outlines and light text, and a dark taupe frame / side pods.
 - Canvas: elevation (front/rear toggle) with side pods. Drag a device from the palette onto a unit or
   side slot — the pointer marks the device's middle and a tall device dropped near the top or bottom slides
-  inside the rack; drag a placed device to move it; click to select.
+  inside the rack; drag a placed device to move it; click to select. A drop on a side slot mounts the device in
+  that slot (the slot under the pointer is outlined while dragging, red when the device cannot go there); a
+  side-only device dropped on the rack body is rejected with its problem message. Side devices are labelled
+  level when their box is wider than tall (a sidepod panel), rotated only in tall narrow strips (vertical PDUs).
+- Device tab, side-mounted device: the **Side slot** picker lists the slots that take the device and are tall
+  enough, each with its unit range ("Sidepod L, slot 3 (RU 27–28)"); the current slot stays listed as
+  `(incompatible)` / `(missing)` when it no longer fits.
 - Canvas views: **Elevation** | **Cabling**, both with the front/rear toggle.
-- **Cabling view**: one block per placed device (top unit first, side-mounted last) showing the chosen rack
+- **Cabling view**: one block per placed device (rows top unit first, vertical PDUs beside the rear block) showing the chosen rack
   face **laid out like the faceplate** (groups left to right, each column-major over its rows; a rear-mounted
   device shows its rear-face ports from the front). Each **physical port** box shows its index and mode
   (`OSFP 8x100G`) and contains one box per **connector** (leg) with what runs on it — mode and reach split over
@@ -161,10 +178,16 @@ busbar-fed devices have none). IEC power connectors mate only with their counter
 built-in cords: C13-C14, C19-C20.
 
 **Cabling view layout**: rack devices front | left side PDUs, rack devices rear, right side PDUs — PDU bays are
-on the rear, so the side PDUs flank the rear block. Side-mounted devices stack top to bottom in their side's column (element order, then slot),
-each drawn vertically (groups stacked, 2 ports per line, front and rear groups together). Rack devices keep
-one row per device across front and rear; each device box shrinks to its own ports (a rear face with only
-PSU inlets is a small box).
+on the rear, so the side PDUs flank the rear block. Side-mounted **0U** devices (vertical PDUs) stack top to bottom
+in their side's column (element order, then slot top first), each drawn vertically (groups stacked, 2 ports per
+line, front and rear groups together). Rack devices keep one row per device across front and rear; each device box
+shrinks to its own ports (a rear face with only PSU inlets is a small box).
+**RU-high side devices** (e.g. sidepod patch panels) are not strips: each joins the row of the rack device(s)
+whose units its drawn span overlaps — rows it bridges merge — inside the FRONT block (its front groups) and the
+REAR block (its rear groups), in a column left of the rack devices for left-side elements and right of them for
+right-side elements (same convention in both blocks). Rows stay aligned across FRONT and REAR; a side device that
+overlaps no rack device gets its own row in top-unit order. E.g. a left panel at RU 35–36 and a right one beside a
+2RU switch at RU 35–36: `[PL1][SW1][PR1]`.
 
 **Elevation cables**: when no cable is drawn (none, or all hidden by the Devices / Cables filters) the channels are dropped too; runs use a cable channel (gutter) outside the rails on each side, between the frame and the side elements,
 so the unit numbers on the rails stay visible; stubs leave each device near its top edge.
@@ -207,9 +230,8 @@ the C13-C14 cord — instead of going empty until the other end is picked.
 **Cable lines in the cabling view**: every assigned cable (including compatible `Port: any` and `Quantity > 1` runs expanded onto their resolved non-cross-rack connector assemblies, whose resolved connectors also take the run's cabled state and block `Assign` / `Mark cross-rack`) is drawn as lines between its connectors, in the
 cable's colour — one line per connected A–B connector pair from the cable's fiber map / straight lane pairing (a 1:1 cable is one line, a breakout fans out to each B end, a straight conversion trunk such as `4x MPO-12F` to `6x MPO-8F` draws its ordered connected pairs, and a shuffle draws all-to-all pairs).
 Lines follow the run's **route** like the elevation. **Front and rear each have their own left and right cable
-channel** (ch | FRONT | ch || left PDUs | ch | REAR | ch | right PDUs); each line leaves its connector to the gap
-above or below its device row (the nearer), runs along the gap to the route's channel of its own face block,
-along its lane, and back in. A front-rear run climbs its lane to the band above the devices, crosses to the other
+channel** (ch | FRONT | ch || left PDUs | ch | REAR | ch | right PDUs); each line leaves its connector (see line
+exits below), runs to the route's channel of its own face block, along its lane, and back in. A front-rear run climbs its lane to the band above the devices, crosses to the other
 face's channel on the same route side and comes down there. Side PDUs (both sides) use the rear block's channels. Per channel, runs get nested lanes by vertical span (shortest innermost), so runs in one channel
 never cross. Drawn on top of the devices; hover shows
 both ends; clicking a line opens its run.
@@ -220,6 +242,10 @@ or pressing Escape clears the selected run (and the connector selection), so not
 **Cabling view, line exits**: every cable (fiber, copper, power) ends at the bottom edge of its connector (not its
 centre, so labels stay readable), drops just below it, then runs
 sideways to the channel — never across other ports, and not via the gap above / below the whole device. The view is tall enough for every routed line.
+When another box of the same row stands between the connector and the route's channel (a sidepod panel beside the
+switch), the line turns down in the gap next to its own column, runs along the gap below the row and on to the
+channel. Stacked connectors (`stacked`, `stacked-top-down`) are spaced so a line from an upper connector runs
+sideways between connector rows, clear of the connectors below.
 
 **Cabling view, portless devices**: devices with no cable ports on either face (blanking panels, reserved space) are
 not drawn in the cabling view.

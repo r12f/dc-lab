@@ -35,6 +35,7 @@ const CATEGORY_SETS: Record<DeviceCategory, { light: Set; dark: Set }> = {
   switch: { light: ['#cfe2f3', '#3d6ea8', '#12314f'], dark: ['#1f3550', '#5b8fcf', '#d6e6f7'] },
   ocs: { light: ['#d4e6f1', '#3a7ca5', '#123a52'], dark: ['#1d3a4c', '#5a9cc5', '#d3e8f4'] },
   'patch-panel': { light: ['#e6e0f3', '#7d6bb0', '#2e2452'], dark: ['#2f2a47', '#9585c9', '#e3ddf5'] },
+  'sidepod-patch-panel': { light: ['#e6e0f3', '#7d6bb0', '#2e2452'], dark: ['#2f2a47', '#9585c9', '#e3ddf5'] },
   'console-server': { light: ['#d9ead3', '#4f8f40', '#1e3f16'], dark: ['#223a1f', '#6aae5a', '#d6ecd0'] },
   server: { light: ['#d0e8e4', '#3f8f86', '#14403b'], dark: ['#1b3936', '#5aaea4', '#d0ece8'] },
   storage: { light: ['#dbe9d8', '#5a8f50', '#21401b'], dark: ['#253824', '#74ab69', '#d9ead5'] },

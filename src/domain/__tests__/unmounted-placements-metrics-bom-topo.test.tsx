@@ -90,7 +90,7 @@ describe('Unmounted placements excluded across Rack Designer, DC Layout, and Top
       ...newRack('acme-42u-rack'),
       name: 'Acme 42U Rack',
       units: 2,
-      sideElements: [{ ...newSideElement('sidepod-left', 'sidepod', 'left', 1200), slots: 1 }],
+      sideElements: [newSideElement('sidepod-left', 'sidepod', 'left', { depthMm: 1200, units: 2 })],
     };
     const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), racks: [shrunkRack] });
 

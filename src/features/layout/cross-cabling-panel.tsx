@@ -9,7 +9,7 @@ import type { CableMedia } from '../../domain/optics/types';
 import { endpointKey, pickDefaultCable } from '../../domain/design/cable-assign';
 import { canonicalEndpoint, crossRackKeys } from '../../domain/design/cross-rack';
 import { expandPlacements, isUnmountedPlacementInstance } from '../../domain/design/placement';
-import { faceRows, formatPortRef, groupCols, portCell, portName } from '../../domain/device/ports';
+import { faceRows, formatPortRef, groupCols, isStackedLayout, portCell, portName, stackedConnectorRow } from '../../domain/device/ports';
 import { uniqueIdAllocator } from '../../domain/ids';
 import { Button } from '../../ui/button';
 import { Section, SelectField } from '../../ui/fields';
@@ -279,19 +279,21 @@ function SideColumn({ lib, designs, layout, rowById, coloByRowId, side, rackId, 
                     // multi-connector ports split into `A` / `B` sub-slots.
                     const legs = groupPortLegs[i]?.length ? groupPortLegs[i] : [marked?.[0]];
                     const multi = legs.length > 1;
-                    const stacked = group.connectorLayout === 'stacked' && multi;
+                    const stacked = isStackedLayout(group) && multi;
                     const portRef = formatPortRef({ groupId: group.id, index });
                     return (
-                      <div key={index} className={`cross-cell${stacked ? ' stacked' : ''}`} style={{ gridColumn: col + 1, gridRow: row + 1 }}>
+                      <div key={index} className="cross-cell" style={{ gridColumn: col + 1, gridRow: row + 1 }}>
                         {legs.map((c) => {
                           const label = `${name}${c && multi ? String.fromCharCode(64 + c) : ''}`;
-                          if (!marked?.includes(c)) return <span key={c ?? 0} className="cross-port blank" title={`${label} — not cross-rack`}>{label}</span>;
+                          // Stacked connectors sit as on the faceplate (A at the bottom, or at the top when top-down).
+                          const order = stacked ? { order: stackedConnectorRow(group, c ?? 1, legs.length) } : undefined;
+                          if (!marked?.includes(c)) return <span key={c ?? 0} className="cross-port blank" style={order} title={`${label} — not cross-rack`}>{label}</span>;
                           const e: CrossRackEnd = c !== undefined
                             ? { assignmentId: rack.id, placementId: d.placement.id, portRef, connector: c }
                             : { assignmentId: rack.id, placementId: d.placement.id, portRef };
                           const k = crossEndKey(e);
                           return (
-                            <button key={k} type="button" title={`${d.placement.label} ${label}${used.has(k) ? ' — cabled' : ''}`}
+                            <button key={k} type="button" style={order} title={`${d.placement.label} ${label}${used.has(k) ? ' — cabled' : ''}`}
                               className={`cross-port${sel.has(k) ? ' selected' : ''}${peers.has(k) ? ' peer' : ''}${used.has(k) ? ' used' : ''}`}
                               onPointerDown={(ev) => {
                                 if (ev.button !== 0) return;

@@ -1,6 +1,6 @@
 import type { Library } from '../library/library';
 import type { RackTemplate } from '../rack/types';
-import { elementsOn, isInternal } from '../rack/side-elements';
+import { elementsOn, isInternal, sideMountSpan } from '../rack/side-elements';
 import type { CableEndpoint, CableRoute, CableRun, Placement, RackDesign } from './types';
 import {
   basePlacementId,
@@ -10,6 +10,7 @@ import {
   isUnmountedPlacementInstance,
   placementInstanceLabel,
   resolveBasePlacement,
+  sideSlotOf,
   type PlacementInstance,
 } from './placement';
 import { placedDevice } from './sizing';
@@ -40,7 +41,6 @@ function endpointPos(lib: Library, design: RackDesign, rack: RackTemplate, ep: C
   const d = p && placedDevice(lib, design, p);
   if (!p || !d) return undefined;
   const unitMm = UNIT_MM[rack.unitSystem];
-  const totalMm = rack.units * unitMm;
   const half = rack.widthMm / 2;
   if (p.mount.kind === 'rack') {
     const units = Math.max(1, unitsIn(d.height, rack.unitSystem));
@@ -49,16 +49,20 @@ function endpointPos(lib: Library, design: RackDesign, rack: RackTemplate, ep: C
   }
   const mount = p.mount;
   const el = rack.sideElements.find((e) => e.id === mount.elementId);
-  if (!el || mount.slot < 1 || mount.slot > el.slots) return undefined;
-  const slotH = totalMm / Math.max(1, el.slots);
+  const slot = el && sideSlotOf(el, mount.slot);
+  if (!el || !slot) return undefined;
+  // Same geometry as the elevation: a 0U strip fills its slot, an RU-high device sits at the top of it.
+  const span = sideMountSpan(slot, unitsIn(d.height, rack.unitSystem));
+  const spanH = span.units * unitMm;
+  const top = (span.position - 1 + span.units) * unitMm;
   // A vertical PDU's outlets run down the strip in port order: an outlet sits at its own height, not the strip's middle.
-  const outlets = d.ports.filter((g) => g.role === 'outlet');
+  const outlets = d.height.units === 0 ? d.ports.filter((g) => g.role === 'outlet') : [];
   const ref = parsePortRef(ep.portRef);
   const og = ref && outlets.find((g) => g.id === ref.groupId);
   const nOut = outlets.reduce((n, g) => n + g.count, 0);
   const at = og && ref ? outlets.slice(0, outlets.indexOf(og)).reduce((n, g) => n + g.count, 0) + ref.index - 1 : undefined;
-  const top = totalMm - (mount.slot - 1) * slotH;
-  const heightMm = at !== undefined && nOut > 0 ? top - ((at + 0.5) / nOut) * slotH : top - slotH / 2;
+  // An RU-high device (sidepod patch panel): its middle, like a rack device.
+  const heightMm = at !== undefined && nOut > 0 ? top - ((at + 0.5) / nOut) * spanH : top - spanH / 2;
   // Distance from the element centre to the body edge on its side, through nearer elements.
   const same = elementsOn(rack.sideElements, el.side);
   // Internal elements (PDU bays) sit inside the enclosure and add no distance for elements outside them.
