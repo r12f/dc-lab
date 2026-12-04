@@ -233,7 +233,7 @@ cable's colour — one line per connected A–B connector pair from the cable's 
 Lines follow the run's **route** like the elevation. **Front and rear each have their own left and right cable
 channel** (ch | FRONT | ch || left PDUs | ch | REAR | ch | right PDUs); each line leaves its connector (see line
 exits below), runs to the route's channel of its own face block, along its lane, and back in. A front-rear run climbs its lane to the band above the devices, crosses to the other
-face's channel on the same route side and comes down there. Side PDUs (both sides) use the rear block's channels. Per channel, runs get nested lanes by vertical span (shortest innermost), so runs in one channel
+face's channel on the same route side and comes down there. Side PDUs (both sides) use the rear block's channels; when a 0U side strip routes to the opposite-side channel, its stub enters its adjacent rear channel and crosses in a nested horizontal track above or below the rear device block (whichever is shorter) rather than cutting across rear device cards. Per channel, runs get nested lanes by vertical span (shortest innermost), so runs in one channel
 never cross. Drawn on top of the devices; hover shows
 both ends; clicking a line opens its run.
 **Highlight**: every run on a selected connector plus the run selected in the Cables tab is highlighted

@@ -518,18 +518,97 @@ function patchEndProblem(
     : `${linkName}: ${c.name} needs an optic in ${side.group.name} ${side.end.ports}`;
 }
 
-function sideLinksPerEnd(side: LinkSideInfo, cableEnd: CableEnd): number | undefined {
-  const port = side.resolvedPorts[0];
-  if (!port) return undefined;
-  return (cableEnd.count * port.fanout) / cablesPerPort(port.group, side.optic);
+function isPassivePort(dp: Pick<DevicePort, 'group' | 'speedGbps'>): boolean {
+  return dp.speedGbps === 0 && !dp.group.opticalEngine;
 }
 
-function orientedLinksPerCable(sideA: LinkSideInfo, sideB: LinkSideInfo, fromEnd: CableEnd, toEnd: CableEnd): number {
-  const fromPer = sideLinksPerEnd(sideA, fromEnd);
-  const toPer = sideLinksPerEnd(sideB, toEnd);
-  return fromPer !== undefined && toPer !== undefined
-    ? Math.min(fromPer, toPer)
-    : (fromPer ?? toPer ?? Math.max(1, Math.min(fromEnd.count, toEnd.count)));
+/**
+ * Duplex optical lane capacity (`fibers / 2`) of one physical connector on a passive port
+ * (`MMC-16` -> 8, `MPO-12` -> 6, `MPO-8` -> 4, `LC` -> 1; non-fiber passive port -> 1).
+ */
+function passiveReceptacleLanes(group: PortGroup): number {
+  if (formFactorSpec(group.formFactor).kind !== 'fiber') return 1;
+  const cpp = Math.max(1, group.connectorsPerPort ?? 1);
+  const fibers =
+    defaultFibers(group.formFactor) ??
+    (group.lanes >= cpp ? Math.floor(group.lanes / cpp) : group.lanes);
+  return fibers > 0 ? Math.max(1, Math.floor(fibers / 2)) : 1;
+}
+
+function resolvePortReceptacleSpec(
+  poolPort: string,
+  dp: DevicePort,
+  optic: OpticDefinition | undefined,
+  directAttach: boolean,
+): { recIdx: number; lpr: number; physCount: number } {
+  const laneIdx = portNumber(poolPort)?.lane ?? 0;
+  if (isPassivePort(dp)) {
+    return { recIdx: laneIdx, lpr: passiveReceptacleLanes(dp.group), physCount: 1 };
+  }
+  const r = directAttach ? 1 : cablesPerPort(dp.group, optic);
+  const lpr = dp.fanout / r;
+  const recIdx = lpr > 0 ? Math.floor(laneIdx / lpr) : 0;
+  const physCount = lpr < 1 ? Math.max(1, Math.round(1 / lpr)) : 1;
+  return { recIdx, lpr, physCount };
+}
+
+interface OrientedSideCapacity {
+  readonly active?: number;
+  readonly passiveMax?: number;
+}
+
+function sideOrientedCapacity(
+  port: DevicePort | undefined,
+  optic: OpticDefinition | undefined,
+  cableEnd: CableEnd,
+  directAttach: boolean,
+): OrientedSideCapacity {
+  if (!port) return {};
+  if (isPassivePort(port)) {
+    return { passiveMax: Math.max(1, cableEnd.count) * passiveReceptacleLanes(port.group) };
+  }
+  const r = directAttach ? 1 : cablesPerPort(port.group, optic);
+  return { active: (cableEnd.count * port.fanout) / r };
+}
+
+function resolveOrientedLinksPerCable(
+  cable: CableMedia,
+  fromCap: OrientedSideCapacity,
+  toCap: OrientedSideCapacity,
+  fromEnd: CableEnd,
+  toEnd: CableEnd,
+): number {
+  if (fromCap.active !== undefined && toCap.active !== undefined) {
+    return Math.min(fromCap.active, toCap.active);
+  }
+  if (fromCap.active !== undefined) {
+    return toCap.passiveMax !== undefined ? Math.min(fromCap.active, toCap.passiveMax) : fromCap.active;
+  }
+  if (toCap.active !== undefined) {
+    return fromCap.passiveMax !== undefined ? Math.min(toCap.active, fromCap.passiveMax) : toCap.active;
+  }
+  if (fromCap.passiveMax !== undefined || toCap.passiveMax !== undefined) {
+    const base = cablePlugInfo(cable).pairCount;
+    return Math.min(base, fromCap.passiveMax ?? base, toCap.passiveMax ?? base);
+  }
+  return Math.max(1, Math.min(fromEnd.count, toEnd.count));
+}
+
+function orientedLinksPerCable(
+  cable: CableMedia,
+  sideA: LinkSideInfo,
+  sideB: LinkSideInfo,
+  fromEnd: CableEnd,
+  toEnd: CableEnd,
+  directAttach: boolean,
+): number {
+  return resolveOrientedLinksPerCable(
+    cable,
+    sideOrientedCapacity(sideA.resolvedPorts[0], sideA.optic, fromEnd, directAttach),
+    sideOrientedCapacity(sideB.resolvedPorts[0], sideB.optic, toEnd, directAttach),
+    fromEnd,
+    toEnd,
+  );
 }
 
 function linkSpeedProblem(
@@ -555,6 +634,8 @@ interface CablePlugInfo {
   readonly aDiv: number;
   /** Per-pair lane divisor applied to an `ends.b` receptacle's capacity (`1 / bDiv` per connected `ends.a` receptacle). */
   readonly bDiv: number;
+  /** Connected `(ends.a, ends.b)` connector pairs across one assembly of `cable`. */
+  readonly pairCount: number;
 }
 
 const cablePlugCache = new WeakMap<CableMedia, CablePlugInfo>();
@@ -567,23 +648,35 @@ function cablePlugInfo(cable: CableMedia): CablePlugInfo {
   const bCount = Math.max(1, cable.ends.b.count);
   let a: number;
   let b: number;
+  let pairCount: number;
 
   if (isDirectAttach(cable.type)) {
     a = aCount;
     b = bCount;
+    pairCount = Math.max(1, Math.min(aCount, bCount));
   } else {
     const fm = fiberMap(cable);
     if (fm.links.length === 0) {
       if (isFiberShuffle(cable)) {
         a = aCount;
         b = bCount;
+        pairCount = aCount * bCount;
       } else {
         const gcd = (x: number, y: number): number => (y === 0 ? x : gcd(y, x % y));
         const g = gcd(aCount, bCount);
         a = aCount / g;
         b = bCount / g;
+        pairCount = Math.max(1, Math.min(aCount, bCount));
       }
     } else {
+      let nonZeroPairs = 0;
+      for (let i = 0; i < aCount; i++) {
+        const row = fm.pairs[i] ?? [];
+        for (let j = 0; j < bCount; j++) {
+          if ((row[j] ?? 0) > 0) nonZeroPairs++;
+        }
+      }
+      pairCount = Math.max(1, nonZeroPairs);
       const visitedA = new Uint8Array(aCount);
       const visitedB = new Uint8Array(bCount);
       let maxA = 1;
@@ -649,7 +742,7 @@ function cablePlugInfo(cable: CableMedia): CablePlugInfo {
     }
   }
 
-  const res: CablePlugInfo = { a, b, aDiv, bDiv };
+  const res: CablePlugInfo = { a, b, aDiv, bDiv, pairCount };
   cablePlugCache.set(cable, res);
   return res;
 }
@@ -792,12 +885,10 @@ function buildPoolReceptacleTable(
     if (!dp) {
       localKey = `p\u0000${poolPort}`;
     } else {
-      const r = directAttach ? 1 : cablesPerPort(dp.group, optic);
-      lpr = dp.fanout / r;
-      const laneIdx = portNumber(poolPort)?.lane ?? 0;
-      const recIdx = lpr > 0 ? Math.floor(laneIdx / lpr) : 0;
-      localKey = `c\u0000${dp.cage}\u0000${recIdx}`;
-      physCount = lpr < 1 ? Math.max(1, Math.round(1 / lpr)) : 1;
+      const spec = resolvePortReceptacleSpec(poolPort, dp, optic, directAttach);
+      lpr = spec.lpr;
+      localKey = `c\u0000${dp.cage}\u0000${spec.recIdx}`;
+      physCount = spec.physCount;
     }
 
     let id = localKeyToId.get(localKey);
@@ -1672,12 +1763,10 @@ function encodeRawPairsReceptacles(
     let phys = 1;
     let canonicalKey = `p\u0000${poolPort}`;
     if (dp) {
-      const r = directAttach ? 1 : cablesPerPort(dp.group, optic);
-      lpr = dp.fanout / r;
-      const laneIdx = portNumber(poolPort)?.lane ?? 0;
-      const recIdx = lpr > 0 ? Math.floor(laneIdx / lpr) : 0;
-      canonicalKey = `c\u0000${dp.cage}\u0000${recIdx}`;
-      phys = lpr < 1 ? Math.max(1, Math.round(1 / lpr)) : 1;
+      const spec = resolvePortReceptacleSpec(poolPort, dp, optic, directAttach);
+      lpr = spec.lpr;
+      canonicalKey = `c\u0000${dp.cage}\u0000${spec.recIdx}`;
+      phys = spec.physCount;
     }
     let id = extraMap.get(canonicalKey);
     if (id === undefined) {
@@ -1988,8 +2077,8 @@ function orientLinkCableWithContext(
 
   const abPair = { fromEnd: cable.ends.a, toEnd: cable.ends.b };
   const baPair = { fromEnd: cable.ends.b, toEnd: cable.ends.a };
-  const abCap = abEndOk ? orientedLinksPerCable(sideA, sideB, cable.ends.a, cable.ends.b) : -1;
-  const baCap = baEndOk ? orientedLinksPerCable(sideA, sideB, cable.ends.b, cable.ends.a) : -1;
+  const abCap = abEndOk ? orientedLinksPerCable(cable, sideA, sideB, cable.ends.a, cable.ends.b, direct) : -1;
+  const baCap = baEndOk ? orientedLinksPerCable(cable, sideA, sideB, cable.ends.b, cable.ends.a, direct) : -1;
   const preferredEndChosen = abEndOk && (!baEndOk || abCap >= baCap) ? abPair : baPair;
 
   if (speedErr) return { ...preferredEndChosen, problem: speedErr };
@@ -2197,7 +2286,13 @@ function resolveGroup(
     const port = resolvedCage?.resolved;
     const m = resolvedCage?.parsedMode;
     if (!port || !m) continue;
-    if (m.fanout > 1 ? num.lane === undefined || num.lane >= m.fanout : num.lane !== undefined) continue;
+    const passive = m.speedGbps === 0 && !cage.group.opticalEngine;
+    if (passive) {
+      const maxConnectors = isEnginePort(cage.group) ? Math.max(1, cage.group.connectorsPerPort ?? 1) : 1;
+      if (num.lane !== undefined && (maxConnectors <= 1 || num.lane >= maxConnectors)) continue;
+    } else if (m.fanout > 1 ? num.lane === undefined || num.lane >= m.fanout : num.lane !== undefined) {
+      continue;
+    }
     ports.set(name, {
       cage: cage.ref,
       group: cage.group,
@@ -3094,19 +3189,18 @@ function countPackedSliceRuns(
   return st.assemblies;
 }
 
-function linksPerOrientedLinkEnd(
+function sideCapacityForPool(
   lib: Library,
   g: VGroup | undefined,
   ghw: GroupHardware | undefined,
   pool: string,
   cableEnd: CableEnd,
   directAttach: boolean,
-): number | undefined {
+): OrientedSideCapacity {
   const port = g ? (g.poolNames[pool] ?? []).map((n) => ghw?.ports.get(n)).find((p) => !!p) : undefined;
-  if (!port || !g) return undefined;
+  if (!port || !g) return {};
   const optic = resolveEffectivePoolOptic(lib, g, pool, ghw);
-  const r = directAttach ? 1 : cablesPerPort(port.group, optic);
-  return (cableEnd.count * port.fanout) / r;
+  return sideOrientedCapacity(port, optic, cableEnd, directAttach);
 }
 
 function computeLinkPerCable(
@@ -3115,15 +3209,18 @@ function computeLinkPerCable(
   gb: VGroup | undefined,
   link: VLink,
   hw: ReadonlyMap<string, GroupHardware>,
+  cable: CableMedia,
   fromEnd: CableEnd,
   toEnd: CableEnd,
   directAttach: boolean,
 ): number {
-  const fromPer = linksPerOrientedLinkEnd(lib, ga, hw.get(link.from.group), link.from.ports, fromEnd, directAttach);
-  const toPer = linksPerOrientedLinkEnd(lib, gb, hw.get(link.to.group), link.to.ports, toEnd, directAttach);
-  return fromPer !== undefined && toPer !== undefined
-    ? Math.min(fromPer, toPer)
-    : (fromPer ?? toPer ?? Math.max(1, Math.min(fromEnd.count, toEnd.count)));
+  return resolveOrientedLinksPerCable(
+    cable,
+    sideCapacityForPool(lib, ga, hw.get(link.from.group), link.from.ports, fromEnd, directAttach),
+    sideCapacityForPool(lib, gb, hw.get(link.to.group), link.to.ports, toEnd, directAttach),
+    fromEnd,
+    toEnd,
+  );
 }
 
 export interface PlannedLinkCables {
@@ -3155,7 +3252,7 @@ export function planLinkCables(
   const byName = groupByName ?? new Map(v.groups.map((g) => [g.name, g]));
   const ga = byName.get(link.from.group);
   const gb = byName.get(link.to.group);
-  const perCable = computeLinkPerCable(lib, ga, gb, link, hw, fromEnd, toEnd, direct);
+  const perCable = computeLinkPerCable(lib, ga, gb, link, hw, cable, fromEnd, toEnd, direct);
 
   if (link.links <= 0) {
     return { fromEnd, toEnd, perCable, qty: 0 };
@@ -3449,7 +3546,7 @@ export function assignLinkCableInstanceIds(
     return { valid: false, ids: new Array<string>(edgeCount).fill(''), qty: 0 };
   }
 
-  const perCable = computeLinkPerCable(lib, ga, gb, link, hw, fromEnd, toEnd, direct);
+  const perCable = computeLinkPerCable(lib, ga, gb, link, hw, cable, fromEnd, toEnd, direct);
 
   if (perCable < 1) {
     const k = Math.max(1, Math.round(1 / perCable));
@@ -3869,7 +3966,7 @@ export function orientStreamingLinkCable(
     return { valid: false, maxU: 1, maxV: 1, perCable: 1 };
   }
   const direct = isDirectAttach(cable.type);
-  const perCable = computeLinkPerCable(lib, ga, gb, link, hw, fromEnd, toEnd, direct);
+  const perCable = computeLinkPerCable(lib, ga, gb, link, hw, cable, fromEnd, toEnd, direct);
   return {
     valid: true,
     maxU: Math.max(1, fromEnd.count),

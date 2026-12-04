@@ -3774,40 +3774,50 @@ function assignTemplatesAcrossColoGrid(
     const ucWsDesc = new Float64Array(H);
     for (let i = 0; i < H; i++) ucWsDesc[i] = orderedUpper[descOrder[i]].template.totalTypicalW;
 
-    const centralRankOfColo = new Int32Array(coloCount);
     const baseCap0 = uniformColoLowerCap(0, 0);
     const estSuRows0 = Math.max(1, Math.min(rowsPerColo, baseCap0 * u0Rows));
     const popGridCx = (coloX[0] + coloX[coloCount - 1]) * 0.5 + prefixMeanInRoomX[estSuRows0];
     const popGridCy = (coloY[0] + coloY[coloCount - 1]) * 0.5 + prefixMeanInRoomY[estSuRows0];
     const centralColos = Array.from({ length: coloCount }, (_, c) => c).sort((a, b) => {
-      const da = Math.abs(coloX[a] + prefixMeanInRoomX[estSuRows0] - popGridCx) + Math.abs(coloY[a] + prefixMeanInRoomY[estSuRows0] - popGridCy);
-      const db = Math.abs(coloX[b] + prefixMeanInRoomX[estSuRows0] - popGridCx) + Math.abs(coloY[b] + prefixMeanInRoomY[estSuRows0] - popGridCy);
+      const da =
+        Math.abs(coloX[a] + prefixMeanInRoomX[estSuRows0] - popGridCx) +
+        Math.abs(coloY[a] + prefixMeanInRoomY[estSuRows0] - popGridCy);
+      const db =
+        Math.abs(coloX[b] + prefixMeanInRoomX[estSuRows0] - popGridCx) +
+        Math.abs(coloY[b] + prefixMeanInRoomY[estSuRows0] - popGridCy);
       return da - db || a - b;
     });
-    for (let i = 0; i < coloCount; i++) centralRankOfColo[centralColos[i]] = i;
 
-    const computeColoUpperW = (upperCounts: Int32Array, outW: Float64Array, outChunks?: number[][]): boolean => {
-      const activeColos: number[] = [];
+    const coloColOf = new Int32Array(coloCount);
+    const coloRowOf = new Int32Array(coloCount);
+    for (let c = 0; c < coloCount; c++) {
+      coloColOf[c] = c % gridCols;
+      coloRowOf[c] = (c / gridCols) | 0;
+    }
+
+    const computeColoUpperW = (
+      upperCounts: Int32Array,
+      outW: Float64Array,
+      outChunksFlat: Int32Array,
+      outChunkStart: Int32Array,
+    ): boolean => {
       let sumCnt = 0;
       for (let c = 0; c < coloCount; c++) {
         const cnt = upperCounts[c];
         if (cnt < 0 || cnt > rowsPerColo) return false;
         outW[c] = 0;
-        if (outChunks) outChunks[c] = [];
-        if (cnt > 0) {
-          activeColos.push(c);
-          sumCnt += cnt;
-        }
+        sumCnt += cnt;
       }
       if (sumCnt !== H) return false;
-      activeColos.sort((a, b) => centralRankOfColo[a] - centralRankOfColo[b]);
       let hi = 0;
       let lo = H - 1;
-      for (let i = 0; i < activeColos.length; i++) {
-        const c = activeColos[i];
+      let writeOff = 0;
+      for (let idx = 0; idx < coloCount; idx++) {
+        const c = centralColos[idx];
         const cnt = upperCounts[c];
+        outChunkStart[c] = writeOff;
+        if (cnt === 0) continue;
         let wAcc = 0;
-        const list: number[] | undefined = outChunks ? new Array(cnt) : undefined;
         for (let r = 1; r <= cnt; r++) {
           const heavyW = ucWsDesc[hi];
           const lightW = ucWsDesc[lo];
@@ -3826,75 +3836,129 @@ function assignTemplatesAcrossColoGrid(
           }
           if (takeLight) {
             wAcc += lightW;
-            if (list) list[r - 1] = descOrder[lo];
+            outChunksFlat[writeOff + r - 1] = descOrder[lo];
             lo -= 1;
           } else {
             wAcc += heavyW;
-            if (list) list[r - 1] = descOrder[hi];
+            outChunksFlat[writeOff + r - 1] = descOrder[hi];
             hi += 1;
           }
         }
-        if (list) {
-          list.sort((a, b) => a - b);
-          outChunks![c] = list;
+        for (let i = 1; i < cnt; i++) {
+          const val = outChunksFlat[writeOff + i];
+          let j = i - 1;
+          while (j >= 0 && outChunksFlat[writeOff + j] > val) {
+            outChunksFlat[writeOff + j + 1] = outChunksFlat[writeOff + j];
+            j -= 1;
+          }
+          outChunksFlat[writeOff + j + 1] = val;
         }
+        writeOff += cnt;
         outW[c] = wAcc;
       }
       return true;
     };
 
+    const totalXSlots = gridCols * rowsPerBlock;
+    const totalYSlots = gridRows * rowBlocks;
+    const gridXCoords = new Float64Array(totalXSlots);
+    for (let gCol = 0; gCol < gridCols; gCol++) {
+      const xBase = gCol * pitchX;
+      const off = gCol * rowsPerBlock;
+      for (let col = 0; col < rowsPerBlock; col++) {
+        gridXCoords[off + col] = xBase + inRoomRowX[col];
+      }
+    }
+    const roomsDisjoint =
+      inRoomRowX[rowsPerBlock - 1] <= pitchX && inRoomRowY[(rowBlocks - 1) * rowsPerBlock] <= pitchY;
+
     const wScratch = new Float64Array(coloCount);
+    const chunksFlatScratch = new Int32Array(H);
+    const chunkStartScratch = new Int32Array(coloCount);
+    const capScratch = new Int32Array(coloCount);
+    const suCountsScratch = new Int32Array(coloCount);
+    const upperSlotMaskScratch = new Uint8Array(coloCount * rowsPerColo);
+    const suRepX = new Float64Array(coloCount);
+    const suRepY = new Float64Array(coloCount);
+    const upperRowX = new Float64Array(H);
+    const upperRowY = new Float64Array(H);
+    const upperRowColo = new Int32Array(H);
+    const upperRowXSlot = new Int32Array(H);
+    const upperRowYSlot = new Int32Array(H);
+    const upperRowW = new Float64Array(H);
+    const colCostXGrid = new Float64Array(totalXSlots);
+    const blkCostYGrid = new Float64Array(rowBlocks);
+    const colSuWeight = new Float64Array(gridCols);
+    const colSuWeightedX = new Float64Array(gridCols);
+    const rowSuWeight = new Float64Array(gridRows);
+    const rowSuWeightedY = new Float64Array(gridRows);
+    const maxColsInGridCol = new Int32Array(gridCols);
+    const maxBlksInGridRow = new Int32Array(gridRows);
+    const scoresScratch = new Float64Array(rowsPerColo);
+    const prefScoreScratch = new Float64Array(rowsPerColo + 1);
+    const rowOrderScratch = new Int32Array(rowsPerColo);
+    const coloCostScratch = new Float64Array(coloCount);
+    const coloOrderScratch = new Int32Array(coloCount);
+    const wUnitByXSlot = new Float64Array(totalXSlots);
+    const wUnitByYSlot = new Float64Array(totalYSlots);
+    const histCol = new Int32Array(rowsPerBlock);
+    const histBlk = new Int32Array(rowBlocks);
 
-    const chunksScratch: number[][] = Array.from({ length: coloCount }, () => []);
+    const sortColosByKeyAsc = (keys: Float64Array, outOrder: Int32Array) => {
+      for (let i = 0; i < coloCount; i++) outOrder[i] = i;
+      for (let i = 1; i < coloCount; i++) {
+        const cid = outOrder[i];
+        const kv = keys[cid];
+        let j = i - 1;
+        while (j >= 0) {
+          const prevId = outOrder[j];
+          const pv = keys[prevId];
+          if (pv < kv || (pv === kv && prevId < cid)) break;
+          outOrder[j + 1] = prevId;
+          j -= 1;
+        }
+        outOrder[j + 1] = cid;
+      }
+    };
 
-    const evalSymmetricCounts = (upperCounts: Int32Array): SymEval | undefined => {
-      if (!computeColoUpperW(upperCounts, wScratch, chunksScratch)) return undefined;
+    const invTotalLowerRows = 1 / Math.max(1, U * u0Rows);
+
+    const evalSymmetricCounts = (upperCounts: Int32Array, minToBeat: number): SymEval | undefined => {
+      if (!computeColoUpperW(upperCounts, wScratch, chunksFlatScratch, chunkStartScratch)) return undefined;
       let sumCap = 0;
       for (let c = 0; c < coloCount; c++) {
         const cnt = upperCounts[c];
         const w = wScratch[c];
         if (coloPowerW !== undefined && w > coloPowerW + EPS) return undefined;
-        sumCap += uniformColoLowerCap(cnt, w);
+        const capC = uniformColoLowerCap(cnt, w);
+        capScratch[c] = capC;
+        sumCap += capC;
       }
       if (sumCap < U) return undefined;
 
-      const cap = new Int32Array(coloCount);
-      for (let c = 0; c < coloCount; c++) {
-        cap[c] = uniformColoLowerCap(upperCounts[c], wScratch[c]);
-      }
-
-      const suCounts = new Int32Array(coloCount);
-      const upperSlotMask = new Uint8Array(coloCount * rowsPerColo);
-
       if (sumCap === U) {
-        suCounts.set(cap);
+        suCountsScratch.set(capScratch);
       } else {
-        const seedOrder = Array.from({ length: coloCount }, (_, c) => c).sort((a, b) => {
-          const cntA = Math.max(1, cap[a] * u0Rows + upperCounts[a]);
-          const cntB = Math.max(1, cap[b] * u0Rows + upperCounts[b]);
-          const da = Math.abs(coloX[a] + prefixMeanInRoomX[cntA] - gridCx) + Math.abs(coloY[a] + prefixMeanInRoomY[cntA] - gridCy);
-          const db = Math.abs(coloX[b] + prefixMeanInRoomX[cntB] - gridCx) + Math.abs(coloY[b] + prefixMeanInRoomY[cntB] - gridCy);
-          return da - db || a - b;
-        });
+        suCountsScratch.fill(0);
+        for (let c = 0; c < coloCount; c++) {
+          const cntC = Math.max(1, capScratch[c] * u0Rows + upperCounts[c]);
+          coloCostScratch[c] =
+            Math.abs(coloX[c] + prefixMeanInRoomX[cntC] - gridCx) +
+            Math.abs(coloY[c] + prefixMeanInRoomY[cntC] - gridCy);
+        }
+        sortColosByKeyAsc(coloCostScratch, coloOrderScratch);
         let rem = U;
         for (let i = 0; i < coloCount && rem > 0; i++) {
-          const c = seedOrder[i];
-          const take = Math.min(rem, cap[c]);
-          suCounts[c] = take;
+          const c = coloOrderScratch[i];
+          const take = Math.min(rem, capScratch[c]);
+          suCountsScratch[c] = take;
           rem -= take;
         }
       }
 
-      const suRepX = new Float64Array(coloCount);
-      const suRepY = new Float64Array(coloCount);
-      const upperRowX = new Float64Array(H);
-      const upperRowY = new Float64Array(H);
-      const upperRowColo = new Int32Array(H);
-      const upperRowW = new Float64Array(H);
-
       const refreshCentroids = (useMask: boolean) => {
         for (let c = 0; c < coloCount; c++) {
-          const nSu = suCounts[c];
+          const nSu = suCountsScratch[c];
           if (nSu === 0) continue;
           const nLowerRows = nSu * u0Rows;
           if (!useMask || upperCounts[c] === 0) {
@@ -3908,7 +3972,7 @@ function assignTemplatesAcrossColoGrid(
           let my = 0;
           let seen = 0;
           for (let r = 0; r < nPop; r++) {
-            if (upperSlotMask[base + r]) continue;
+            if (upperSlotMaskScratch[base + r]) continue;
             mx += dcRowX[base + r];
             my += dcRowY[base + r];
             seen += 1;
@@ -3919,80 +3983,159 @@ function assignTemplatesAcrossColoGrid(
         }
       };
 
-      const colCostX = new Float64Array(rowsPerBlock);
-      const blkCostY = new Float64Array(rowBlocks);
+      const activeSuColos = new Int32Array(coloCount);
+      let nActiveSu = 0;
+      let totalSuW = 0;
+      let totalSuWX = 0;
+      let totalSuWY = 0;
 
       const selectUpperRowSlots = () => {
-        upperSlotMask.fill(0);
+        upperSlotMaskScratch.fill(0);
+
+        colSuWeight.fill(0);
+        colSuWeightedX.fill(0);
+        rowSuWeight.fill(0);
+        rowSuWeightedY.fill(0);
+        maxColsInGridCol.fill(0);
+        maxBlksInGridRow.fill(0);
+        nActiveSu = 0;
+        totalSuW = 0;
+        totalSuWX = 0;
+        totalSuWY = 0;
+
+        for (let c = 0; c < coloCount; c++) {
+          const gCol = coloColOf[c];
+          const gRow = coloRowOf[c];
+          const sw = suCountsScratch[c];
+          if (sw > 0) {
+            activeSuColos[nActiveSu++] = c;
+            const wx = sw * suRepX[c];
+            const wy = sw * suRepY[c];
+            colSuWeight[gCol] += sw;
+            colSuWeightedX[gCol] += wx;
+            rowSuWeight[gRow] += sw;
+            rowSuWeightedY[gRow] += wy;
+            totalSuW += sw;
+            totalSuWX += wx;
+            totalSuWY += wy;
+          }
+          const nUp = upperCounts[c];
+          if (nUp > 0) {
+            const nPop = sw * u0Rows + nUp;
+            const nc = nPop < rowsPerBlock ? nPop : rowsPerBlock;
+            const nb = Math.min(rowBlocks, Math.ceil(nPop / rowsPerBlock));
+            if (nc > maxColsInGridCol[gCol]) maxColsInGridCol[gCol] = nc;
+            if (nb > maxBlksInGridRow[gRow]) maxBlksInGridRow[gRow] = nb;
+          }
+        }
+
+        for (let gCol = 0; gCol < gridCols; gCol++) {
+          const nc = maxColsInGridCol[gCol];
+          if (nc === 0) continue;
+          const outOff = gCol * rowsPerBlock;
+          for (let col = 0; col < nc; col++) {
+            const rx = gridXCoords[outOff + col];
+            let cx = 0;
+            for (let i = 0; i < nActiveSu; i++) {
+              const sc = activeSuColos[i];
+              cx += suCountsScratch[sc] * Math.abs(rx - suRepX[sc]);
+            }
+            colCostXGrid[outOff + col] = cx;
+          }
+        }
+
         let uIdx = 0;
         for (let c = 0; c < coloCount; c++) {
           const nUp = upperCounts[c];
           if (nUp === 0) continue;
-          const nSu = suCounts[c];
+          const nSu = suCountsScratch[c];
           const nPop = nSu * u0Rows + nUp;
           const base = c * rowsPerColo;
-          const nColsUsed = Math.min(rowsPerBlock, nPop);
+          const xOff = coloColOf[c] * rowsPerBlock;
+          const yOff = coloRowOf[c] * rowBlocks;
+          const sameColoExtra = nSu * AISLE_WIDTH_MM;
           const nBlksUsed = Math.min(rowBlocks, Math.ceil(nPop / rowsPerBlock));
-          for (let col = 0; col < nColsUsed; col++) {
-            const rx = dcRowX[base + col];
-            let cx = 0;
-            for (let sc = 0; sc < coloCount; sc++) {
-              const sw = suCounts[sc];
-              if (sw > 0) cx += sw * Math.abs(rx - suRepX[sc]);
-            }
-            colCostX[col] = cx;
-          }
-          const sameColoExtra = suCounts[c] * AISLE_WIDTH_MM;
           for (let blk = 0; blk < nBlksUsed; blk++) {
             const ry = dcRowY[base + blk * rowsPerBlock];
             let cy = sameColoExtra;
-            for (let sc = 0; sc < coloCount; sc++) {
-              const sw = suCounts[sc];
-              if (sw > 0) cy += sw * Math.abs(ry - suRepY[sc]);
+            for (let i = 0; i < nActiveSu; i++) {
+              const sc = activeSuColos[i];
+              cy += suCountsScratch[sc] * Math.abs(ry - suRepY[sc]);
             }
-            blkCostY[blk] = cy;
+            blkCostYGrid[blk] = cy;
           }
-          const scores = new Float64Array(nPop);
-          for (let r = 0; r < nPop; r++) {
-            scores[r] = colCostX[r % rowsPerBlock] + blkCostY[(r / rowsPerBlock) | 0];
-          }
+          const chunkOff = chunkStartScratch[c];
+
           if (u0Rows === 1 || nSu === 0) {
-            const chosen = Array.from({ length: nPop }, (_, r) => r)
-              .sort((a, b) => scores[a] - scores[b] || a - b)
-              .slice(0, nUp)
-              .sort((a, b) => a - b);
-            const cChunks = chunksScratch[c];
+            for (let r = 0; r < nPop; r++) {
+              scoresScratch[r] = colCostXGrid[xOff + (r % rowsPerBlock)] + blkCostYGrid[(r / rowsPerBlock) | 0];
+              rowOrderScratch[r] = r;
+            }
+            for (let i = 1; i < nPop; i++) {
+              const rid = rowOrderScratch[i];
+              const sv = scoresScratch[rid];
+              let j = i - 1;
+              while (j >= 0) {
+                const pid = rowOrderScratch[j];
+                const pv = scoresScratch[pid];
+                if (pv < sv || (pv === sv && pid < rid)) break;
+                rowOrderScratch[j + 1] = pid;
+                j -= 1;
+              }
+              rowOrderScratch[j + 1] = rid;
+            }
+            for (let i = 1; i < nUp; i++) {
+              const rid = rowOrderScratch[i];
+              let j = i - 1;
+              while (j >= 0 && rowOrderScratch[j] > rid) {
+                rowOrderScratch[j + 1] = rowOrderScratch[j];
+                j -= 1;
+              }
+              rowOrderScratch[j + 1] = rid;
+            }
             for (let j = 0; j < nUp; j++) {
-              const r = chosen[j];
-              upperSlotMask[base + r] = 1;
+              const r = rowOrderScratch[j];
+              const xs = xOff + (r % rowsPerBlock);
+              const ys = yOff + ((r / rowsPerBlock) | 0);
+              const w = ucCables[chunksFlatScratch[chunkOff + j]];
+              upperSlotMaskScratch[base + r] = 1;
               upperRowX[uIdx] = dcRowX[base + r];
               upperRowY[uIdx] = dcRowY[base + r];
               upperRowColo[uIdx] = c;
-              upperRowW[uIdx] = ucCables[cChunks[j]];
+              upperRowXSlot[uIdx] = xs;
+              upperRowYSlot[uIdx] = ys;
+              upperRowW[uIdx] = w;
               uIdx += 1;
             }
           } else {
             // Whole-stamp boundary `p ∈ {0 .. nSu}`: upper rows occupy `p * u0Rows .. p * u0Rows + nUp - 1`.
-            const prefScore = new Float64Array(nPop + 1);
-            for (let r = 0; r < nPop; r++) prefScore[r + 1] = prefScore[r] + scores[r];
+            prefScoreScratch[0] = 0;
+            for (let r = 0; r < nPop; r++) {
+              prefScoreScratch[r + 1] =
+                prefScoreScratch[r] + colCostXGrid[xOff + (r % rowsPerBlock)] + blkCostYGrid[(r / rowsPerBlock) | 0];
+            }
             let bestStart = 0;
             let bestSum = Infinity;
             for (let p = 0; p <= nSu; p++) {
               const rStart = p * u0Rows;
-              const sum = prefScore[rStart + nUp] - prefScore[rStart];
+              const sum = prefScoreScratch[rStart + nUp] - prefScoreScratch[rStart];
               if (sum < bestSum - EPS) {
                 bestSum = sum;
                 bestStart = rStart;
               }
             }
-            const cChunks = chunksScratch[c];
             for (let j = 0; j < nUp; j++) {
               const r = bestStart + j;
-              upperSlotMask[base + r] = 1;
+              const xs = xOff + (r % rowsPerBlock);
+              const ys = yOff + ((r / rowsPerBlock) | 0);
+              const w = ucCables[chunksFlatScratch[chunkOff + j]];
+              upperSlotMaskScratch[base + r] = 1;
               upperRowX[uIdx] = dcRowX[base + r];
               upperRowY[uIdx] = dcRowY[base + r];
               upperRowColo[uIdx] = c;
-              upperRowW[uIdx] = ucCables[cChunks[j]];
+              upperRowXSlot[uIdx] = xs;
+              upperRowYSlot[uIdx] = ys;
+              upperRowW[uIdx] = w;
               uIdx += 1;
             }
           }
@@ -4004,15 +4147,14 @@ function assignTemplatesAcrossColoGrid(
         refreshCentroids(iter > 0);
         selectUpperRowSlots();
 
-        const coloCost = new Float64Array(coloCount);
         for (let c = 0; c < coloCount; c++) {
-          if (cap[c] === 0) {
-            coloCost[c] = Infinity;
+          if (capScratch[c] === 0) {
+            coloCostScratch[c] = Infinity;
             continue;
           }
           let mx: number;
           let my: number;
-          const capRows = cap[c] * u0Rows;
+          const capRows = capScratch[c] * u0Rows;
           if (upperCounts[c] === 0) {
             mx = coloX[c] + prefixMeanInRoomX[capRows];
             my = coloY[c] + prefixMeanInRoomY[capRows];
@@ -4022,9 +4164,9 @@ function assignTemplatesAcrossColoGrid(
             let sx = 0;
             let sy = 0;
             let cnt = 0;
-            const hasFullMask = suCounts[c] === cap[c];
+            const hasFullMask = suCountsScratch[c] === capScratch[c];
             for (let r = 0; r < nPop; r++) {
-              if (hasFullMask && upperSlotMask[base + r]) continue;
+              if (hasFullMask && upperSlotMaskScratch[base + r]) continue;
               sx += dcRowX[base + r];
               sy += dcRowY[base + r];
               cnt += 1;
@@ -4038,18 +4180,16 @@ function assignTemplatesAcrossColoGrid(
               upperRowW[k] *
               (Math.abs(mx - upperRowX[k]) + Math.abs(my - upperRowY[k]) + (upperRowColo[k] === c ? AISLE_WIDTH_MM : 0));
           }
-          coloCost[c] = sumD;
+          coloCostScratch[c] = sumD;
         }
 
-        const order = Array.from({ length: coloCount }, (_, c) => c).sort(
-          (a, b) => coloCost[a] - coloCost[b] || a - b,
-        );
-        suCounts.fill(0);
+        sortColosByKeyAsc(coloCostScratch, coloOrderScratch);
+        suCountsScratch.fill(0);
         let rem = U;
         for (let i = 0; i < coloCount && rem > 0; i++) {
-          const c = order[i];
-          const take = Math.min(rem, cap[c]);
-          suCounts[c] = take;
+          const c = coloOrderScratch[i];
+          const take = Math.min(rem, capScratch[c]);
+          suCountsScratch[c] = take;
           rem -= take;
         }
       }
@@ -4060,56 +4200,202 @@ function assignTemplatesAcrossColoGrid(
       selectUpperRowSlots();
 
       // Exact row-to-row L1 objective across all `U` stamps and `H` upper rows:
-      // Whenever `sc` is in a different grid column (`sc % gridCols !== uCol`), all SU rows in `sc` lie on one side of `ux`,
-      // so `nLowerRows * |ux - suRepX[sc]|` is bit-exact; likewise for Y when `Math.floor(sc / gridCols) !== uRow`.
+      // Separates additively into exact column X-distances, exact block Y-distances, and same-colo aisle slack.
       let rowObj = 0;
-      for (let k = 0; k < H; k++) {
-        const ux = upperRowX[k];
-        const uy = upperRowY[k];
-        const uc = upperRowColo[k];
-        const uCol = uc % gridCols;
-        const uRow = Math.floor(uc / gridCols);
-        const wUnit = upperRowW[k] / Math.max(1, U * u0Rows);
-        let sumDist = 0;
-        for (let sc = 0; sc < coloCount; sc++) {
-          const nSu = suCounts[sc];
-          if (nSu === 0) continue;
-          const nLowerRows = nSu * u0Rows;
-          const diffCol = sc % gridCols !== uCol;
-          const diffRow = Math.floor(sc / gridCols) !== uRow;
-          if (diffCol && diffRow) {
-            sumDist += nLowerRows * (Math.abs(ux - suRepX[sc]) + Math.abs(uy - suRepY[sc]));
-          } else {
-            const nPop = nLowerRows + upperCounts[sc];
-            const base = sc * rowsPerColo;
-            if (diffCol) {
-              sumDist += nLowerRows * Math.abs(ux - suRepX[sc]);
-              for (let r = 0; r < nPop; r++) {
-                if (!upperSlotMask[base + r]) sumDist += Math.abs(uy - dcRowY[base + r]);
+      if (roomsDisjoint) {
+        wUnitByXSlot.fill(0);
+        wUnitByYSlot.fill(0);
+
+        for (let k = 0; k < H; k++) {
+          const uc = upperRowColo[k];
+          const wUnit = upperRowW[k] * invTotalLowerRows;
+          wUnitByXSlot[upperRowXSlot[k]] += wUnit;
+          wUnitByYSlot[upperRowYSlot[k]] += wUnit;
+          rowObj += wUnit * (suCountsScratch[uc] * u0Rows * AISLE_WIDTH_MM);
+        }
+
+        let leftW = 0;
+        let leftWX = 0;
+        for (let uCol = 0; uCol < gridCols; uCol++) {
+          const nc = maxColsInGridCol[uCol];
+          const curColW = colSuWeight[uCol];
+          const curColWX = colSuWeightedX[uCol];
+          if (nc > 0) {
+            const rightW = totalSuW - leftW - curColW;
+            const rightWX = totalSuWX - leftWX - curColWX;
+            const slope = leftW - rightW;
+            const intercept = rightWX - leftWX;
+            const xBase = uCol * pitchX;
+            const xOff = uCol * rowsPerBlock;
+
+            histCol.fill(0);
+            for (let gRow = 0; gRow < gridRows; gRow++) {
+              const sc = gRow * gridCols + uCol;
+              const nSu = suCountsScratch[sc];
+              if (nSu === 0) continue;
+              const nUpSc = upperCounts[sc];
+              const nLowerSc = nSu * u0Rows;
+              if (nUpSc === 0) {
+                const full = (nLowerSc / rowsPerBlock) | 0;
+                const rem = nLowerSc % rowsPerBlock;
+                for (let col = 0; col < rowsPerBlock; col++) {
+                  histCol[col] += col < rem ? full + 1 : full;
+                }
+              } else {
+                const nPopSc = nLowerSc + nUpSc;
+                const baseSc = sc * rowsPerColo;
+                for (let r = 0; r < nPopSc; r++) {
+                  if (!upperSlotMaskScratch[baseSc + r]) histCol[r % rowsPerBlock] += 1;
+                }
               }
-            } else if (diffRow) {
-              sumDist += nLowerRows * Math.abs(uy - suRepY[sc]);
-              for (let r = 0; r < nPop; r++) {
-                if (!upperSlotMask[base + r]) sumDist += Math.abs(ux - dcRowX[base + r]);
+            }
+
+            let totHist = 0;
+            let totHistX = 0;
+            for (let col = 0; col < rowsPerBlock; col++) {
+              const hc = histCol[col];
+              totHist += hc;
+              totHistX += hc * inRoomRowX[col];
+            }
+
+            let prefHist = 0;
+            let prefHistX = 0;
+            for (let col = 0; col < nc; col++) {
+              const x = inRoomRowX[col];
+              const hc = histCol[col];
+              const wSlot = wUnitByXSlot[xOff + col];
+              if (wSlot > 0) {
+                const rightHist = totHist - prefHist - hc;
+                const rightHistX = totHistX - prefHistX - hc * x;
+                const sameColDist = prefHist * x - prefHistX + (rightHistX - rightHist * x);
+                const offColDist = u0Rows * (slope * (xBase + x) + intercept);
+                rowObj += wSlot * (offColDist + sameColDist);
               }
+              prefHist += hc;
+              prefHistX += hc * x;
+            }
+          }
+          leftW += curColW;
+          leftWX += curColWX;
+        }
+
+        let aboveW = 0;
+        let aboveWY = 0;
+        for (let uRow = 0; uRow < gridRows; uRow++) {
+          const nb = maxBlksInGridRow[uRow];
+          const curRowW = rowSuWeight[uRow];
+          const curRowWY = rowSuWeightedY[uRow];
+          if (nb > 0) {
+            const belowW = totalSuW - aboveW - curRowW;
+            const belowWY = totalSuWY - aboveWY - curRowWY;
+            const slope = aboveW - belowW;
+            const intercept = belowWY - aboveWY;
+            const yBase = uRow * pitchY;
+            const yOff = uRow * rowBlocks;
+            const rowStart = uRow * gridCols;
+
+            histBlk.fill(0);
+            for (let gCol = 0; gCol < gridCols; gCol++) {
+              const sc = rowStart + gCol;
+              const nSu = suCountsScratch[sc];
+              if (nSu === 0) continue;
+              const nUpSc = upperCounts[sc];
+              const nLowerSc = nSu * u0Rows;
+              if (nUpSc === 0) {
+                let remR = nLowerSc;
+                for (let blk = 0; blk < rowBlocks && remR > 0; blk++) {
+                  const take = remR < rowsPerBlock ? remR : rowsPerBlock;
+                  histBlk[blk] += take;
+                  remR -= take;
+                }
+              } else {
+                const nPopSc = nLowerSc + nUpSc;
+                const baseSc = sc * rowsPerColo;
+                for (let r = 0; r < nPopSc; r++) {
+                  if (!upperSlotMaskScratch[baseSc + r]) histBlk[(r / rowsPerBlock) | 0] += 1;
+                }
+              }
+            }
+
+            let totBlkHist = 0;
+            let totBlkHistY = 0;
+            for (let blk = 0; blk < rowBlocks; blk++) {
+              const hb = histBlk[blk];
+              totBlkHist += hb;
+              totBlkHistY += hb * inRoomRowY[blk * rowsPerBlock];
+            }
+
+            let prefBlkHist = 0;
+            let prefBlkHistY = 0;
+            for (let blk = 0; blk < nb; blk++) {
+              const y = inRoomRowY[blk * rowsPerBlock];
+              const hb = histBlk[blk];
+              const wSlot = wUnitByYSlot[yOff + blk];
+              if (wSlot > 0) {
+                const belowHist = totBlkHist - prefBlkHist - hb;
+                const belowHistY = totBlkHistY - prefBlkHistY - hb * y;
+                const sameRowDist = prefBlkHist * y - prefBlkHistY + (belowHistY - belowHist * y);
+                const offRowDist = u0Rows * (slope * (yBase + y) + intercept);
+                rowObj += wSlot * (offRowDist + sameRowDist);
+              }
+              prefBlkHist += hb;
+              prefBlkHistY += hb * y;
+            }
+          }
+          aboveW += curRowW;
+          aboveWY += curRowWY;
+        }
+      } else {
+        for (let k = 0; k < H; k++) {
+          const ux = upperRowX[k];
+          const uy = upperRowY[k];
+          const uc = upperRowColo[k];
+          const uCol = coloColOf[uc];
+          const uRow = coloRowOf[uc];
+          const wUnit = upperRowW[k] * invTotalLowerRows;
+          let sumDist = 0;
+          for (let sc = 0; sc < coloCount; sc++) {
+            const nSu = suCountsScratch[sc];
+            if (nSu === 0) continue;
+            const nLowerRows = nSu * u0Rows;
+            const diffCol = coloColOf[sc] !== uCol;
+            const diffRow = coloRowOf[sc] !== uRow;
+            if (diffCol && diffRow) {
+              sumDist += nLowerRows * (Math.abs(ux - suRepX[sc]) + Math.abs(uy - suRepY[sc]));
             } else {
-              sumDist += nLowerRows * AISLE_WIDTH_MM;
-              for (let r = 0; r < nPop; r++) {
-                if (!upperSlotMask[base + r]) {
-                  sumDist += Math.abs(ux - dcRowX[base + r]) + Math.abs(uy - dcRowY[base + r]);
+              const nPop = nLowerRows + upperCounts[sc];
+              const base = sc * rowsPerColo;
+              if (diffCol) {
+                sumDist += nLowerRows * Math.abs(ux - suRepX[sc]);
+                for (let r = 0; r < nPop; r++) {
+                  if (!upperSlotMaskScratch[base + r]) sumDist += Math.abs(uy - dcRowY[base + r]);
+                }
+              } else if (diffRow) {
+                sumDist += nLowerRows * Math.abs(uy - suRepY[sc]);
+                for (let r = 0; r < nPop; r++) {
+                  if (!upperSlotMaskScratch[base + r]) sumDist += Math.abs(ux - dcRowX[base + r]);
+                }
+              } else {
+                sumDist += nLowerRows * AISLE_WIDTH_MM;
+                for (let r = 0; r < nPop; r++) {
+                  if (!upperSlotMaskScratch[base + r]) {
+                    sumDist += Math.abs(ux - dcRowX[base + r]) + Math.abs(uy - dcRowY[base + r]);
+                  }
                 }
               }
             }
           }
+          rowObj += wUnit * sumDist;
         }
-        rowObj += wUnit * sumDist;
       }
+
+      if (rowObj >= minToBeat - 1e-3) return undefined;
 
       return {
         rowObj,
-        suCounts,
+        suCounts: new Int32Array(suCountsScratch),
         upperCounts: new Int32Array(upperCounts),
-        upperSlotMask,
+        upperSlotMask: new Uint8Array(upperSlotMaskScratch),
       };
     };
 
@@ -4148,8 +4434,8 @@ function assignTemplatesAcrossColoGrid(
     let bestSym: SymEval | undefined;
     const tryCounts = (counts: Int32Array | undefined) => {
       if (!counts) return;
-      const ev = evalSymmetricCounts(counts);
-      if (ev && (!bestSym || ev.rowObj < bestSym.rowObj - 1e-3)) {
+      const ev = evalSymmetricCounts(counts, bestSym ? bestSym.rowObj : Infinity);
+      if (ev) {
         bestSym = ev;
       }
     };
@@ -4191,8 +4477,8 @@ function assignTemplatesAcrossColoGrid(
               if (cFrom === cTo || cur[cTo] + step > rowsPerColo) continue;
               cur[cFrom] -= step;
               cur[cTo] += step;
-              const cand = evalSymmetricCounts(cur);
-              if (cand && cand.rowObj < bestSym.rowObj - 1e-3) {
+              const cand = evalSymmetricCounts(cur, bestSym.rowObj);
+              if (cand) {
                 bestSym = cand;
                 improved = true;
               } else {
@@ -4204,8 +4490,7 @@ function assignTemplatesAcrossColoGrid(
         }
       }
 
-      const chunksByColo: number[][] = Array.from({ length: coloCount }, () => []);
-      computeColoUpperW(bestSym.upperCounts, wScratch, chunksByColo);
+      computeColoUpperW(bestSym.upperCounts, wScratch, chunksFlatScratch, chunkStartScratch);
 
       const rowTemplatesByColo: (CompiledRowTemplate | undefined)[][] = new Array(coloCount);
       const stampCountByColo = new Array<number>(coloCount);
@@ -4220,10 +4505,10 @@ function assignTemplatesAcrossColoGrid(
         let curUnit: LowerStampUnit | undefined;
         let curTplIdx = 0;
         let localK = 0;
-        const localUpper = chunksByColo[c];
+        const chunkOff = chunkStartScratch[c];
         for (let r = 0; r < nPop; r++) {
           if (bestSym.upperSlotMask[base + r]) {
-            arr[r] = orderedUpper[localUpper[localK++]].template;
+            arr[r] = orderedUpper[chunksFlatScratch[chunkOff + localK++]].template;
           } else {
             if (!curUnit || curTplIdx >= curUnit.templates.length) {
               curUnit = lowerUnits[uCursor++];
