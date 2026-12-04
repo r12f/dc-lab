@@ -65,6 +65,29 @@ const CABLE_GUTTER = 34;
 /** Viewport pointer movement threshold (px) before a press becomes a drag, so small click jitter only selects. */
 const DRAG_START_PX = 4;
 
+function svgCharEmWidth(ch: string): number {
+  const code = ch.codePointAt(0) ?? 0;
+  if (code >= 0x2e80 || (code >= 0x1100 && code <= 0x11ff) || code > 0xffff) return 1.05;
+  if (ch === '⚠' || ch === '—') return 1.05;
+  if (ch === 'W' || ch === 'M' || ch === 'm' || ch === '@' || ch === '%' || ch === '→' || ch === '↔' || ch === '…') {
+    return 0.98;
+  }
+  if ('wOQGDHNURC'.includes(ch)) return 0.84;
+  if (code >= 65 && code <= 90) return 0.74;
+  if ((code >= 48 && code <= 57) || ch === '+' || ch === '×' || ch === '=') return 0.65;
+  if (" .,:;'|!ilI·".includes(ch)) return 0.35;
+  if ('rtfj/()-[]"'.includes(ch)) return 0.43;
+  return 0.62;
+}
+
+/** Conservative pixel width upper bound for SVG sans-serif `<text>` so cards and `viewBox` never clip labels. */
+export function estimateElevationTextWidth(text: string, fontSize: number, fontWeight = 400): number {
+  let em = 0;
+  for (const ch of text) em += svgCharEmWidth(ch);
+  const weightScale = fontWeight >= 600 ? 1.08 : 1.04;
+  return Math.ceil(em * fontSize * weightScale + 6);
+}
+
 function resolveElevationSvgPoint(svg: SVGSVGElement, clientX: number, clientY: number): { x: number; y: number } {
   if (typeof svg.getScreenCTM === 'function' && svg.getScreenCTM()) {
     return toSvgPoint(svg, clientX, clientY);
@@ -255,8 +278,43 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
   const unmountedTop = geo.height + 4 + rackIssuesH;
   const unmountedH = unmounted.length > 0 ? 22 + unmounted.length * 22 : 0;
   const h = geo.height + 14 + rackIssuesH + unmountedH - (top + 10);
-  const totalW = (faces.includes('front') ? panelW : 0) + (faces.includes('rear') ? geoRear.width + 20 : 0);
-  const unmountedCardW = Math.max(220, Math.min(totalW - 20, 440));
+  const panelsTotalW = (faces.includes('front') ? panelW : 0) + (faces.includes('rear') ? geoRear.width + 20 : 0);
+  const unmountedEntries = unmounted.map((p) => {
+    const dev = placedDevice(lib, design, p);
+    const probs = issues.placements.get(p.id);
+    const reason = probs?.[0] ?? 'Outside rack / side slots';
+    const name = dev?.name ?? p.deviceId;
+    return {
+      placement: p,
+      title: `${p.label} — ${name}\n⚠ ${reason}`,
+      label: `${p.label} · ${name} — ${reason}`,
+    };
+  });
+  const unmountedHeading =
+    unmountedEntries.length > 0
+      ? `⚠ Unmounted devices (${unmountedEntries.length}) — click to select, move, or remove:`
+      : undefined;
+  const baseUnmountedCardW = Math.max(220, Math.min(panelsTotalW - 20, 440));
+  const maxUnmountedLabelW = unmountedEntries.reduce(
+    (max, entry) => Math.max(max, estimateElevationTextWidth(entry.label, 10, 600)),
+    0,
+  );
+  const unmountedCardW =
+    unmountedEntries.length > 0 ? Math.max(baseUnmountedCardW, maxUnmountedLabelW + 16) : baseUnmountedCardW;
+  const firstFace = faces[0];
+  const warningOriginX = firstFace ? offsetOf(firstFace) + geoOf(firstFace).originX : 0;
+  const maxWarningRight = issues.rack.reduce(
+    (max, w) => Math.max(max, warningOriginX + estimateElevationTextWidth(`⚠ ${w}`, 10, 700)),
+    0,
+  );
+  const maxUnmountedRight = unmountedHeading
+    ? Math.max(estimateElevationTextWidth(unmountedHeading, 10, 700), unmountedCardW)
+    : 0;
+  const totalW = Math.max(
+    panelsTotalW,
+    maxWarningRight > 0 ? maxWarningRight + 20 : 0,
+    maxUnmountedRight > 0 ? maxUnmountedRight + 20 : 0,
+  );
   return (
     <svg
       ref={ref}
@@ -318,15 +376,12 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
           </RackFrame>
         </g>
       ))}
-      {unmounted.length > 0 && (
+      {unmountedHeading && (
         <g data-unmounted="true">
           <text x={0} y={unmountedTop + 10} fontSize={10} fontWeight={700} fill={paint.danger}>
-            {`⚠ Unmounted devices (${unmounted.length}) — click to select, move, or remove:`}
+            {unmountedHeading}
           </text>
-          {unmounted.map((p, i) => {
-            const dev = placedDevice(lib, design, p);
-            const probs = issues.placements.get(p.id);
-            const reason = probs?.[0] ?? 'Outside rack / side slots';
+          {unmountedEntries.map(({ placement: p, title, label }, i) => {
             const ry = unmountedTop + 16 + i * 22;
             const isSelected = p.id === selectedId;
             return (
@@ -338,7 +393,7 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
                 }}
                 style={{ cursor: 'pointer' }}
               >
-                <title>{`${p.label} — ${dev?.name ?? p.deviceId}\n⚠ ${reason}`}</title>
+                <title>{title}</title>
                 <rect
                   x={0}
                   y={ry}
@@ -351,7 +406,7 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
                   strokeWidth={isSelected ? 2.5 : 1.5}
                 />
                 <text x={8} y={ry + 13} fontSize={10} fontWeight={600} fill={paint.ink} pointerEvents="none">
-                  {`${p.label} · ${dev?.name ?? p.deviceId} — ${reason}`}
+                  {label}
                 </text>
               </g>
             );
