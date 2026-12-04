@@ -81,6 +81,83 @@ export function cablePairs(n: number, m: number, shuffle = false): [number, numb
   return out;
 }
 
+export interface CableConnectorSpan {
+  readonly fromIndex: number;
+  readonly toIndex: number;
+  /** `'fiber'` = 0-based physical fiber positions `[lo, hi)`; `'norm'` = normalized `[0, 1)` connector fraction. */
+  readonly unit: 'fiber' | 'norm';
+  readonly fromLo: number;
+  readonly fromHi: number;
+  readonly fromTotal: number;
+  readonly toLo: number;
+  readonly toHi: number;
+  readonly toTotal: number;
+}
+
+function buildStraightNormSpans(n: number, m: number): CableConnectorSpan[] {
+  const out: CableConnectorSpan[] = [];
+  if (n <= 0 || m <= 0) return out;
+  for (let i = 0; i < n; i++) {
+    const jStart = Math.floor((i * m) / n);
+    const jEnd = Math.floor(((i + 1) * m - 1) / n);
+    for (let j = jStart; j <= jEnd; j++) {
+      const gLo = Math.max(i * m, j * n);
+      const gHi = Math.min((i + 1) * m, (j + 1) * n);
+      if (gLo < gHi) {
+        out.push({
+          fromIndex: i,
+          toIndex: j,
+          unit: 'norm',
+          fromLo: (gLo - i * m) / m,
+          fromHi: (gHi - i * m) / m,
+          fromTotal: 1,
+          toLo: (gLo - j * n) / n,
+          toHi: (gHi - j * n) / n,
+          toTotal: 1,
+        });
+      }
+    }
+  }
+  return out;
+}
+
+function buildShuffleNormSpans(n: number, m: number): CableConnectorSpan[] {
+  const out: CableConnectorSpan[] = [];
+  if (n <= 0 || m <= 0) return out;
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < m; j++) {
+      out.push({
+        fromIndex: i,
+        toIndex: j,
+        unit: 'norm',
+        fromLo: j / m,
+        fromHi: (j + 1) / m,
+        fromTotal: 1,
+        toLo: i / n,
+        toHi: (i + 1) / n,
+        toTotal: 1,
+      });
+    }
+  }
+  return out;
+}
+
+function transposeSpans(spans: readonly CableConnectorSpan[]): CableConnectorSpan[] {
+  const rev: CableConnectorSpan[] = spans.map((s) => ({
+    fromIndex: s.toIndex,
+    toIndex: s.fromIndex,
+    unit: s.unit,
+    fromLo: s.toLo,
+    fromHi: s.toHi,
+    fromTotal: s.toTotal,
+    toLo: s.fromLo,
+    toHi: s.fromHi,
+    toTotal: s.fromTotal,
+  }));
+  rev.sort((x, y) => x.fromIndex - y.fromIndex || x.toIndex - y.toIndex);
+  return rev;
+}
+
 interface CachedNativePairs {
   readonly type: CableMedia['type'];
   readonly mapping: CableMedia['mapping'];
@@ -92,11 +169,13 @@ interface CachedNativePairs {
   readonly bFibers: number | undefined;
   readonly forward: readonly [number, number][];
   readonly reverse: readonly [number, number][];
+  readonly forwardSpans: readonly CableConnectorSpan[];
+  readonly reverseSpans: readonly CableConnectorSpan[];
 }
 
 const nativePairsCache = new WeakMap<CableMedia, CachedNativePairs>();
 
-function getNativeStraightPairs(c: CableMedia): CachedNativePairs {
+function getNativeCableTopology(c: CableMedia): CachedNativePairs {
   const { a, b } = c.ends;
   const cur = nativePairsCache.get(c);
   if (
@@ -112,25 +191,68 @@ function getNativeStraightPairs(c: CableMedia): CachedNativePairs {
   ) {
     return cur;
   }
-  let forward: [number, number][];
-  if (isFiber(c.type)) {
-    const fm = fiberMap(c);
-    if (fm.links.length > 0) {
-      forward = [];
-      for (let i = 0; i < fm.pairs.length; i++) {
-        const row = fm.pairs[i];
-        for (let j = 0; j < row.length; j++) {
-          if (row[j] > 0) forward.push([i, j]);
+  const fa = perConnector(a);
+  const fb = perConnector(b);
+  let forwardSpans: CableConnectorSpan[];
+  if (isFiberShuffle(c)) {
+    const group = a.count > 0 && b.count > 0 && fa > 0 && fb > 0 ? Math.min(Math.floor(fa / b.count), Math.floor(fb / a.count)) : 0;
+    if (group > 0) {
+      forwardSpans = [];
+      for (let i = 0; i < a.count; i++) {
+        for (let j = 0; j < b.count; j++) {
+          forwardSpans.push({
+            fromIndex: i,
+            toIndex: j,
+            unit: 'fiber',
+            fromLo: j * group,
+            fromHi: (j + 1) * group,
+            fromTotal: fa,
+            toLo: i * group,
+            toHi: (i + 1) * group,
+            toTotal: fb,
+          });
         }
       }
     } else {
-      forward = cablePairs(a.count, b.count, false);
+      forwardSpans = buildShuffleNormSpans(a.count, b.count);
+    }
+  } else if (isFiber(c.type) && fa > 0 && fb > 0) {
+    const used = Math.min(a.count * fa, b.count * fb);
+    if (used > 0) {
+      forwardSpans = [];
+      for (let i = 0; i < a.count; i++) {
+        const aStart = i * fa;
+        if (aStart >= used) break;
+        const aEnd = Math.min((i + 1) * fa, used);
+        const jStart = Math.floor(aStart / fb);
+        const jEnd = Math.floor((aEnd - 1) / fb);
+        for (let j = jStart; j <= jEnd && j < b.count; j++) {
+          const gLo = Math.max(aStart, j * fb);
+          const gHi = Math.min(aEnd, (j + 1) * fb);
+          if (gLo < gHi) {
+            forwardSpans.push({
+              fromIndex: i,
+              toIndex: j,
+              unit: 'fiber',
+              fromLo: gLo - i * fa,
+              fromHi: gHi - i * fa,
+              fromTotal: fa,
+              toLo: gLo - j * fb,
+              toHi: gHi - j * fb,
+              toTotal: fb,
+            });
+          }
+        }
+      }
+    } else {
+      forwardSpans = buildStraightNormSpans(a.count, b.count);
     }
   } else {
-    forward = cablePairs(a.count, b.count, false);
+    forwardSpans = buildStraightNormSpans(a.count, b.count);
   }
-  const reverse: [number, number][] = forward.map(([i, j]) => [j, i]);
-  reverse.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+  const reverseSpans = transposeSpans(forwardSpans);
+  const forward: [number, number][] = forwardSpans.map((s) => [s.fromIndex, s.toIndex]);
+  const reverse: [number, number][] = reverseSpans.map((s) => [s.fromIndex, s.toIndex]);
   const next: CachedNativePairs = {
     type: c.type,
     mapping: c.mapping,
@@ -142,9 +264,44 @@ function getNativeStraightPairs(c: CableMedia): CachedNativePairs {
     bFibers: b.fibers,
     forward,
     reverse,
+    forwardSpans,
+    reverseSpans,
   };
   nativePairsCache.set(c, next);
   return next;
+}
+
+/**
+ * Connected `(fromIndex, toIndex)` (`0`-based) connector pairs with their unpolarized per-connector fiber/lane spans
+ * `[fromLo, fromHi)` <-> `[toLo, toHi)` for a cable run or cross-rack cable with `n` `from` endpoints and `m` `to`
+ * endpoints oriented with `fromSide` (`'a'` = `ends.a -> ends.b`, `'b'` = reversed `ends.b -> ends.a`).
+ */
+export function cableConnectorSpans(
+  media: CableMedia | undefined,
+  n: number,
+  m: number,
+  fromSide: 'a' | 'b' = 'a',
+): readonly CableConnectorSpan[] {
+  if (n <= 0 || m <= 0) return [];
+  if (!media) return buildStraightNormSpans(n, m);
+  const toSide = fromSide === 'a' ? 'b' : 'a';
+  const maxFrom = media.ends[fromSide].count;
+  const maxTo = media.ends[toSide].count;
+  if (maxFrom <= 0 || maxTo <= 0 || n > maxFrom || m > maxTo) {
+    return isFiberShuffle(media) ? buildShuffleNormSpans(n, m) : buildStraightNormSpans(n, m);
+  }
+  const native = getNativeCableTopology(media);
+  if (isFiberShuffle(media) && native.forwardSpans.length > 0 && native.forwardSpans[0].unit === 'norm' && (n < maxFrom || m < maxTo)) {
+    return buildShuffleNormSpans(n, m);
+  }
+  const spans = fromSide === 'a' ? native.forwardSpans : native.reverseSpans;
+  if (n === maxFrom && m === maxTo) return spans;
+  const out: CableConnectorSpan[] = [];
+  for (let k = 0; k < spans.length; k++) {
+    const s = spans[k];
+    if (s.fromIndex < n && s.toIndex < m) out.push(s);
+  }
+  return out;
 }
 
 /**
@@ -172,7 +329,7 @@ export function cableConnectorPairs(
   if (maxFrom <= 0 || maxTo <= 0 || n > maxFrom || m > maxTo) {
     return cablePairs(n, m, false);
   }
-  const native = getNativeStraightPairs(media);
+  const native = getNativeCableTopology(media);
   const pairs = fromSide === 'a' ? native.forward : native.reverse;
   if (n === maxFrom && m === maxTo) {
     return pairs.map(([i, j]): [number, number] => [i, j]);
