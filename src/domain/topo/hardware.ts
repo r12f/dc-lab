@@ -2893,7 +2893,8 @@ export function topoHardware(lib: Library, v: VirtualTopo): Map<string, GroupHar
 /**
  * Validates optional per-group `rack_design` bindings against `projectRackDesigns`:
  * - referenced `RackDesign` must exist in `projectRackDesigns`;
- * - when `g.deviceType` is also set, the referenced `RackDesign` must have at least one rack-mounted placement of `g.deviceType`.
+ * - when `g.deviceType` is also set, the referenced `RackDesign` must have at least one mounted placement of `g.deviceType`
+ *   (on the rack rails or in a compatible side-element slot).
  * Multiple groups may share the same `rack_design` (co-located multi-tier racks).
  */
 export function rackDesignProblems(
@@ -2933,7 +2934,7 @@ export function rackDesignProblems(
         continue;
       }
       const hasRackMounted = design.placements.some(
-        (p) => p.mount.kind === 'rack' && !isUnmountedPlacement(lib, design, p) && p.deviceId === g.deviceType,
+        (p) => !isUnmountedPlacement(lib, design, p) && p.deviceId === g.deviceType,
       );
       if (!hasRackMounted) {
         const devDesc = dev ? `${dev.name} (${g.deviceType})` : g.deviceType;
@@ -2943,7 +2944,7 @@ export function rackDesignProblems(
       }
     } else {
       const hasAnyItPlacement = design.placements.some((p) => {
-        if (p.mount.kind !== 'rack' || isUnmountedPlacement(lib, design, p)) return false;
+        if (isUnmountedPlacement(lib, design, p)) return false;
         const dev = lib.devices.get(p.deviceId);
         return !dev || isTopoGroupDevice(dev);
       });

@@ -2,7 +2,7 @@ import type { DeviceDefinition, PortFace } from '../device/types';
 import { categoryPickerLabel, traitsOf } from '../device/categories';
 import { repeatCount, sizedDevice } from './sizing';
 import type { RackTemplate } from '../rack/types';
-import { acceptsLabel, sideAccepts, sidePriority, sideSlotProblem, slotInRack, type SideElement, type SideSlot } from '../rack/side-elements';
+import { acceptsLabel, sideAccepts, sideMountSpan, sidePriority, sideSlotProblem, slotInRack, type SideElement, type SideSlot } from '../rack/side-elements';
 import { unitsIn } from '../units';
 import type { Library } from '../library/library';
 import type { Mount, Placement, RackDesign } from './types';
@@ -60,6 +60,27 @@ export function sideSlotOf(el: Pick<SideElement, 'slots'>, n: number): SideSlot 
 /** True when the device (0U: any height) fits the slot's height, in the rack's units. */
 export function fitsSideSlot(device: Pick<DeviceDefinition, 'height'>, slot: SideSlot, rack: Pick<RackTemplate, 'unitSystem'>): boolean {
   return unitsIn(device.height, rack.unitSystem) <= slot.units;
+}
+
+/**
+ * 1-based bottom unit (`RU` / `OU`) occupied by `p` on `design`: `mount.position` for rack-body placements, or
+ * `sideMountSpan(slot, deviceUnits).position` for side-element placements (`undefined` when the template or side slot
+ * does not exist).
+ */
+export function mountedUnitPosition(
+  lib: Library,
+  design: Pick<RackDesign, 'templateId'>,
+  p: Pick<Placement, 'deviceId' | 'mount'>,
+): number | undefined {
+  if (p.mount.kind === 'rack') return p.mount.position;
+  const rack = lib.racks.get(design.templateId);
+  if (!rack) return undefined;
+  const mount = p.mount;
+  const el = rack.sideElements.find((e) => e.id === mount.elementId);
+  const slot = el && sideSlotOf(el, mount.slot);
+  if (!slot) return undefined;
+  const dev = lib.devices.get(p.deviceId);
+  return sideMountSpan(slot, dev ? unitsIn(dev.height, rack.unitSystem) : 0).position;
 }
 
 /** Devices that can go into `rack` (non-facility, same unit system or 0U). */
