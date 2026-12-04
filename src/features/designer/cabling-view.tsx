@@ -1,7 +1,7 @@
 import { genderedConnector } from '../../domain/optics/connectors';
 import { memo, useEffect, useMemo, useRef, useState, type PointerEvent, type Ref } from 'react';
 import type { Library } from '../../domain/library/library';
-import type { CableEndpoint, CableRoute, Placement, RackDesign } from '../../domain/design/types';
+import type { CableEndpoint, CableRoute, CableRun, Placement, RackDesign } from '../../domain/design/types';
 import type { DeviceDefinition, PortFace, PortGroup } from '../../domain/device/types';
 import { applicableCables, deviceFaceSeenFrom, endpointKey, endpointLeg, pickDefaultCable, planCable, splitSelection, usedConnectors } from '../../domain/design/cable-assign';
 import { cableRunEndOrientation, compatibleCableAssemblies, estimateLengthM, type ResolvedCableAssembly } from '../../domain/design/cabling';
@@ -27,7 +27,7 @@ import { sideMountSpan, slotTop, type SideName } from '../../domain/rack/side-el
 import { memoByDesign } from '../../domain/design/memo';
 import { deviceShown, isUnfiltered, runShown, type ViewFilter } from '../../domain/design/device-filter';
 import { canonicalEndpoint, crossRackKeys, toggleCrossRack } from '../../domain/design/cross-rack';
-import { focusedRuns, routeCablingLines, type CablingFace, type CablingLine, type FaceChannels, type LegAnchor, type RoutableCableRun } from './cabling-lines';
+import { countTopBandRuns, focusedRuns, routeCablingLines, TOP_BAND_STEP, type CablingFace, type CablingLine, type FaceChannels, type LegAnchor, type RoutableCableRun } from './cabling-lines';
 
 interface Props {
   ref?: Ref<SVGSVGElement>;
@@ -250,8 +250,8 @@ interface CablingLayout {
   lines: CablingLine[];
   faces: readonly PortFace[];
   leftX: number; frontX: number; rearX: number; rightX: number;
-  width: number; height: number;
-  channels: Record<CablingFace, { left: number; right: number; width: number }>;
+  topY: number; width: number; height: number;
+  channels: Record<CablingFace, FaceChannels>;
 }
 
 /** Everything the drawing needs that depends only on the design (not on the selection); cached per design snapshot. */
@@ -356,14 +356,20 @@ export function computeCablingLayout(
   const devices = [...leftSide, ...front.map((c) => c.d), ...rear.map((c) => c.d), ...rightSide];
   const legOrder = new Map(devices.flatMap((d) => d.legs.map((l, i) => [endpointKey(l.ep), i + (d.face === 'rear' ? 100000 : 0)] as const)));
   const width = showRear ? rightX + sideW(rightSide) : frontX + frontW + CHANNEL_W;
-  const channels = {
-    front: { left: frontX - CHANNEL_W, right: frontX + frontW, width: CHANNEL_W },
-    rear: { left: rearX - CHANNEL_W, right: rearX + rearW, width: CHANNEL_W },
+  const frontBottom = front.length ? Math.max(...front.map((c) => c.rowBottom)) : undefined;
+  const rearBottom = rear.length ? Math.max(...rear.map((c) => c.rowBottom)) : undefined;
+  const channels: Record<CablingFace, FaceChannels> = {
+    front: { left: frontX - CHANNEL_W, right: frontX + frontW, width: CHANNEL_W, ...(frontBottom !== undefined ? { blockBottom: frontBottom } : {}) },
+    rear: { left: rearX - CHANNEL_W, right: rearX + rearW, width: CHANNEL_W, ...(rearBottom !== undefined ? { blockBottom: rearBottom } : {}) },
   };
   const anchors = new Map<string, LegAnchor>();
   const epByKey = new Map<string, LegBox>();
+  const leftSet = new Set(leftSide);
+  const rightSet = new Set(rightSide);
   // Side PDUs sit in the rear block and use its channels.
-  const blockOf = (d: DeviceLayout): CablingFace => (leftSide.includes(d) || rightSide.includes(d) ? 'rear' : d.face);
+  const blockOf = (d: DeviceLayout): CablingFace => (leftSet.has(d) || rightSet.has(d) ? 'rear' : d.face);
+  const outerSideOf = (d: DeviceLayout): CableRoute | undefined =>
+    leftSet.has(d) ? 'left' : rightSet.has(d) ? 'right' : undefined;
   /**
    * A line running sideways at `exitY` toward a channel would cross another box of its row (a sidepod panel beside the
    * switch): it turns down in the gap next to its own column instead and reaches the channel along the row gap below.
@@ -398,6 +404,7 @@ export function computeCablingLayout(
     }
   }
   for (const d of devices) {
+    const outerSide = outerSideOf(d);
     for (const l of d.legs) {
       const k = endpointKey(l.ep);
       epByKey.set(k, l);
@@ -405,7 +412,7 @@ export function computeCablingLayout(
       // Lines end at the connector's bottom edge, so they never cover its label.
       const detour = detours.get(l);
       anchors.set(k, { x: l.x + l.w / 2, y: l.y + l.h, gapAbove: d.y - ROW_GAP / 2, gapBelow: d.y + d.h + ROW_GAP / 2, face: blockOf(d),
-        exitY: l.y + l.h + 2, ...(detour ? { detour } : {}) });
+        exitY: l.y + l.h + 2, ...(outerSide ? { outerSide } : {}), ...(detour ? { detour } : {}) });
     }
   }
   const assemblies = compatibleCableAssemblies(lib, design);
@@ -447,25 +454,44 @@ export function computeCablingLayout(
     fromSideByAssemblyId.set(c.id, cableRunEndOrientation(lib, design, c).fromSide);
     assemblyEnds.set(c.id, { from: c.from, to: c.to });
   }
-  const lines = routeCablingLines(
-    routableRuns,
-    anchors,
-    (ep) => endpointKey(canonicalEndpoint(lib, design, ep)),
-    channels,
-    BAND_Y,
-    undefined,
-    (r) =>
-      cableConnectorPairs(
-        lib.cableMedia.get(r.mediaId),
-        r.from.length,
-        r.to.length,
-        fromSideByAssemblyId.get(r.id) ?? cableRunEndOrientation(lib, design, r).fromSide,
-      ),
-  );
-  // Tall enough for every device and every routed line (lines below the last device turn in the gap under it).
-  const height = Math.max(y, SECTION_H + 30, ...devices.map((d) => d.y + d.h + ROW_GAP),
-    ...lines.flatMap((l) => l.points.map(([, py]) => py + 6)));
-  return { faces, used, cross, runColor, devices, leftSide, rightSide, legOrder, epByKey, assemblyEnds, lines, leftX, frontX, rearX, rightX, width, height, channels };
+  const keyOf = (ep: CableEndpoint) => endpointKey(canonicalEndpoint(lib, design, ep));
+  const pairsOf = (r: CableRun) =>
+    cableConnectorPairs(
+      lib.cableMedia.get(r.mediaId),
+      r.from.length,
+      r.to.length,
+      fromSideByAssemblyId.get(r.id) ?? cableRunEndOrientation(lib, design, r).fromSide,
+    );
+  const topRuns = countTopBandRuns(routableRuns, anchors, keyOf, channels, BAND_Y, undefined, pairsOf);
+  const topExtra = Math.max(0, topRuns - 1) * TOP_BAND_STEP;
+  if (topExtra > 0) {
+    for (const d of devices) {
+      d.y += topExtra;
+      d.ports.forEach((pt) => { pt.y += topExtra; });
+      d.legs.forEach((l) => { l.y += topExtra; });
+      d.titles.forEach((t) => { t.y += topExtra; });
+    }
+    for (const a of anchors.values()) {
+      a.y += topExtra;
+      a.gapAbove += topExtra;
+      a.gapBelow += topExtra;
+      if (a.exitY !== undefined) a.exitY += topExtra;
+      if (a.detour) {
+        a.detour = {
+          ...(a.detour.left ? { left: { x: a.detour.left.x, y: a.detour.left.y + topExtra } } : {}),
+          ...(a.detour.right ? { right: { x: a.detour.right.x, y: a.detour.right.y + topExtra } } : {}),
+        };
+      }
+    }
+    if (channels.front.blockBottom !== undefined) channels.front.blockBottom += topExtra;
+    if (channels.rear.blockBottom !== undefined) channels.rear.blockBottom += topExtra;
+  }
+  const topY = SECTION_H + topExtra;
+  const lines = routeCablingLines(routableRuns, anchors, keyOf, channels, BAND_Y + topExtra, undefined, pairsOf);
+  // Tall enough for every device and every routed line (lines below the last device turn in the gap under it, clear of the channel caption).
+  const height = Math.max(y + topExtra, topY + 30, ...devices.map((d) => d.y + d.h + ROW_GAP),
+    ...lines.flatMap((l) => l.points.map(([, py]) => py + 14)));
+  return { faces, used, cross, runColor, devices, leftSide, rightSide, legOrder, epByKey, assemblyEnds, lines, leftX, frontX, rearX, rightX, topY, width, height, channels };
 }
 
 /** One connector block: fill, outline and its three text lines (lanes / reach / connector). */
@@ -773,7 +799,7 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
         {/* Each face block's own left / right cable channels: labelled only, on the same paper as the rest. */}
         {L.faces.flatMap((f) => [channels[f].left, channels[f].right]).map((x) => (
           <g key={`ch${x}`}>
-            {!light && <rect x={x} y={SECTION_H} width={CHANNEL_W} height={height - SECTION_H} fill={paint.inkMuted} fillOpacity={0.06} />}
+            {!light && <rect x={x} y={L.topY} width={CHANNEL_W} height={height - L.topY} fill={paint.inkMuted} fillOpacity={0.06} />}
             <text x={x + CHANNEL_W / 2} y={height - 4} fontSize={8} textAnchor="middle" fill={paint.inkMuted}>cable channel</text>
           </g>
         ))}
