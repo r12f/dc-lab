@@ -14,7 +14,7 @@ import { designIssues } from '../../domain/design/issues';
 import { PlacedDevice, placementRect } from './placed-device';
 import { mountAt } from './mount-at';
 import { paint } from '../../theme/paint';
-import { cableGutter, routeCables } from './cable-routes';
+import { cableGutter, elevationBypassPadding, routeCables } from './cable-routes';
 import { CableRoutesDrawing } from './cable-routes-drawing';
 import { onFace } from '../../domain/rack/side-elements';
 import { runShown, type ViewFilter } from '../../domain/design/device-filter';
@@ -133,11 +133,20 @@ export function RackElevation({ ref, lib, design, selectedId, onSelect, selected
   // No cable drawn (all filtered out / hidden): no channels either.
   const hasVisibleCables = showCables && design.cables.some((c) => !filter || runShown(lib, c, filter));
   const gutter = hasVisibleCables ? cableGutter(lib, design, CABLE_GUTTER, filter) : 0;
+  const bypass = hasVisibleCables ? elevationBypassPadding(lib, design, rack, gutter, filter, faces) : undefined;
   // Each face shows only the side spaces open to it (a PDU bay: rear; a cable manager: front).
   const rackRear = { ...rack, sideElements: rack.sideElements.filter((e) => onFace(e, 'rear')) };
   const rackFront = { ...rack, sideElements: rack.sideElements.filter((e) => onFace(e, 'front')) };
-  const geoRear = rackGeometry(rackRear, gutter);
-  const geoFront = rackGeometry(rackFront, gutter);
+  const geoRear = rackGeometry(rackRear, gutter, {
+    topBand: bypass?.topBand,
+    bottomBand: bypass?.bottomBand,
+    riserGaps: bypass?.riserGapsByFace.rear,
+  });
+  const geoFront = rackGeometry(rackFront, gutter, {
+    topBand: bypass?.topBand,
+    bottomBand: bypass?.bottomBand,
+    riserGaps: bypass?.riserGapsByFace.front,
+  });
   const geoOf = (face: PortFace) => (face === 'rear' ? geoRear : geoFront);
   const rackOf = (face: PortFace) => (face === 'rear' ? rackRear : rackFront);
   const geo = geoRear;
