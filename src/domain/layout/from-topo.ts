@@ -8,9 +8,11 @@ import {
   expandPlacements,
   isUnmountedPlacement,
   isUnmountedPlacementInstance,
+  mountedUnitPosition,
   unitSystemProblem,
 } from '../design/placement';
 import type { Placement, RackDesign } from '../design/types';
+import { traitsOf } from '../device/categories';
 import type { Library } from '../library/library';
 
 export { isBusbarFedDevice, suppliesBusbarPower };
@@ -210,13 +212,64 @@ function roleSynonyms(role: string): string[] {
   if (r === 'core') return ['core', 'spine', 'spn'];
   if (r === 'mgmt' || r === 'oob') return ['mgmt', 'oob', 'management'];
   if (r === 'server') return ['server', 'compute', 'gpu', 'srv', 'node'];
+  if (r === 'patch' || r === 'patch-panel' || r === 'sidepod-patch-panel') {
+    return ['patch', 'spp', 'pp', 'panel', 'sidepod'];
+  }
   return [r];
 }
 
-function rackMountedPlacementsOf(lib: Library, design: RackDesign, deviceType: string): Placement[] {
-  return expandPlacements(lib, design)
-    .filter((p) => p.mount.kind === 'rack' && !isUnmountedPlacementInstance(lib, design, p.id) && p.deviceId === deviceType)
-    .sort((a, b) => (b.mount.kind === 'rack' ? b.mount.position : 0) - (a.mount.kind === 'rack' ? a.mount.position : 0));
+interface MountedPhysicalSlot {
+  placement: Placement;
+  u: number;
+  mountKey: string;
+}
+
+function placementMountKey(p: Pick<Placement, 'mount'>): string {
+  return p.mount.kind === 'rack' ? p.mount.face : `${p.mount.elementId}/${p.mount.slot}`;
+}
+
+function mountedSlotsInDesign(lib: Library, design: RackDesign): MountedPhysicalSlot[] {
+  const rack = lib.racks.get(design.templateId);
+  const sideIdx = new Map<string, number>();
+  rack?.sideElements.forEach((el, idx) => sideIdx.set(el.id, idx));
+
+  const raw: {
+    placement: Placement;
+    u: number;
+    mountKey: string;
+    rankKind: number;
+    rankSub: number;
+    rankSlot: number;
+    order: number;
+  }[] = [];
+  const expanded = expandPlacements(lib, design);
+  for (let i = 0; i < expanded.length; i++) {
+    const p = expanded[i];
+    if (isUnmountedPlacementInstance(lib, design, p.id)) continue;
+    const u = mountedUnitPosition(lib, design, p);
+    if (u === undefined) continue;
+    const m = p.mount;
+    raw.push({
+      placement: p,
+      u,
+      mountKey: placementMountKey(p),
+      rankKind: m.kind === 'rack' ? 0 : 1,
+      rankSub: m.kind === 'rack' ? (m.face === 'front' ? 0 : 1) : (sideIdx.get(m.elementId) ?? 999),
+      rankSlot: m.kind === 'rack' ? 0 : m.slot,
+      order: i,
+    });
+  }
+
+  raw.sort(
+    (a, b) =>
+      b.u - a.u ||
+      a.rankKind - b.rankKind ||
+      a.rankSub - b.rankSub ||
+      a.rankSlot - b.rankSlot ||
+      a.order - b.order,
+  );
+
+  return raw.map(({ placement, u, mountKey }) => ({ placement, u, mountKey }));
 }
 
 function scoreCandidateDesign(
@@ -285,7 +338,6 @@ function scoreCandidateDesign(
   if (matchedProfileId && group.deviceType) {
     const matchingBreakout = design.placements.some(
       (p) =>
-        p.mount.kind === 'rack' &&
         !isUnmountedPlacement(lib, design, p) &&
         p.deviceId === group.deviceType &&
         p.breakoutProfileId === matchedProfileId,
@@ -382,6 +434,7 @@ interface ResolvedGroupSlotSlice {
   tier: number;
   topoOrder: number;
   uPositions: number[];
+  mountKeys: string[];
 }
 
 interface DesignBundle {
@@ -465,6 +518,7 @@ function allocateSharedSlots(groups: readonly VGroup[], totalSlots: number): num
 interface LogicalRackGroupSlice {
   group: VGroup;
   uAllAssigned: number[];
+  mountKeysAllAssigned: string[];
 }
 
 interface LogicalRack {
@@ -5077,6 +5131,8 @@ interface SlotRunSpec {
   location: string;
   /** Empty = full rack (no excluded same-category/role device in the rack); non-empty = exact U pattern(s). */
   uPatterns: string[];
+  /** Per-slot `{ u, mount? }` clauses when an excluded same-category placement in the rack shares the same `u`. */
+  slotClauses?: { u: string; mount?: string }[];
 }
 
 function compressSlotRunsToMatch(
@@ -5087,6 +5143,12 @@ function compressSlotRunsToMatch(
   if (nRuns === 0) return { location: '__none__' };
   if (nRuns === 1) {
     const only = runs[0];
+    if (only.slotClauses?.length) {
+      const cls: LabelMatchClause[] = only.slotClauses.map((sc): LabelMatchClause =>
+        sc.mount !== undefined ? { location: only.location, u: sc.u, mount: sc.mount } : { location: only.location, u: sc.u },
+      );
+      return cls.length === 1 ? cls[0] : cls;
+    }
     if (only.uPatterns.length === 0) return { location: only.location };
     if (only.uPatterns.length === 1) return { location: only.location, u: only.uPatterns[0] };
     return only.uPatterns.map((uPat) => ({ location: only.location, u: uPat }));
@@ -5098,6 +5160,17 @@ function compressSlotRunsToMatch(
   let i = 0;
   while (i < nRuns) {
     const cur = runs[i];
+    if (cur.slotClauses?.length) {
+      allLocationOnly = false;
+      sharedSingleU = '';
+      for (const sc of cur.slotClauses) {
+        clauses.push(
+          sc.mount !== undefined ? { location: cur.location, u: sc.u, mount: sc.mount } : { location: cur.location, u: sc.u },
+        );
+      }
+      i += 1;
+      continue;
+    }
     const uLen = cur.uPatterns.length;
     if (uLen > 1) {
       allLocationOnly = false;
@@ -5126,6 +5199,7 @@ function compressSlotRunsToMatch(
     if (parsed && dir) {
       while (endIdx + 1 < nRuns) {
         const nextRun = runs[endIdx + 1];
+        if (nextRun.slotClauses?.length) break;
         const nextULen = nextRun.uPatterns.length;
         if (singleU === undefined ? nextULen !== 0 : nextULen !== 1 || nextRun.uPatterns[0] !== singleU) {
           break;
@@ -5234,17 +5308,16 @@ function synthesizeLabelsAndMapping(
     return chosen;
   };
 
-  const byCategoryCache = new Map<RackDesign, Map<string, number[]>>();
-  const allCategoryUPositionsByBundle = bundles.map((b) => {
+  const byCategoryCache = new Map<RackDesign, Map<string, { u: number; mountKey: string }[]>>();
+  const allCategorySlotsByBundle = bundles.map((b) => {
     let byCat = byCategoryCache.get(b.design);
     if (!byCat) {
-      byCat = new Map<string, number[]>();
-      for (const p of expandPlacements(lib, b.design)) {
-        if (p.mount.kind !== 'rack' || isUnmountedPlacementInstance(lib, b.design, p.id)) continue;
-        const dev = lib.devices.get(p.deviceId);
-        const cat = dev?.category ?? p.deviceId;
+      byCat = new Map<string, { u: number; mountKey: string }[]>();
+      for (const s of mountedSlotsInDesign(lib, b.design)) {
+        const dev = lib.devices.get(s.placement.deviceId);
+        const cat = dev?.category ?? s.placement.deviceId;
         const list = byCat.get(cat) ?? [];
-        list.push(p.mount.position);
+        list.push({ u: s.u, mountKey: s.mountKey });
         byCat.set(cat, list);
       }
       byCategoryCache.set(b.design, byCat);
@@ -5258,13 +5331,19 @@ function synthesizeLabelsAndMapping(
     const bundleIdx = firstRack.bundleIdx;
     const sliceIdx = firstRack.slices.findIndex((s) => s.group.name === group.name);
     const allPositions = firstRack.slices[sliceIdx].uAllAssigned;
+    const allMountKeys = firstRack.slices[sliceIdx].mountKeysAllAssigned;
     const targetDev = group.deviceType ? lib.devices.get(group.deviceType) : undefined;
     const targetCat = targetDev?.category ?? group.deviceType ?? '';
 
-    const allSameCatInRack = allCategoryUPositionsByBundle[bundleIdx]?.get(targetCat) ?? allPositions;
+    const allSameCatInRack =
+      allCategorySlotsByBundle[bundleIdx]?.get(targetCat) ??
+      allPositions.map((u, idx) => ({ u, mountKey: allMountKeys[idx] ?? '' }));
     const fullRackHasNoExcluded = allSameCatInRack.length === allPositions.length;
     const emptyUPatterns: string[] = [];
-    const uPatternCache = new Map<number, string[]>();
+    const uPatternCache = new Map<
+      number,
+      { uPatterns: string[]; slotClauses?: { u: string; mount?: string }[] }
+    >();
 
     const buildSlotRun = (rackIdx: number, localOffsetStart: number, takeCount: number): SlotRunSpec => {
       const loc = assignmentLabelOfRack[rackIdx];
@@ -5272,15 +5351,39 @@ function synthesizeLabelsAndMapping(
         return { location: loc, uPatterns: emptyUPatterns };
       }
       const cacheKey = localOffsetStart * 4096 + takeCount;
-      let uPatterns = uPatternCache.get(cacheKey);
-      if (!uPatterns) {
+      let cachedSpec = uPatternCache.get(cacheKey);
+      if (!cachedSpec) {
         const usedPositions = allPositions.slice(localOffsetStart, localOffsetStart + takeCount);
-        const usedSet = new Set(usedPositions);
-        const excluded = allSameCatInRack.filter((u) => !usedSet.has(u));
-        uPatterns = excluded.length === 0 ? emptyUPatterns : uRangesAvoidingExcluded(usedPositions, excluded);
-        uPatternCache.set(cacheKey, uPatterns);
+        const usedSlots = usedPositions.map((u, k) => ({
+          u,
+          mountKey: allMountKeys[localOffsetStart + k] ?? '',
+        }));
+        const usedPairSet = new Set(usedSlots.map((s) => `${s.u}\u0000${s.mountKey}`));
+        const excludedSlots = allSameCatInRack.filter((s) => !usedPairSet.has(`${s.u}\u0000${s.mountKey}`));
+        if (excludedSlots.length === 0) {
+          cachedSpec = { uPatterns: emptyUPatterns };
+        } else {
+          const excludedUs = excludedSlots.map((s) => s.u);
+          const excludedUSet = new Set(excludedUs);
+          const hasUCollision = usedSlots.some((s) => excludedUSet.has(s.u));
+          if (!hasUCollision) {
+            cachedSpec = { uPatterns: uRangesAvoidingExcluded(usedPositions, excludedUs) };
+          } else {
+            cachedSpec = {
+              uPatterns: emptyUPatterns,
+              slotClauses: usedSlots.map((s) =>
+                excludedUSet.has(s.u) ? { u: String(s.u), mount: s.mountKey } : { u: String(s.u) },
+              ),
+            };
+          }
+        }
+        uPatternCache.set(cacheKey, cachedSpec);
       }
-      return { location: loc, uPatterns };
+      return {
+        location: loc,
+        uPatterns: cachedSpec.uPatterns,
+        ...(cachedSpec.slotClauses ? { slotClauses: cachedSpec.slotClauses } : {}),
+      };
     };
 
     if (group.partitions.length === 0) {
@@ -5426,6 +5529,7 @@ export interface EvaluatedPhysicalDevice {
   role: string;
   location: string;
   u: number;
+  mount: string;
   labels: Record<string, string>;
   labelValueOrder: Record<string, number>;
   labelEntryOrder: Record<string, number>;
@@ -5567,11 +5671,17 @@ function roleMatchesPhysicalDevice(groupRole: string, dev: EvaluatedPhysicalDevi
   if ((r === 'server' || r === 'compute' || r === 'gpu' || r === 'srv' || r === 'node') && dev.category === 'server') {
     return true;
   }
+  if (
+    (r === 'patch' || r === 'patch-panel' || r === 'sidepod-patch-panel' || r === 'panel' || r === 'spp') &&
+    (dev.category === 'patch-panel' || dev.category === 'sidepod-patch-panel')
+  ) {
+    return true;
+  }
   return dev.category === r;
 }
 
 /**
- * Evaluates `device_labels` and `mapping` (`spec/10-topology-compiler.md`) against every rack-mounted physical
+ * Evaluates `device_labels` and `mapping` (`spec/10-topology-compiler.md`) against every mounted physical
  * device in `layout.assignments`, verifying member counts, partition sizes, and collision-free group assignment.
  */
 export function evaluatePhysicalTopoMapping(
@@ -5588,7 +5698,7 @@ export function evaluatePhysicalTopoMapping(
 
   const mountedByDesign = new Map<
     RackDesign,
-    { placementId: string; deviceId: string; category: string; u: number }[] | null
+    { placementId: string; deviceId: string; category: string; u: number; mount: string }[] | null
   >();
 
   for (const a of layout.assignments) {
@@ -5600,17 +5710,16 @@ export function evaluatePhysicalTopoMapping(
       if (!tpl || rackRole(tpl.kind) !== 'it') {
         mounted = null;
       } else {
-        mounted = [];
-        for (const p of expandPlacements(lib, design)) {
-          if (p.mount.kind !== 'rack' || isUnmountedPlacementInstance(lib, design, p.id)) continue;
-          const dev = lib.devices.get(p.deviceId);
-          mounted.push({
-            placementId: p.id,
-            deviceId: p.deviceId,
+        mounted = mountedSlotsInDesign(lib, design).map((s) => {
+          const dev = lib.devices.get(s.placement.deviceId);
+          return {
+            placementId: s.placement.id,
+            deviceId: s.placement.deviceId,
             category: dev?.category ?? 'other',
-            u: p.mount.position,
-          });
-        }
+            u: s.u,
+            mount: s.mountKey,
+          };
+        });
       }
       mountedByDesign.set(design, mounted);
     }
@@ -5624,6 +5733,7 @@ export function evaluatePhysicalTopoMapping(
         role: mp.category,
         location: a.label,
         u: mp.u,
+        mount: mp.mount,
         labels: {},
         labelValueOrder: {},
         labelEntryOrder: {},
@@ -5645,6 +5755,7 @@ export function evaluatePhysicalTopoMapping(
     if (field === 'role') return d.role;
     if (field === 'location') return d.location;
     if (field === 'u') return String(d.u);
+    if (field === 'mount') return d.mount;
     if (field === 'dc_code') return dcCode;
     return d.labels[field];
   };
@@ -6094,13 +6205,19 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
   const designById = new Map(rackDesigns.map((d) => [d.id, d]));
   const topoIndexByGroup = new Map(topo.groups.map((g, idx) => [g.name, idx]));
 
-  const mountedByDesignAndDev = new Map<string, Placement[]>();
+  const mountedSlotsByDesign = new Map<RackDesign, MountedPhysicalSlot[]>();
+  const mountedByDesignAndDev = new Map<string, MountedPhysicalSlot[]>();
   const poolKey = (designId: string, deviceType: string) => `${designId}\u0000${deviceType}`;
-  const getMountedPlacements = (design: RackDesign, deviceType: string): Placement[] => {
+  const getMountedSlots = (design: RackDesign, deviceType: string): MountedPhysicalSlot[] => {
     const k = poolKey(design.id, deviceType);
     let cached = mountedByDesignAndDev.get(k);
     if (!cached) {
-      cached = rackMountedPlacementsOf(lib, design, deviceType);
+      let allInDesign = mountedSlotsByDesign.get(design);
+      if (!allInDesign) {
+        allInDesign = mountedSlotsInDesign(lib, design);
+        mountedSlotsByDesign.set(design, allInDesign);
+      }
+      cached = allInDesign.filter((s) => s.placement.deviceId === deviceType);
       mountedByDesignAndDev.set(k, cached);
     }
     return cached;
@@ -6161,7 +6278,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
         );
         continue;
       }
-      if (getMountedPlacements(explicit, g.deviceType).length === 0) {
+      if (getMountedSlots(explicit, g.deviceType).length === 0) {
         baseWarnings.push(`Group "${g.name}": rack design "${explicit.name}" (${explicit.id}) has 0 rack-mounted "${g.deviceType}" placements.`);
         continue;
       }
@@ -6181,7 +6298,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
         if (!isItRackDesign(lib, d)) return false;
         const tpl = lib.racks.get(d.templateId);
         if (targetDev && tpl && unitSystemProblem(targetDev, tpl)) return false;
-        return getMountedPlacements(d, g.deviceType!).length > 0;
+        return getMountedSlots(d, g.deviceType!).length > 0;
       });
       candidatesByDeviceType.set(g.deviceType, candidates);
     }
@@ -6194,12 +6311,12 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
             return Boolean(
               tpl &&
                 unitSystemProblem(targetDev, tpl) &&
-                d.placements.some((p) => p.mount.kind === 'rack' && p.deviceId === g.deviceType),
+                d.placements.some((p) => p.deviceId === g.deviceType),
             );
           })
         : undefined;
       const nonItMatch = rackDesigns.find(
-        (d) => !isItRackDesign(lib, d) && getMountedPlacements(d, g.deviceType!).length > 0,
+        (d) => !isItRackDesign(lib, d) && getMountedSlots(d, g.deviceType!).length > 0,
       );
       if (unitMismatchMatch) {
         const tplSys = lib.racks.get(unitMismatchMatch.templateId)?.unitSystem ?? 'incompatible';
@@ -6266,7 +6383,11 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
     const rawTiers = computeGroupTiers(topo);
     const isAuxGroupRole = (g: VGroup): boolean => {
       const r = g.role.trim().toLowerCase();
-      return r === 'mgmt' || r === 'oob';
+      if (r === 'mgmt' || r === 'oob' || r === 'patch' || r === 'patch-panel' || r === 'sidepod-patch-panel') {
+        return true;
+      }
+      const dev = g.deviceType ? lib.devices.get(g.deviceType) : undefined;
+      return Boolean(dev && (traitsOf(dev.category).sideOnly || traitsOf(dev.category).passive));
     };
     const minBucketTier = (b: PendingAutoBucket): number =>
       b.groups.reduce((m, g) => Math.min(m, rawTiers.get(g.name) ?? 0), Infinity);
@@ -6315,14 +6436,15 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
         const weights: number[][] = new Array(k);
         for (let i = 0; i < k; i++) {
           const g = autoGroups[i];
+          const auxGroup = isAuxGroupRole(g);
           const profileId = hw.get(g.name)?.profile?.id;
           const peerDesigns = peerDesignsFor(g);
           const row = new Array<number>(u);
           for (let j = 0; j < u; j++) {
             const d = unclaimed[j];
             const s = scoreCandidateDesign(lib, g, d, allGroupNames, sameDevRoles, profileId);
-            const unclaimedAny = claimedDesignIds.has(d.id) ? 0 : 1;
             const peerBonus = peerDesigns.has(d.id) ? 1 : 0;
+            const unclaimedAny = !claimedDesignIds.has(d.id) || (auxGroup && peerBonus > 0) ? 1 : 0;
             const tieBonus = usePositionalTie ? (k - i) * (u - j) : 0;
             row[j] = s * scoreUnit + unclaimedAny * unclaimedUnit + peerBonus * peerUnit + tieBonus;
           }
@@ -6349,14 +6471,14 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
         let bestScore = scoreCandidateDesign(lib, g, best, allGroupNames, sameDevRoles, profileId);
         let bestPeer = peerDesigns.has(best.id) ? 1 : 0;
         let bestClaims = slotClaimsByPool.get(poolKey(best.id, deviceType)) ?? 0;
-        let bestSlots = getMountedPlacements(best, deviceType).length;
+        let bestSlots = getMountedSlots(best, deviceType).length;
 
         for (let i = 1; i < candidates.length; i++) {
           const cand = candidates[i];
           const s = scoreCandidateDesign(lib, g, cand, allGroupNames, sameDevRoles, profileId);
           const peer = peerDesigns.has(cand.id) ? 1 : 0;
           const claims = slotClaimsByPool.get(poolKey(cand.id, deviceType)) ?? 0;
-          const slots = getMountedPlacements(cand, deviceType).length;
+          const slots = getMountedSlots(cand, deviceType).length;
           if (
             s > bestScore ||
             (s === bestScore &&
@@ -6412,12 +6534,12 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
     }
 
     const slices: ResolvedGroupSlotSlice[] = [];
-    const separateOverflowGroups: { group: VGroup; allPositions: number[] }[] = [];
+    const separateOverflowGroups: { group: VGroup; allPositions: number[]; allMountKeys: string[] }[] = [];
 
     for (const [dt, dtGroups] of byDevType) {
-      const allPositions = getMountedPlacements(design, dt).map((p) =>
-        p.mount.kind === 'rack' ? p.mount.position : 1,
-      );
+      const allSlots = getMountedSlots(design, dt);
+      const allPositions = allSlots.map((s) => s.u);
+      const allMountKeys = allSlots.map((s) => s.mountKey);
       if (dtGroups.length === 1) {
         const g = dtGroups[0];
         slices.push({
@@ -6425,6 +6547,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
           tier: tiers.get(g.name) ?? 0,
           topoOrder: topoIndexByGroup.get(g.name) ?? 0,
           uPositions: allPositions,
+          mountKeys: allMountKeys,
         });
         continue;
       }
@@ -6440,9 +6563,10 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
           tier: tiers.get(ordered[0].name) ?? 0,
           topoOrder: topoIndexByGroup.get(ordered[0].name) ?? 0,
           uPositions: allPositions,
+          mountKeys: allMountKeys,
         });
         for (let k = 1; k < ordered.length; k++) {
-          separateOverflowGroups.push({ group: ordered[k], allPositions });
+          separateOverflowGroups.push({ group: ordered[k], allPositions, allMountKeys });
         }
         continue;
       }
@@ -6452,12 +6576,14 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
       for (let k = 0; k < ordered.length; k++) {
         const take = counts[k];
         const subPositions = allPositions.slice(cursor, cursor + take);
+        const subMountKeys = allMountKeys.slice(cursor, cursor + take);
         cursor += take;
         slices.push({
           group: ordered[k],
           tier: tiers.get(ordered[k].name) ?? 0,
           topoOrder: topoIndexByGroup.get(ordered[k].name) ?? 0,
           uPositions: subPositions,
+          mountKeys: subMountKeys,
         });
       }
     }
@@ -6488,6 +6614,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
         tier: tiers.get(ov.group.name) ?? 0,
         topoOrder: topoIndexByGroup.get(ov.group.name) ?? 0,
         uPositions: ov.allPositions,
+        mountKeys: ov.allMountKeys,
       };
       const ovBundle: DesignBundle = {
         design,
@@ -6646,6 +6773,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
     const rackSlices: LogicalRackGroupSlice[] = bundle.groups.map((sl) => ({
       group: sl.group,
       uAllAssigned: sl.uPositions,
+      mountKeysAllAssigned: sl.mountKeys,
     }));
     const typicalW = bundle.metrics.typicalW;
     const maxW = bundle.metrics.maxW;

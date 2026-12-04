@@ -500,11 +500,11 @@ export function compatibleGroupRackDesigns(
     if (targetDev && tpl && unitSystemProblem(targetDev, tpl)) continue;
     let count = 0;
     for (const p of design.placements) {
-      if (p.mount.kind !== 'rack' || isUnmountedPlacement(lib, design, p)) continue;
+      if (isUnmountedPlacement(lib, design, p)) continue;
       if (deviceType && p.deviceId !== deviceType) continue;
       const dev = lib.devices.get(p.deviceId);
       if (!deviceType && dev && !isTopoGroupDevice(dev)) continue;
-      count += dev ? repeatCount(dev, p.repeat) : 1;
+      count += dev && p.mount.kind === 'rack' ? repeatCount(dev, p.repeat) : 1;
     }
     if (count > 0) {
       out.push({ design, count });

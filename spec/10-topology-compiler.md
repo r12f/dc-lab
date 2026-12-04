@@ -239,7 +239,7 @@ A list of labels, evaluated for every device in order, so a later label may use 
 | `match` | `{ field or label: pattern }`, all must hold; `match` may itself be a list = any of them |
 
 Matchable fields are facts known before a device is named: `role`, `location` (its rack), `u` (rack unit),
-`dc_code`, and earlier labels. Never the device name — names are assigned last.
+`mount` (rail face `front` / `rear` or side slot `<elementId>/<slot>`), `dc_code`, and earlier labels. Never the device name — names are assigned last.
 
 Sorting by a label (mapping `order`) sorts in the order its values are listed, then by which entry of the value's
 `match` list matched. So a unit spanning several racks is ONE value line whose `match` lists its racks in slot
