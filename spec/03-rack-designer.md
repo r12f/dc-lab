@@ -59,7 +59,8 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
   breakout joining 3+ devices is its own link). Left and right runs are never merged: each stays on its own
   side. A link is drawn on every rack face one of its ends is on (port group face — resolved from `compatibleCableAssemblies`
   and compatible port groups for `Port: any` endpoints — flipped for a rear-mounted device;
-  PSU inlets are rear; a device in a PDU bay is on the rear): front-to-front cables only on the front panel,
+  PSU inlets are rear; a device in a single-face side element such as a PDU bay is on that face, while a `Front + rear`
+  side element such as a sidepod uses the port group's face): front-to-front cables only on the front panel,
   any cable with a rear end on the rear panel (front-to-rear on both). A link runs out of each device to its
   lane in its side channel, along the channel and into the other devices. Each side's links get separate nested lanes (longest outermost) so
   links on one side never cross. The tooltip names the devices, the cable count and the media; the colour is
