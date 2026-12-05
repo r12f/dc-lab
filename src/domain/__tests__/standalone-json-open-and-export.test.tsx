@@ -326,7 +326,7 @@ class FakeDocument extends FakeNode {
 
 let activeRoot: Root | null = null;
 const savedGlobals = new Map<string, unknown>();
-const origOpen = projectFiles.open;
+const origOpenFile = projectFiles.openFile;
 
 function installFakeDom(): { container: FakeElement } {
   const g = globalThis as Record<string, unknown>;
@@ -377,7 +377,7 @@ afterEach(() => {
     });
     activeRoot = null;
   }
-  projectFiles.open = origOpen;
+  projectFiles.openFile = origOpenFile;
   vi.restoreAllMocks();
   useAppStore.setState({
     project: emptyProject(),
@@ -503,20 +503,25 @@ describe('Standalone exported JSON round-trip: custom property definitions, Gene
       useAppStore.getState().setTab('designer');
     });
 
-    projectFiles.open = async () => ({
+    projectFiles.openFile = async () => ({
       ref: { name: 'new-switch.json' } as never,
       text: downloads[0]!.text,
     });
 
-    const clickTopbarButton = (label: string) => {
-      const topbar = container.queryAll((el) => el.classList.contains('project-menu'))[0]!;
-      const btn = topbar.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === label)[0]!;
-      btn.dispatch('click');
+    const clickOpenFile = async () => {
+      act(() => {
+        const topbar = container.queryAll((el) => el.classList.contains('project-menu'))[0]!;
+        const caret = topbar.queryAll((el) => el.getAttribute('aria-label') === 'Open menu')[0]!;
+        caret.dispatch('click');
+      });
+      await act(async () => {
+        const topbar = container.queryAll((el) => el.classList.contains('project-menu'))[0]!;
+        const item = topbar.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.includes('Open file…'))[0]!;
+        item.dispatch('click');
+      });
     };
 
-    await act(async () => {
-      clickTopbarButton('Open');
-    });
+    await clickOpenFile();
 
     // Must navigate directly to `devices` and select `new-switch` (clearing stale `switch-32x800g-osfp`).
     expect(useAppStore.getState().tab).toBe('devices');
@@ -552,13 +557,11 @@ describe('Standalone exported JSON round-trip: custom property definitions, Gene
       { idx: 3, tab: 'optics', selKey: 'cable:new-cable', id: 'new-cable', expectedVal: 'Tray-2' },
     ];
     for (const c of expectedOpens) {
-      projectFiles.open = async () => ({
+      projectFiles.openFile = async () => ({
         ref: { name: downloads[c.idx]!.filename } as never,
         text: downloads[c.idx]!.text,
       });
-      await act(async () => {
-        clickTopbarButton('Open');
-      });
+      await clickOpenFile();
       expect(useAppStore.getState().tab).toBe(c.tab);
       expect(useAppStore.getState().selected[c.tab as 'racks' | 'optics']).toBe(c.selKey);
       expect(useAppStore.getState().project.propertyDefs.find((d) => d.id === 'property-1')?.name).toBe('Zone');
@@ -653,12 +656,19 @@ describe('Standalone exported JSON round-trip: custom property definitions, Gene
     ] as const;
 
     for (const c of standaloneCases) {
-      projectFiles.open = async () => ({
+      projectFiles.openFile = async () => ({
         ref: { name: c.name } as never,
         text: c.json,
       });
+      act(() => {
+        const topbar = container.queryAll((el) => el.classList.contains('project-menu'))[0]!;
+        const caret = topbar.queryAll((el) => el.getAttribute('aria-label') === 'Open menu')[0]!;
+        caret.dispatch('click');
+      });
       await act(async () => {
-        clickTopbarButton('Open');
+        const topbar = container.queryAll((el) => el.classList.contains('project-menu'))[0]!;
+        const item = topbar.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.includes('Open file…'))[0]!;
+        item.dispatch('click');
       });
       expect(useAppStore.getState().tab).toBe(c.tab);
       expect(useAppStore.getState().selected[c.tab]).toBe(c.sel);

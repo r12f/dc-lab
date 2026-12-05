@@ -1,32 +1,113 @@
-import { useEffect } from 'react';
-import { useAppStore } from '../state/store';
-import { emptyProject, type Project } from '../domain/project/types';
-import { parseOpenedFile, serializeProject, type ParsedOpenedFile } from '../domain/project/serializer';
-import { slugify } from '../domain/ids';
+import { useEffect, useState } from 'react';
+import {
+  applyFolderWrites,
+  FOLDER_SECTIONS,
+  loadProjectFolder,
+  newProjectFolder,
+  planFolderSave,
+  PROJECT_FOLDER_ENTRY,
+  PROJECT_FOLDER_SCHEMA,
+  projectToFolder,
+  SECTION_TO_LIST_KEY,
+  type FolderProblem,
+  type FolderSection,
+  type FolderWrite,
+  type ProjectDirectory,
+  type ProjectFolder,
+} from '../domain/project/folder';
+import { parseOpenedFile, type ParsedOpenedFile } from '../domain/project/serializer';
+import type { Project } from '../domain/project/types';
+import { isAbort, isNotFoundError, type FileRef, type FolderRef } from '../io/file-gateway';
 import { projectFiles } from '../io/gateway';
-import { isAbort } from '../io/file-gateway';
-import { forgetFile, readRecent, rememberFile } from '../io/recent-files';
+import {
+  forgetHandle,
+  openRecentDirectory,
+  readRecent,
+  rememberHandle,
+  type RecentHandle,
+} from '../io/recent-files';
+import { useAppStore } from '../state/store';
 
-/** Handle behind a file ref (File System Access API only). */
-const handleOf = (ref: unknown): FileSystemFileHandle | undefined => (ref as { handle?: FileSystemFileHandle } | undefined)?.handle;
-const remember = (ref: unknown) => { const h = handleOf(ref); if (h) void rememberFile(h).catch(() => undefined); };
+export type ProjectFolderDialogState =
+  | {
+      readonly kind: 'problems';
+      readonly folderName: string;
+      readonly problems: readonly FolderProblem[];
+    }
+  | {
+      readonly kind: 'conflict';
+      readonly folderRef: FolderRef;
+      readonly project: Project;
+      readonly folder: ProjectFolder;
+      readonly writes: readonly FolderWrite[];
+      readonly changedFiles: readonly string[];
+    };
 
-function report(e: unknown, action: string) {
+const fileHandleOf = (ref: FileRef | undefined): FileSystemFileHandle | undefined => {
+  const h = (ref as { handle?: FileSystemHandle } | undefined)?.handle;
+  return h && h.kind !== 'directory' ? (h as FileSystemFileHandle) : undefined;
+};
+
+const folderRefOf = (ref: FileRef | undefined): FolderRef | undefined =>
+  ref && (ref as Partial<FolderRef>).kind === 'directory' ? (ref as FolderRef) : undefined;
+
+function report(e: unknown, action: string): void {
   if (!isAbort(e)) alert(`${action} failed: ${(e as Error).message}`);
 }
 
-/** Project file commands: New, Open (+ recent), Save, Save As. */
+/** Strips loaded disk texts and baselines so `planFolderSave` emits every file of the current folder layout. */
+function stripFolderDiskBaseline(folder: ProjectFolder, project: Project): ProjectFolder {
+  const activePathsBySection = new Map<FolderSection, Set<string>>();
+  for (const section of FOLDER_SECTIONS) {
+    const list = project[SECTION_TO_LIST_KEY[section]] as readonly { id: string }[];
+    const paths = new Set<string>();
+    const secMap = folder.itemFiles[section];
+    for (const item of list) {
+      if (Object.hasOwn(secMap, item.id)) paths.add(secMap[item.id]);
+    }
+    activePathsBySection.set(section, paths);
+  }
+  return {
+    manifest: folder.manifest,
+    files: folder.files
+      .filter((f) => activePathsBySection.get(f.section)?.has(f.path))
+      .map((f) => ({ ...f, text: '', lastModified: 0 })),
+    itemFiles: folder.itemFiles,
+  };
+}
+
+function parseSingleOpenedFile(fileName: string, text: string): ParsedOpenedFile {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (err) {
+    throw err;
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { schema?: unknown }).schema === PROJECT_FOLDER_SCHEMA) {
+    throw new Error(`${fileName} is a project folder entry file — use Open to open its folder.`);
+  }
+  return parseOpenedFile(text);
+}
+
+/** Project folder & legacy-file commands: New, Open (folder), Open file…, Open recent, Reload, Save, Save As. */
 export function useProjectFile() {
-  const project = useAppStore((s) => s.project);
   const file = useAppStore((s) => s.file);
   const dirty = useAppStore((s) => s.project !== s.savedProject);
   const setProject = useAppStore((s) => s.setProject);
   const bindFile = useAppStore((s) => s.bindFile);
+  const [dialog, setDialog] = useState<ProjectFolderDialogState>();
+
+  const canSave = projectFiles.canWriteBack;
+  const boundFolder = folderRefOf(file);
+  const canReload = Boolean(boundFolder && projectFiles.directoryOf(boundFolder));
 
   // Nothing is kept in the browser: a page reload drops the project, so warn while there are unsaved changes.
   useEffect(() => {
     if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
@@ -35,9 +116,10 @@ export function useProjectFile() {
 
   const newProject = () => {
     if (!confirmDiscard()) return;
-    const p = emptyProject();
-    setProject(p);
-    bindFile(undefined, p);
+    const { project: fresh, folder: freshFolder } = newProjectFolder();
+    setProject(fresh);
+    bindFile(undefined, useAppStore.getState().project, freshFolder, undefined);
+    setDialog(undefined);
   };
 
   const applyOpened = (parsed: ParsedOpenedFile) => {
@@ -49,73 +131,262 @@ export function useProjectFile() {
     }
   };
 
-  // Open replaces the current project with the file (a clean start, no prompt).
-  // Only `dc-lab/project@1` files bind a write-back handle; single-item JSON files start unsaved so Save prompts Save As.
+  const loadFromDirectory = async (
+    ref: FolderRef,
+    dir: ProjectDirectory,
+    rememberInRecent: boolean,
+  ): Promise<void> => {
+    let manifestMtime: number | undefined;
+    const trackedDir: ProjectDirectory = {
+      list: () => dir.list(),
+      async read(path: string) {
+        const res = await dir.read(path);
+        if (path === PROJECT_FOLDER_ENTRY) manifestMtime = res.lastModified;
+        return res;
+      },
+    };
+    const result = await loadProjectFolder(trackedDir);
+    if (result.problems.some((p) => p.kind === 'missing-manifest')) {
+      throw new Error(`No ${PROJECT_FOLDER_ENTRY} found in "${ref.name}".`);
+    }
+    setProject(result.project);
+    const loaded = useAppStore.getState().project;
+    bindFile(ref, loaded, result.folder, manifestMtime);
+    if (rememberInRecent && ref.handle) {
+      void rememberHandle(ref.handle).catch(() => undefined);
+    }
+    if (result.problems.length > 0) {
+      setDialog({ kind: 'problems', folderName: ref.name, problems: result.problems });
+    } else {
+      setDialog(undefined);
+    }
+  };
+
+  /** Opens a project folder (`main.dclab.json` + globbed data files). */
   const open = async () => {
     try {
-      const opened = await projectFiles.open();
+      const opened = await projectFiles.openFolder();
       if (!opened) return;
-      const parsed = parseOpenedFile(opened.text);
+      await loadFromDirectory(opened.ref, opened.dir, true);
+    } catch (e) {
+      report(e, 'Open');
+    }
+  };
+
+  /** Opens a legacy `dc-lab/project@1` file or standalone item JSON (`Open ▾` -> `Open file…`); has no bound folder. */
+  const openFile = async () => {
+    try {
+      const opened = await projectFiles.openFile();
+      if (!opened) return;
+      const parsed = parseSingleOpenedFile(opened.ref.name, opened.text);
       applyOpened(parsed);
       const loaded = useAppStore.getState().project;
+      bindFile(undefined, loaded, undefined, undefined);
+      setDialog(undefined);
       if (parsed.kind === 'project') {
-        bindFile(projectFiles.canWriteBack ? opened.ref : undefined, loaded);
-        remember(opened.ref);
-      } else {
-        bindFile(undefined, loaded);
+        const fh = fileHandleOf(opened.ref);
+        if (fh) void rememberHandle(fh).catch(() => undefined);
       }
     } catch (e) {
       report(e, 'Open');
     }
   };
 
-  /** Re-reads the open file from disk (after editing it outside the app): replaces the project, no prompt. */
+  /** Re-reads the bound project folder from disk (re-evaluating all globs so files added outside the app appear). */
   const reload = async () => {
-    const h = handleOf(file);
-    if (!h) return;
-    await openRecent(h);
-  };
-
-  /** Opens a previously used local file (from the recent list); Save writes back only to project files. */
-  const openRecent = async (handle: FileSystemFileHandle) => {
+    const curFolderRef = folderRefOf(useAppStore.getState().file);
+    if (!curFolderRef) return;
+    const dir = projectFiles.directoryOf(curFolderRef);
+    if (!dir) return;
     try {
-      const parsed = parseOpenedFile(await readRecent(handle));
-      applyOpened(parsed);
-      const loaded = useAppStore.getState().project;
-      if (parsed.kind === 'project') {
-        bindFile({ name: handle.name, handle } as never, loaded);
-        void rememberFile(handle).catch(() => undefined);
-      } else {
-        bindFile(undefined, loaded);
-        void forgetFile(handle).catch(() => undefined);
-      }
+      await loadFromDirectory(curFolderRef, dir, false);
     } catch (e) {
-      if (isAbort(e)) return;
-      if ((e as DOMException).name === 'NotFoundError') {
-        alert(`${handle.name} no longer exists; removed from the recent list.`);
-        void forgetFile(handle).catch(() => undefined);
-      } else report(e, 'Open');
+      report(e, 'Reload');
     }
   };
 
-  const saveAs = async (p: Project = project) => {
+  /** Opens a remembered folder or file handle from IndexedDB. */
+  const openRecent = async (handle: RecentHandle) => {
     try {
-      const ref = await projectFiles.saveAs(`${slugify(p.name)}.dclab.json`, serializeProject(p));
-      if (ref) { bindFile(projectFiles.canWriteBack ? ref : undefined, p); remember(ref); }
+      if (handle.kind === 'directory') {
+        const dir = await openRecentDirectory(handle);
+        await loadFromDirectory({ kind: 'directory', name: handle.name, handle }, dir, true);
+        return;
+      }
+      const fh = handle as FileSystemFileHandle;
+      const parsed = parseSingleOpenedFile(fh.name, await readRecent(fh));
+      applyOpened(parsed);
+      const loaded = useAppStore.getState().project;
+      bindFile(undefined, loaded, undefined, undefined);
+      setDialog(undefined);
+      if (parsed.kind === 'project') {
+        void rememberHandle(fh).catch(() => undefined);
+      } else {
+        void forgetHandle(fh).catch(() => undefined);
+      }
+    } catch (e) {
+      if (isAbort(e)) return;
+      if (isNotFoundError(e)) {
+        alert(`${handle.name} no longer exists; removed from the recent list.`);
+        void forgetHandle(handle).catch(() => undefined);
+      } else {
+        report(e, 'Open');
+      }
+    }
+  };
+
+  const flushSaveWrites = async (
+    targetRef: FolderRef,
+    targetProject: Project,
+    baseFolder: ProjectFolder,
+    writes: readonly FolderWrite[],
+    prevManifestMtime: number | undefined,
+  ): Promise<void> => {
+    const lastModifiedByPath = await projectFiles.writeFolder(targetRef, writes);
+    const savedFolder = applyFolderWrites(baseFolder, targetProject, writes, lastModifiedByPath);
+    const nextManifestMtime = Object.hasOwn(lastModifiedByPath, PROJECT_FOLDER_ENTRY)
+      ? lastModifiedByPath[PROJECT_FOLDER_ENTRY]
+      : prevManifestMtime;
+    bindFile(targetRef, targetProject, savedFolder, nextManifestMtime);
+    if (targetRef.handle) {
+      void rememberHandle(targetRef.handle).catch(() => undefined);
+    }
+  };
+
+  const saveAs = async (p: Project = useAppStore.getState().project) => {
+    if (!projectFiles.canWriteBack) return;
+    try {
+      const picked = await projectFiles.pickSaveFolder();
+      if (!picked) return;
+      const existingManifestMtime = await projectFiles.lastModified(picked, PROJECT_FOLDER_ENTRY);
+      if (
+        existingManifestMtime !== undefined &&
+        !confirm(`"${picked.name}" already contains ${PROJECT_FOLDER_ENTRY}. Overwrite existing project files?`)
+      ) {
+        return;
+      }
+      const curFolder = useAppStore.getState().folder;
+      const hasManifestSections =
+        curFolder !== undefined && FOLDER_SECTIONS.some((s) => curFolder.manifest[s].length > 0);
+      if (!hasManifestSections) {
+        const { folder: converted, writes } = projectToFolder(p);
+        const lastModifiedByPath = await projectFiles.writeFolder(picked, writes);
+        const savedFolder = applyFolderWrites(converted, p, [], lastModifiedByPath);
+        bindFile(picked, p, savedFolder, lastModifiedByPath[PROJECT_FOLDER_ENTRY]);
+        if (picked.handle) void rememberHandle(picked.handle).catch(() => undefined);
+      } else {
+        const freshBase = stripFolderDiskBaseline(curFolder, p);
+        const writes = planFolderSave(freshBase, p);
+        await flushSaveWrites(picked, p, freshBase, writes, undefined);
+      }
+      setDialog(undefined);
     } catch (e) {
       report(e, 'Save As');
     }
   };
 
   const save = async () => {
-    if (!file) return saveAs();
+    if (!projectFiles.canWriteBack) return;
+    const {
+      file: curFile,
+      folder: curFolder,
+      project: curProject,
+      manifestLastModified: curManifestMtime,
+    } = useAppStore.getState();
+    const curFolderRef = folderRefOf(curFile);
+    if (!curFolderRef || !curFolder || !projectFiles.directoryOf(curFolderRef)) {
+      return saveAs(curProject);
+    }
     try {
-      await projectFiles.save(file, serializeProject(project));
-      bindFile(file, project);
+      const writes = planFolderSave(curFolder, curProject);
+      if (writes.length === 0) {
+        bindFile(curFolderRef, curProject, curFolder, curManifestMtime);
+        return;
+      }
+      const loadedMtimeByPath = new Map<string, number>();
+      for (const f of curFolder.files) loadedMtimeByPath.set(f.path, f.lastModified);
+
+      const changedFiles: string[] = [];
+      for (const w of writes) {
+        const expectedMtime =
+          w.path === PROJECT_FOLDER_ENTRY ? curManifestMtime : loadedMtimeByPath.get(w.path);
+        const diskMtime = await projectFiles.lastModified(curFolderRef, w.path);
+        if (diskMtime !== expectedMtime) {
+          changedFiles.push(w.path);
+        }
+      }
+      if (changedFiles.length > 0) {
+        setDialog({
+          kind: 'conflict',
+          folderRef: curFolderRef,
+          project: curProject,
+          folder: curFolder,
+          writes,
+          changedFiles,
+        });
+        return;
+      }
+      await flushSaveWrites(curFolderRef, curProject, curFolder, writes, curManifestMtime);
     } catch (e) {
       report(e, 'Save');
     }
   };
 
-  return { file, dirty, newProject, open, openRecent, reload, canReload: !!handleOf(file), save, saveAs: () => saveAs() };
+  const closeProblemsDialog = () => {
+    if (dialog?.kind === 'problems') setDialog(undefined);
+  };
+
+  const cancelConflict = () => {
+    if (dialog?.kind === 'conflict') setDialog(undefined);
+  };
+
+  const overwriteConflict = async () => {
+    if (dialog?.kind !== 'conflict') return;
+    const pending = dialog;
+    setDialog(undefined);
+    try {
+      await flushSaveWrites(
+        pending.folderRef,
+        pending.project,
+        pending.folder,
+        pending.writes,
+        useAppStore.getState().manifestLastModified,
+      );
+    } catch (e) {
+      report(e, 'Save');
+    }
+  };
+
+  const reloadConflict = async () => {
+    if (dialog?.kind !== 'conflict') return;
+    const { folderRef } = dialog;
+    setDialog(undefined);
+    const dir = projectFiles.directoryOf(folderRef);
+    if (!dir) return;
+    try {
+      await loadFromDirectory(folderRef, dir, false);
+    } catch (e) {
+      report(e, 'Reload');
+    }
+  };
+
+  return {
+    file,
+    dirty,
+    canSave,
+    canReload,
+    dialog,
+    dialogOpen: dialog !== undefined,
+    newProject,
+    open,
+    openFile,
+    openRecent,
+    reload,
+    save,
+    saveAs: () => saveAs(),
+    closeProblemsDialog,
+    cancelConflict,
+    overwriteConflict,
+    reloadConflict,
+  };
 }

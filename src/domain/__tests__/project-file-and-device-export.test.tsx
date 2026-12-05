@@ -5,12 +5,12 @@ import { SHIPPED_CATALOG } from './catalog-fixture';
 import { Library } from '../library/library';
 import { DEVICE_TEMPLATES } from '../device/templates';
 import { withPassThrough } from '../device/ports';
-import { emptyProject, PROJECT_SCHEMA, type Project } from '../project/types';
+import { emptyProject, type Project } from '../project/types';
 import { parseOpenedFile, serializeDevice, serializeProject } from '../project/serializer';
 import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
 import { RACK_SCHEMA } from '../rack/types';
 import * as downloadMod from '../../io/download';
-import { projectFiles } from '../../io/gateway';
+import { projectFiles, setCanWriteBackOverride } from '../../io/gateway';
 import { useAppStore } from '../../state/store';
 import { TopBar } from '../../app/top-bar';
 import { DeviceInspector } from '../../features/devices/device-inspector';
@@ -336,10 +336,12 @@ class FakeDocument extends FakeNode {
 
 let activeRoot: Root | null = null;
 const savedGlobals = new Map<string, unknown>();
-const origOpen = projectFiles.open;
-const origSave = projectFiles.save;
-const origSaveAs = projectFiles.saveAs;
-const origCanWriteBack = projectFiles.canWriteBack;
+const origOpenFolder = projectFiles.openFolder;
+const origOpenFile = projectFiles.openFile;
+const origPickSaveFolder = projectFiles.pickSaveFolder;
+const origLastModified = projectFiles.lastModified;
+const origWriteFolder = projectFiles.writeFolder;
+const origDirectoryOf = projectFiles.directoryOf;
 
 function installFakeDom(): { container: FakeElement; doc: FakeDocument } {
   const g = globalThis as Record<string, unknown>;
@@ -373,10 +375,13 @@ afterEach(() => {
     });
     activeRoot = null;
   }
-  projectFiles.open = origOpen;
-  projectFiles.save = origSave;
-  projectFiles.saveAs = origSaveAs;
-  (projectFiles as { canWriteBack: boolean }).canWriteBack = origCanWriteBack;
+  projectFiles.openFolder = origOpenFolder;
+  projectFiles.openFile = origOpenFile;
+  projectFiles.pickSaveFolder = origPickSaveFolder;
+  projectFiles.lastModified = origLastModified;
+  projectFiles.writeFolder = origWriteFolder;
+  projectFiles.directoryOf = origDirectoryOf;
+  setCanWriteBackOverride(undefined);
   vi.restoreAllMocks();
   useAppStore.getState().setProject(emptyProject());
   useAppStore.getState().bindFile(undefined, undefined);
@@ -453,19 +458,25 @@ describe('Export device JSON passThroughOf stripping and Topbar Open/Save single
     expect(projJson.devices[0].ports.map((p) => p.id)).toEqual(['mpo']);
   });
 
-  it('keeps single-item JSON files unbound on Topbar Open so Save (Ctrl+S) prompts Save As instead of overwriting them with dc-lab/project@1', async () => {
+  it('keeps legacy project@1 and single-item JSON files unbound on Open file… so Save (Ctrl+S) converts to a project@2 folder', async () => {
     const { container, doc } = installFakeDom();
-    (projectFiles as { canWriteBack: boolean }).canWriteBack = true;
+    setCanWriteBackOverride(true);
 
-    const inPlaceSaves: { name: string; text: string }[] = [];
-    const saveAsCalls: { suggestedName: string; text: string }[] = [];
+    const folderWrites: { folderName: string; writes: { path: string; text: string }[] }[] = [];
+    let pickedCounter = 0;
 
-    projectFiles.save = async (ref, text) => {
-      inPlaceSaves.push({ name: ref.name, text });
+    projectFiles.pickSaveFolder = async () => {
+      pickedCounter += 1;
+      return { kind: 'directory', name: `saved-folder-${pickedCounter}` };
     };
-    projectFiles.saveAs = async (suggestedName, text) => {
-      saveAsCalls.push({ suggestedName, text });
-      return { name: suggestedName, handle: { name: suggestedName } } as never;
+    projectFiles.lastModified = async () => undefined;
+    projectFiles.directoryOf = () => ({
+      list: async () => [],
+      read: async () => ({ text: '', lastModified: 0 }),
+    });
+    projectFiles.writeFolder = async (ref, writes) => {
+      folderWrites.push({ folderName: ref.name, writes: [...writes] });
+      return Object.fromEntries(writes.map((w, idx) => [w.path, 1000 + idx]));
     };
 
     activeRoot = createRoot(container as unknown as Element);
@@ -478,29 +489,44 @@ describe('Export device JSON passThroughOf stripping and Topbar Open/Save single
       expect(btn, `Expected Topbar button "${label}"`).toBeDefined();
       btn.dispatch('click');
     };
+    const clickOpenFile = async () => {
+      act(() => {
+        const caret = container.queryAll((el) => el.getAttribute('aria-label') === 'Open menu')[0];
+        expect(caret, 'Expected Open menu caret').toBeDefined();
+        caret.dispatch('click');
+      });
+      await act(async () => {
+        const item = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.includes('Open file…'))[0];
+        expect(item, 'Expected Open file… menu item').toBeDefined();
+        item.dispatch('click');
+      });
+    };
     const fileStatusText = () => container.queryAll((el) => el.classList.contains('file-name'))[0]?.textContent;
 
-    // 1. Opening a genuine `dc-lab/project@1` file binds its handle so `Save` writes back in place.
+    // 1. Opening a legacy `dc-lab/project@1` file via `Open ▾ -> Open file…` has no bound folder;
+    //    `Save` asks for a folder (`projectToFolder`) and binds to that folder.
     const existingProject: Project = { ...emptyProject('Campus Lab') };
-    projectFiles.open = async () => ({
-      ref: { name: 'campus-lab.dclab.json', handle: { name: 'campus-lab.dclab.json' } } as never,
+    projectFiles.openFile = async () => ({
+      ref: { name: 'campus-lab.dclab.json', handle: { kind: 'file', name: 'campus-lab.dclab.json' } } as never,
       text: serializeProject(existingProject),
     });
 
-    await act(async () => {
-      clickTopbarButton('Open');
-    });
-    expect(fileStatusText()).toBe('campus-lab.dclab.json');
+    await clickOpenFile();
+    expect(useAppStore.getState().file).toBeUndefined();
+    expect(fileStatusText()).toBe('unsaved');
 
     await act(async () => {
       clickTopbarButton('Save');
     });
-    expect(inPlaceSaves).toHaveLength(1);
-    expect(inPlaceSaves[0].name).toBe('campus-lab.dclab.json');
-    expect(saveAsCalls).toHaveLength(0);
+    expect(folderWrites).toHaveLength(1);
+    expect(folderWrites[0].folderName).toBe('saved-folder-1');
+    expect(
+      (JSON.parse(folderWrites[0].writes.find((w) => w.path === 'main.dclab.json')!.text) as { schema: string }).schema,
+    ).toBe('dc-lab/project@2');
+    expect(fileStatusText()).toBe('saved-folder-1');
 
-    // 2. Now open exported single-item JSON files (`device`, `rack`, `optic`, `cable`):
-    //    none may stay bound to the single-item handle or overwrite it on `Save` / `Ctrl+S`.
+    // 2. Exported single-item JSON files (`device`, `rack`, `optic`, `cable`) also leave `file` unbound on `Open file…`
+    //    and convert to a `dc-lab/project@2` folder on `Save` (`Ctrl+S`) instead of overwriting the single-item JSON file.
     const rawPatchPanel = DEVICE_TEMPLATES.find((t) => t.id === 'patch-panel')!.build('new-patch-panel');
     const singleItemFiles: { name: string; text: string }[] = [
       { name: 'new-patch-panel.json', text: serializeDevice(withPassThrough(rawPatchPanel)) },
@@ -511,34 +537,30 @@ describe('Export device JSON passThroughOf stripping and Topbar Open/Save single
 
     for (const itemFile of singleItemFiles) {
       expect(parseOpenedFile(itemFile.text).kind).toBe('item');
-      inPlaceSaves.length = 0;
-      saveAsCalls.length = 0;
+      folderWrites.length = 0;
 
-      projectFiles.open = async () => ({
-        ref: { name: itemFile.name, handle: { name: itemFile.name } } as never,
+      projectFiles.openFile = async () => ({
+        ref: { name: itemFile.name, handle: { kind: 'file', name: itemFile.name } } as never,
         text: itemFile.text,
       });
 
-      await act(async () => {
-        clickTopbarButton('Open');
-      });
+      await clickOpenFile();
 
-      // Single-item handle is NOT bound as active project file; Reload (`⟳`) is disabled.
       expect(useAppStore.getState().file).toBeUndefined();
       expect(fileStatusText()).toBe('unsaved');
       const reloadBtn = container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0];
       expect(reloadBtn.disabled).toBe(true);
 
-      // Pressing Ctrl+S (or clicking Save) triggers Save As (`my-project.dclab.json`) instead of overwriting `itemFile.name`!
       await act(async () => {
         (doc.defaultView.dispatchKey as (k: string, m: { ctrlKey: boolean }) => void)('s', { ctrlKey: true });
       });
 
-      expect(inPlaceSaves).toEqual([]);
-      expect(saveAsCalls).toHaveLength(1);
-      expect(saveAsCalls[0].suggestedName).toBe('untitled-project.dclab.json');
-      expect((JSON.parse(saveAsCalls[0].text) as { schema: string }).schema).toBe(PROJECT_SCHEMA);
-      expect(fileStatusText()).toBe('untitled-project.dclab.json');
+      expect(folderWrites).toHaveLength(1);
+      expect(
+        (JSON.parse(folderWrites[0].writes.find((w) => w.path === 'main.dclab.json')!.text) as { schema: string })
+          .schema,
+      ).toBe('dc-lab/project@2');
+      expect(fileStatusText()).toMatch(/^saved-folder-/);
     }
   });
 });

@@ -1,21 +1,29 @@
-import { downloadText, pickTextFile } from './download';
+import { pickDirectory, pickTextFile } from './download';
 import type { FileGateway } from './file-gateway';
 
-/** Browsers without File System Access: upload dialog to open, download to save. */
+export const SAVE_FOLDER_UNSUPPORTED_TOOLTIP = 'Saving a project folder needs Chrome or Edge';
+
+/** Browsers without directory File System Access (Firefox / Safari): read-only folder & file open. */
 export const fallbackGateway: FileGateway = {
   canWriteBack: false,
-  async open() {
+  async openFolder() {
+    const picked = await pickDirectory();
+    return picked && { ref: { kind: 'directory', name: picked.name }, dir: picked.dir };
+  },
+  async openFile() {
     const file = await pickTextFile();
     return file && { ref: { name: file.name }, text: file.text };
   },
-  async save(ref, text) {
-    downloadText(ref.name, text);
+  async pickSaveFolder() {
+    throw new Error(SAVE_FOLDER_UNSUPPORTED_TOOLTIP);
   },
-  async saveAs(suggestedName, text) {
-    const name = prompt('Save as', suggestedName)?.trim();
-    if (!name) return undefined;
-    const fileName = name.endsWith('.json') ? name : `${name}.dclab.json`;
-    downloadText(fileName, text);
-    return { name: fileName };
+  directoryOf() {
+    return undefined;
+  },
+  async lastModified() {
+    return undefined;
+  },
+  async writeFolder() {
+    throw new Error(SAVE_FOLDER_UNSUPPORTED_TOOLTIP);
   },
 };

@@ -1,3 +1,4 @@
+import type { ProjectDirectory } from '../domain/project/folder';
 import { isAbort } from './file-gateway';
 import { supportsFsAccess } from './fs-access-gateway';
 
@@ -145,10 +146,67 @@ export function pickTextFile(accept = '.json'): Promise<{ name: string; text: st
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = accept;
+    input.addEventListener('cancel', () => resolve(undefined));
     input.onchange = () => {
       const file = input.files?.[0];
       if (file) void file.text().then((text) => resolve({ name: file.name, text }));
       else resolve(undefined);
+    };
+    input.click();
+  });
+}
+
+/** Adapts a `<input type="file" webkitdirectory>` `FileList` into a read-only `ProjectDirectory`. */
+export function directoryFromFiles(files: ArrayLike<File>): { name: string; dir: ProjectDirectory } | undefined {
+  if (files.length === 0) return undefined;
+  const rawFirst = ((files[0] as File & { webkitRelativePath?: string }).webkitRelativePath || files[0].name).replace(
+    /\\/g,
+    '/',
+  );
+  const rootSlash = rawFirst.indexOf('/');
+  const folderName = rootSlash > 0 ? rawFirst.slice(0, rootSlash) : 'folder';
+  const rootPrefix = rootSlash > 0 ? `${folderName}/` : '';
+
+  const byPath = new Map<string, File>();
+  for (let i = 0; i < files.length; i += 1) {
+    const file = files[i];
+    const rawRel = ((file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name).replace(
+      /\\/g,
+      '/',
+    );
+    const inner = rootPrefix && rawRel.startsWith(rootPrefix) ? rawRel.slice(rootPrefix.length) : rawRel;
+    if (!inner) continue;
+    const segs = inner.split('/');
+    if (segs.includes('.git') || segs.some((s) => s.length === 0)) continue;
+    byPath.set(inner, file);
+  }
+
+  return {
+    name: folderName,
+    dir: {
+      async list() {
+        return [...byPath.keys()];
+      },
+      async read(path: string) {
+        const file = byPath.get(path);
+        if (!file) throw new Error(`File not found: ${path}`);
+        return { text: await file.text(), lastModified: file.lastModified };
+      },
+    },
+  };
+}
+
+/** Opens a directory picker (`<input type="file" webkitdirectory>`) for read-only folder loading (Firefox / Safari). */
+export function pickDirectory(): Promise<{ name: string; dir: ProjectDirectory } | undefined> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.setAttribute('webkitdirectory', '');
+    (input as HTMLInputElement & { webkitdirectory?: boolean }).webkitdirectory = true;
+    input.addEventListener('cancel', () => resolve(undefined));
+    input.onchange = () => {
+      const files = input.files;
+      resolve(files ? directoryFromFiles(files) : undefined);
     };
     input.click();
   });

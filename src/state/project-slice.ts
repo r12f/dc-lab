@@ -22,7 +22,14 @@ import type { DcLayout, Facility } from '../domain/layout/types';
 import { Library, type CatalogSet } from '../domain/library/library';
 import { isActiveCable, normalizeCableForType } from '../domain/optics/cable-types';
 import type { CableMedia } from '../domain/optics/types';
-import { emptyProject, type BuiltinProfiles, type Project } from '../domain/project/types';
+import type { BuiltinProfiles, Project } from '../domain/project/types';
+import {
+  LIST_KEY_TO_SECTION,
+  newProjectFolder,
+  renameItemInFolder,
+  type FolderSection,
+  type ProjectFolder,
+} from '../domain/project/folder';
 import { pruneProjectPropertyValues, pruneStoredPropertyValues } from '../domain/project/property-cleanup';
 import { mergeProjects } from '../domain/project/serializer';
 import type { PropertyDef, PropertyValue } from '../domain/properties/types';
@@ -31,6 +38,7 @@ import { footprintTiles } from '../domain/rack/side-elements';
 import { normalizeRack, type RackTemplate } from '../domain/rack/types';
 import { normalizeTopology } from '../domain/topo/diagram';
 import type { Topology } from '../domain/topo/virtual';
+import type { FileSlice } from './file-slice';
 import { useTraces } from './traces';
 import { useTopoExport } from './topo-export';
 import type { ModuleTab, UiSlice } from './ui-slice';
@@ -713,6 +721,358 @@ function reconcileLayoutEpochsAfterHistory(
   return out;
 }
 
+interface FolderRenameOp {
+  readonly section: FolderSection;
+  readonly from: string;
+  readonly to: string;
+}
+
+const folderRenamesByPrev = new WeakMap<Project, readonly FolderRenameOp[]>();
+
+function applyFolderRenames(
+  folder: ProjectFolder | undefined,
+  ops: readonly FolderRenameOp[] | undefined,
+  reverse = false,
+): ProjectFolder | undefined {
+  if (!folder || !ops || ops.length === 0) return folder;
+  let cur = folder;
+  if (reverse) {
+    for (let i = ops.length - 1; i >= 0; i -= 1) {
+      cur = renameItemInFolder(cur, ops[i].section, ops[i].to, ops[i].from);
+    }
+  } else {
+    for (const op of ops) {
+      cur = renameItemInFolder(cur, op.section, op.from, op.to);
+    }
+  }
+  return cur;
+}
+
+function renameBomPickMap(
+  picks: Record<string, string> | undefined,
+  oldTypeId: string | undefined,
+  newTypeId: string | undefined,
+  oldVariantId: string | undefined,
+  newVariantId: string | undefined,
+): Record<string, string> | undefined {
+  if (!picks) return picks;
+  let changed = false;
+  const next: Record<string, string> = {};
+  for (const [k, v] of Object.entries(picks)) {
+    let nk = k;
+    if (oldTypeId && newTypeId) {
+      if (k === oldTypeId) nk = newTypeId;
+      else if (k.startsWith(`${oldTypeId}@`)) nk = `${newTypeId}${k.slice(oldTypeId.length)}`;
+    }
+    const nv = oldVariantId && newVariantId && v === oldVariantId ? newVariantId : v;
+    if (nk !== k || nv !== v) changed = true;
+    next[nk] = nv;
+  }
+  return changed ? next : picks;
+}
+
+function renameBomSiMap(
+  siMap: Record<string, boolean> | undefined,
+  oldTypeId: string | undefined,
+  newTypeId: string | undefined,
+  oldVariantId: string | undefined,
+  newVariantId: string | undefined,
+): Record<string, boolean> | undefined {
+  if (!siMap) return siMap;
+  let changed = false;
+  const next: Record<string, boolean> = {};
+  for (const [k, v] of Object.entries(siMap)) {
+    const hashIdx = k.lastIndexOf('#');
+    const prefix = hashIdx >= 0 ? k.slice(0, hashIdx) : k;
+    const suffix = hashIdx >= 0 ? k.slice(hashIdx + 1) : undefined;
+    let np = prefix;
+    if (oldTypeId && newTypeId) {
+      if (prefix === oldTypeId) np = newTypeId;
+      else if (prefix.startsWith(`${oldTypeId}@`)) np = `${newTypeId}${prefix.slice(oldTypeId.length)}`;
+    }
+    const ns = suffix !== undefined && oldVariantId && newVariantId && suffix === oldVariantId ? newVariantId : suffix;
+    const nk = ns !== undefined ? `${np}#${ns}` : np;
+    if (nk !== k) changed = true;
+    next[nk] = v;
+  }
+  return changed ? next : siMap;
+}
+
+function renamePortSettingsMap(
+  map: Record<string, PortSetting> | undefined,
+  oldOpticId: string | undefined,
+  newOpticId: string | undefined,
+  oldCableId: string | undefined,
+  newCableId: string | undefined,
+): Record<string, PortSetting> | undefined {
+  if (!map) return map;
+  let changed = false;
+  const next: Record<string, PortSetting> = {};
+  for (const [k, s] of Object.entries(map)) {
+    const nextOptic = oldOpticId && newOpticId && s.opticId === oldOpticId ? newOpticId : s.opticId;
+    const nextCable = oldCableId && newCableId && s.cableId === oldCableId ? newCableId : s.cableId;
+    if (nextOptic !== s.opticId || nextCable !== s.cableId) {
+      changed = true;
+      next[k] = {
+        ...s,
+        ...(nextOptic !== undefined ? { opticId: nextOptic } : {}),
+        ...(nextCable !== undefined ? { cableId: nextCable } : {}),
+      };
+    } else {
+      next[k] = s;
+    }
+  }
+  return changed ? next : map;
+}
+
+function cascadeItemRename(
+  project: Project,
+  key: ListKey,
+  from: string,
+  to: string,
+): { project: Project; extraRenames: FolderRenameOp[] } {
+  const extraRenames: FolderRenameOp[] = [];
+  let next = project;
+
+  if (key === 'variants') {
+    let designsChanged = false;
+    const rackDesigns = next.rackDesigns.map((d) => {
+      const bomItems = renameBomPickMap(d.bomItems, undefined, undefined, from, to);
+      const bomSiAdjustable = renameBomSiMap(d.bomSiAdjustable, undefined, undefined, from, to);
+      const cables = d.cables.map((c) => (c.itemId === from ? { ...c, itemId: to } : c));
+      const cablesChanged = cables.some((c, i) => c !== d.cables[i]);
+      if (bomItems === d.bomItems && bomSiAdjustable === d.bomSiAdjustable && !cablesChanged) return d;
+      designsChanged = true;
+      return { ...d, bomItems, bomSiAdjustable, ...(cablesChanged ? { cables } : {}) };
+    });
+    let layoutsChanged = false;
+    const layouts = next.layouts.map((l) => {
+      const bomItems = renameBomPickMap(l.bomItems, undefined, undefined, from, to);
+      const bomSiAdjustable = renameBomSiMap(l.bomSiAdjustable, undefined, undefined, from, to);
+      if (bomItems === l.bomItems && bomSiAdjustable === l.bomSiAdjustable) return l;
+      layoutsChanged = true;
+      return { ...l, bomItems, bomSiAdjustable };
+    });
+    let toposChanged = false;
+    const topologies = next.topologies.map((t) => {
+      if (!t.bom?.items) return t;
+      const items = renameBomPickMap(t.bom.items, undefined, undefined, from, to);
+      if (items === t.bom.items) return t;
+      toposChanged = true;
+      return { ...t, bom: { ...t.bom, items } };
+    });
+    if (designsChanged || layoutsChanged || toposChanged) {
+      next = {
+        ...next,
+        ...(designsChanged ? { rackDesigns } : {}),
+        ...(layoutsChanged ? { layouts } : {}),
+        ...(toposChanged ? { topologies } : {}),
+      };
+    }
+    return { project: next, extraRenames };
+  }
+
+  if (key === 'rackDesigns') {
+    let layoutsChanged = false;
+    const layouts = next.layouts.map((l) => {
+      if (!l.assignments.some((a) => a.designId === from)) return l;
+      layoutsChanged = true;
+      return {
+        ...l,
+        assignments: l.assignments.map((a) => (a.designId === from ? { ...a, designId: to } : a)),
+      };
+    });
+    if (layoutsChanged) next = { ...next, layouts };
+    return { project: next, extraRenames };
+  }
+
+  const target = CATALOG_TARGET[key];
+  if (!target) return { project: next, extraRenames };
+
+  const oldGid = genericVariantId(from);
+  const newGid = genericVariantId(to);
+  let variantsChanged = false;
+  let renamedGenericVariant = false;
+  const variants = next.variants.map((v) => {
+    if (v.target !== target || v.itemId !== from) return v;
+    variantsChanged = true;
+    if (v.id === oldGid && !next.variants.some((x) => x.id === newGid)) {
+      renamedGenericVariant = true;
+      return { ...v, id: newGid, itemId: to };
+    }
+    return { ...v, itemId: to };
+  });
+  if (renamedGenericVariant) {
+    extraRenames.push({ section: 'items', from: oldGid, to: newGid });
+  }
+
+  const oldOptic = key === 'optics' ? from : undefined;
+  const newOptic = key === 'optics' ? to : undefined;
+  const oldCable = key === 'cableMedia' ? from : undefined;
+  const newCable = key === 'cableMedia' ? to : undefined;
+
+  let devicesChanged = false;
+  const devices =
+    oldOptic || oldCable
+      ? next.devices.map((d) => {
+          if (!d.breakoutProfiles.length) return d;
+          let bpChanged = false;
+          const breakoutProfiles = d.breakoutProfiles.map((bp) => {
+            const groupDefaults =
+              renamePortSettingsMap(bp.groupDefaults, oldOptic, newOptic, oldCable, newCable) ?? bp.groupDefaults;
+            const overrides =
+              renamePortSettingsMap(bp.overrides, oldOptic, newOptic, oldCable, newCable) ?? bp.overrides;
+            if (groupDefaults === bp.groupDefaults && overrides === bp.overrides) return bp;
+            bpChanged = true;
+            return { ...bp, groupDefaults, overrides };
+          });
+          if (!bpChanged) return d;
+          devicesChanged = true;
+          return { ...d, breakoutProfiles };
+        })
+      : next.devices;
+
+  let designsChanged = false;
+  const rackDesigns = next.rackDesigns.map((d) => {
+    let cur = d;
+    if (key === 'racks' && cur.templateId === from) {
+      cur = { ...cur, templateId: to };
+    }
+    if (key === 'devices' || oldOptic || oldCable) {
+      let pChanged = false;
+      const placements = cur.placements.map((p) => {
+        const deviceId = key === 'devices' && p.deviceId === from ? to : p.deviceId;
+        const portSettings =
+          renamePortSettingsMap(p.portSettings, oldOptic, newOptic, oldCable, newCable) ?? p.portSettings;
+        const groupSettings = renamePortSettingsMap(p.groupSettings, oldOptic, newOptic, oldCable, newCable);
+        if (deviceId === p.deviceId && portSettings === p.portSettings && groupSettings === p.groupSettings) return p;
+        pChanged = true;
+        return {
+          ...p,
+          deviceId,
+          portSettings,
+          ...(groupSettings !== undefined ? { groupSettings } : {}),
+        };
+      });
+      if (pChanged) cur = { ...cur, placements };
+    }
+    if (key === 'cableMedia' && cur.cables.some((c) => c.mediaId === from)) {
+      cur = {
+        ...cur,
+        cables: cur.cables.map((c) => (c.mediaId === from ? { ...c, mediaId: to } : c)),
+      };
+    }
+    const bomItems = renameBomPickMap(
+      cur.bomItems,
+      from,
+      to,
+      renamedGenericVariant ? oldGid : undefined,
+      renamedGenericVariant ? newGid : undefined,
+    );
+    const bomSiAdjustable = renameBomSiMap(
+      cur.bomSiAdjustable,
+      from,
+      to,
+      renamedGenericVariant ? oldGid : undefined,
+      renamedGenericVariant ? newGid : undefined,
+    );
+    if (bomItems !== cur.bomItems || bomSiAdjustable !== cur.bomSiAdjustable) {
+      cur = { ...cur, bomItems, bomSiAdjustable };
+    }
+    if (cur !== d) designsChanged = true;
+    return cur;
+  });
+
+  let layoutsChanged = false;
+  const layouts = next.layouts.map((l) => {
+    let cur = l;
+    if (key === 'devices' && cur.colos.some((c) => c.facilities.some((f) => f.deviceId === from))) {
+      cur = {
+        ...cur,
+        colos: cur.colos.map((c) =>
+          c.facilities.some((f) => f.deviceId === from)
+            ? { ...c, facilities: c.facilities.map((f) => (f.deviceId === from ? { ...f, deviceId: to } : f)) }
+            : c,
+        ),
+      };
+    }
+    if (key === 'cableMedia' && cur.crossCables?.some((c) => c.mediaId === from)) {
+      cur = {
+        ...cur,
+        crossCables: cur.crossCables.map((c) => (c.mediaId === from ? { ...c, mediaId: to } : c)),
+      };
+    }
+    const bomItems = renameBomPickMap(
+      cur.bomItems,
+      from,
+      to,
+      renamedGenericVariant ? oldGid : undefined,
+      renamedGenericVariant ? newGid : undefined,
+    );
+    const bomSiAdjustable = renameBomSiMap(
+      cur.bomSiAdjustable,
+      from,
+      to,
+      renamedGenericVariant ? oldGid : undefined,
+      renamedGenericVariant ? newGid : undefined,
+    );
+    if (bomItems !== cur.bomItems || bomSiAdjustable !== cur.bomSiAdjustable) {
+      cur = { ...cur, bomItems, bomSiAdjustable };
+    }
+    if (cur !== l) layoutsChanged = true;
+    return cur;
+  });
+
+  if (variantsChanged || devicesChanged || designsChanged || layoutsChanged) {
+    next = {
+      ...next,
+      ...(variantsChanged ? { variants } : {}),
+      ...(devicesChanged ? { devices } : {}),
+      ...(designsChanged ? { rackDesigns } : {}),
+      ...(layoutsChanged ? { layouts } : {}),
+    };
+  }
+  return { project: next, extraRenames };
+}
+
+function reconcileSelectedForItemRename(
+  selected: UiSlice['selected'] | undefined,
+  key: ListKey,
+  from: string,
+  to: string,
+): Partial<Pick<UiSlice, 'selected'>> {
+  if (!selected) return {};
+  const oldGidKey = `${ITEM_KEY_PREFIX}${genericVariantId(from)}`;
+  const newGidKey = `${ITEM_KEY_PREFIX}${genericVariantId(to)}`;
+  let next = selected;
+  if (key === 'devices') {
+    if (selected.devices === from) next = { ...next, devices: to };
+    else if (selected.devices === oldGidKey) next = { ...next, devices: newGidKey };
+  } else if (key === 'racks') {
+    if (selected.racks === from) next = { ...next, racks: to };
+    else if (selected.racks === oldGidKey) next = { ...next, racks: newGidKey };
+  } else if (key === 'optics') {
+    if (selected.optics === `optic:${from}`) next = { ...next, optics: `optic:${to}` };
+    else if (selected.optics === oldGidKey) next = { ...next, optics: newGidKey };
+  } else if (key === 'cableMedia') {
+    if (selected.optics === `cable:${from}`) next = { ...next, optics: `cable:${to}` };
+    else if (selected.optics === oldGidKey) next = { ...next, optics: newGidKey };
+  } else if (key === 'variants') {
+    const oldItemKey = `${ITEM_KEY_PREFIX}${from}`;
+    const newItemKey = `${ITEM_KEY_PREFIX}${to}`;
+    if (selected.devices === oldItemKey) next = { ...next, devices: newItemKey };
+    if (selected.racks === oldItemKey) next = { ...next, racks: newItemKey };
+    if (selected.optics === oldItemKey) next = { ...next, optics: newItemKey };
+  } else if (key === 'rackDesigns' && selected.designer === from) {
+    next = { ...next, designer: to };
+  } else if (key === 'layouts' && selected.layout === from) {
+    next = { ...next, layout: to };
+  } else if (key === 'topologies' && selected.topo === from) {
+    next = { ...next, topo: to };
+  }
+  return next === selected ? {} : { selected: next };
+}
+
 export interface ProjectSlice {
   project: Project;
   /** Undo snapshots prior to `project` (reset on `setProject`). */
@@ -735,6 +1095,8 @@ export interface ProjectSlice {
     selection?: { tab: ModuleTab; id: string },
   ): void;
   update<K extends ListKey>(key: K, id: string, fn: (item: ItemOf<K>) => ItemOf<K>): void;
+  /** Renames an item's `id` in `project[key]` and updates `folder` (`renameItemInFolder`) so it stays in its file. */
+  renameItem(key: ListKey, oldId: string, newId: string): void;
   remove(key: ListKey, id: string): void;
   /** Atomically commits a synthesized or replaced `DcLayout` together with its topology YAML write-back as one undoable step. */
   commitGeneratedLayout(layout: DcLayout, topoId: string, nextSource: string): void;
@@ -748,8 +1110,13 @@ export interface ProjectSlice {
   setBuiltinProfiles(deviceId: string, profiles: BuiltinProfiles | undefined): void;
 }
 
-export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlice, 'selected'>>, [], [], ProjectSlice> = (set, get) => ({
-  project: emptyProject(),
+export const createProjectSlice: StateCreator<
+  ProjectSlice & Partial<Pick<UiSlice, 'selected'>> & Partial<Pick<FileSlice, 'folder'>>,
+  [],
+  [],
+  ProjectSlice
+> = (set, get) => ({
+  project: newProjectFolder().project,
   past: [],
   future: [],
   projectEpoch: 0,
@@ -925,49 +1292,82 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
       const list = s.project[key] as { id: string }[];
       let strippedPassiveCable = false;
       let listChanged = false;
+      let renamedTo: string | undefined;
       const nextList = list.map((i) => {
         if (i.id !== id) return i;
         const updated = (fn as (x: unknown) => { id: string })(i);
-        let finalItem: { id: string } = updated;
+        let candidate = updated;
+        if (
+          candidate.id !== id &&
+          (typeof candidate.id !== 'string' ||
+            candidate.id.length === 0 ||
+            list.some((other) => other !== i && other.id === candidate.id))
+        ) {
+          candidate = { ...candidate, id };
+        }
+        let finalItem: { id: string } = candidate;
         if (key === 'cableMedia') {
-          const norm = normalizeCableForType(updated as CableMedia);
+          const norm = normalizeCableForType(candidate as CableMedia);
           if (!isActiveCable(norm.type)) strippedPassiveCable = true;
           finalItem = norm;
         } else if (key === 'devices') {
-          finalItem = pruneDeviceProfileSettings(normalizeDeviceForCategory(updated as DeviceDefinition));
+          finalItem = pruneDeviceProfileSettings(normalizeDeviceForCategory(candidate as DeviceDefinition));
         } else if (key === 'racks') {
-          finalItem = normalizeRack(updated as RackTemplate);
+          finalItem = normalizeRack(candidate as RackTemplate);
         } else if (key === 'topologies') {
-          finalItem = normalizeTopology(updated as Topology, (i as Topology).source);
+          finalItem = normalizeTopology(candidate as Topology, (i as Topology).source);
         }
+        if (finalItem.id !== id) renamedTo = finalItem.id;
         if (finalItem !== i) listChanged = true;
         return finalItem;
       });
       if (!listChanged) return s;
+      const effectiveId = renamedTo ?? id;
       let variants = s.project.variants;
       if (
         strippedPassiveCable &&
-        variants.some((v) => v.target === 'cable' && v.itemId === id && v.specs?.typicalW !== undefined)
+        variants.some((v) => v.target === 'cable' && (v.itemId === id || v.itemId === effectiveId) && v.specs?.typicalW !== undefined)
       ) {
         variants = variants.map((v) => {
-          if (v.target !== 'cable' || v.itemId !== id || v.specs?.typicalW === undefined) return v;
+          if (v.target !== 'cable' || (v.itemId !== id && v.itemId !== effectiveId) || v.specs?.typicalW === undefined) return v;
           const { typicalW: _tw, ...restSpecs } = v.specs;
           void _tw;
           return { ...v, specs: Object.keys(restSpecs).length ? restSpecs : undefined };
         });
       }
-      const nextProject = {
+      let nextProject: Project = {
         ...s.project,
         [key]: nextList,
         ...(variants !== s.project.variants ? { variants } : {}),
       };
+      let nextFolder = s.folder;
+      if (renamedTo !== undefined) {
+        const cascaded = cascadeItemRename(nextProject, key, id, renamedTo);
+        nextProject = cascaded.project;
+        const ops: FolderRenameOp[] = [
+          { section: LIST_KEY_TO_SECTION[key], from: id, to: renamedTo },
+          ...cascaded.extraRenames,
+        ];
+        folderRenamesByPrev.set(s.project, ops);
+        nextFolder = applyFolderRenames(s.folder, ops, false);
+        if (key === 'layouts') useTraces.getState().removeLayout(id);
+      }
       return {
         project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject,
         past: pushPast(s.past, s.project),
         future: [],
+        ...(nextFolder !== s.folder ? { folder: nextFolder } : {}),
+        ...(renamedTo !== undefined ? reconcileSelectedForItemRename(s.selected, key, id, renamedTo) : {}),
+        ...(renamedTo !== undefined && key === 'layouts'
+          ? { layoutEpochs: nextLayoutEpoch(nextLayoutEpoch(s.layoutEpochs, id), renamedTo) }
+          : {}),
       };
     });
     syncSessionTraces(get().project);
+  },
+  renameItem: (key, oldId, newId) => {
+    if (!newId || oldId === newId) return;
+    get().update(key, oldId, (item) => ({ ...item, id: newId }));
   },
   remove: (key, id) => {
     if (key === 'layouts') useTraces.getState().removeLayout(id);
@@ -1025,10 +1425,12 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
       if (s.past.length === 0) return s;
       const prev = s.past[s.past.length - 1]!;
       const layoutEpochs = reconcileLayoutEpochsAfterHistory(s.layoutEpochs, s.project, prev);
+      const nextFolder = applyFolderRenames(s.folder, folderRenamesByPrev.get(prev), true);
       return {
         project: prev,
         past: s.past.slice(0, -1),
         future: [s.project, ...s.future],
+        ...(nextFolder !== s.folder ? { folder: nextFolder } : {}),
         ...(layoutEpochs !== s.layoutEpochs ? { layoutEpochs } : {}),
         ...reconcileSelectedAfterHistory(s.selected, prev, s.project),
       };
@@ -1040,10 +1442,12 @@ export const createProjectSlice: StateCreator<ProjectSlice & Partial<Pick<UiSlic
       if (s.future.length === 0) return s;
       const [next, ...restFuture] = s.future;
       const layoutEpochs = reconcileLayoutEpochsAfterHistory(s.layoutEpochs, s.project, next!);
+      const nextFolder = applyFolderRenames(s.folder, folderRenamesByPrev.get(s.project), false);
       return {
         project: next!,
         past: pushPast(s.past, s.project),
         future: restFuture,
+        ...(nextFolder !== s.folder ? { folder: nextFolder } : {}),
         ...(layoutEpochs !== s.layoutEpochs ? { layoutEpochs } : {}),
         ...reconcileSelectedAfterHistory(s.selected, next!, s.project),
       };
