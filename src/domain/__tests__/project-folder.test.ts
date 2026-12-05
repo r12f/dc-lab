@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import RAIL_EXAMPLE_RAW from '../../../examples/rail-32plane-512su-8x100g.dclab.json?raw';
+import LEGACY_PROJECT_RAW from './fixtures/legacy-project.dclab.json?raw';
 import { newDesign } from '../design/factory';
 import { newDevice } from '../device/factory';
 import { withPassThrough } from '../device/ports';
@@ -29,8 +29,8 @@ import {
   type FolderWrite,
   type ProjectDirectory,
 } from '../project/folder';
-import { normalizeProject, parseProjectFile } from '../project/serializer';
-import { emptyProject } from '../project/types';
+import { normalizeProject, parseOpenedFile, serializeProject } from '../project/serializer';
+import { emptyProject, PROJECT_SCHEMA } from '../project/types';
 import { newRack } from '../rack/types';
 import { TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
 
@@ -865,23 +865,29 @@ describe('newProjectFolder and projectToFolder conversion (including rail-32plan
     expect(planFolderSave(loaded.folder, loaded.project)).toEqual([]);
   });
 
-  it('round-trips examples/rail-32plane-512su-8x100g.dclab.json via projectToFolder -> loadProjectFolder to deep-equal normalizeProject', async () => {
-    const rawOriginal = JSON.parse(RAIL_EXAMPLE_RAW) as Record<string, unknown>;
+  it('opens legacy-project.dclab.json (dc-lab/project@1 copy of rail-32plane-512su-8x100g.dclab.json) via parseOpenedFile and converts to a folder that loads back deep-equal', async () => {
+    const rawOriginal = JSON.parse(LEGACY_PROJECT_RAW) as Record<string, unknown>;
+    expect(rawOriginal.schema).toBe(PROJECT_SCHEMA);
     const expected = normalizeProject(rawOriginal);
-    const parsedOriginal = parseProjectFile(RAIL_EXAMPLE_RAW);
 
-    const { folder, writes } = projectToFolder(parsedOriginal);
+    const opened = parseOpenedFile(LEGACY_PROJECT_RAW);
+    expect(opened.kind).toBe('project');
+    expect(opened.project).toEqual(expected);
+    expect(serializeProject(opened.project)).toBe(LEGACY_PROJECT_RAW.trimEnd());
+
+    const { folder, writes } = projectToFolder(opened.project);
     expect(writes.map((w) => w.path)).toEqual([
       PROJECT_FOLDER_ENTRY,
       'devices/default.json',
       'racks/default.json',
       'topologies/default.json',
     ]);
-    expect(planFolderSave(folder, parsedOriginal)).toEqual([]);
+    expect(planFolderSave(folder, opened.project)).toEqual([]);
 
     const dir = MemoryDirectory.fromWrites(writes);
     const loaded = await loadProjectFolder(dir);
     expect(loaded.problems).toEqual([]);
+    expect(loaded.project).toEqual(opened.project);
     expect(loaded.project).toEqual(expected);
     expect(planFolderSave(loaded.folder, loaded.project)).toEqual([]);
 

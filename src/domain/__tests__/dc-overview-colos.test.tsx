@@ -4,8 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SHIPPED_CATALOG } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject, type Project } from '../project/types';
-import { parseOpenedFile } from '../project/serializer';
 import { newDesign } from '../design/factory';
+import { loadExampleProject } from './example-project';
 import { newPlacement } from '../design/placement';
 import { toggleCrossRack } from '../design/cross-rack';
 import type { RackDesign } from '../design/types';
@@ -1322,24 +1322,15 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
   });
 
   it('duplicates 1 and 6 colos interactively on a 32-colo 20,992-rack generated layout via toolbar and inspector without main-thread stall', async () => {
-    const rawExamples = import.meta.glob('../../../examples/**/*', {
-      query: '?raw',
-      import: 'default',
-      eager: true,
-    }) as Record<string, string>;
-    const railRaw = Object.entries(rawExamples).find(([p]) =>
-      p.endsWith('/rail-32plane-512su-8x100g.dclab.json'),
-    )?.[1]!;
-
     const { container } = installFakeDom();
-    const [{ createRoot }, { useAppStore }, { LayoutModule }] = await Promise.all([
+    const [{ createRoot }, { useAppStore }, { LayoutModule }, project] = await Promise.all([
       import('react-dom/client'),
       import('../../state/store'),
       import('../../features/layout/layout-module'),
+      loadExampleProject(),
     ]);
     resetStoreFn = () => useAppStore.getState().setProject(emptyProject());
 
-    const { project } = parseOpenedFile(railRaw);
     const lib = new Library(
       SHIPPED_CATALOG,
       project,

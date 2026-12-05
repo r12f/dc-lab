@@ -14,16 +14,10 @@ import * as metricsMod from '../layout/metrics';
 import type { DesignLookup } from '../layout/tiles';
 import type { DcLayout } from '../layout/types';
 import { Library } from '../library/library';
-import { parseProjectFile } from '../project/serializer';
 import { emptyProject } from '../project/types';
 import { parseVirtual } from '../topo/virtual';
 import { SHIPPED_CATALOG } from './catalog-fixture';
-
-const exampleRawMap = import.meta.glob('../../../examples/rail-32plane-512su-8x100g.dclab.json', {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>;
+import { loadExampleProject } from './example-project';
 
 type Listener = (ev: unknown) => void;
 
@@ -352,9 +346,7 @@ function InspectorHarness(props: {
 
 describe('DC Layout Serves scoped + virtualized inspector & memoized DC summary', () => {
   it('mounts only visible Serves checkboxes on the 20,992-rack rail-32plane hall, virtualizes All rows (10,752), and skips computeDcMetrics on selection changes', async () => {
-    const rawJson = Object.values(exampleRawMap)[0];
-    expect(rawJson).toBeTruthy();
-    const project = parseProjectFile(rawJson);
+    const project = await loadExampleProject();
     const lib = new Library(
       BUILTIN_CATALOG,
       {

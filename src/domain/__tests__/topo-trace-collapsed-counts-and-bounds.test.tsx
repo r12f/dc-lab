@@ -28,16 +28,10 @@ import type { DcLayout } from '../layout/types';
 import { Library } from '../library/library';
 import { newCable } from '../optics/factory';
 import type { CableMedia } from '../optics/types';
-import { parseProjectFile } from '../project/serializer';
 import { emptyProject } from '../project/types';
 import { TraceView } from '../../features/layout/trace-view';
 import { useTraces } from '../../state/traces';
-
-const exampleRawMap = import.meta.glob('../../../examples/rail-32plane-512su-8x100g.dclab.json', {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>;
+import { loadExampleProject } from './example-project';
 
 class FakeIFrameElement {}
 
@@ -1004,10 +998,8 @@ describe('DC Layout Topo tracing collapsed cable/port counts and header/legend S
     assertHeaderAndLegendInsideViewBox(lib, designs, layout, trace, new Set());
   });
 
-  it('preserves exact collapsed/expanded cable & port counts and unclipped bounds on shipped example multi-device racks', () => {
-    const rawJson = Object.values(exampleRawMap)[0];
-    expect(rawJson).toBeTruthy();
-    const project = parseProjectFile(rawJson);
+  it('preserves exact collapsed/expanded cable & port counts and unclipped bounds on shipped example multi-device racks', async () => {
+    const project = await loadExampleProject();
     const lib = new Library(
       BUILTIN_CATALOG,
       {

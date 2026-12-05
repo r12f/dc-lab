@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
-import { parseOpenedFile } from '../project/serializer';
 import { emptyProject } from '../project/types';
 import { estimateTopoBom } from '../topo/bom';
 import {
@@ -13,8 +12,7 @@ import {
 import { topoDeviceIdMap } from '../topo/devices';
 import { topoHardware } from '../topo/hardware';
 import { parseVirtual } from '../topo/virtual';
-
-import RAIL_EXAMPLE_RAW from '../../../examples/rail-32plane-512su-8x100g.dclab.json?raw';
+import { loadExampleProject } from './example-project';
 
 interface NodeProcessLike {
   memoryUsage(): { heapUsed: number };
@@ -288,9 +286,9 @@ topo:
   });
 
   it(
-    'streams all 8,388,608 connections of examples/rail-32plane-512su-8x100g.dclab.json with exact boundary rows and < 256 MB heap delta',
-    () => {
-      const { project } = parseOpenedFile(RAIL_EXAMPLE_RAW);
+    'streams all 8,388,608 connections of examples/rail-32plane-512su-8x100g with exact boundary rows and < 256 MB heap delta',
+    async () => {
+      const project = await loadExampleProject();
       const railLib = new Library(
         BUILTIN_CATALOG_FOR_TESTS,
         project,

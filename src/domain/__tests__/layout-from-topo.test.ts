@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { SHIPPED_CATALOG } from './catalog-fixture';
+import { loadExampleProject } from './example-project';
 import { newDesign } from '../design/factory';
 import type { Placement, RackDesign } from '../design/types';
-import { parseOpenedFile } from '../project/serializer';
+import type { Project } from '../project/types';
 import { expandVirtualLinks } from '../topo/expand';
 import { setPhysicalTopoSections } from '../topo/edit';
 import { parseVirtual } from '../topo/virtual';
@@ -20,16 +21,6 @@ import { withColo } from '../layout/factory';
 import { tileWidthOf, type DesignLookup } from '../layout/tiles';
 import type { DcLayout, RackAssignment } from '../layout/types';
 import { Library } from '../library/library';
-
-const RAW_EXAMPLES = import.meta.glob('../../../examples/**/*', {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>;
-
-const RAIL_512SU_RAW = Object.entries(RAW_EXAMPLES).find(([p]) =>
-  p.endsWith('/rail-32plane-512su-8x100g.dclab.json'),
-)![1];
 
 function makePlacements(deviceId: string, positions: readonly number[], prefix: string): Placement[] {
   return positions.map((pos, idx) => ({
@@ -181,14 +172,19 @@ describe('synthesizeDcLayoutFromTopo', () => {
     variants: [],
   });
 
-  const { project: railProject } = parseOpenedFile(RAIL_512SU_RAW);
-  const railLib = new Library(
-    SHIPPED_CATALOG,
-    railProject,
-    railProject.hiddenBuiltins,
-    railProject.builtinProperties,
-    railProject.builtinProfiles,
-  );
+  let railProject: Project;
+  let railLib: Library;
+
+  beforeAll(async () => {
+    railProject = await loadExampleProject();
+    railLib = new Library(
+      SHIPPED_CATALOG,
+      railProject,
+      railProject.hiddenBuiltins,
+      railProject.builtinProperties,
+      railProject.builtinProfiles,
+    );
+  });
 
   it('packs 100 servers into 6 × 18-server racks, warns about 8 unused spares, and excludes spares via u ranges', () => {
     const computeDesign = railProject.rackDesigns.find((d) => d.id === 'nvl72-800g-compute-rack')!;
@@ -3161,8 +3157,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     expect(r3Eval.byGroup.get('mgmt')).toHaveLength(14);
   }, 20_000);
 
-  it('lays out the 512-SU reference topology onto the fixed 4 × 8 colo grid under 30,000 kW/colo in < 300 ms, beats both cross-colo baselines, and blocks on 4 × 6', () => {
-    const { project: railProject } = parseOpenedFile(RAIL_512SU_RAW);
+  it('lays out the 512-SU reference topology onto the fixed 4 × 8 colo grid under 30,000 kW/colo in < 300 ms, beats both cross-colo baselines, and blocks on 4 × 6', async () => {
+    const railProject = await loadExampleProject();
     const railLib = new Library(
       SHIPPED_CATALOG,
       railProject,
@@ -3492,7 +3488,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       };
     };
 
-    // Part A: Exact `examples/rail-32plane-512su-8x100g.dclab.json` (`131,072` servers, `524,288` cross-rack cables)
+    // Part A: Exact `examples/rail-32plane-512su-8x100g/` (`131,072` servers, `524,288` cross-rack cables)
     // on `4 × 8` (`colo_power_kw: 30000, row_blocks: 2, rows_per_block: 20, tiles_per_row: 40, row_power_kw: 2750`).
     const exampleVt = parseVirtual(railProject.topologies[0]!.source);
     const dcSpec4x8 = {

@@ -1,46 +1,78 @@
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_CATALOG_FOR_TESTS, SHIPPED_CATALOG } from './catalog-fixture';
-import { Library } from '../library/library';
-import { parseOpenedFile, serializeProject } from '../project/serializer';
-import { computeRackMetrics } from '../design/metrics';
-import { designIssues } from '../design/issues';
 import { buildRackBom } from '../bom/rack-bom';
+import { designIssues } from '../design/issues';
+import { computeRackMetrics } from '../design/metrics';
+import { Library } from '../library/library';
+import {
+  compareFolderPaths,
+  planFolderSave,
+  PROJECT_FOLDER_ENTRY,
+  PROJECT_FOLDER_SCHEMA,
+} from '../project/folder';
 import { estimateTopoBom } from '../topo/bom';
 import { streamTopoConnectionsCsv } from '../topo/connections';
 import { deviceIdProblems } from '../topo/devices';
 import { DEFAULT_OPTIONS, layoutDiagram } from '../topo/diagram';
 import { hardwareProblems, topoHardware } from '../topo/hardware';
 import { parseVirtual } from '../topo/virtual';
+import { BUILTIN_CATALOG_FOR_TESTS, SHIPPED_CATALOG } from './catalog-fixture';
+import {
+  createRawDirectory,
+  EXAMPLE_FILES_BY_REL_PATH,
+  exampleProjectDirectory,
+  listExampleFolders,
+  loadExampleFolder,
+  loadExampleProject,
+  loadProjectFromDirectory,
+  RAIL_EXAMPLE_FOLDER,
+} from './example-project';
 
-const RAW_EXAMPLES = import.meta.glob('../../../examples/**/*', {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>;
+describe('examples/*/main.dclab.json', () => {
+  const allRelPaths = [...EXAMPLE_FILES_BY_REL_PATH.keys()];
+  const exampleFolders = listExampleFolders();
 
-const EXAMPLE_BY_REL_PATH = new Map<string, string>(
-  Object.entries(RAW_EXAMPLES)
-    .map(([p, raw]) => [p.replace(/^.*\/examples\//, ''), raw] as const)
-    .sort(([a], [b]) => a.localeCompare(b)),
-);
+  it('contains examples/rail-32plane-512su-8x100g/main.dclab.json and no top-level or non-JSON stray files', () => {
+    const topLevelFiles = allRelPaths.filter((p) => !p.includes('/'));
+    expect(topLevelFiles).toEqual([]);
+    expect(allRelPaths.every((p) => p.endsWith('.json'))).toBe(true);
 
-describe('examples/*.dclab.json', () => {
-  const entries = [...EXAMPLE_BY_REL_PATH.keys()];
-  const exampleFiles = entries.filter((f) => !f.includes('/') && f.endsWith('.dclab.json'));
-
-  it('contains rail-32plane-512su-8x100g.dclab.json and no non-.dclab.json stray files', () => {
-    expect(entries).toEqual(exampleFiles);
-    expect(exampleFiles).toContain('rail-32plane-512su-8x100g.dclab.json');
+    const topLevelFolders = [...new Set(allRelPaths.map((p) => p.split('/')[0]!))].sort(
+      compareFolderPaths,
+    );
+    expect(topLevelFolders).toEqual(exampleFolders);
+    expect(exampleFolders).toContain(RAIL_EXAMPLE_FOLDER);
   });
 
-  for (const filename of exampleFiles) {
-    it(`${filename} round-trips cleanly and validates every rack design and topology with zero problems`, () => {
-      const raw = EXAMPLE_BY_REL_PATH.get(filename)!;
-      const opened = parseOpenedFile(raw);
-      expect(opened.kind).toBe('project');
-      expect(serializeProject(opened.project)).toBe(raw.trimEnd());
+  it('rejects unknown example folder names, missing files, and folders with load problems', async () => {
+    expect(() => exampleProjectDirectory('nonexistent-example')).toThrow(
+      'Example project folder not found: examples/nonexistent-example',
+    );
+    await expect(loadExampleProject('nonexistent-example')).rejects.toThrow(
+      'Example project folder not found: examples/nonexistent-example',
+    );
+    const dir = createRawDirectory({ 'main.dclab.json': '{}\n' });
+    expect(await dir.list()).toEqual(['main.dclab.json']);
+    await expect(dir.read('missing.json')).rejects.toThrow('ENOENT: missing.json');
+    await expect(loadProjectFromDirectory(dir, 'examples/broken')).rejects.toThrow(
+      'Failed to load examples/broken: main.dclab.json: expected schema "dc-lab/project@2"',
+    );
+  });
 
-      const { project } = opened;
+  for (const folderName of exampleFolders) {
+    it(`examples/${folderName} loads with zero problems, round-trips with 0 writes on an unedited save, and validates every rack design and topology`, async () => {
+      const { project, folder, problems } = await loadExampleFolder(folderName);
+      expect(problems).toEqual([]);
+      expect(folder.manifest.schema).toBe(PROJECT_FOLDER_SCHEMA);
+      expect(planFolderSave(folder, project)).toEqual([]);
+
+      const prefix = `${folderName}/`;
+      const diskDataFiles = allRelPaths
+        .filter((p) => p.startsWith(prefix))
+        .map((p) => p.slice(prefix.length))
+        .filter((p) => p !== PROJECT_FOLDER_ENTRY)
+        .sort(compareFolderPaths);
+      expect(folder.files.map((f) => f.path).sort(compareFolderPaths)).toEqual(diskDataFiles);
+
       const lib = new Library(
         BUILTIN_CATALOG_FOR_TESTS,
         project,
@@ -84,9 +116,14 @@ describe('examples/*.dclab.json', () => {
     });
   }
 
-  it('validates NVL72 800G rack designs and 32-plane 512-SU 8x100G rail topology in rail-32plane-512su-8x100g.dclab.json', () => {
-    const raw = EXAMPLE_BY_REL_PATH.get('rail-32plane-512su-8x100g.dclab.json')!;
-    const { project } = parseOpenedFile(raw);
+  it('validates NVL72 800G rack designs and 32-plane 512-SU 8x100G rail topology in examples/rail-32plane-512su-8x100g', async () => {
+    const { project, folder } = await loadExampleFolder(RAIL_EXAMPLE_FOLDER);
+    expect(folder.files.map((f) => f.path)).toEqual([
+      'devices/default.json',
+      'racks/default.json',
+      'topologies/default.json',
+    ]);
+
     const lib = new Library(
       SHIPPED_CATALOG,
       project,
