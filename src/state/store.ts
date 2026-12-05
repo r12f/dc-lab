@@ -9,7 +9,15 @@ export type AppState = ProjectSlice & UiSlice & FileSlice;
 
 export const useAppStore = create<AppState>()(
   persist(
-    (...a) => ({ ...createProjectSlice(...a), ...createUiSlice(...a), ...createFileSlice(...a) }),
+    (...a) => {
+      const projectSlice = createProjectSlice(...a);
+      return {
+        ...projectSlice,
+        ...createUiSlice(...a),
+        ...createFileSlice(...a),
+        savedProject: projectSlice.project,
+      };
+    },
     {
       // Only the open module tab survives a page reload. The project lives in its file, never in the browser:
       // a reload starts empty and the file is opened again (Open / Open ▾ recent). Same key, so the old project
