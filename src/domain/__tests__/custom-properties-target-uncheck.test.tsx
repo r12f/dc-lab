@@ -3,7 +3,7 @@ import type { Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { create } from 'zustand';
 import * as downloadMod from '../../io/download';
-import { projectFiles } from '../../io/gateway';
+import { projectFiles, setCanWriteBackOverride } from '../../io/gateway';
 import { createProjectSlice, type ProjectSlice } from '../../state/project-slice';
 import { bomToCsv } from '../bom/csv';
 import { buildRackBom } from '../bom/rack-bom';
@@ -453,10 +453,10 @@ class FakeDocument extends FakeNode {
 const savedGlobals = new Map<string, unknown>();
 let activeRoot: Root | null = null;
 let resetStoreFn: (() => void) | null = null;
-const origOpen = projectFiles.open;
-const origSave = projectFiles.save;
-const origSaveAs = projectFiles.saveAs;
-const origCanWriteBack = projectFiles.canWriteBack;
+const origOpenFile = projectFiles.openFile;
+const origPickSaveFolder = projectFiles.pickSaveFolder;
+const origLastModified = projectFiles.lastModified;
+const origWriteFolder = projectFiles.writeFolder;
 
 function installFakeDom() {
   const doc = new FakeDocument();
@@ -530,10 +530,11 @@ afterEach(async () => {
     activeRoot = null;
   }
   await new Promise((r) => setTimeout(r, 0));
-  projectFiles.open = origOpen;
-  projectFiles.save = origSave;
-  projectFiles.saveAs = origSaveAs;
-  (projectFiles as { canWriteBack: boolean }).canWriteBack = origCanWriteBack;
+  projectFiles.openFile = origOpenFile;
+  projectFiles.pickSaveFolder = origPickSaveFolder;
+  projectFiles.lastModified = origLastModified;
+  projectFiles.writeFolder = origWriteFolder;
+  setCanWriteBackOverride(undefined);
   vi.restoreAllMocks();
   if (resetStoreFn) {
     resetStoreFn();
@@ -756,11 +757,13 @@ describe('Custom properties target unchecking: stored value cleanup, standalone 
       downloads.push({ filename, text });
     });
 
-    const saveAsCalls: { suggestedName: string; text: string }[] = [];
-    (projectFiles as { canWriteBack: boolean }).canWriteBack = true;
-    projectFiles.saveAs = async (suggestedName, text) => {
-      saveAsCalls.push({ suggestedName, text });
-      return { name: suggestedName, handle: { name: suggestedName } } as never;
+    const folderWrites: { path: string; text: string }[][] = [];
+    setCanWriteBackOverride(true);
+    projectFiles.pickSaveFolder = async () => ({ kind: 'directory', name: 'saved-folder' });
+    projectFiles.lastModified = async () => undefined;
+    projectFiles.writeFolder = async (_ref, writes) => {
+      folderWrites.push([...writes]);
+      return Object.fromEntries(writes.map((w, idx) => [w.path, 1000 + idx]));
     };
 
     // Also add a device carrying a value for the same property to prove Devices values survive when Racks is unchecked.
@@ -880,13 +883,18 @@ describe('Custom properties target unchecking: stored value cleanup, standalone 
     await act(async () => {
       findButton('Save As', topbarMenu)!.dispatch('click');
     });
-    expect(saveAsCalls).toHaveLength(1);
-    const savedProject = JSON.parse(saveAsCalls[0]!.text) as Project;
-    expect(savedProject.propertyDefs).toEqual([
+    expect(folderWrites).toHaveLength(1);
+    const savedManifest = JSON.parse(
+      folderWrites[0]!.find((w) => w.path === 'main.dclab.json')!.text,
+    ) as { propertyDefs: Project['propertyDefs'] };
+    const savedItems = JSON.parse(
+      folderWrites[0]!.find((w) => w.path === 'items/default.json')!.text,
+    ) as Project['variants'];
+    expect(savedManifest.propertyDefs).toEqual([
       { id: 'property-1', name: 'Coolant Loop', appliesTo: ['device'], type: 'text', showInBom: true },
     ]);
-    expect(savedProject.variants.find((v) => v.target === 'rack')?.properties).toEqual({});
-    expect(savedProject.variants.find((v) => v.target === 'device')?.properties).toEqual({ 'property-1': 'Secondary' });
+    expect(savedItems.find((v) => v.target === 'rack')?.properties).toEqual({});
+    expect(savedItems.find((v) => v.target === 'device')?.properties).toEqual({ 'property-1': 'Secondary' });
 
     // 6. Export rack JSON omits both 'properties' and 'propertyDefs'.
     act(() => {
@@ -899,13 +907,18 @@ describe('Custom properties target unchecking: stored value cleanup, standalone 
     expect(exportedRack).not.toHaveProperty('properties');
     expect(exportedRack).not.toHaveProperty('propertyDefs');
 
-    // 7. Open the exported new-rack.json via TopBar Open -> Custom properties stays empty and Coolant Loop is not resurrected!
-    projectFiles.open = async () => ({
+    // 7. Open the exported new-rack.json via TopBar Open ▾ -> Open file… -> Custom properties stays empty and Coolant Loop is not resurrected!
+    projectFiles.openFile = async () => ({
       ref: { name: 'new-rack.json' } as never,
       text: downloads[0]!.text,
     });
+    act(() => {
+      const caret = topbarMenu.queryAll((el) => el.getAttribute('aria-label') === 'Open menu')[0]!;
+      caret.dispatch('click');
+    });
     await act(async () => {
-      findButton('Open', topbarMenu)!.dispatch('click');
+      const openFileItem = topbarMenu.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.includes('Open file…'))[0]!;
+      openFileItem.dispatch('click');
     });
 
     expect(useAppStore.getState().tab).toBe('racks');

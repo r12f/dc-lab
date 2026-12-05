@@ -1,0 +1,1247 @@
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import RAIL_EXAMPLE_RAW from './fixtures/legacy-project.dclab.json?raw';
+import { TopBar } from '../../app/top-bar';
+import { SAVE_FOLDER_UNSUPPORTED_TOOLTIP } from '../../io/fallback-gateway';
+import { adaptDirectoryHandle } from '../../io/fs-access-gateway';
+import { setCanWriteBackOverride } from '../../io/gateway';
+import { useAppStore } from '../../state/store';
+import { newDevice } from '../device/factory';
+import { DEVICE_SCHEMA } from '../device/types';
+import {
+  loadProjectFolder,
+  newProjectFolder,
+  PROJECT_FOLDER_ENTRY,
+  PROJECT_FOLDER_SCHEMA,
+} from '../project/folder';
+
+function jsonText(v: unknown): string {
+  return `${JSON.stringify(v, null, 2)}\n`;
+}
+
+function notFoundError(message: string): Error {
+  const err = new Error(message);
+  err.name = 'NotFoundError';
+  return err;
+}
+
+class FakeFsFileHandle {
+  readonly kind = 'file' as const;
+  readonly name: string;
+  private textValue: string;
+  private mtime: number;
+  private readonly onWrite?: (text: string, mtime: number) => void;
+  private readonly nextTimestamp: () => number;
+
+  constructor(
+    name: string,
+    text: string,
+    lastModified: number,
+    nextTimestamp: () => number,
+    onWrite?: (text: string, mtime: number) => void,
+  ) {
+    this.name = name;
+    this.textValue = text;
+    this.mtime = lastModified;
+    this.nextTimestamp = nextTimestamp;
+    this.onWrite = onWrite;
+  }
+
+  setExternal(text: string, lastModified = this.nextTimestamp()): void {
+    this.textValue = text;
+    this.mtime = lastModified;
+  }
+
+  peekText(): string {
+    return this.textValue;
+  }
+
+  peekLastModified(): number {
+    return this.mtime;
+  }
+
+  async isSameEntry(other: FileSystemHandle): Promise<boolean> {
+    return (other as unknown) === this;
+  }
+
+  async queryPermission(): Promise<PermissionState> {
+    return 'granted';
+  }
+
+  async requestPermission(): Promise<PermissionState> {
+    return 'granted';
+  }
+
+  async getFile(): Promise<File> {
+    const snapshotText = this.textValue;
+    const snapshotMtime = this.mtime;
+    return {
+      name: this.name,
+      lastModified: snapshotMtime,
+      text: async () => snapshotText,
+    } as unknown as File;
+  }
+
+  async createWritable(): Promise<FileSystemWritableFileStream> {
+    let buf = '';
+    return {
+      write: async (chunk: unknown) => {
+        buf += String(chunk);
+      },
+      close: async () => {
+        this.textValue = buf;
+        this.mtime = this.nextTimestamp();
+        this.onWrite?.(this.textValue, this.mtime);
+      },
+    } as unknown as FileSystemWritableFileStream;
+  }
+}
+
+export class FakeFsDirectoryHandle {
+  readonly kind = 'directory' as const;
+  readonly name: string;
+  readonly writeEvents: { path: string; text: string; lastModified: number }[];
+  private readonly dirs = new Map<string, FakeFsDirectoryHandle>();
+  private readonly files = new Map<string, FakeFsFileHandle>();
+  private readonly prefix: string;
+  private readonly nextTimestamp: () => number;
+
+  constructor(
+    name: string,
+    initialFiles: Record<string, string | { text: string; lastModified: number }> = {},
+    clockStart = 1000,
+    shared?: {
+      prefix: string;
+      writeEvents: { path: string; text: string; lastModified: number }[];
+      nextTimestamp: () => number;
+    },
+  ) {
+    this.name = name;
+    if (shared) {
+      this.prefix = shared.prefix;
+      this.writeEvents = shared.writeEvents;
+      this.nextTimestamp = shared.nextTimestamp;
+    } else {
+      let clock = clockStart;
+      this.prefix = '';
+      this.writeEvents = [];
+      this.nextTimestamp = () => {
+        clock += 10;
+        return clock;
+      };
+    }
+
+    for (const [relPath, entry] of Object.entries(initialFiles)) {
+      const text = typeof entry === 'string' ? entry : entry.text;
+      const mtime = typeof entry === 'string' ? this.nextTimestamp() : entry.lastModified;
+      this.seedFile(relPath, text, mtime);
+    }
+  }
+
+  seedFile(relPath: string, text: string, lastModified = this.nextTimestamp()): void {
+    const parts = relPath.split('/').filter(Boolean);
+    let cur: FakeFsDirectoryHandle = this;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const seg = parts[i];
+      let child = cur.dirs.get(seg);
+      if (!child) {
+        const childPrefix = cur.prefix ? `${cur.prefix}/${seg}` : seg;
+        child = new FakeFsDirectoryHandle(seg, {}, 0, {
+          prefix: childPrefix,
+          writeEvents: this.writeEvents,
+          nextTimestamp: this.nextTimestamp,
+        });
+        cur.dirs.set(seg, child);
+      }
+      cur = child;
+    }
+    const fileName = parts[parts.length - 1];
+    const fullPath = cur.prefix ? `${cur.prefix}/${fileName}` : fileName;
+    const existing = cur.files.get(fileName);
+    if (existing) {
+      existing.setExternal(text, lastModified);
+    } else {
+      cur.files.set(
+        fileName,
+        new FakeFsFileHandle(fileName, text, lastModified, this.nextTimestamp, (writtenText, mtime) => {
+          this.writeEvents.push({ path: fullPath, text: writtenText, lastModified: mtime });
+        }),
+      );
+    }
+  }
+
+  readTextSync(relPath: string): string | undefined {
+    const parts = relPath.split('/').filter(Boolean);
+    let cur: FakeFsDirectoryHandle | undefined = this;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      cur = cur?.dirs.get(parts[i]);
+    }
+    return cur?.files.get(parts[parts.length - 1])?.peekText();
+  }
+
+  snapshotFiles(): Record<string, string> {
+    const out: Record<string, string> = {};
+    const walk = (dir: FakeFsDirectoryHandle, pfx: string) => {
+      for (const [fname, fh] of dir.files.entries()) {
+        out[pfx ? `${pfx}/${fname}` : fname] = fh.peekText();
+      }
+      for (const [dname, dh] of dir.dirs.entries()) {
+        walk(dh, pfx ? `${pfx}/${dname}` : dname);
+      }
+    };
+    walk(this, '');
+    return out;
+  }
+
+  asHandle(): FileSystemDirectoryHandle {
+    return this as unknown as FileSystemDirectoryHandle;
+  }
+
+  async isSameEntry(other: FileSystemHandle): Promise<boolean> {
+    return (other as unknown) === this;
+  }
+
+  async queryPermission(): Promise<PermissionState> {
+    return 'granted';
+  }
+
+  async requestPermission(): Promise<PermissionState> {
+    return 'granted';
+  }
+
+  async *entries(): AsyncGenerator<[string, FileSystemHandle], void, undefined> {
+    for (const [name, childDir] of this.dirs.entries()) {
+      yield [name, childDir as unknown as FileSystemHandle];
+    }
+    for (const [name, childFile] of this.files.entries()) {
+      yield [name, childFile as unknown as FileSystemHandle];
+    }
+  }
+
+  [Symbol.asyncIterator](): AsyncGenerator<[string, FileSystemHandle], void, undefined> {
+    return this.entries();
+  }
+
+  async getDirectoryHandle(
+    name: string,
+    options?: FileSystemGetDirectoryOptions,
+  ): Promise<FileSystemDirectoryHandle> {
+    let child = this.dirs.get(name);
+    if (!child) {
+      if (!options?.create) throw notFoundError(`Directory not found: ${name}`);
+      const childPrefix = this.prefix ? `${this.prefix}/${name}` : name;
+      child = new FakeFsDirectoryHandle(name, {}, 0, {
+        prefix: childPrefix,
+        writeEvents: this.writeEvents,
+        nextTimestamp: this.nextTimestamp,
+      });
+      this.dirs.set(name, child);
+    }
+    return child.asHandle();
+  }
+
+  async getFileHandle(name: string, options?: FileSystemGetFileOptions): Promise<FileSystemFileHandle> {
+    let fh = this.files.get(name);
+    if (!fh) {
+      if (!options?.create) throw notFoundError(`File not found: ${name}`);
+      const fullPath = this.prefix ? `${this.prefix}/${name}` : name;
+      fh = new FakeFsFileHandle(name, '', this.nextTimestamp(), this.nextTimestamp, (writtenText, mtime) => {
+        this.writeEvents.push({ path: fullPath, text: writtenText, lastModified: mtime });
+      });
+      this.files.set(name, fh);
+    }
+    return fh as unknown as FileSystemFileHandle;
+  }
+}
+
+/** Minimal in-memory IndexedDB fake for testing recent folders & files persistence. */
+function createFakeIndexedDb(): IDBFactory {
+  const stores = new Map<string, Map<string, unknown>>();
+  return {
+    open(_name: string, _version?: number) {
+      const req: Record<string, unknown> = {
+        result: null,
+        error: null,
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+      };
+      const dbObj = {
+        createObjectStore(storeName: string) {
+          if (!stores.has(storeName)) stores.set(storeName, new Map());
+          return {};
+        },
+        transaction(storeName: string) {
+          if (!stores.has(storeName)) stores.set(storeName, new Map());
+          const map = stores.get(storeName)!;
+          const tx: Record<string, unknown> = {
+            oncomplete: null,
+            onerror: null,
+            objectStore() {
+              return {
+                get(key: string) {
+                  const getReq: Record<string, unknown> = { result: undefined, onsuccess: null, onerror: null };
+                  queueMicrotask(() => {
+                    getReq.result = map.get(key);
+                    (getReq.onsuccess as (() => void) | null)?.();
+                  });
+                  return getReq;
+                },
+                put(value: unknown, key: string) {
+                  map.set(key, value);
+                  queueMicrotask(() => {
+                    (tx.oncomplete as (() => void) | null)?.();
+                  });
+                  return {};
+                },
+              };
+            },
+          };
+          return tx;
+        },
+      };
+      req.result = dbObj;
+      queueMicrotask(() => {
+        (req.onupgradeneeded as (() => void) | null)?.();
+        (req.onsuccess as (() => void) | null)?.();
+      });
+      return req as unknown as IDBOpenDBRequest;
+    },
+  } as unknown as IDBFactory;
+}
+
+class FakeIFrameElement {}
+
+interface FakeDomEvent {
+  type: string;
+  bubbles: boolean;
+  cancelable: boolean;
+  defaultPrevented: boolean;
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  target: FakeNode;
+  srcElement: FakeNode;
+  currentTarget: FakeNode | null;
+  preventDefault(): void;
+  stopPropagation(): void;
+}
+
+type Listener = (ev: FakeDomEvent) => void;
+
+class FakeStyle {
+  private props = new Map<string, string>();
+  [key: string]: unknown;
+  setProperty(name: string, value: string | null): void {
+    if (value === null || value === '') {
+      this.props.delete(name);
+      delete this[name];
+      return;
+    }
+    const str = String(value);
+    this.props.set(name, str);
+    this[name] = str;
+  }
+  getPropertyValue(name: string): string {
+    return this.props.get(name) ?? '';
+  }
+  removeProperty(name: string): string {
+    const prev = this.getPropertyValue(name);
+    this.props.delete(name);
+    delete this[name];
+    return prev;
+  }
+}
+
+class FakeClassList {
+  private set = new Set<string>();
+  syncFrom(className: string): void {
+    this.set = new Set(className.split(/\s+/).filter(Boolean));
+  }
+  contains(token: string): boolean {
+    return this.set.has(token);
+  }
+}
+
+class FakeNode {
+  readonly nodeType: number;
+  readonly nodeName: string;
+  ownerDocument: FakeDocument;
+  parentNode: FakeNode | null = null;
+  childNodes: FakeNode[] = [];
+  private listeners = new Map<string, { fn: Listener; capture: boolean }[]>();
+
+  constructor(nodeType: number, nodeName: string, ownerDocument: FakeDocument) {
+    this.nodeType = nodeType;
+    this.nodeName = nodeName;
+    this.ownerDocument = ownerDocument;
+  }
+
+  get firstChild(): FakeNode | null {
+    return this.childNodes[0] ?? null;
+  }
+
+  get nextSibling(): FakeNode | null {
+    if (!this.parentNode) return null;
+    const idx = this.parentNode.childNodes.indexOf(this);
+    return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+  }
+
+  get textContent(): string {
+    return this.childNodes.map((c) => c.textContent).join('');
+  }
+
+  set textContent(v: string) {
+    for (const c of this.childNodes) c.parentNode = null;
+    this.childNodes = v ? [new FakeText(String(v), this.ownerDocument)] : [];
+    for (const c of this.childNodes) c.parentNode = this;
+  }
+
+  contains(other: FakeNode | null): boolean {
+    for (let cur: FakeNode | null = other; cur; cur = cur.parentNode) {
+      if (cur === this) return true;
+    }
+    return false;
+  }
+
+  appendChild<T extends FakeNode>(child: T): T {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+
+  insertBefore<T extends FakeNode>(child: T, ref: FakeNode | null): T {
+    if (!ref) return this.appendChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
+    const idx = this.childNodes.indexOf(ref);
+    child.parentNode = this;
+    if (idx < 0) this.childNodes.push(child);
+    else this.childNodes.splice(idx, 0, child);
+    return child;
+  }
+
+  removeChild<T extends FakeNode>(child: T): T {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+
+  addEventListener(type: string, fn: Listener, opts?: boolean | { capture?: boolean }): void {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+    const list = this.listeners.get(type) ?? [];
+    list.push({ fn, capture });
+    this.listeners.set(type, list);
+  }
+
+  removeEventListener(type: string, fn: Listener, opts?: boolean | { capture?: boolean }): void {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts?.capture);
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const idx = list.findIndex((l) => l.fn === fn && l.capture === capture);
+    if (idx >= 0) list.splice(idx, 1);
+  }
+
+  invokeListeners(type: string, capture: boolean, ev: FakeDomEvent): void {
+    const list = [...(this.listeners.get(type) ?? [])];
+    for (const entry of list) {
+      if (entry.capture === capture) entry.fn(ev);
+    }
+  }
+
+  dispatch(type: string, init: Partial<FakeDomEvent> = {}): FakeDomEvent {
+    const chain: FakeNode[] = [];
+    for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) chain.push(cur);
+    let stopped = false;
+    const ev: FakeDomEvent = {
+      type,
+      bubbles: init.bubbles ?? true,
+      cancelable: init.cancelable ?? true,
+      defaultPrevented: false,
+      key: init.key ?? '',
+      ctrlKey: init.ctrlKey ?? false,
+      metaKey: init.metaKey ?? false,
+      shiftKey: init.shiftKey ?? false,
+      target: this,
+      srcElement: this,
+      currentTarget: null,
+      preventDefault() {
+        if (this.cancelable) this.defaultPrevented = true;
+      },
+      stopPropagation() {
+        stopped = true;
+      },
+    };
+    for (let i = chain.length - 1; i >= 0 && !stopped; i -= 1) {
+      ev.currentTarget = chain[i];
+      chain[i].invokeListeners(type, true, ev);
+    }
+    for (let i = 0; i < chain.length && !stopped; i += 1) {
+      ev.currentTarget = chain[i];
+      chain[i].invokeListeners(type, false, ev);
+    }
+    return ev;
+  }
+}
+
+class FakeText extends FakeNode {
+  nodeValue: string;
+  constructor(value: string, ownerDocument: FakeDocument) {
+    super(3, '#text', ownerDocument);
+    this.nodeValue = value;
+  }
+  override get textContent(): string {
+    return this.nodeValue;
+  }
+  override set textContent(v: string) {
+    this.nodeValue = String(v);
+  }
+}
+
+class FakeElement extends FakeNode {
+  readonly tagName: string;
+  private _className = '';
+  readonly classList = new FakeClassList();
+  readonly style = new FakeStyle();
+  disabled = false;
+  checked = false;
+  selected = false;
+  value = '';
+  type = '';
+  accept = '';
+  webkitdirectory = false;
+  files: File[] | null = null;
+  onchange: (() => void) | null = null;
+  private attrs = new Map<string, string>();
+
+  constructor(tag: string, ownerDocument: FakeDocument, isSvg = false) {
+    const normalized = isSvg ? tag : tag.toUpperCase();
+    super(1, normalized, ownerDocument);
+    this.tagName = normalized;
+  }
+
+  get options(): FakeElement[] {
+    return this.childNodes.filter((c): c is FakeElement => c instanceof FakeElement && c.tagName === 'OPTION');
+  }
+
+  get className(): string {
+    return this._className;
+  }
+
+  set className(v: string) {
+    this._className = String(v);
+    this.classList.syncFrom(this._className);
+    this.attrs.set('class', this._className);
+  }
+
+  setAttribute(name: string, value: string): void {
+    const str = String(value);
+    this.attrs.set(name, str);
+    if (name === 'class') {
+      this._className = str;
+      this.classList.syncFrom(str);
+    } else if (name === 'disabled') {
+      this.disabled = true;
+    } else if (name === 'webkitdirectory') {
+      this.webkitdirectory = true;
+    }
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+
+  removeAttribute(name: string): void {
+    this.attrs.delete(name);
+    if (name === 'class') {
+      this._className = '';
+      this.classList.syncFrom('');
+    } else if (name === 'disabled') {
+      this.disabled = false;
+    }
+  }
+
+  click(): void {
+    this.ownerDocument.onInputClick?.(this);
+    this.dispatch('click');
+  }
+
+  queryAll(pred: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const walk = (n: FakeNode) => {
+      if (n instanceof FakeElement && pred(n)) out.push(n);
+      for (const c of n.childNodes) walk(c);
+    };
+    walk(this);
+    return out;
+  }
+}
+
+class FakeDocument extends FakeNode {
+  readonly body: FakeElement;
+  readonly documentElement: FakeElement;
+  activeElement: FakeElement | null = null;
+  readonly defaultView: Record<string, unknown>;
+  onInputClick?: (el: FakeElement) => void;
+  private winListeners = new Map<string, Listener[]>();
+
+  constructor() {
+    super(9, '#document', null as unknown as FakeDocument);
+    this.ownerDocument = this;
+    this.documentElement = new FakeElement('html', this);
+    this.body = new FakeElement('body', this);
+    this.documentElement.appendChild(this.body);
+    this.appendChild(this.documentElement);
+    const winListeners = this.winListeners;
+    this.defaultView = {
+      document: this,
+      HTMLElement: FakeElement,
+      HTMLIFrameElement: FakeIFrameElement,
+      addEventListener: (type: string, fn: Listener) => {
+        const list = winListeners.get(type) ?? [];
+        list.push(fn);
+        winListeners.set(type, list);
+      },
+      removeEventListener: (type: string, fn: Listener) => {
+        const list = winListeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      dispatchKey: (key: string, mods: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
+        const ev: FakeDomEvent = {
+          type: 'keydown',
+          bubbles: true,
+          cancelable: true,
+          defaultPrevented: false,
+          key,
+          ctrlKey: mods.ctrlKey ?? false,
+          metaKey: false,
+          shiftKey: mods.shiftKey ?? false,
+          target: this.body,
+          srcElement: this.body,
+          currentTarget: null,
+          preventDefault() {
+            this.defaultPrevented = true;
+          },
+          stopPropagation() {},
+        };
+        for (const fn of [...(winListeners.get('keydown') ?? [])]) fn(ev);
+        return ev;
+      },
+    };
+  }
+
+  createElement(tag: string): FakeElement {
+    return new FakeElement(tag, this, false);
+  }
+
+  createElementNS(_ns: string, tag: string): FakeElement {
+    return new FakeElement(tag, this, true);
+  }
+
+  createTextNode(text: string): FakeText {
+    return new FakeText(text, this);
+  }
+}
+
+let activeRoot: Root | null = null;
+const savedGlobals = new Map<string, unknown>();
+
+function installEnv(opts: { chromium: boolean } = { chromium: true }) {
+  const g = globalThis as Record<string, unknown>;
+  for (const k of [
+    'window',
+    'document',
+    'localStorage',
+    'indexedDB',
+    'confirm',
+    'alert',
+    'IS_REACT_ACT_ENVIRONMENT',
+    'HTMLElement',
+    'HTMLIFrameElement',
+  ]) {
+    if (!savedGlobals.has(k)) savedGlobals.set(k, g[k]);
+  }
+
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, String(v));
+    },
+    removeItem: (k: string) => {
+      mem.delete(k);
+    },
+    clear: () => {
+      mem.clear();
+    },
+  };
+
+  const doc = new FakeDocument();
+  const alerts: string[] = [];
+  const confirms: string[] = [];
+  let confirmResult = true;
+
+  const pickerCalls: { options?: { mode?: string } }[] = [];
+  let nextDirHandle: FakeFsDirectoryHandle | undefined;
+  let nextOpenFileHandle: FakeFsFileHandle | undefined;
+
+  if (opts.chromium) {
+    doc.defaultView.showDirectoryPicker = async (options?: { mode?: string }) => {
+      pickerCalls.push({ options });
+      if (!nextDirHandle) {
+        const abort = new Error('User aborted');
+        abort.name = 'AbortError';
+        throw abort;
+      }
+      return nextDirHandle.asHandle();
+    };
+    doc.defaultView.showOpenFilePicker = async () => {
+      if (!nextOpenFileHandle) return [];
+      return [nextOpenFileHandle as unknown as FileSystemFileHandle];
+    };
+    doc.defaultView.showSaveFilePicker = async () => {
+      throw new Error('Unexpected showSaveFilePicker call');
+    };
+    g.indexedDB = createFakeIndexedDb();
+  } else {
+    delete g.indexedDB;
+  }
+
+  doc.defaultView.localStorage = storage;
+  g.document = doc;
+  g.window = doc.defaultView;
+  g.localStorage = storage;
+  g.alert = (msg: string) => {
+    alerts.push(String(msg));
+  };
+  g.confirm = (msg: string) => {
+    confirms.push(String(msg));
+    return confirmResult;
+  };
+  g.HTMLElement = FakeElement;
+  g.HTMLIFrameElement = FakeIFrameElement;
+  g.IS_REACT_ACT_ENVIRONMENT = true;
+
+  const container = doc.createElement('div');
+  doc.body.appendChild(container);
+
+  return {
+    container,
+    doc,
+    alerts,
+    confirms,
+    pickerCalls,
+    setConfirmResult: (v: boolean) => {
+      confirmResult = v;
+    },
+    setNextDirectory: (d: FakeFsDirectoryHandle | undefined) => {
+      nextDirHandle = d;
+    },
+    setNextOpenFile: (name: string, text: string) => {
+      let ts = 5000;
+      nextOpenFileHandle = new FakeFsFileHandle(name, text, ts, () => {
+        ts += 10;
+        return ts;
+      });
+      return nextOpenFileHandle;
+    },
+  };
+}
+
+function resetStore(): void {
+  const { project, folder } = newProjectFolder();
+  useAppStore.getState().setProject(project);
+  useAppStore.getState().bindFile(undefined, useAppStore.getState().project, folder, undefined);
+}
+
+afterEach(() => {
+  if (activeRoot) {
+    act(() => {
+      activeRoot?.unmount();
+    });
+    activeRoot = null;
+  }
+  setCanWriteBackOverride(undefined);
+  vi.restoreAllMocks();
+  resetStore();
+
+  const g = globalThis as Record<string, unknown>;
+  for (const [k, v] of savedGlobals.entries()) {
+    if (v === undefined) delete g[k];
+    else g[k] = v;
+  }
+  savedGlobals.clear();
+});
+
+function buildMultiFileFolder(name = 'campus-pod'): FakeFsDirectoryHandle {
+  const sw1 = { ...newDevice('spine-sw-1'), schema: DEVICE_SCHEMA, name: 'Spine Switch 1' };
+  const sw2 = { ...newDevice('leaf-sw-1'), schema: DEVICE_SCHEMA, name: 'Leaf Switch 1' };
+  const srv1 = { ...newDevice('gpu-node-1'), schema: DEVICE_SCHEMA, name: 'GPU Node 1' };
+  const { folder: base } = newProjectFolder('Campus Pod');
+  return new FakeFsDirectoryHandle(name, {
+    [PROJECT_FOLDER_ENTRY]: jsonText(base.manifest),
+    'devices/default.json': jsonText([sw1]),
+    'devices/leaf-switches.json': jsonText([sw2]),
+    'devices/servers.json': jsonText([srv1]),
+    '.git/HEAD': 'ref: refs/heads/main\n',
+    '.git/config': '[core]\n\trepositoryformatversion = 0\n',
+  });
+}
+
+function clickButton(scope: FakeElement, label: string): void {
+  const btn = scope.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === label)[0];
+  expect(btn, `Expected button "${label}"`).toBeDefined();
+  btn.dispatch('click');
+}
+
+describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-dialog browser folder workflows', () => {
+  it('opens a folder via showDirectoryPicker({ mode: "readwrite" }), writes nothing on unedited Save, and writes only the 1 edited file on Save', async () => {
+    const env = installEnv({ chromium: true });
+    const dir = buildMultiFileFolder('campus-pod');
+    env.setNextDirectory(dir);
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+
+    expect(env.pickerCalls).toEqual([{ options: { mode: 'readwrite' } }]);
+    expect(useAppStore.getState().project.name).toBe('Campus Pod');
+    expect(useAppStore.getState().project.devices.map((d) => d.id)).toEqual([
+      'spine-sw-1',
+      'leaf-sw-1',
+      'gpu-node-1',
+    ]);
+    expect(env.container.queryAll((el) => el.classList.contains('file-name'))[0]?.textContent).toBe('campus-pod');
+    expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(0);
+
+    // 1. Open -> Save without edits writes nothing.
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(dir.writeEvents).toEqual([]);
+
+    // 2. Edit one device (`leaf-sw-1` in `devices/leaf-switches.json`) -> Save writes ONLY `devices/leaf-switches.json`.
+    act(() => {
+      useAppStore.getState().update('devices', 'leaf-sw-1', (d) => ({ ...d, name: 'Leaf Switch 1 (Updated)' }));
+    });
+    expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(1);
+
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+
+    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.json']);
+    expect(JSON.parse(dir.readTextSync('devices/leaf-switches.json')!)).toEqual([
+      expect.objectContaining({ id: 'leaf-sw-1', name: 'Leaf Switch 1 (Updated)' }),
+    ]);
+    expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(0);
+
+    // 3. Saving again immediately writes nothing (folder metadata reflects new text & lastModified).
+    dir.writeEvents.length = 0;
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(dir.writeEvents).toEqual([]);
+  });
+
+  it('triggers the conflict dialog when a target file changed on disk and writes nothing until Overwrite (and supports Cancel + Reload)', async () => {
+    const env = installEnv({ chromium: true });
+    const dir = buildMultiFileFolder('campus-pod');
+    env.setNextDirectory(dir);
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+
+    // Edit `leaf-sw-1` in memory AND modify `devices/leaf-switches.json` externally on disk.
+    act(() => {
+      useAppStore.getState().update('devices', 'leaf-sw-1', (d) => ({ ...d, name: 'In-App Leaf Edit' }));
+    });
+    const externalLeaf = { ...newDevice('leaf-sw-1'), schema: DEVICE_SCHEMA, name: 'External Disk Leaf Edit' };
+    dir.seedFile('devices/leaf-switches.json', jsonText([externalLeaf]), 99_000);
+
+    // 1. Save opens `shell.topbar.conflict-dialog` listing `devices/leaf-switches.json` and writes NOTHING.
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(dir.writeEvents).toEqual([]);
+    const dialogTitle = env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')[0];
+    expect(dialogTitle?.textContent).toBe('Files changed on disk');
+    expect(env.container.textContent).toContain('devices/leaf-switches.json');
+    expect(env.container.textContent).not.toContain('devices/servers.json');
+
+    // 2. Cancel closes the dialog without writing or discarding in-app state.
+    act(() => {
+      clickButton(env.container, 'Cancel');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
+    expect(dir.writeEvents).toEqual([]);
+    expect(useAppStore.getState().project.devices.find((d) => d.id === 'leaf-sw-1')?.name).toBe('In-App Leaf Edit');
+
+    // 3. Save again -> Overwrite flushes the planned write and updates `lastModified` metadata.
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(1);
+    expect(dir.writeEvents).toEqual([]);
+
+    await act(async () => {
+      clickButton(env.container, 'Overwrite');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
+    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.json']);
+    expect(JSON.parse(dir.readTextSync('devices/leaf-switches.json')!)[0].name).toBe('In-App Leaf Edit');
+
+    // Follow-up edit + Save now succeeds cleanly with zero conflict dialog because `lastModified` was updated.
+    dir.writeEvents.length = 0;
+    act(() => {
+      useAppStore.getState().update('devices', 'leaf-sw-1', (d) => ({ ...d, name: 'Second Clean Save' }));
+    });
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
+    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.json']);
+
+    // 4. External edit + in-app edit -> Save -> Reload re-opens the folder from disk (including newly added files).
+    dir.writeEvents.length = 0;
+    act(() => {
+      useAppStore.getState().update('devices', 'leaf-sw-1', (d) => ({ ...d, name: 'Unsaved Local' }));
+    });
+    const addedExternal = { ...newDevice('added-outside'), schema: DEVICE_SCHEMA, name: 'Added Outside App' };
+    dir.seedFile('devices/leaf-switches.json', jsonText([externalLeaf]), 120_000);
+    dir.seedFile('devices/added.json', jsonText([addedExternal]), 120_010);
+
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(1);
+
+    await act(async () => {
+      clickButton(env.container, 'Reload');
+    });
+    expect(dir.writeEvents).toEqual([]);
+    expect(useAppStore.getState().project.devices.find((d) => d.id === 'leaf-sw-1')?.name).toBe(
+      'External Disk Leaf Edit',
+    );
+    expect(useAppStore.getState().project.devices.some((d) => d.id === 'added-outside')).toBe(true);
+  });
+
+  it('reports an error when opening a folder without main.dclab.json, and shows one load-problems dialog while opening valid items', async () => {
+    const env = installEnv({ chromium: true });
+    const validFolder = buildMultiFileFolder('valid-pod');
+    env.setNextDirectory(validFolder);
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+    expect(useAppStore.getState().project.name).toBe('Campus Pod');
+
+    // 1. Folder without `main.dclab.json` shows an error message and preserves the currently open project.
+    const notAProject = new FakeFsDirectoryHandle('downloads', {
+      'notes.txt': 'hello',
+    });
+    env.setNextDirectory(notAProject);
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+    expect(env.alerts).toHaveLength(1);
+    expect(env.alerts[0]).toContain(PROJECT_FOLDER_ENTRY);
+    expect(useAppStore.getState().project.name).toBe('Campus Pod');
+    expect(useAppStore.getState().file?.name).toBe('valid-pod');
+
+    // 2. Folder with `main.dclab.json` + broken/duplicate files opens valid items and shows one problems dialog (file + message).
+    const { folder: base } = newProjectFolder('Partial Cluster');
+    const goodDev = { ...newDevice('good-sw'), schema: DEVICE_SCHEMA, name: 'Good Switch' };
+    const partialDir = new FakeFsDirectoryHandle('partial-cluster', {
+      [PROJECT_FOLDER_ENTRY]: jsonText(base.manifest),
+      'devices/good.json': jsonText([goodDev]),
+      'devices/broken.json': '{ invalid json',
+      'devices/dup.json': jsonText([goodDev]),
+    });
+    env.setNextDirectory(partialDir);
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+
+    expect(useAppStore.getState().project.name).toBe('Partial Cluster');
+    expect(useAppStore.getState().project.devices.map((d) => d.id)).toEqual(['good-sw']);
+    const problemsHeading = env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')[0];
+    expect(problemsHeading?.textContent).toBe('Project load problems');
+    expect(env.container.textContent).toContain('devices/broken.json');
+    expect(env.container.textContent).toContain('devices/dup.json');
+    expect(env.container.textContent).toContain('Duplicate id "good-sw"');
+
+    act(() => {
+      clickButton(env.container, 'OK');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')).toHaveLength(0);
+    expect(useAppStore.getState().project.devices.map((d) => d.id)).toEqual(['good-sw']);
+  });
+
+  it('asks before overwriting when Save As picks a folder that already contains main.dclab.json, then writes and binds on confirm', async () => {
+    const env = installEnv({ chromium: true });
+    const sourceDir = buildMultiFileFolder('source-pod');
+    env.setNextDirectory(sourceDir);
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+
+    const existingTarget = new FakeFsDirectoryHandle('existing-target', {
+      [PROJECT_FOLDER_ENTRY]: jsonText({ schema: PROJECT_FOLDER_SCHEMA, name: 'Old Target' }),
+    });
+    existingTarget.writeEvents.length = 0;
+    env.setNextDirectory(existingTarget);
+
+    // 1. Declining confirmation writes nothing and keeps `source-pod` bound.
+    env.setConfirmResult(false);
+    await act(async () => {
+      clickButton(env.container, 'Save As');
+    });
+    expect(env.confirms).toHaveLength(1);
+    expect(env.confirms[0]).toContain(PROJECT_FOLDER_ENTRY);
+    expect(existingTarget.writeEvents).toEqual([]);
+    expect(useAppStore.getState().file?.name).toBe('source-pod');
+
+    // 2. Accepting confirmation writes the whole project and binds to `existing-target`.
+    env.setConfirmResult(true);
+    await act(async () => {
+      clickButton(env.container, 'Save As');
+    });
+    expect(env.confirms).toHaveLength(2);
+    expect(existingTarget.writeEvents.map((w) => w.path)).toEqual([
+      PROJECT_FOLDER_ENTRY,
+      'devices/default.json',
+      'devices/leaf-switches.json',
+      'devices/servers.json',
+    ]);
+    expect(useAppStore.getState().file?.name).toBe('existing-target');
+  });
+
+  it('opens legacy dc-lab/project@1 via Open file…, converts on Save into nested subdirectories, loads back deep-equal, and remembers both folders and files in Recent', async () => {
+    const env = installEnv({ chromium: true });
+    env.setNextOpenFile('rail-32plane-512su-8x100g.dclab.json', RAIL_EXAMPLE_RAW);
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    // Open `examples/rail-32plane-512su-8x100g.dclab.json` via `Open ▾ -> Open file…`.
+    act(() => {
+      const caret = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Open menu')[0]!;
+      caret.dispatch('click');
+    });
+    await act(async () => {
+      const openFileItem = env.container.queryAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent.includes('Open file…'),
+      )[0]!;
+      openFileItem.dispatch('click');
+    });
+
+    const openedLegacyProject = useAppStore.getState().project;
+    expect(useAppStore.getState().file).toBeUndefined();
+    expect(useAppStore.getState().folder).toBeUndefined();
+    expect(openedLegacyProject.topologies.length).toBeGreaterThan(0);
+
+    // Save behaves like Save As: picks an empty folder, creates subdirectories, writes `project@2`, and binds to it.
+    const convertedFolder = new FakeFsDirectoryHandle('rail-converted');
+    env.setNextDirectory(convertedFolder);
+
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+
+    expect(useAppStore.getState().file?.name).toBe('rail-converted');
+    expect(convertedFolder.writeEvents.some((w) => w.path === PROJECT_FOLDER_ENTRY)).toBe(true);
+    expect(convertedFolder.writeEvents.some((w) => w.path === 'devices/default.json')).toBe(true);
+    expect(convertedFolder.writeEvents.some((w) => w.path === 'topologies/default.json')).toBe(true);
+
+    // Loading the written folder back via `loadProjectFolder` produces a deep-equal `Project` with 0 problems.
+    const reloaded = await loadProjectFolder(adaptDirectoryHandle(convertedFolder.asHandle()));
+    expect(reloaded.problems).toEqual([]);
+    expect(reloaded.project).toEqual(openedLegacyProject);
+
+    // Recent menu holds both the converted folder (`rail-converted/`) and the legacy file (`rail-32plane-512su-8x100g.dclab.json`).
+    await act(async () => {
+      const caret = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Open menu')[0]!;
+      caret.dispatch('click');
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    const menuItems = env.container
+      .queryAll((el) => el.classList.contains('dropdown-item'))
+      .map((el) => el.textContent);
+    expect(menuItems.some((t) => t.includes('rail-converted/'))).toBe(true);
+    expect(menuItems.some((t) => t.includes('rail-32plane-512su-8x100g.dclab.json'))).toBe(true);
+  });
+
+  it('starts New from newProjectFolder (first Save asks for a folder), re-evaluates globs on Reload, and keeps renamed item IDs in their original file', async () => {
+    const env = installEnv({ chromium: true });
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    // 1. New project starts from `newProjectFolder`; first Save asks for a folder.
+    act(() => {
+      clickButton(env.container, 'New');
+      useAppStore.getState().upsert('devices', newDevice('first-dev'));
+    });
+    expect(useAppStore.getState().file).toBeUndefined();
+    expect(useAppStore.getState().folder?.manifest.schema).toBe(PROJECT_FOLDER_SCHEMA);
+
+    const newTarget = new FakeFsDirectoryHandle('fresh-project');
+    env.setNextDirectory(newTarget);
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(env.pickerCalls).toHaveLength(1);
+    expect(newTarget.writeEvents.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY, 'devices/default.json']);
+    expect(useAppStore.getState().file?.name).toBe('fresh-project');
+
+    // 2. Open a multi-file folder, rename an item ID in `devices/leaf-switches.json`, and Save -> stays in `devices/leaf-switches.json`.
+    const multiDir = buildMultiFileFolder('rename-pod');
+    env.setNextDirectory(multiDir);
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+
+    act(() => {
+      useAppStore.getState().renameItem('devices', 'leaf-sw-1', 'leaf-sw-renamed');
+    });
+    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-renamed']).toBe('devices/leaf-switches.json');
+
+    // Undo / Redo also preserves `itemFiles` mapping.
+    act(() => {
+      useAppStore.getState().undo();
+    });
+    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-1']).toBe('devices/leaf-switches.json');
+    act(() => {
+      useAppStore.getState().redo();
+    });
+    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-renamed']).toBe('devices/leaf-switches.json');
+
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(multiDir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.json']);
+    expect(JSON.parse(multiDir.readTextSync('devices/leaf-switches.json')!)).toEqual([
+      expect.objectContaining({ id: 'leaf-sw-renamed' }),
+    ]);
+    expect(JSON.parse(multiDir.readTextSync('devices/default.json')!).map((d: { id: string }) => d.id)).toEqual([
+      'spine-sw-1',
+    ]);
+
+    // 3. Reload (`⟳`) re-evaluates all globs so files added outside the app appear.
+    const hotAdded = { ...newDevice('hot-added-tor'), schema: DEVICE_SCHEMA, name: 'Hot Added ToR' };
+    multiDir.seedFile('devices/tor-extra.json', jsonText([hotAdded]), 88_000);
+
+    const reloadBtn = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]!;
+    expect(reloadBtn.disabled).toBe(false);
+    await act(async () => {
+      reloadBtn.dispatch('click');
+    });
+    expect(useAppStore.getState().project.devices.map((d) => d.id)).toContain('hot-added-tor');
+  });
+
+  it('renders Save and Save As disabled with tooltip in Firefox / Safari fallback (SSR) and opens folders read-only via webkitdirectory', async () => {
+    // 1. Pure SSR (no `window.showDirectoryPicker`): Save and Save As render disabled with exact tooltip.
+    const ssrHtml = renderToStaticMarkup(<TopBar />);
+    expect(ssrHtml).toMatch(
+      new RegExp(
+        `<button[^>]*disabled=""[^>]*title="${SAVE_FOLDER_UNSUPPORTED_TOOLTIP}"[^>]*>Save</button>`,
+      ),
+    );
+    expect(ssrHtml).toMatch(
+      new RegExp(
+        `<button[^>]*disabled=""[^>]*title="${SAVE_FOLDER_UNSUPPORTED_TOOLTIP}"[^>]*>Save As</button>`,
+      ),
+    );
+
+    // 2. Interactive Firefox / Safari fallback: Open uses `<input type="file" webkitdirectory>` read-only.
+    const env = installEnv({ chromium: false });
+    const { folder: base } = newProjectFolder('Firefox Readonly Cluster');
+    const ffDev = { ...newDevice('ff-switch'), schema: DEVICE_SCHEMA, name: 'Firefox Switch' };
+
+    let sawWebkitDirectory = false;
+    env.doc.onInputClick = (input) => {
+      if (input.tagName === 'INPUT' && input.type === 'file' && input.webkitdirectory) {
+        sawWebkitDirectory = true;
+        input.files = [
+          {
+            name: PROJECT_FOLDER_ENTRY,
+            webkitRelativePath: `ff-folder/${PROJECT_FOLDER_ENTRY}`,
+            lastModified: 1000,
+            text: async () => jsonText(base.manifest),
+          } as unknown as File,
+          {
+            name: 'default.json',
+            webkitRelativePath: 'ff-folder/devices/default.json',
+            lastModified: 1010,
+            text: async () => jsonText([ffDev]),
+          } as unknown as File,
+        ];
+        input.onchange?.();
+      }
+    };
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    const saveBtn = env.container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Save')[0]!;
+    const saveAsBtn = env.container.queryAll(
+      (el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Save As',
+    )[0]!;
+    expect(saveBtn.disabled).toBe(true);
+    expect(saveBtn.getAttribute('title')).toBe(SAVE_FOLDER_UNSUPPORTED_TOOLTIP);
+    expect(saveAsBtn.disabled).toBe(true);
+    expect(saveAsBtn.getAttribute('title')).toBe(SAVE_FOLDER_UNSUPPORTED_TOOLTIP);
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+
+    expect(sawWebkitDirectory).toBe(true);
+    expect(useAppStore.getState().project.name).toBe('Firefox Readonly Cluster');
+    expect(useAppStore.getState().project.devices.map((d) => d.id)).toEqual(['ff-switch']);
+    expect(env.container.queryAll((el) => el.classList.contains('file-name'))[0]?.textContent).toBe('ff-folder');
+    expect(env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]?.disabled).toBe(true);
+    expect(saveBtn.disabled).toBe(true);
+  });
+});

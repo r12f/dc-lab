@@ -129,7 +129,9 @@ Human chat inputs follow the forgiving `.`-separated pattern:
 | Chat Shorthand (`聊天速记`) | Canonical Path (`标准 Path`) | Target UI Element |
 |---|---|---|
 | `顶栏.板块栏` / `topbar.tabs` | `shell.topbar.tabs` | Global module switcher buttons |
-| `顶栏.文件栏` / `顶栏.保存` | `shell.topbar.project` | Project name, file status & `New / Open / Save / Save As` |
+| `顶栏.文件栏` / `顶栏.保存` | `shell.topbar.project` | Project name, folder status & `New / Open / Reload / Save / Save As` |
+| `顶栏.打开菜单` / `topbar.open-menu` | `shell.topbar.open-menu` | `Open ▾` menu (`Open folder…`, `Open file…`, recent folders & files) |
+| `顶栏.冲突弹窗` / `topbar.conflict-dialog` | `shell.topbar.conflict-dialog` | Save conflict (`Reload` / `Overwrite` / `Cancel`) & folder load-problems dialogs |
 | `顶栏.主题` / `topbar.theme` | `shell.topbar.theme` | Light / Dark / System & style theme `<select>` |
 | `devices.左栏` / `设备.左栏` | `devices.left.tree` | Devices category & item tree |
 | `devices.右栏.general` / `设备.右栏.通用` | `devices.right.general` | Device `General` form (`Repeatable`, dimensions, power) |
@@ -165,7 +167,9 @@ Every row below is machine-checked by `src/domain/__tests__/ui-map-sync.test.ts`
 |---|---|---|---|---|
 | `shell.topbar.brand` | `顶栏.品牌`, `topbar.brand` | `src/app/top-bar.tsx` | `className="brand"` (`DC Lab`) | App title badge / 左上应用标题 |
 | `shell.topbar.tabs` | `顶栏.板块栏`, `topbar.tabs` | `src/app/top-bar.tsx` (`src/app/modules.ts`) | `className="tabs"` (`MODULES`) | Module switcher tabs / 六大板块切换栏 |
-| `shell.topbar.project` | `顶栏.文件栏`, `topbar.project` | `src/app/project-menu.tsx` (`src/app/recent-files-menu.tsx`) | `className="project-menu"` (`aria-label="Reload"`) | Project name, file state & New/Open/Save/Save As / 项目文件操作栏 |
+| `shell.topbar.project` | `顶栏.文件栏`, `topbar.project` | `src/app/project-menu.tsx` (`src/app/use-project-file.ts`) | `className="project-menu"` (`aria-label="Reload"`) | Project name, folder state & New/Open folder/Reload/Save/Save As / 项目名称、目录状态与新建/打开项目目录/重载/保存操作栏 |
+| `shell.topbar.open-menu` | `顶栏.打开菜单`, `topbar.open-menu` | `src/app/recent-files-menu.tsx` | `Open folder…` + `Open file…` | `Open ▾` dropdown (`Open folder…`, `Open file…` & recent folders/files) / 打开下拉菜单（打开项目目录、单文件与最近记录） |
+| `shell.topbar.conflict-dialog` | `顶栏.冲突弹窗`, `topbar.conflict-dialog` | `src/app/project-folder-dialogs.tsx` | `id="save-conflict-title"` + `id="folder-problems-title"` | Save conflict dialog (Reload / Overwrite / Cancel) & folder load-problems dialog / 保存文件冲突弹窗与目录加载报错弹窗 |
 | `shell.topbar.theme` | `顶栏.主题`, `topbar.theme` | `src/app/theme-picker.tsx` | `className="theme-picker"` | Theme selector (Light/Dark/System & palettes) / 主题选择器 |
 | `devices.left.header` | `devices.左栏.标题`, `设备.左栏.新建` | `src/features/devices/devices-module.tsx` (`src/features/devices/new-device-menu.tsx`, `src/ui/sidebar.tsx`) | `title="Devices"` + `className="sidebar-head"` | Devices sidebar header, `+ New` menu, Duplicate & Delete / 设备左栏头部与新建菜单 |
 | `devices.left.filter` | `devices.左栏.搜索`, `设备.左栏.过滤` | `src/features/devices/devices-module.tsx` (`src/ui/sidebar.tsx`) | `title="Devices"` + `className="sidebar-filter"` | Devices filter box & Expand/Collapse all / 设备目录过滤栏 |

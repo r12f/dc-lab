@@ -441,7 +441,7 @@ function buildWiredLayout(id: string, name: string): DcLayout {
 
 let activeRoot: Root | null = null;
 const savedGlobals = new Map<string, unknown>();
-const origGatewayOpen = projectFiles.open;
+const origGatewayOpenFile = projectFiles.openFile;
 
 function installFakeDom(): FakeElement {
   const g = globalThis as Record<string, unknown>;
@@ -476,7 +476,7 @@ afterEach(() => {
     });
     activeRoot = null;
   }
-  projectFiles.open = origGatewayOpen;
+  projectFiles.openFile = origGatewayOpenFile;
   useTraces.getState().clear();
   useTraces.getState().setHidePass(false);
   useAppStore.getState().setProject(emptyProject());
@@ -666,15 +666,20 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
       rackDesigns: [torRack],
       layouts: [campusBLayout],
     };
-    projectFiles.open = async () => ({
+    projectFiles.openFile = async () => ({
       ref: { name: 'campus-b.dclab.json' },
       text: serializeProject(campusBProject),
     });
 
+    act(() => {
+      const topbar = container.queryAll((el) => el.classList.contains('project-menu'))[0];
+      const caret = topbar.queryAll((el) => el.getAttribute('aria-label') === 'Open menu')[0];
+      caret.dispatch('click');
+    });
     await act(async () => {
       const topbar = container.queryAll((el) => el.classList.contains('project-menu'))[0];
-      const openBtn = topbar.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Open')[0];
-      openBtn.dispatch('click');
+      const openFileBtn = topbar.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.includes('Open file…'))[0];
+      openFileBtn.dispatch('click');
     });
 
     expect(useAppStore.getState().project.name).toBe('Campus B');

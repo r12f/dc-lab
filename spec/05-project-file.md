@@ -129,18 +129,35 @@ Single-file JSON projects (`*.dclab.json`) use schema `dc-lab/project@1`:
 `projectToFolder(project)` converts a `dc-lab/project@1` project into a `dc-lab/project@2` folder (`main.dclab.json`
 plus `<section>/default.json` for every non-empty section).
 
-- **Open** replaces the current project and remembers the chosen file.
-- **Save** writes back to the remembered file. With no file yet (new project) Save behaves like Save As.
-- **Save As** asks for a file location and name, writes there, and remembers it.
-- **⟳ Reload** (next to Open ▾, Ctrl+R): re-reads the open file from disk after editing it outside the app and
-  replaces the project with it (no prompt); disabled until a file is open.
-- Ctrl+S = Save, Ctrl+Shift+S = Save As, Ctrl+O = Open, Ctrl+R = Reload (Ctrl+Shift+R still reloads the page). The current file name is shown in the top bar.
-- File access uses the browser File System Access API (Chrome / Edge). Browsers without it
-  (Firefox, Safari) fall back to opening with an upload dialog and saving as a download.
-- **Open** is a clean start: the current project (and its unsaved changes) is replaced by the file, with no
-  prompt; Save then writes to that file. There is no Import (merge) action.
+## Opening, saving, reloading, and browser support
+
+- **New** starts an empty `dc-lab/project@2` folder in memory (`newProjectFolder`); the first **Save** asks for a folder.
+- **Open** (`Ctrl+O`, or **Open ▾ › Open folder…**) picks a project folder, replaces the current project (clean start, no
+  prompt), binds the folder, and remembers its directory handle in IndexedDB. A folder without `main.dclab.json` shows an
+  error message without replacing the open project. Any load problems (`file` + `message`) are shown together in one
+  dialog while the project opens with the items that loaded.
+- **Open ▾ › Open file…** opens a legacy `dc-lab/project@1` file or standalone item JSON (`dc-lab/device@1`,
+  `dc-lab/rack@1`, `dc-lab/optic@1`, `dc-lab/cable@1`, etc.) without binding a folder. **Save** on an opened
+  `dc-lab/project@1` or standalone item file behaves like **Save As** (folder picker + `projectToFolder`), converting
+  and binding the project to the chosen folder.
+- **Open ▾ › Recent** keeps up to 10 recently used project folders (`FileSystemDirectoryHandle`) and legacy
+  `dc-lab/project@1` files (`FileSystemFileHandle`) in IndexedDB, newest first.
+- **Save** (`Ctrl+S`) writes only `planFolderSave(folder, project)`'s changed files (creating missing subdirectories as
+  needed) and updates `folder` metadata with the new texts and `lastModified` timestamps. Before writing, every file
+  about to be written whose on-disk `lastModified` differs from the loaded one is listed in the conflict dialog
+  (**Reload** to re-open the folder, **Overwrite**, **Cancel**). With no bound folder yet, **Save** behaves like
+  **Save As**.
+- **Save As** (`Ctrl+Shift+S`) picks a folder; if it already contains `main.dclab.json`, DC Lab asks for confirmation
+  before overwriting, writes the whole project (`projectToFolder` or the current manifest), and binds to the new folder.
+- **⟳ Reload** (next to `Open ▾`, `Ctrl+R`, while `Ctrl+Shift+R` still reloads the page): re-reads the bound project
+  folder from disk (re-evaluating all globs so files added, edited, or removed outside the app appear) and replaces the
+  project with it (no prompt); disabled until a writable folder is open. The bound folder name is shown in the top bar.
+- **Browser support:** Chrome and Edge use the File System Access API (`showDirectoryPicker({ mode: 'readwrite' })` and
+  `showOpenFilePicker`). Firefox and Safari open folders read-only via `<input type="file" webkitdirectory>` (and single
+  JSON files via `<input type="file">`); **Save** and **Save As** are disabled with the tooltip
+  `Saving a project folder needs Chrome or Edge`.
 - The project is never stored in the browser (no `localStorage` autosave): a page reload starts with an empty
-  project and the file is opened again (Open / Open ▾ recent). Only the open module tab survives a reload.
+  project and the folder or file is opened again (`Open` / `Open ▾`). Only the open module tab survives a reload.
   While there are unsaved changes, leaving or reloading the page asks for confirmation.
 
 `hiddenBuiltins` is kept for file compatibility and always loads empty: built-in items cannot be deleted, and
