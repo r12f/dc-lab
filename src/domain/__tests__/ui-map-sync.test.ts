@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { MODULES } from '../../app/modules';
 
 const rawRepoFiles = import.meta.glob(
-  ['../../../README.md', '../../../spec/**/*.md', '../../../docs/agents/*.md', '../../**/*.{ts,tsx}', '../../../src/styles/*.css'],
+  ['../../../README.md', '../../../spec/**/*.md', '../../../AGENT.md', '../../**/*.{ts,tsx}', '../../../src/styles/*.css'],
   { query: '?raw', import: 'default', eager: true },
 ) as Record<string, string>;
 
@@ -458,8 +458,8 @@ describe('spec/app/ui-map.md canonical path bijection, module coverage, and sour
     expect(markdown).toContain('topo.bottom (底栏)');
   });
 
-  it('features spec/app/ui-map.md prominently near the top of README.md, spec/README.md, and docs/agents/domain.md', () => {
-    for (const rel of ['README.md', 'spec/README.md', 'docs/agents/domain.md']) {
+  it('features spec/app/ui-map.md prominently near the top of README.md, spec/README.md, and AGENT.md', () => {
+    for (const rel of ['README.md', 'spec/README.md', 'AGENT.md']) {
       const content = REPO_FILES.get(rel) ?? '';
       expect(content.length, `missing ${rel}`).toBeGreaterThan(0);
       const topLines = content.split(/\r?\n/).slice(0, 15).join('\n');

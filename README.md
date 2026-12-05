@@ -6,15 +6,80 @@
   </picture>
 </h1>
 
-Data center prototyping in the browser across three integration levels — **L10** (Devices, Optics & Cables), **L11** (Racks, Rack Designer), and **L12** (DC Layout, Topo Builder).
+DC Lab is a browser-based prototyping tool for data center architects, network engineers, and infrastructure teams. Design hardware catalogs, rack elevations, multi-plane network topologies, and colocation floor plans from plain YAML project folders with no backend server.
 
-- **Frontend UI Map (`标准 Path` + 中文聊天速记)**: [spec/app/ui-map.md](spec/app/ui-map.md) — canonical 1-to-1 UI paths (e.g. `topo.left-bottom.port-pools`) and bilingual chat shorthands (e.g. `topo.左下.port pools`).
-- **System Overview & Module Specs**: [spec/README.md](spec/README.md)
-- **Example Projects**: [examples/](examples/) — `dc-lab/project@2` YAML project folders (`main.dclab.yaml`, per-section catalog YAML files, and per-design YAML files for racks, layouts, and topologies), including the NVL72 `800G` 32-plane, 512-SU `8x100G` rail-optimized cluster with L11 compute, `T0`/`T1` switch, and `CDU` rack designs alongside the L12 topology ([examples/rail-32plane-512su-8x100g/](examples/rail-32plane-512su-8x100g/)).
+- **Live demo**: [https://r12f.com/dc-lab/](https://r12f.com/dc-lab/)
+- **Documentation**: [spec/README.md](spec/README.md) (module specs), [spec/app/ui-map.md](spec/app/ui-map.md) (UI path map), and [AGENT.md](AGENT.md) (coding agent guide)
+
+## Workflow
+
+DC Lab organizes physical infrastructure across three integration levels. Every level feeds into the next and shares the same project catalog and bill of materials. The screenshots below come from the live demo with the bundled 512-SU example project ([examples/rail-32plane-512su-8x100g/](examples/rail-32plane-512su-8x100g/)).
+
+### L10 devices, optics, and cables
+
+Define chassis dimensions, power, weight, port groups, front and rear faceplates, transceivers, and cables, or start from the built-in catalog.
+
+![L10 Devices module showing a 1RU liquid-cooled compute tray faceplate and properties](docs/images/l10-devices.png)
+
+### L11 rack designer
+
+Place L10 devices into L11 rack frames, route intra-rack cables, inspect front and rear elevations, and track rack power, weight, RU utilization, and per-rack BOMs.
+
+![L11 Rack Designer showing front and rear elevations, cabling, and BOM for a 48RU compute rack](docs/images/l11-rack-designer.png)
+
+### L12 topo builder
+
+Describe large-scale fabrics in a YAML topology DSL, compile port pools and rail connectivity, inspect sliced multi-plane views, and generate a virtual BOM across hundreds of scalable units.
+
+![L12 Topo Builder showing the 32-plane 512-SU YAML DSL, fabric diagram, and virtual BOM](docs/images/l12-topo-builder.png)
+
+### L12 DC layout
+
+Generate a colocation floor plan from a compiled topology or edit rows directly. Inspect rack placement, hot and cold aisles, rack-to-rack cabling, power and weight totals, and the site BOM.
+
+![L12 DC Layout showing the generated 512-SU colo floor plan with rows, aisles, and colo summary](docs/images/l12-dc-layout.png)
+
+## Quick start
+
+1. Clone this repository if you want to open the bundled example project locally.
+2. Open the live demo at [https://r12f.com/dc-lab/](https://r12f.com/dc-lab/).
+3. Click **Open** in the top bar and select `examples/rail-32plane-512su-8x100g/`.
+4. Switch across **Devices**, **Rack Designer**, **Topo Builder**, and **DC Layout** in the top bar to inspect the 512-SU project. In **Topo Builder**, click **Generate Layout** to build the 20,992-rack floor plan in **DC Layout**.
+
+Saving a project folder needs Chrome or Edge (File System Access API). Other browsers such as Firefox and Safari can still open project folders read-only and edit designs in memory.
+
+## Project folder format
+
+Projects use the `dc-lab/project@2` YAML folder layout so designs stay readable and diffable in Git:
+
+```text
+my-project/
+├── main.dclab.yaml          # project metadata and entry manifest
+├── devices/                 # custom L10 device definitions
+├── optics/                  # custom L10 transceiver definitions
+├── cables/                  # custom L10 cable definitions
+├── rack_frames/             # custom L11 rack frame definitions
+├── items/                   # custom catalog item variants
+├── racks/                   # L11 rack designs (one YAML file per rack)
+├── layouts/                 # L12 DC floor plan layouts
+└── topologies/              # L12 topology DSL files
+```
+
+Read [spec/project/project-folder.md](spec/project/project-folder.md) for the full folder contract, autosave merge behavior, and file schemas.
+
+## Local development
+
+Prerequisites: Node.js 22 or newer and npm.
 
 ```sh
-npm install
-npm run dev      # local browser
-npm test         # domain tests
-npm run build    # dist/ for GitHub Pages
+npm install      # install dependencies and enable .githooks/pre-commit
+npm run dev      # start the local dev server at http://localhost:5199
+npm run check    # run lint, typecheck, and the full Vitest suite
+npm run build    # typecheck and build dist/ for static hosting
 ```
+
+## Documentation
+
+- [spec/README.md](spec/README.md): system overview and index of all L10, L11, L12, project, and app specs.
+- [spec/app/ui-map.md](spec/app/ui-map.md): canonical UI paths and bilingual chat shorthands.
+- [AGENT.md](AGENT.md): repository map, spec-first rules, performance requirements, and test conventions for coding agents.
