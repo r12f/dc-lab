@@ -69,7 +69,7 @@ function PaletteTree({ node, depth, q, closed, designById, picked, onToggle, onP
             onClick={() => onPickItem(on ? undefined : d.id)}
             title="Drag onto a row tile, or select tiles on the plan, click here and Assign">
             <span className="caret" />
-            <span className="sidebar-item-name">{`${d.abbr} · ${d.name}`}</span>
+            <span className="sidebar-item-name">{`${d.abbr} · ${d.name.trim() || d.id}`}</span>
             <span className="badge">{i.badge}</span>
           </div>
         );
@@ -91,7 +91,7 @@ export function RackPalette({ lib, designs, picked, onPick, freeTiles, onAssign 
     () =>
       designs.map((d) => ({
         id: d.id,
-        name: d.name,
+        name: d.name.trim() || d.id,
         path: [
           lib.racks.get(d.templateId)?.name ??
             (d.templateId ? `${d.templateId} (missing)` : 'Missing rack template'),

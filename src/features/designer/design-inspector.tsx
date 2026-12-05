@@ -3,6 +3,7 @@ import type { RackDesign } from '../../domain/design/types';
 import { Button } from '../../ui/button';
 import { Tabs } from '../../ui/tabs';
 import { Section, SelectField, TextField } from '../../ui/fields';
+import { ItemIdField } from '../../ui/item-id-field';
 import { ItemSource } from '../../ui/item-source';
 import { ABBR_MAX, abbrProblem } from '../../domain/design/abbr';
 import { isUnmountedPlacement } from '../../domain/design/placement';
@@ -25,9 +26,10 @@ interface Props {
   cableId?: string;
   onSelectCable(id: string | undefined): void;
   onError(message: string | undefined): void;
+  onRenameId?(oldId: string, newId: string): void;
 }
 
-export function DesignInspector({ lib, design, editor, placementId, onSelectPlacement, tab, onTabChange, cableId, onSelectCable, onError }: Props) {
+export function DesignInspector({ lib, design, editor, placementId, onSelectPlacement, tab, onTabChange, cableId, onSelectCable, onError, onRenameId }: Props) {
   const placement = design.placements.find((p) => p.id === placementId);
   const unmounted = design.placements.filter((p) => isUnmountedPlacement(lib, design, p));
   const racks = orderedRackTemplatesForNewDesign(lib.racks.items());
@@ -41,8 +43,9 @@ export function DesignInspector({ lib, design, editor, placementId, onSelectPlac
   return (
     <div className="inspector-inner">
       <ItemSource section="racks" itemId={design.id} />
+      <ItemIdField itemKey="rackDesigns" itemId={design.id} onRenamed={onRenameId} />
       <div className="row2">
-        <TextField label="Design name" value={design.name} onChange={editor.rename} />
+        <TextField label="Name" value={design.name} onChange={editor.rename} />
         <TextField label={`Abbreviation (≤ ${ABBR_MAX})`} value={design.abbr} onChange={editor.setAbbr} />
       </div>
       {abbrProblem(design.abbr) && <p className="error">{abbrProblem(design.abbr)}</p>}

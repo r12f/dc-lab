@@ -320,7 +320,13 @@ export function TopoModule() {
   const lastValidSourceByTopoRef = useRef<
     Map<string, { lastValid?: string; lastValidGroups?: string; lastSeen: string }>
   >(new Map());
+  const renamedTopoIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
+    if (renamedTopoIdRef.current !== undefined && renamedTopoIdRef.current === selectedId) {
+      renamedTopoIdRef.current = undefined;
+      return;
+    }
+    renamedTopoIdRef.current = undefined;
     setSelection(undefined);
     setGenerateOpen(false);
   }, [selectedId]);
@@ -568,6 +574,23 @@ export function TopoModule() {
     [],
   );
 
+  const handleRenameTopoId = useCallback((oldId: string, newId: string) => {
+    renamedTopoIdRef.current = newId;
+    const epoch = useAppStore.getState().projectEpoch;
+    const oldKey = `${epoch}:${oldId}`;
+    const newKey = `${epoch}:${newId}`;
+    const tracked = lastValidSourceByTopoRef.current.get(oldKey);
+    if (tracked) {
+      lastValidSourceByTopoRef.current.delete(oldKey);
+      lastValidSourceByTopoRef.current.set(newKey, tracked);
+    }
+    setPartitionByTopo((prev) => {
+      if (!Object.hasOwn(prev, oldKey)) return prev;
+      const { [oldKey]: map, ...rest } = prev;
+      return { ...rest, [newKey]: map };
+    });
+  }, []);
+
   const handleEditorChange = useCallback((v: string) => setSource(v), [setSource]);
   const handleToggleCode = useCallback(() => togglePane('topoCode'), [togglePane]);
 
@@ -684,7 +707,7 @@ export function TopoModule() {
           title="Topologies"
           filterable
           selectedId={selectedId}
-          items={topologies.map((t) => ({ id: t.id, name: t.name, path: [], keywords: t.source.slice(0, 400) }))}
+          items={topologies.map((t) => ({ id: t.id, name: t.name.trim() || t.id, path: [], keywords: t.source.slice(0, 400) }))}
           onSelect={(id) => select('topo', id)}
           onNew={create}
           onDuplicate={duplicate}
@@ -723,6 +746,7 @@ export function TopoModule() {
                 onSelect={setSelection}
                 onSource={setSource}
                 onPartitionRename={handlePartitionRename}
+                onRenameId={handleRenameTopoId}
               />
             )
           }
@@ -756,7 +780,7 @@ export function TopoModule() {
             diagramPane={
               <TopoDiagramPane
                 topoId={topo.id}
-                topoName={topo.name}
+                topoName={topo.name.trim() || topo.id}
                 virtual={virtual}
                 diagram={diagram}
                 options={options}

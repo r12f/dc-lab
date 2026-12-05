@@ -105,6 +105,16 @@ export function DesignerModule() {
     if (id && openCablesTab) setTab('cables');
   };
   const setFilter = (f: ViewFilter) => { if (design) setFilterBy((m) => ({ ...m, [filterKey]: f })); };
+  const handleRenameDesignId = (oldId: string, newId: string) => {
+    const oldKey = `${projectEpoch}:${oldId}`;
+    const newKey = `${projectEpoch}:${newId}`;
+    setScoped((cur) => (cur.key === oldKey ? { ...cur, key: newKey } : cur));
+    setFilterBy((m) => {
+      if (!Object.hasOwn(m, oldKey)) return m;
+      const { [oldKey]: prev, ...rest } = m;
+      return { ...rest, [newKey]: prev };
+    });
+  };
   const selectedPlacement = design?.placements.find((p) => p.id === placementId);
   const elevationPlacement = view === 'elevation' ? selectedPlacement : undefined;
   const selectedCable = design?.cables.find((c) => c.id === cableId);
@@ -155,7 +165,7 @@ export function DesignerModule() {
 
   const items = designs.map((d) => ({
     id: d.id,
-    name: d.name,
+    name: d.name.trim() || d.id,
     path: [lib.racks.get(d.templateId)?.name ?? (d.templateId ? `${d.templateId} (missing)` : 'Missing rack template')],
     keywords: d.placements.map((p) => `${p.label} ${lib.devices.get(p.deviceId)?.name ?? p.deviceId}`).join(' '),
     badge: `${d.abbr} · ${formatPower(computeRackMetrics(lib, d).typicalW)}`,
@@ -196,7 +206,7 @@ export function DesignerModule() {
       canvas={
         design ? (
           <CanvasFrame
-            title={design.name}
+            title={design.name.trim() || design.id}
             exportName={`${design.id}-${view}`}
             viewControls={(
               <>
@@ -259,7 +269,8 @@ export function DesignerModule() {
         design && (
           <DesignInspector lib={lib} design={design} editor={editor} placementId={placementId}
             onSelectPlacement={selectPlacement} tab={tab} onTabChange={setTab}
-            cableId={cableId} onSelectCable={(id) => selectCable(id)} onError={report} />
+            cableId={cableId} onSelectCable={(id) => selectCable(id)} onError={report}
+            onRenameId={handleRenameDesignId} />
         )
       }
     />
