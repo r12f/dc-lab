@@ -576,7 +576,16 @@ function migrateVariants(p: Json): Json {
   const variants = [...((p.variants as Json[]) ?? [])];
   const have = new Set(variants.map((v) => v.id));
   const strip = (list: Json[] | undefined, target: string) => (list ?? []).map((item) => {
-    const { vendor, model, properties, ...rest } = item;
+    const {
+      vendor,
+      model,
+      properties,
+      variants: _embeddedVariants,
+      propertyDefs: _embeddedPropertyDefs,
+      ...rest
+    } = item;
+    void _embeddedVariants;
+    void _embeddedPropertyDefs;
     const gid = `${String(item.id)}--generic`;
     if ((vendor || model || properties) && !have.has(gid)) {
       const hasVendorOrModel = Boolean(vendor || model);

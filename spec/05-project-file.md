@@ -85,6 +85,10 @@ New project folders (`newProjectFolder`) and converted projects (`projectToFolde
   (`form: "array"`).
 - Every item is checked against its entry's schema (accepting legacy schemas that the section migrates) and
   normalized with the same migrations, topology view reconciliation, and property cleanup as `normalizeProject`.
+  Standalone catalog exports (`dc-lab/device@1`, `dc-lab/rack@1`, `dc-lab/optic@1`, `dc-lab/cable@1`) placed into a
+  section folder may include bundled `variants`, `properties`, and `propertyDefs`; loading extracts their child items
+  into `variants` and merges their `propertyDefs` into the project, and saving writes clean catalog records alongside
+  `items/` and `main.dclab.json`.
 - Load problems name the offending file: invalid JSON, unknown manifest section keys, invalid globs, item schema
   not matching its entry, and duplicate item IDs within a file or across files (naming both files).
 - Loading (`loadProjectFolder`) returns `{ project, folder, problems }`, where `folder` records the manifest, every

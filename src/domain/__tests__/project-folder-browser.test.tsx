@@ -4,18 +4,27 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import RAIL_EXAMPLE_RAW from './fixtures/legacy-project.dclab.json?raw';
 import { TopBar } from '../../app/top-bar';
+import { DevicesModule } from '../../features/devices/devices-module';
 import { SAVE_FOLDER_UNSUPPORTED_TOOLTIP } from '../../io/fallback-gateway';
 import { adaptDirectoryHandle } from '../../io/fs-access-gateway';
 import { setCanWriteBackOverride } from '../../io/gateway';
 import { useAppStore } from '../../state/store';
 import { newDevice } from '../device/factory';
+import { DEVICE_TEMPLATES } from '../device/templates';
 import { DEVICE_SCHEMA } from '../device/types';
+import { genericVariantId, type ItemVariant } from '../items/types';
+import { effectiveCatalogProperties } from '../items/variants';
+import { Library } from '../library/library';
 import {
   loadProjectFolder,
   newProjectFolder,
   PROJECT_FOLDER_ENTRY,
   PROJECT_FOLDER_SCHEMA,
 } from '../project/folder';
+import { serializeDevice } from '../project/serializer';
+import { emptyProject } from '../project/types';
+import { newPropertyDef } from '../properties/properties';
+import { SHIPPED_CATALOG } from './catalog-fixture';
 
 function jsonText(v: unknown): string {
   return `${JSON.stringify(v, null, 2)}\n`;
@@ -1445,5 +1454,161 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     expect(env.container.queryAll((el) => el.classList.contains('file-name'))[0]?.textContent).toBe('ff-folder');
     expect(env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]?.disabled).toBe(true);
     expect(saveBtn.disabled).toBe(true);
+  });
+
+  it('reloads a bound project@2 folder after placing an exported standalone device JSON in devices/, restores vendor Items and custom properties in DevicesModule, and saves clean files on rename', async () => {
+    const env = installEnv({ chromium: true });
+
+    // Build exported standalone `dc-lab/device@1` JSON for `Acme Leaf Switch` with vendor SKU `Acme SW-800` and `Lead time`:
+    const sw = {
+      ...DEVICE_TEMPLATES.find((t) => t.id === 'switch')!.build('new-switch'),
+      name: 'Acme Leaf Switch',
+    };
+    const leadTimeDef = {
+      ...newPropertyDef('property-1', 'Lead time', ['device', 'rack', 'optic', 'cable']),
+      showInBom: true,
+    };
+    const sourceVariants: ItemVariant[] = [
+      {
+        id: genericVariantId('new-switch'),
+        name: 'Generic Acme Leaf Switch',
+        target: 'device',
+        itemId: 'new-switch',
+        vendor: 'Generic',
+        model: 'Acme Leaf Switch',
+        properties: { 'property-1': '6 weeks' },
+      },
+      {
+        id: 'new-switch-item',
+        name: 'Acme SW-800',
+        target: 'device',
+        itemId: 'new-switch',
+        vendor: 'Acme',
+        model: 'SW-800',
+        specs: { typicalW: 950, maxW: 1100 },
+        properties: { 'property-1': '4 weeks' },
+      },
+    ];
+    const sourceProject = {
+      ...emptyProject('Source Catalog'),
+      devices: [sw],
+      propertyDefs: [leadTimeDef],
+      variants: sourceVariants,
+    };
+    const sourceLib = new Library(SHIPPED_CATALOG, sourceProject);
+    const exportedDeviceJson = `${serializeDevice(
+      sw,
+      effectiveCatalogProperties(sourceLib.variants, sw.id),
+      sourceProject.propertyDefs,
+      sourceLib.variants.of(sw.id),
+    )}\n`;
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(
+        <>
+          <TopBar />
+          <DevicesModule />
+        </>,
+      );
+    });
+
+    // Create and save `Target Cluster` to folder `target-cluster/`:
+    act(() => {
+      clickButton(env.container, 'New');
+      useAppStore.getState().renameProject('Target Cluster');
+    });
+    const targetDir = new FakeFsDirectoryHandle('target-cluster');
+    env.setNextDirectory(targetDir);
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(useAppStore.getState().file?.name).toBe('target-cluster');
+
+    // Place exported standalone JSON at `target-cluster/devices/new-switch.json` and click `⟳` (`aria-label="Reload"`):
+    targetDir.seedFile('devices/new-switch.json', exportedDeviceJson, 25_000);
+    const reloadBtn = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]!;
+    expect(reloadBtn.disabled).toBe(false);
+    await act(async () => {
+      reloadBtn.dispatch('click');
+    });
+
+    // Zero load problems dialog:
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')).toHaveLength(0);
+
+    // Select `Acme Leaf Switch` in `Devices` and verify `Items (2)` + `Lead time` in the rendered UI:
+    act(() => {
+      useAppStore.getState().select('devices', 'new-switch');
+    });
+    expect(env.container.textContent).toContain('Items (2)');
+
+    act(() => {
+      useAppStore.getState().select('devices', 'item:new-switch-item');
+    });
+    expect(env.container.textContent).toContain('Lead time');
+    expect(env.container.textContent).not.toContain('No custom properties.');
+
+    // Rename `Acme Leaf Switch` to `Acme Leaf Switch Rev B` and click `Save`:
+    act(() => {
+      useAppStore.getState().upsert('devices', {
+        ...useAppStore.getState().project.devices[0]!,
+        name: 'Acme Leaf Switch Rev B',
+      });
+    });
+    targetDir.writeEvents.length = 0;
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+
+    expect(targetDir.writeEvents.map((w) => w.path)).toEqual([
+      PROJECT_FOLDER_ENTRY,
+      'devices/new-switch.json',
+      'items/default.json',
+    ]);
+
+    const savedDevice = JSON.parse(targetDir.readTextSync('devices/new-switch.json')!) as Record<string, unknown>;
+    expect(savedDevice.name).toBe('Acme Leaf Switch Rev B');
+    expect(savedDevice).not.toHaveProperty('variants');
+    expect(savedDevice).not.toHaveProperty('propertyDefs');
+    expect(savedDevice).not.toHaveProperty('properties');
+
+    const savedManifest = JSON.parse(targetDir.readTextSync(PROJECT_FOLDER_ENTRY)!) as {
+      propertyDefs: { id: string; name: string }[];
+    };
+    expect(savedManifest.propertyDefs).toEqual([
+      expect.objectContaining({ id: 'property-1', name: 'Lead time' }),
+    ]);
+
+    const savedItems = JSON.parse(targetDir.readTextSync('items/default.json')!) as ItemVariant[];
+    expect(savedItems).toHaveLength(2);
+    const savedById = Object.fromEntries(savedItems.map((v) => [v.id, v]));
+    expect(savedById['new-switch--generic']).toEqual(
+      expect.objectContaining({
+        schema: 'dc-lab/item@1',
+        id: 'new-switch--generic',
+        name: 'Generic Acme Leaf Switch Rev B',
+        model: 'Acme Leaf Switch Rev B',
+        properties: { 'property-1': '6 weeks' },
+      }),
+    );
+    expect(savedById['new-switch-item']).toEqual(
+      expect.objectContaining({
+        schema: 'dc-lab/item@1',
+        id: 'new-switch-item',
+        vendor: 'Acme',
+        model: 'SW-800',
+        specs: { typicalW: 950, maxW: 1100 },
+        properties: { 'property-1': '4 weeks' },
+      }),
+    );
+
+    // Clicking `⟳ Reload` again preserves both items and custom properties cleanly:
+    await act(async () => {
+      reloadBtn.dispatch('click');
+    });
+    const libAfterReload = new Library(SHIPPED_CATALOG, useAppStore.getState().project);
+    expect(libAfterReload.variants.of('new-switch')).toHaveLength(2);
+    expect(libAfterReload.variants.get('new-switch-item')?.properties).toEqual({ 'property-1': '4 weeks' });
+    expect(libAfterReload.variants.defaultOf('new-switch')?.properties).toEqual({ 'property-1': '6 weeks' });
   });
 });
