@@ -92,6 +92,7 @@ export function ProjectMenu() {
       {pf.dialog?.kind === 'problems' && (
         <FolderProblemsDialog
           folderName={pf.dialog.folderName}
+          opened={pf.dialog.opened}
           problems={pf.dialog.problems}
           onClose={pf.closeProblemsDialog}
         />

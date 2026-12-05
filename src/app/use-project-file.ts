@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   applyFolderWrites,
   FOLDER_SECTIONS,
+  hasManifestProblem,
   loadProjectFolder,
   newProjectFolder,
   planFolderSave,
@@ -32,6 +33,7 @@ export type ProjectFolderDialogState =
   | {
       readonly kind: 'problems';
       readonly folderName: string;
+      readonly opened: boolean;
       readonly problems: readonly FolderProblem[];
     }
   | {
@@ -136,9 +138,14 @@ export function useProjectFile() {
     dir: ProjectDirectory,
     rememberInRecent: boolean,
   ): Promise<void> => {
+    let listedManifest = false;
     let manifestMtime: number | undefined;
     const trackedDir: ProjectDirectory = {
-      list: () => dir.list(),
+      async list() {
+        const paths = await dir.list();
+        listedManifest = paths.includes(PROJECT_FOLDER_ENTRY);
+        return paths;
+      },
       async read(path: string) {
         const res = await dir.read(path);
         if (path === PROJECT_FOLDER_ENTRY) manifestMtime = res.lastModified;
@@ -146,8 +153,22 @@ export function useProjectFile() {
       },
     };
     const result = await loadProjectFolder(trackedDir);
-    if (result.problems.some((p) => p.kind === 'missing-manifest')) {
-      throw new Error(`No ${PROJECT_FOLDER_ENTRY} found in "${ref.name}".`);
+    const missingManifest = result.problems.find((p) => p.kind === 'missing-manifest');
+    if (missingManifest) {
+      throw new Error(
+        listedManifest
+          ? missingManifest.message
+          : `No ${PROJECT_FOLDER_ENTRY} found in "${ref.name}".`,
+      );
+    }
+    if (hasManifestProblem(result.problems)) {
+      setDialog({
+        kind: 'problems',
+        folderName: ref.name,
+        opened: false,
+        problems: result.problems,
+      });
+      return;
     }
     setProject(result.project);
     const loaded = useAppStore.getState().project;
@@ -156,7 +177,12 @@ export function useProjectFile() {
       void rememberHandle(ref.handle).catch(() => undefined);
     }
     if (result.problems.length > 0) {
-      setDialog({ kind: 'problems', folderName: ref.name, problems: result.problems });
+      setDialog({
+        kind: 'problems',
+        folderName: ref.name,
+        opened: true,
+        problems: result.problems,
+      });
     } else {
       setDialog(undefined);
     }

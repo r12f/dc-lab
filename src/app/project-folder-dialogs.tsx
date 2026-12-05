@@ -1,15 +1,21 @@
 import { useEffect } from 'react';
-import type { FolderProblem } from '../domain/project/folder';
+import { PROJECT_FOLDER_ENTRY, type FolderProblem } from '../domain/project/folder';
 import { Button } from '../ui/button';
 
 export interface FolderProblemsDialogProps {
   folderName: string;
   problems: readonly FolderProblem[];
+  opened?: boolean;
   onClose(): void;
 }
 
-/** Modal dialog listing load problems (`file` + `message`) while keeping valid loaded items open. */
-export function FolderProblemsDialog({ folderName, problems, onClose }: FolderProblemsDialogProps) {
+/** Modal dialog listing load problems (`file` + `message`), either after opening valid items or when `main.dclab.json` rejected the load. */
+export function FolderProblemsDialog({
+  folderName,
+  problems,
+  opened = true,
+  onClose,
+}: FolderProblemsDialogProps) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -20,6 +26,10 @@ export function FolderProblemsDialog({ folderName, problems, onClose }: FolderPr
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  const summary = opened
+    ? `"${folderName}" opened with ${problems.length} problem${problems.length === 1 ? '' : 's'}. Valid items were loaded; problematic entries were skipped.`
+    : `"${folderName}" could not be loaded because ${PROJECT_FOLDER_ENTRY} is invalid. The current project was kept unchanged.`;
 
   return (
     <div
@@ -37,7 +47,7 @@ export function FolderProblemsDialog({ folderName, problems, onClose }: FolderPr
         </header>
         <div className="modal-body">
           <p className="muted" style={{ margin: 0 }}>
-            {`"${folderName}" opened with ${problems.length} problem${problems.length === 1 ? '' : 's'}. Valid items were loaded; problematic entries were skipped.`}
+            {summary}
           </p>
           <table className="table">
             <thead>

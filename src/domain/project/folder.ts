@@ -246,6 +246,19 @@ function emptyItemFiles(): Record<FolderSection, Record<string, string>> {
   };
 }
 
+function defaultSectionsMap(): Record<FolderSection, FolderSectionEntry[]> {
+  return {
+    devices: defaultSectionEntries('devices'),
+    optics: defaultSectionEntries('optics'),
+    cables: defaultSectionEntries('cables'),
+    rack_frames: defaultSectionEntries('rack_frames'),
+    racks: defaultSectionEntries('racks'),
+    items: defaultSectionEntries('items'),
+    layouts: defaultSectionEntries('layouts'),
+    topologies: defaultSectionEntries('topologies'),
+  };
+}
+
 function emptySectionsMap(): Record<FolderSection, FolderSectionEntry[]> {
   return {
     devices: [],
@@ -310,7 +323,7 @@ function buildManifestBaseline(
 
 function emptyFolder(manifestText?: string): ProjectFolder {
   const proj = emptyProject();
-  const sections = emptySectionsMap();
+  const sections = defaultSectionsMap();
   const manifest = buildManifest(proj, sections);
   return {
     manifest,
@@ -318,10 +331,15 @@ function emptyFolder(manifestText?: string): ProjectFolder {
     files: [],
     itemFiles: emptyItemFiles(),
     _baseline: {
-      manifest: buildManifestBaseline(proj, sections, manifestText !== undefined),
+      manifest: buildManifestBaseline(proj, sections, false),
       fileItemsJson: {},
     },
   };
+}
+
+/** True when `problems` includes any problem on the folder entry manifest (`main.dclab.json`). */
+export function hasManifestProblem(problems: readonly FolderProblem[]): boolean {
+  return problems.some((p) => p.file === PROJECT_FOLDER_ENTRY);
 }
 
 function itemMatchesEntrySchema(
@@ -424,6 +442,96 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
       message: `${PROJECT_FOLDER_ENTRY}: expected schema "${PROJECT_FOLDER_SCHEMA}", got "${String(parsedManifestRaw.schema)}"`,
     });
     return { project: emptyProject(), folder: emptyFolder(manifestRead.text), problems };
+  }
+
+  if (parsedManifestRaw.name !== undefined && typeof parsedManifestRaw.name !== 'string') {
+    problems.push({
+      kind: 'invalid-manifest',
+      file: PROJECT_FOLDER_ENTRY,
+      message: `${PROJECT_FOLDER_ENTRY}: "name" must be a string`,
+    });
+  }
+
+  let validPropertyDefs: Record<string, unknown>[] | undefined;
+  if (parsedManifestRaw.propertyDefs !== undefined) {
+    if (!Array.isArray(parsedManifestRaw.propertyDefs)) {
+      problems.push({
+        kind: 'invalid-manifest',
+        file: PROJECT_FOLDER_ENTRY,
+        message: `${PROJECT_FOLDER_ENTRY}: "propertyDefs" must be an array`,
+      });
+    } else {
+      validPropertyDefs = [];
+      for (const rawDef of parsedManifestRaw.propertyDefs) {
+        if (
+          !isPlainObject(rawDef) ||
+          typeof rawDef.id !== 'string' ||
+          rawDef.id.length === 0 ||
+          typeof rawDef.name !== 'string'
+        ) {
+          problems.push({
+            kind: 'invalid-manifest',
+            file: PROJECT_FOLDER_ENTRY,
+            message: `${PROJECT_FOLDER_ENTRY}: invalid entry in "propertyDefs"`,
+          });
+          continue;
+        }
+        validPropertyDefs.push(rawDef);
+      }
+    }
+  }
+
+  let validBuiltinProperties: Record<string, Record<string, unknown>> | undefined;
+  if (parsedManifestRaw.builtinProperties !== undefined) {
+    if (!isPlainObject(parsedManifestRaw.builtinProperties)) {
+      problems.push({
+        kind: 'invalid-manifest',
+        file: PROJECT_FOLDER_ENTRY,
+        message: `${PROJECT_FOLDER_ENTRY}: "builtinProperties" must be a JSON object`,
+      });
+    } else {
+      validBuiltinProperties = {};
+      for (const [itemId, rawProps] of Object.entries(parsedManifestRaw.builtinProperties)) {
+        if (!isPlainObject(rawProps)) {
+          problems.push({
+            kind: 'invalid-manifest',
+            file: PROJECT_FOLDER_ENTRY,
+            message: `${PROJECT_FOLDER_ENTRY}: "builtinProperties.${itemId}" must be a JSON object`,
+          });
+          continue;
+        }
+        validBuiltinProperties[itemId] = rawProps;
+      }
+    }
+  }
+
+  let validBuiltinProfiles: Record<string, Record<string, unknown>> | undefined;
+  if (parsedManifestRaw.builtinProfiles !== undefined) {
+    if (!isPlainObject(parsedManifestRaw.builtinProfiles)) {
+      problems.push({
+        kind: 'invalid-manifest',
+        file: PROJECT_FOLDER_ENTRY,
+        message: `${PROJECT_FOLDER_ENTRY}: "builtinProfiles" must be a JSON object`,
+      });
+    } else {
+      validBuiltinProfiles = {};
+      for (const [itemId, rawProfile] of Object.entries(parsedManifestRaw.builtinProfiles)) {
+        if (
+          !isPlainObject(rawProfile) ||
+          (rawProfile.breakoutProfiles !== undefined &&
+            (!Array.isArray(rawProfile.breakoutProfiles) ||
+              rawProfile.breakoutProfiles.some((bp) => !isPlainObject(bp))))
+        ) {
+          problems.push({
+            kind: 'invalid-manifest',
+            file: PROJECT_FOLDER_ENTRY,
+            message: `${PROJECT_FOLDER_ENTRY}: "builtinProfiles.${itemId}" must be a valid profile object`,
+          });
+          continue;
+        }
+        validBuiltinProfiles[itemId] = rawProfile;
+      }
+    }
   }
 
   const sections = emptySectionsMap();
@@ -644,15 +752,9 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     schema: PROJECT_SCHEMA,
     ...(typeof parsedManifestRaw.name === 'string' ? { name: parsedManifestRaw.name } : {}),
     ...rawLists,
-    ...(Array.isArray(parsedManifestRaw.propertyDefs)
-      ? { propertyDefs: parsedManifestRaw.propertyDefs }
-      : {}),
-    ...(isPlainObject(parsedManifestRaw.builtinProperties)
-      ? { builtinProperties: parsedManifestRaw.builtinProperties }
-      : {}),
-    ...(isPlainObject(parsedManifestRaw.builtinProfiles)
-      ? { builtinProfiles: parsedManifestRaw.builtinProfiles }
-      : {}),
+    ...(validPropertyDefs !== undefined ? { propertyDefs: validPropertyDefs } : {}),
+    ...(validBuiltinProperties !== undefined ? { builtinProperties: validBuiltinProperties } : {}),
+    ...(validBuiltinProfiles !== undefined ? { builtinProfiles: validBuiltinProfiles } : {}),
   };
 
   const normalized = normalizeProject(rawProject);
@@ -1079,16 +1181,7 @@ export function projectToFolder(project: Project): {
   folder: ProjectFolder;
   writes: FolderWrite[];
 } {
-  const sections: FolderSectionsMap = {
-    devices: defaultSectionEntries('devices'),
-    optics: defaultSectionEntries('optics'),
-    cables: defaultSectionEntries('cables'),
-    rack_frames: defaultSectionEntries('rack_frames'),
-    racks: defaultSectionEntries('racks'),
-    items: defaultSectionEntries('items'),
-    layouts: defaultSectionEntries('layouts'),
-    topologies: defaultSectionEntries('topologies'),
-  };
+  const sections: FolderSectionsMap = defaultSectionsMap();
 
   const manifest = buildManifest(project, sections);
   const manifestText = formatJson(manifest);

@@ -138,8 +138,10 @@ plus `<section>/default.json` for every non-empty section).
 - **New** starts an empty `dc-lab/project@2` folder in memory (`newProjectFolder`); the first **Save** asks for a folder.
 - **Open** (`Ctrl+O`, or **Open ▾ › Open folder…**) picks a project folder, replaces the current project (clean start, no
   prompt), binds the folder, and remembers its directory handle in IndexedDB. A folder without `main.dclab.json` shows an
-  error message without replacing the open project. Any load problems (`file` + `message`) are shown together in one
-  dialog while the project opens with the items that loaded.
+  error message without replacing the open project; if `main.dclab.json` cannot be parsed or fails `dc-lab/project@2`
+  manifest validation, DC Lab shows the manifest load problems without replacing the open project or binding the folder.
+  When `main.dclab.json` is valid, any data-file load problems (`file` + `message`) are shown together in one dialog
+  while the project opens with the items that loaded.
 - **Open ▾ › Open file…** opens a legacy `dc-lab/project@1` file or standalone item JSON (`dc-lab/device@1`,
   `dc-lab/rack@1`, `dc-lab/optic@1`, `dc-lab/cable@1`, etc.) without binding a folder. **Save** on an opened
   `dc-lab/project@1` or standalone item file behaves like **Save As** (folder picker + `projectToFolder`), converting
@@ -155,7 +157,9 @@ plus `<section>/default.json` for every non-empty section).
   before overwriting, writes the whole project (`projectToFolder` or the current manifest), and binds to the new folder.
 - **⟳ Reload** (next to `Open ▾`, `Ctrl+R`, while `Ctrl+Shift+R` still reloads the page): re-reads the bound project
   folder from disk (re-evaluating all globs so files added, edited, or removed outside the app appear) and replaces the
-  project with it (no prompt); disabled until a writable folder is open. The bound folder name is shown in the top bar.
+  project with it (no prompt) when `main.dclab.json` is valid, or surfaces the error without replacing the open project
+  or updating the bound folder baseline when `main.dclab.json` is missing, unreadable, or invalid; disabled until a
+  writable folder is open. The bound folder name is shown in the top bar.
 - **Browser support:** Chrome and Edge use the File System Access API (`showDirectoryPicker({ mode: 'readwrite' })` and
   `showOpenFilePicker`). Firefox and Safari open folders read-only via `<input type="file" webkitdirectory>` (and single
   JSON files via `<input type="file">`); **Save** and **Save As** are disabled with the tooltip
