@@ -931,6 +931,715 @@ function forEachRoundRobinTargetPair(
 
 const POD_CONCENTRATION_THRESHOLD = 0.8;
 
+function isAuxGroupRoleInLib(lib: Library, g: VGroup): boolean {
+  const r = g.role.trim().toLowerCase();
+  if (r === 'mgmt' || r === 'oob' || r === 'patch' || r === 'patch-panel' || r === 'sidepod-patch-panel') {
+    return true;
+  }
+  const dev = g.deviceType ? lib.devices.get(g.deviceType) : undefined;
+  return Boolean(dev && (traitsOf(dev.category).sideOnly || traitsOf(dev.category).passive));
+}
+
+interface PairLinkAffinity {
+  readonly inRackWeight: number;
+  readonly totalWeight: number;
+}
+
+interface PartitionDesignCohortsOptions {
+  readonly lib: Library;
+  readonly topo: VirtualTopo;
+  readonly design: RackDesign;
+  readonly coGroups: readonly VGroup[];
+  readonly byDevType: ReadonlyMap<string, readonly VGroup[]>;
+  readonly slotsByDevType: ReadonlyMap<string, number>;
+  readonly tiers: ReadonlyMap<string, number>;
+  readonly topoIndexByGroup: ReadonlyMap<string, number>;
+  readonly blocksByGroup: ReadonlyMap<string, readonly PartBlock[]>;
+  readonly unitWeightOfLink: ReadonlyMap<number, number>;
+}
+
+function partitionDesignCohorts(opts: PartitionDesignCohortsOptions): {
+  cohorts: VGroup[][];
+  overflowWarnings: string[];
+} {
+  const {
+    lib,
+    topo,
+    design,
+    coGroups,
+    byDevType,
+    slotsByDevType,
+    tiers,
+    topoIndexByGroup,
+    blocksByGroup,
+    unitWeightOfLink,
+  } = opts;
+
+  if (coGroups.length <= 1) {
+    return { cohorts: [coGroups.slice()], overflowWarnings: [] };
+  }
+
+  const slotsOf = (dt: string): number => slotsByDevType.get(dt) ?? 1;
+  const orderHighToLowTier = (groups: readonly VGroup[]): VGroup[] =>
+    [...groups].sort(
+      (a, b) =>
+        (tiers.get(b.name) ?? 0) - (tiers.get(a.name) ?? 0) ||
+        (topoIndexByGroup.get(a.name) ?? 0) - (topoIndexByGroup.get(b.name) ?? 0),
+    );
+  const orderLowToHighTier = (groups: readonly VGroup[]): VGroup[] =>
+    [...groups].sort(
+      (a, b) =>
+        (tiers.get(a.name) ?? 0) - (tiers.get(b.name) ?? 0) ||
+        (topoIndexByGroup.get(a.name) ?? 0) - (topoIndexByGroup.get(b.name) ?? 0),
+    );
+
+  // Single `device_type` in `coGroups`: share slots when capacity permits, else place excess groups in dedicated racks.
+  if (byDevType.size <= 1) {
+    const [dt, dtGroups] = [...byDevType.entries()][0]!;
+    const totalSlots = slotsOf(dt);
+    const ordered = orderHighToLowTier(dtGroups);
+    const activeCount = ordered.filter((g) => g.count > 0).length;
+    if (totalSlots >= activeCount) {
+      return { cohorts: [coGroups.slice()], overflowWarnings: [] };
+    }
+    return {
+      cohorts: ordered.map((g) => [g]),
+      overflowWarnings: [
+        `Rack design "${design.name}" has only ${totalSlots} "${dt}" slot(s) for ${activeCount} co-located groups (${ordered.map((g) => g.name).join(', ')}); placing excess groups in dedicated racks of "${design.name}".`,
+      ],
+    };
+  }
+
+  // Multi-device `RackDesign` where every present `device_type` has only 1 group: single co-located cohort.
+  let hasMultiGroupDevType = false;
+  for (const [, gs] of byDevType) {
+    if (gs.length > 1) {
+      hasMultiGroupDevType = true;
+      break;
+    }
+  }
+  if (!hasMultiGroupDevType) {
+    return { cohorts: [coGroups.slice()], overflowWarnings: [] };
+  }
+
+  const coGroupIndex = new Map<string, number>();
+  for (let i = 0; i < coGroups.length; i++) {
+    coGroupIndex.set(coGroups[i]!.name, i);
+  }
+
+  const groupsWithAnyLink = new Set<string>();
+  const linksByPair = new Map<string, VLink[]>();
+  const pairKey = (a: string, b: string): string => (a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`);
+
+  for (const l of topo.links) {
+    if (l.from.group === l.to.group) continue;
+    groupsWithAnyLink.add(l.from.group);
+    groupsWithAnyLink.add(l.to.group);
+    if (coGroupIndex.has(l.from.group) && coGroupIndex.has(l.to.group)) {
+      const k = pairKey(l.from.group, l.to.group);
+      let arr = linksByPair.get(k);
+      if (!arr) {
+        arr = [];
+        linksByPair.set(k, arr);
+      }
+      arr.push(l);
+    }
+  }
+
+  const emptyLinks: readonly VLink[] = [];
+  const getLinksBetween = (a: string, b: string): readonly VLink[] =>
+    linksByPair.get(pairKey(a, b)) ?? emptyLinks;
+
+  const runsCache = new Map<string, readonly MemberRun[]>();
+  const getGroupRuns = (groupName: string, slotsPerRack: number): readonly MemberRun[] => {
+    const ck = `${groupName}\u0000${slotsPerRack}`;
+    let cached = runsCache.get(ck);
+    if (!cached) {
+      const blocks = blocksByGroup.get(groupName);
+      cached = blocks && blocks.length > 0 ? packBlocksIntoRuns(blocks, 0, slotsPerRack).runs : [];
+      runsCache.set(ck, cached);
+    }
+    return cached;
+  };
+
+  const measurePairAtSlots = (gA: VGroup, slotsA: number, gB: VGroup, slotsB: number): PairLinkAffinity => {
+    const linksBetween = getLinksBetween(gA.name, gB.name);
+    if (!linksBetween.length || slotsA <= 0 || slotsB <= 0 || gA.count <= 0 || gB.count <= 0) {
+      return { inRackWeight: 0, totalWeight: 0 };
+    }
+    const runsA = getGroupRuns(gA.name, slotsA);
+    const runsB = getGroupRuns(gB.name, slotsB);
+    if (!runsA.length || !runsB.length) return { inRackWeight: 0, totalWeight: 0 };
+
+    let inRackWeight = 0;
+    let totalWeight = 0;
+    for (const link of linksBetween) {
+      if (link.perPair <= 0) continue;
+      const uw = unitWeightOfLink.get(link.index) ?? link.perPair;
+      const aIsFrom = link.from.group === gA.name;
+      const fromRuns = aIsFrom ? runsA : runsB;
+      const toRuns = aIsFrom ? runsB : runsA;
+      const isRR = link.pattern === 'round-robin';
+      const fromInst = groupRunsIntoInstances(fromRuns, link.from, isRR, false);
+      const toInst = groupRunsIntoInstances(toRuns, link.to, isRR, false);
+      const paired = pairInstanceSlices(link, fromInst, toInst);
+
+      if (isRR) {
+        forEachRoundRobinTargetPair(paired, false, (ra, rb) => {
+          totalWeight += uw;
+          if (ra === rb) inRackWeight += uw;
+        });
+        continue;
+      }
+
+      for (const [fSlice, tSlice] of paired) {
+        if (fSlice.rackCounts.size === 0 || tSlice.rackCounts.size === 0) continue;
+        let sumF = 0;
+        for (const c of fSlice.rackCounts.values()) sumF += c;
+        let sumT = 0;
+        for (const c of tSlice.rackCounts.values()) sumT += c;
+        totalWeight += sumF * sumT * uw;
+
+        const smaller = fSlice.rackCounts.size <= tSlice.rackCounts.size ? fSlice.rackCounts : tSlice.rackCounts;
+        const larger = fSlice.rackCounts.size <= tSlice.rackCounts.size ? tSlice.rackCounts : fSlice.rackCounts;
+        let sameRackPairs = 0;
+        for (const [r, cSmall] of smaller) {
+          const cLarge = larger.get(r);
+          if (cLarge !== undefined) sameRackPairs += cSmall * cLarge;
+        }
+        inRackWeight += sameRackPairs * uw;
+      }
+    }
+    return { inRackWeight, totalWeight };
+  };
+
+  const affinityCache = new Map<string, PairLinkAffinity>();
+  const bestCrossTypeAffinity = (gA: VGroup, gB: VGroup): PairLinkAffinity => {
+    const k = pairKey(gA.name, gB.name);
+    const hit = affinityCache.get(k);
+    if (hit) return hit;
+
+    const maxA = slotsOf(gA.deviceType!);
+    const maxB = slotsOf(gB.deviceType!);
+    let best = measurePairAtSlots(gA, maxA, gB, maxB);
+    let bestRatio = best.totalWeight > EPS ? best.inRackWeight / best.totalWeight : 0;
+
+    if (gA.count > 0 && gB.count > 0 && (maxA > 1 || maxB > 1)) {
+      const racksA = Math.ceil(gA.count / maxA);
+      const sBForA = Math.max(1, Math.min(maxB, Math.ceil(gB.count / racksA)));
+      if (sBForA !== maxB) {
+        const cand = measurePairAtSlots(gA, maxA, gB, sBForA);
+        const r = cand.totalWeight > EPS ? cand.inRackWeight / cand.totalWeight : 0;
+        if (r > bestRatio + EPS || (Math.abs(r - bestRatio) <= EPS && cand.inRackWeight > best.inRackWeight)) {
+          best = cand;
+          bestRatio = r;
+        }
+      }
+      const racksB = Math.ceil(gB.count / maxB);
+      const sAForB = Math.max(1, Math.min(maxA, Math.ceil(gA.count / racksB)));
+      if (sAForB !== maxA) {
+        const cand = measurePairAtSlots(gA, sAForB, gB, maxB);
+        const r = cand.totalWeight > EPS ? cand.inRackWeight / cand.totalWeight : 0;
+        if (r > bestRatio + EPS || (Math.abs(r - bestRatio) <= EPS && cand.inRackWeight > best.inRackWeight)) {
+          best = cand;
+          bestRatio = r;
+        }
+      }
+    }
+
+    affinityCache.set(k, best);
+    return best;
+  };
+
+  const cohortRackCount = (cohort: readonly VGroup[]): number => {
+    const dtMap = new Map<string, VGroup[]>();
+    for (const g of cohort) {
+      const dt = g.deviceType!;
+      let list = dtMap.get(dt);
+      if (!list) {
+        list = [];
+        dtMap.set(dt, list);
+      }
+      if (g.count > 0) list.push(g);
+    }
+    let maxRacks = 0;
+    for (const [dt, activeGs] of dtMap) {
+      if (!activeGs.length) continue;
+      const totalSlots = slotsOf(dt);
+      if (activeGs.length === 1) {
+        const r = Math.ceil(activeGs[0]!.count / totalSlots);
+        if (r > maxRacks) maxRacks = r;
+        continue;
+      }
+      if (activeGs.length > totalSlots) return Infinity;
+      const ordered = orderHighToLowTier(activeGs);
+      const alloc = allocateSharedSlots(ordered, totalSlots);
+      for (let i = 0; i < ordered.length; i++) {
+        const s = alloc[i]!;
+        if (s > 0) {
+          const r = Math.ceil(ordered[i]!.count / s);
+          if (r > maxRacks) maxRacks = r;
+        }
+      }
+    }
+    return maxRacks;
+  };
+
+  const activeCountOfDtInCohort = (cohort: readonly VGroup[], dt: string): number => {
+    let c = 0;
+    for (const g of cohort) {
+      if (g.deviceType === dt && g.count > 0) c += 1;
+    }
+    return c;
+  };
+
+  const hasCrossDtLinkToCohort = (g: VGroup, cohort: readonly VGroup[]): boolean => {
+    const dt = g.deviceType!;
+    for (const h of cohort) {
+      if (h.deviceType !== dt && getLinksBetween(g.name, h.name).length > 0) return true;
+    }
+    return false;
+  };
+
+  const scoreGroupToCohort = (
+    g: VGroup,
+    cohort: readonly VGroup[],
+    rowIdx: number,
+    colIdx: number,
+    rowCount: number,
+    colCount: number,
+  ): number => {
+    const dt = g.deviceType!;
+    const maxSlotsG = slotsOf(dt);
+    let hasCrossLink = false;
+    let sumInRack = 0;
+    let sumTotal = 0;
+    for (const h of cohort) {
+      if (h.deviceType === dt) continue;
+      if (getLinksBetween(g.name, h.name).length === 0) continue;
+      hasCrossLink = true;
+      const aff = bestCrossTypeAffinity(g, h);
+      sumInRack += aff.inRackWeight;
+      sumTotal += aff.totalWeight;
+    }
+
+    const linkedScore = hasCrossLink ? 1 : 0;
+    const ratioPermille = sumTotal > EPS ? Math.round((Math.min(sumInRack, sumTotal) / sumTotal) * 1000) : 0;
+    const cablesScore = Math.min(10_000, Math.round(sumInRack * 10));
+
+    const racksG = g.count > 0 ? Math.ceil(g.count / maxSlotsG) : 0;
+    const racksC = cohortRackCount(cohort);
+    const rackFit = Number.isFinite(racksC) ? Math.max(0, 100 - Math.min(100, Math.abs(racksG - racksC))) : 0;
+
+    const gOuterCount = g.partitions[0]?.count;
+    const partMatch =
+      gOuterCount !== undefined && cohort.some((h) => h.partitions[0]?.count === gOuterCount) ? 1 : 0;
+
+    const usePositionalTie = rowCount <= 50 && colCount <= 50;
+    const tieBonus = usePositionalTie ? (rowCount - rowIdx) * (colCount - colIdx) : 0;
+    const maxTie = usePositionalTie ? rowCount * colCount : 0;
+
+    const partUnit = maxTie + 1;
+    const rackFitUnit = 2 * partUnit;
+    const cablesUnit = 101 * rackFitUnit;
+    const ratioUnit = 10_001 * cablesUnit;
+    const linkedUnit = 1001 * ratioUnit;
+
+    return (
+      linkedScore * linkedUnit +
+      ratioPermille * ratioUnit +
+      cablesScore * cablesUnit +
+      rackFit * rackFitUnit +
+      partMatch * partUnit +
+      tieBonus
+    );
+  };
+
+  const matchGroupsIntoCohorts = (
+    poolGroups: readonly VGroup[],
+    minRequiredCohorts: number,
+    requireLinkWhenWired: boolean,
+  ): VGroup[][] => {
+    const poolByDt = new Map<string, VGroup[]>();
+    const firstTopoByDt = new Map<string, number>();
+    for (const g of poolGroups) {
+      const dt = g.deviceType!;
+      let list = poolByDt.get(dt);
+      if (!list) {
+        list = [];
+        poolByDt.set(dt, list);
+      }
+      list.push(g);
+      const tIdx = topoIndexByGroup.get(g.name) ?? 0;
+      const prev = firstTopoByDt.get(dt);
+      if (prev === undefined || tIdx < prev) firstTopoByDt.set(dt, tIdx);
+    }
+    for (const [dt, gs] of poolByDt) {
+      poolByDt.set(dt, orderLowToHighTier(gs));
+    }
+
+    const desiredSeedFloor = Math.max(2, minRequiredCohorts);
+    const dtOrder = [...poolByDt.keys()].sort((a, b) => {
+      const gsA = poolByDt.get(a)!;
+      const gsB = poolByDt.get(b)!;
+      const actA = gsA.filter((g) => g.count > 0).length;
+      const actB = gsB.filter((g) => g.count > 0).length;
+      const tierRankA = actA >= desiredSeedFloor ? 0 : actA >= minRequiredCohorts ? 1 : 2;
+      const tierRankB = actB >= desiredSeedFloor ? 0 : actB >= minRequiredCohorts ? 1 : 2;
+      if (tierRankA !== tierRankB) return tierRankA - tierRankB;
+      if (actA !== actB) return actA - actB;
+      const auxA = gsA.every((g) => isAuxGroupRoleInLib(lib, g)) ? 1 : 0;
+      const auxB = gsB.every((g) => isAuxGroupRoleInLib(lib, g)) ? 1 : 0;
+      if (auxA !== auxB) return auxA - auxB;
+      return (firstTopoByDt.get(a) ?? 0) - (firstTopoByDt.get(b) ?? 0);
+    });
+
+    const seedDt = dtOrder[0]!;
+    const seedGroups = poolByDt.get(seedDt)!;
+    const seedActive = seedGroups.filter((g) => g.count > 0);
+    const seedZero = seedGroups.filter((g) => g.count <= 0);
+    const cohorts: VGroup[][] =
+      seedActive.length > 0 ? seedActive.map((g) => [g]) : [seedGroups.slice()];
+    if (seedActive.length > 0 && seedZero.length > 0) {
+      cohorts[0]!.push(...seedZero);
+    }
+
+    const remainingDts = dtOrder.slice(1).sort((a, b) => {
+      const gsA = poolByDt.get(a)!;
+      const gsB = poolByDt.get(b)!;
+      const auxA = gsA.every((g) => isAuxGroupRoleInLib(lib, g)) ? 1 : 0;
+      const auxB = gsB.every((g) => isAuxGroupRoleInLib(lib, g)) ? 1 : 0;
+      if (auxA !== auxB) return auxA - auxB;
+      const actA = gsA.filter((g) => g.count > 0).length;
+      const actB = gsB.filter((g) => g.count > 0).length;
+      if (actA !== actB) return actA - actB;
+      return (firstTopoByDt.get(a) ?? 0) - (firstTopoByDt.get(b) ?? 0);
+    });
+
+    for (const dt of remainingDts) {
+      const dtSlots = slotsOf(dt);
+      const dtGroups = poolByDt.get(dt)!;
+      const activeGs = dtGroups.filter((g) => g.count > 0);
+      const zeroGs = dtGroups.filter((g) => g.count <= 0);
+
+      // Pass 1: 1-to-1 primary matching onto existing cohorts not yet holding an active group of `dt`.
+      let remGs: VGroup[] = [];
+      const primaryCols: number[] = [];
+      for (let c = 0; c < cohorts.length; c++) {
+        if (activeCountOfDtInCohort(cohorts[c]!, dt) === 0) primaryCols.push(c);
+      }
+
+      if (activeGs.length > 0 && primaryCols.length > 0) {
+        const k = activeGs.length;
+        const u = primaryCols.length;
+        const weights: number[][] = new Array(k);
+        for (let i = 0; i < k; i++) {
+          const row = new Array<number>(u);
+          const g = activeGs[i]!;
+          for (let j = 0; j < u; j++) {
+            row[j] = scoreGroupToCohort(g, cohorts[primaryCols[j]!]!, i, j, k, u);
+          }
+          weights[i] = row;
+        }
+        const assigned = solveMaxWeightAssignment(weights);
+        for (let i = 0; i < k; i++) {
+          const g = activeGs[i]!;
+          const col = assigned[i]!;
+          if (col >= 0) {
+            const target = cohorts[primaryCols[col]!]!;
+            const allowed =
+              !requireLinkWhenWired || !groupsWithAnyLink.has(g.name) || hasCrossDtLinkToCohort(g, target);
+            if (allowed) {
+              target.push(g);
+              continue;
+            }
+          }
+          remGs.push(g);
+        }
+      } else {
+        remGs = activeGs.slice();
+      }
+
+      // Pass 2: Secondary slot sharing when `dtSlots > 1`.
+      while (remGs.length > 0 && dtSlots > 1) {
+        const openCols: number[] = [];
+        for (let c = 0; c < cohorts.length; c++) {
+          if (activeCountOfDtInCohort(cohorts[c]!, dt) < dtSlots) openCols.push(c);
+        }
+        if (openCols.length === 0) break;
+
+        const k = remGs.length;
+        const u = openCols.length;
+        const weights: number[][] = new Array(k);
+        for (let i = 0; i < k; i++) {
+          const row = new Array<number>(u);
+          const g = remGs[i]!;
+          for (let j = 0; j < u; j++) {
+            row[j] = scoreGroupToCohort(g, cohorts[openCols[j]!]!, i, j, k, u);
+          }
+          weights[i] = row;
+        }
+        const assigned = solveMaxWeightAssignment(weights);
+        const nextRem: VGroup[] = [];
+        let committedAny = false;
+        for (let i = 0; i < k; i++) {
+          const g = remGs[i]!;
+          const col = assigned[i]!;
+          if (col >= 0) {
+            const target = cohorts[openCols[col]!]!;
+            const allowedLink =
+              !requireLinkWhenWired || !groupsWithAnyLink.has(g.name) || hasCrossDtLinkToCohort(g, target);
+            if (allowedLink) {
+              const racksBefore = cohortRackCount(target);
+              const racksAlone = cohortRackCount([g]);
+              const racksMerged = cohortRackCount([...target, g]);
+              if (racksMerged <= racksBefore + racksAlone) {
+                target.push(g);
+                committedAny = true;
+                continue;
+              }
+            }
+          }
+          nextRem.push(g);
+        }
+        remGs = nextRem;
+        if (!committedAny) break;
+      }
+
+      // Pass 3: Remaining active groups open new cohorts so subsequent `device_type`s can also pair with them.
+      for (const g of remGs) {
+        cohorts.push([g]);
+      }
+
+      for (const zg of zeroGs) {
+        let bestIdx = 0;
+        let bestScore = -1;
+        for (let c = 0; c < cohorts.length; c++) {
+          const sc = scoreGroupToCohort(zg, cohorts[c]!, 0, c, 1, cohorts.length);
+          if (sc > bestScore) {
+            bestScore = sc;
+            bestIdx = c;
+          }
+        }
+        cohorts[bestIdx]!.push(zg);
+      }
+    }
+
+    return cohorts;
+  };
+
+  // Connected components of cross-`device_type` links inside `coGroups`.
+  const visited = new Uint8Array(coGroups.length);
+  const multiComponents: VGroup[][] = [];
+  const singletons: VGroup[] = [];
+
+  for (let i = 0; i < coGroups.length; i++) {
+    if (visited[i]) continue;
+    visited[i] = 1;
+    const comp: VGroup[] = [coGroups[i]!];
+    for (let head = 0; head < comp.length; head++) {
+      const u = comp[head]!;
+      for (let j = 0; j < coGroups.length; j++) {
+        if (visited[j]) continue;
+        const v = coGroups[j]!;
+        if (u.deviceType !== v.deviceType && getLinksBetween(u.name, v.name).length > 0) {
+          visited[j] = 1;
+          comp.push(v);
+        }
+      }
+    }
+    if (comp.length > 1) {
+      multiComponents.push(comp);
+    } else {
+      singletons.push(comp[0]!);
+    }
+  }
+
+  const resolvedCohorts: VGroup[][] = [];
+  for (const comp of multiComponents) {
+    const cByDt = new Map<string, VGroup[]>();
+    for (const g of comp) {
+      const dt = g.deviceType!;
+      let list = cByDt.get(dt);
+      if (!list) {
+        list = [];
+        cByDt.set(dt, list);
+      }
+      list.push(g);
+    }
+
+    let maxMinCohorts = 1;
+    let multiGroupDtCount = 0;
+    for (const [dt, gs] of cByDt) {
+      const act = gs.filter((g) => g.count > 0).length;
+      if (act >= 2) multiGroupDtCount += 1;
+      const needed = act > 0 ? Math.ceil(act / slotsOf(dt)) : 1;
+      if (needed > maxMinCohorts) maxMinCohorts = needed;
+    }
+
+    if (maxMinCohorts <= 1 && multiGroupDtCount < 2) {
+      resolvedCohorts.push(comp);
+      continue;
+    }
+
+    const subCohorts = matchGroupsIntoCohorts(comp, maxMinCohorts, true);
+    if (maxMinCohorts > 1) {
+      resolvedCohorts.push(...subCohorts);
+      continue;
+    }
+
+    const mergedRacks = cohortRackCount(comp);
+    const splitRacks = subCohorts.reduce((sum, sc) => sum + cohortRackCount(sc), 0);
+    if (splitRacks < mergedRacks) {
+      resolvedCohorts.push(...subCohorts);
+      continue;
+    }
+
+    if (splitRacks === mergedRacks && subCohorts.length >= 2) {
+      const subIdxOf = new Map<string, number>();
+      subCohorts.forEach((sc, idx) => {
+        for (const g of sc) subIdxOf.set(g.name, idx);
+      });
+      let allCutDiffuse = true;
+      for (let a = 0; a < comp.length && allCutDiffuse; a++) {
+        for (let b = a + 1; b < comp.length; b++) {
+          const gA = comp[a]!;
+          const gB = comp[b]!;
+          if (gA.deviceType === gB.deviceType) continue;
+          if (subIdxOf.get(gA.name) === subIdxOf.get(gB.name)) continue;
+          if (getLinksBetween(gA.name, gB.name).length === 0) continue;
+          const aff = bestCrossTypeAffinity(gA, gB);
+          if (aff.totalWeight > EPS && aff.inRackWeight + EPS >= POD_CONCENTRATION_THRESHOLD * aff.totalWeight) {
+            allCutDiffuse = false;
+            break;
+          }
+        }
+      }
+      if (allCutDiffuse) {
+        resolvedCohorts.push(...subCohorts);
+        continue;
+      }
+    }
+
+    resolvedCohorts.push(comp);
+  }
+
+  // Reconcile singletons (wired same-`device_type` peers vs completely unlinked draft groups).
+  const wiredSingletons = singletons.filter((g) => groupsWithAnyLink.has(g.name));
+  const unlinkedSingletons = singletons.filter((g) => !groupsWithAnyLink.has(g.name));
+
+  for (const g of wiredSingletons) {
+    const dt = g.deviceType!;
+    const dtSlots = slotsOf(dt);
+    let bestCohort: VGroup[] | undefined;
+    let bestSavings = 0;
+    let bestLinkCount = -1;
+    const racksAlone = cohortRackCount([g]);
+
+    for (const sc of resolvedCohorts) {
+      if (activeCountOfDtInCohort(sc, dt) + (g.count > 0 ? 1 : 0) > dtSlots) continue;
+      let linkCount = 0;
+      for (const h of sc) {
+        linkCount += getLinksBetween(g.name, h.name).length;
+      }
+      if (linkCount === 0) continue;
+      const racksBefore = cohortRackCount(sc);
+      const racksMerged = cohortRackCount([...sc, g]);
+      const savings = racksBefore + racksAlone - racksMerged;
+      if (savings > 0 && (savings > bestSavings || (savings === bestSavings && linkCount > bestLinkCount))) {
+        bestCohort = sc;
+        bestSavings = savings;
+        bestLinkCount = linkCount;
+      }
+    }
+
+    if (bestCohort) {
+      bestCohort.push(g);
+    } else {
+      resolvedCohorts.push([g]);
+    }
+  }
+
+  if (unlinkedSingletons.length > 0) {
+    const remUnlinked: VGroup[] = [];
+    for (const g of unlinkedSingletons) {
+      const dt = g.deviceType!;
+      const missingTarget = resolvedCohorts.find(
+        (sc) =>
+          sc.some((h) => h.deviceType !== dt) &&
+          activeCountOfDtInCohort(sc, dt) === 0 &&
+          cohortRackCount([...sc, g]) <= cohortRackCount(sc) + cohortRackCount([g]),
+      );
+      if (missingTarget) {
+        missingTarget.push(g);
+      } else {
+        remUnlinked.push(g);
+      }
+    }
+
+    if (remUnlinked.length > 0) {
+      const unlinkedDts = new Set(remUnlinked.map((g) => g.deviceType!));
+      if (unlinkedDts.size >= 2) {
+        let minReq = 1;
+        for (const dt of unlinkedDts) {
+          const act = remUnlinked.filter((g) => g.deviceType === dt && g.count > 0).length;
+          const needed = act > 0 ? Math.ceil(act / slotsOf(dt)) : 1;
+          if (needed > minReq) minReq = needed;
+        }
+        resolvedCohorts.push(...matchGroupsIntoCohorts(remUnlinked, minReq, false));
+      } else {
+        for (const g of remUnlinked) {
+          const dt = g.deviceType!;
+          const dtSlots = slotsOf(dt);
+          const racksAlone = cohortRackCount([g]);
+          const shareTarget = resolvedCohorts.find(
+            (sc) =>
+              activeCountOfDtInCohort(sc, dt) + (g.count > 0 ? 1 : 0) <= dtSlots &&
+              cohortRackCount([...sc, g]) < cohortRackCount(sc) + racksAlone,
+          );
+          if (shareTarget) {
+            shareTarget.push(g);
+          } else {
+            resolvedCohorts.push([g]);
+          }
+        }
+      }
+    }
+  }
+
+  // Canonicalize intra-cohort group order to `coGroups` order and place multi-group cohorts before single-group cohorts.
+  for (const sc of resolvedCohorts) {
+    sc.sort((a, b) => (coGroupIndex.get(a.name) ?? 0) - (coGroupIndex.get(b.name) ?? 0));
+  }
+  const minCohortOrder = (sc: readonly VGroup[]): number =>
+    sc.reduce((m, g) => Math.min(m, coGroupIndex.get(g.name) ?? Infinity), Infinity);
+  resolvedCohorts.sort((a, b) => {
+    const aSingle = a.length <= 1 ? 1 : 0;
+    const bSingle = b.length <= 1 ? 1 : 0;
+    if (aSingle !== bSingle) return aSingle - bSingle;
+    return minCohortOrder(a) - minCohortOrder(b);
+  });
+
+  const singleGroupCohortNames = new Set<string>();
+  for (const sc of resolvedCohorts) {
+    if (sc.length === 1 && sc[0]!.count > 0) singleGroupCohortNames.add(sc[0]!.name);
+  }
+
+  const overflowWarnings: string[] = [];
+  for (const [dt, dtGroups] of byDevType) {
+    const totalSlots = slotsOf(dt);
+    const ordered = orderHighToLowTier(dtGroups);
+    const activeCount = ordered.filter((g) => g.count > 0).length;
+    if (activeCount > totalSlots && ordered.some((g) => singleGroupCohortNames.has(g.name))) {
+      overflowWarnings.push(
+        `Rack design "${design.name}" has only ${totalSlots} "${dt}" slot(s) for ${activeCount} co-located groups (${ordered.map((g) => g.name).join(', ')}); placing excess groups in dedicated racks of "${design.name}".`,
+      );
+    }
+  }
+
+  return { cohorts: resolvedCohorts, overflowWarnings };
+}
+
 function blocksAsTargetRuns(blocks: readonly PartBlock[], targetOfBlock: Int32Array): MemberRun[] {
   return blocks.map((blk) => ({
     rackIdx: targetOfBlock[blk.blockIdx],
@@ -1438,7 +2147,13 @@ function resolvePodMembership(
           const pEnd = l.to.group === g.name ? l.from : l.to;
           return Boolean(gEnd.key && pEnd.key);
         });
-        const sharesPodBundle = (bundleOfGroup.get(g.name)?.groups.length ?? 0) > 1;
+        const myBundle = bundleOfGroup.get(g.name);
+        const sharesPodBundle = Boolean(
+          myBundle &&
+            myBundle.groups.some(
+              (sl) => sl.group.name !== g.name && (podOfGroupBlocks.get(sl.group.name)?.some((p) => p >= 0) ?? false),
+            ),
+        );
         if (explicitlyKeyed || sharesPodBundle) {
           pods.fill(0);
         }
@@ -1524,6 +2239,48 @@ function resolvePodMembership(
         );
         if (matched && matched[0] >= 0) {
           pods.fill(findPod(matched[0]));
+        }
+      }
+    }
+
+    // Align partitioned co-located intra-bundle companions at tier `t` when a same-bundle peer resolved to pods.
+    for (const g of tierGroups) {
+      if (g.partitions.length === 0) continue;
+      const pods = podOfGroupBlocks.get(g.name)!;
+      if (pods.some((p) => p >= 0)) continue;
+      const myBundle = bundleOfGroup.get(g.name);
+      if (!myBundle || myBundle.groups.length <= 1) continue;
+      const blocks = blocksByGroup.get(g.name)!;
+      const intraLinks = topo.links.filter((l) => {
+        if (l.from.group === l.to.group) return false;
+        const peer = l.from.group === g.name ? l.to.group : l.to.group === g.name ? l.from.group : undefined;
+        return Boolean(
+          peer &&
+            bundleOfGroup.get(peer) === myBundle &&
+            (podOfGroupBlocks.get(peer)?.some((p) => p >= 0) ?? false),
+        );
+      });
+      if (intraLinks.length > 0 && podCount >= 2) {
+        const candidates = orderedCandidatePartitions(modelByGroup.get(g.name), g);
+        for (let d = 0; d < candidates.length; d++) {
+          const { bucketOfBlock, bucketCount } = groupBlocksByScopeKeys(blocks, candidates[d]!.scopeKeys);
+          const matched = findConcentratedPodMapping(
+            g,
+            blocks,
+            bucketOfBlock,
+            bucketCount,
+            intraLinks,
+            unitWeightOfLink,
+            blocksByGroup,
+            podOfGroupBlocks,
+          );
+          if (matched) {
+            for (let b = 0; b < blocks.length; b++) {
+              const p = matched[bucketOfBlock[b]!]!;
+              pods[b] = p >= 0 ? findPod(p) : b % podCount;
+            }
+            break;
+          }
         }
       }
     }
@@ -6666,14 +7423,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
     }
 
     const rawTiers = computeGroupTiers(topo);
-    const isAuxGroupRole = (g: VGroup): boolean => {
-      const r = g.role.trim().toLowerCase();
-      if (r === 'mgmt' || r === 'oob' || r === 'patch' || r === 'patch-panel' || r === 'sidepod-patch-panel') {
-        return true;
-      }
-      const dev = g.deviceType ? lib.devices.get(g.deviceType) : undefined;
-      return Boolean(dev && (traitsOf(dev.category).sideOnly || traitsOf(dev.category).passive));
-    };
+    const isAuxGroupRole = (g: VGroup): boolean => isAuxGroupRoleInLib(lib, g);
     const minBucketTier = (b: PendingAutoBucket): number =>
       b.groups.reduce((m, g) => Math.min(m, rawTiers.get(g.name) ?? 0), Infinity);
 
@@ -6786,7 +7536,29 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
   const mappedGroupSet = new Set(matchedDesignOfGroup.keys());
   const tiers = computeGroupTiers(topo, mappedGroupSet);
 
-  // 2. Pack groups sharing a RackDesign into DesignBundles (supporting co-located distinct or shared deviceTypes).
+  // Pre-build partition blocks and link cable weights so both cohort co-location matching and pod resolution reuse them.
+  const blocksByGroup = new Map<string, PartBlock[]>();
+  for (const g of topo.groups) {
+    const d = matchedDesignOfGroup.get(g.name);
+    if (!d || !g.deviceType) continue;
+    if (g.count > 0 && getMountedSlots(d, g.deviceType).length > 0) {
+      blocksByGroup.set(g.name, buildPartitionBlocks(g));
+    }
+  }
+
+  const bom = estimateTopoBom(lib, topo, {}, hw);
+  const unitWeightOfLink = new Map<number, number>();
+  for (const l of topo.links) {
+    unitWeightOfLink.set(l.index, l.perPair || 1);
+  }
+  for (const row of bom.cableBom) {
+    const linkSpec = topo.links[row.linkIndex] ?? topo.links.find((l) => l.name === row.link && l.links === row.links);
+    if (linkSpec && row.links !== undefined && row.links > 0 && row.qty !== undefined && row.qty > 0) {
+      unitWeightOfLink.set(linkSpec.index, (linkSpec.perPair || 1) * (row.qty / row.links));
+    }
+  }
+
+  // 2. Pack groups sharing a RackDesign into DesignBundles (pairing co-located companions per cohort across distinct or shared deviceTypes).
   const groupsByDesignId = new Map<string, VGroup[]>();
   for (const g of topo.groups) {
     const d = matchedDesignOfGroup.get(g.name);
@@ -6809,99 +7581,87 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
     const tileWidth = tileWidthOf(lib, design);
     const tpl = lib.racks.get(design.templateId);
     const heightMm = tpl?.heightMm ?? 2200;
-
-    const byDevType = new Map<string, VGroup[]>();
-    for (const g of coGroups) {
-      const dt = g.deviceType!;
-      const list = byDevType.get(dt) ?? [];
-      list.push(g);
-      byDevType.set(dt, list);
-    }
-
-    const slices: ResolvedGroupSlotSlice[] = [];
-    const separateOverflowGroups: { group: VGroup; allPositions: number[]; allMountKeys: string[] }[] = [];
-
-    for (const [dt, dtGroups] of byDevType) {
-      const allSlots = getMountedSlots(design, dt);
-      const allPositions = allSlots.map((s) => s.u);
-      const allMountKeys = allSlots.map((s) => s.mountKey);
-      if (dtGroups.length === 1) {
-        const g = dtGroups[0];
-        slices.push({
-          group: g,
-          tier: tiers.get(g.name) ?? 0,
-          topoOrder: topoIndexByGroup.get(g.name) ?? 0,
-          uPositions: allPositions,
-          mountKeys: allMountKeys,
-        });
-        continue;
-      }
-
-      const ordered = [...dtGroups].sort((a, b) => (tiers.get(b.name) ?? 0) - (tiers.get(a.name) ?? 0));
-      const activeCount = ordered.filter((g) => g.count > 0).length;
-      if (allPositions.length < activeCount) {
-        baseWarnings.push(
-          `Rack design "${design.name}" has only ${allPositions.length} "${dt}" slot(s) for ${activeCount} co-located groups (${ordered.map((g) => g.name).join(', ')}); placing excess groups in dedicated racks of "${design.name}".`,
-        );
-        slices.push({
-          group: ordered[0],
-          tier: tiers.get(ordered[0].name) ?? 0,
-          topoOrder: topoIndexByGroup.get(ordered[0].name) ?? 0,
-          uPositions: allPositions,
-          mountKeys: allMountKeys,
-        });
-        for (let k = 1; k < ordered.length; k++) {
-          separateOverflowGroups.push({ group: ordered[k], allPositions, allMountKeys });
-        }
-        continue;
-      }
-
-      const counts = allocateSharedSlots(ordered, allPositions.length);
-      let cursor = 0;
-      for (let k = 0; k < ordered.length; k++) {
-        const take = counts[k];
-        const subPositions = allPositions.slice(cursor, cursor + take);
-        const subMountKeys = allMountKeys.slice(cursor, cursor + take);
-        cursor += take;
-        slices.push({
-          group: ordered[k],
-          tier: tiers.get(ordered[k].name) ?? 0,
-          topoOrder: topoIndexByGroup.get(ordered[k].name) ?? 0,
-          uPositions: subPositions,
-          mountKeys: subMountKeys,
-        });
-      }
-    }
-
     const needsCdu = designNeedsLiquidCdu(lib, design, metrics);
     const powerMaxW = externalBusbarDemandW(metrics);
     const needsPower = powerMaxW > EPS;
-    const bundle: DesignBundle = {
-      design,
-      metrics,
-      tileWidth,
-      heightMm,
-      needsCdu,
-      needsPower,
-      powerMaxW,
-      rackCount: 0,
-      groups: slices,
-    };
-    bundles.push(bundle);
-    for (const sl of slices) {
-      bundleOfGroup.set(sl.group.name, bundle);
-      sliceOfGroup.set(sl.group.name, sl);
+
+    const byDevType = new Map<string, VGroup[]>();
+    const slotsByDevType = new Map<string, number>();
+    for (const g of coGroups) {
+      const dt = g.deviceType!;
+      let list = byDevType.get(dt);
+      if (!list) {
+        list = [];
+        byDevType.set(dt, list);
+        slotsByDevType.set(dt, getMountedSlots(design, dt).length);
+      }
+      list.push(g);
     }
 
-    for (const ov of separateOverflowGroups) {
-      const ovSlice: ResolvedGroupSlotSlice = {
-        group: ov.group,
-        tier: tiers.get(ov.group.name) ?? 0,
-        topoOrder: topoIndexByGroup.get(ov.group.name) ?? 0,
-        uPositions: ov.allPositions,
-        mountKeys: ov.allMountKeys,
-      };
-      const ovBundle: DesignBundle = {
+    const { cohorts, overflowWarnings } = partitionDesignCohorts({
+      lib,
+      topo,
+      design,
+      coGroups,
+      byDevType,
+      slotsByDevType,
+      tiers,
+      topoIndexByGroup,
+      blocksByGroup,
+      unitWeightOfLink,
+    });
+    baseWarnings.push(...overflowWarnings);
+
+    for (const cohortGroups of cohorts) {
+      const cohortByDevType = new Map<string, VGroup[]>();
+      for (const g of cohortGroups) {
+        const dt = g.deviceType!;
+        const list = cohortByDevType.get(dt) ?? [];
+        list.push(g);
+        cohortByDevType.set(dt, list);
+      }
+
+      const slices: ResolvedGroupSlotSlice[] = [];
+      for (const [dt, dtGroups] of cohortByDevType) {
+        const allSlots = getMountedSlots(design, dt);
+        const allPositions = allSlots.map((s) => s.u);
+        const allMountKeys = allSlots.map((s) => s.mountKey);
+        if (dtGroups.length === 1) {
+          const g = dtGroups[0]!;
+          slices.push({
+            group: g,
+            tier: tiers.get(g.name) ?? 0,
+            topoOrder: topoIndexByGroup.get(g.name) ?? 0,
+            uPositions: allPositions,
+            mountKeys: allMountKeys,
+          });
+          continue;
+        }
+
+        const ordered = [...dtGroups].sort(
+          (a, b) =>
+            (tiers.get(b.name) ?? 0) - (tiers.get(a.name) ?? 0) ||
+            (topoIndexByGroup.get(a.name) ?? 0) - (topoIndexByGroup.get(b.name) ?? 0),
+        );
+        const counts = allocateSharedSlots(ordered, allPositions.length);
+        let cursor = 0;
+        for (let k = 0; k < ordered.length; k++) {
+          const g = ordered[k]!;
+          const take = counts[k]!;
+          const subPositions = allPositions.slice(cursor, cursor + take);
+          const subMountKeys = allMountKeys.slice(cursor, cursor + take);
+          cursor += take;
+          slices.push({
+            group: g,
+            tier: tiers.get(g.name) ?? 0,
+            topoOrder: topoIndexByGroup.get(g.name) ?? 0,
+            uPositions: subPositions,
+            mountKeys: subMountKeys,
+          });
+        }
+      }
+
+      const bundle: DesignBundle = {
         design,
         metrics,
         tileWidth,
@@ -6910,11 +7670,13 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
         needsPower,
         powerMaxW,
         rackCount: 0,
-        groups: [ovSlice],
+        groups: slices,
       };
-      bundles.push(ovBundle);
-      bundleOfGroup.set(ov.group.name, ovBundle);
-      sliceOfGroup.set(ov.group.name, ovSlice);
+      bundles.push(bundle);
+      for (const sl of slices) {
+        bundleOfGroup.set(sl.group.name, bundle);
+        sliceOfGroup.set(sl.group.name, sl);
+      }
     }
   }
 
@@ -7009,27 +7771,7 @@ function getOrBuildTopoGraph(options: SynthesizeDcLayoutOptions): CachedTopoGrap
     return ft;
   })();
 
-  // 3. Build partition blocks, compute link cable weights, resolve bottom-up pod membership, and instantiate LogicalRacks.
-  const blocksByGroup = new Map<string, PartBlock[]>();
-  for (const b of bundles) {
-    for (const sl of b.groups) {
-      if (sl.group.count > 0 && sl.uPositions.length > 0) {
-        blocksByGroup.set(sl.group.name, buildPartitionBlocks(sl.group));
-      }
-    }
-  }
-
-  const bom = estimateTopoBom(lib, topo, {}, hw);
-  const unitWeightOfLink = new Map<number, number>();
-  for (const l of topo.links) {
-    unitWeightOfLink.set(l.index, l.perPair || 1);
-  }
-  for (const row of bom.cableBom) {
-    const linkSpec = topo.links[row.linkIndex] ?? topo.links.find((l) => l.name === row.link && l.links === row.links);
-    if (linkSpec && row.links !== undefined && row.links > 0 && row.qty !== undefined && row.qty > 0) {
-      unitWeightOfLink.set(linkSpec.index, (linkSpec.perPair || 1) * (row.qty / row.links));
-    }
-  }
+  // 3. Resolve bottom-up pod membership and instantiate LogicalRacks.
 
   const { podOfGroupBlocks, podCount } = resolvePodMembership(
     topo,
@@ -7522,7 +8264,10 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
   if (logicalRacks.length > 0 && problems.length === 0) {
     const widerRackBundles = bundles.filter((b) => b.rackCount > 0 && b.tileWidth > tilesPerRow + EPS);
     if (widerRackBundles.length > 0) {
+      const seenDesigns = new Set<string>();
       for (const b of widerRackBundles) {
+        if (seenDesigns.has(b.design.id)) continue;
+        seenDesigns.add(b.design.id);
         problems.push(
           `rack design "${b.design.name}" requires ${b.tileWidth} tiles, exceeding tiles_per_row (${tilesPerRow})`,
         );
@@ -7535,7 +8280,10 @@ export function synthesizeDcLayoutFromTopo(options: SynthesizeDcLayoutOptions): 
 
     const overPowerBundles = bundles.filter((b) => b.rackCount > 0 && b.metrics.typicalW > rowPowerW + EPS);
     if (overPowerBundles.length > 0) {
+      const seenDesigns = new Set<string>();
       for (const b of overPowerBundles) {
+        if (seenDesigns.has(b.design.id)) continue;
+        seenDesigns.add(b.design.id);
         problems.push(
           `rack design "${b.design.name}" draws ${(b.metrics.typicalW / 1000).toFixed(1)} kW typical, exceeding row_power_kw (${effectiveDcSpec.rowPowerKw} kW)`,
         );
