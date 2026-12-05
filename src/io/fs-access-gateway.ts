@@ -6,6 +6,7 @@ import {
   type FolderRef,
   type OpenedFile,
   type OpenedFolder,
+  type WriteFolderOptions,
 } from './file-gateway';
 
 export interface FileHandleRef extends FileRef {
@@ -145,13 +146,75 @@ export async function directoryLastModified(
   }
 }
 
+function isNonEmptyDirRemoveError(e: unknown): boolean {
+  const name = typeof e === 'object' && e !== null ? (e as { name?: string }).name : undefined;
+  return name === 'InvalidModificationError';
+}
+
+async function isDirectoryEmpty(dir: FileSystemDirectoryHandle): Promise<boolean> {
+  for await (const entry of iterateDirectory(dir)) {
+    void entry;
+    return false;
+  }
+  return true;
+}
+
+async function removeNestedFile(root: FileSystemDirectoryHandle, path: string): Promise<void> {
+  const parts = path.split('/').filter((p) => p.length > 0);
+  if (parts.length === 0) return;
+
+  const ancestors: {
+    readonly parent: FileSystemDirectoryHandle;
+    readonly name: string;
+    readonly dir: FileSystemDirectoryHandle;
+  }[] = [];
+  let cur = root;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    let child: FileSystemDirectoryHandle;
+    try {
+      child = await cur.getDirectoryHandle(parts[i]);
+    } catch (err) {
+      if (isNotFoundError(err)) return;
+      throw err;
+    }
+    ancestors.push({ parent: cur, name: parts[i], dir: child });
+    cur = child;
+  }
+
+  const fileName = parts[parts.length - 1];
+  try {
+    await cur.getFileHandle(fileName);
+    await cur.removeEntry(fileName);
+  } catch (err) {
+    if (isNotFoundError(err)) return;
+    throw err;
+  }
+
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const { parent, name, dir } = ancestors[i];
+    if (!(await isDirectoryEmpty(dir))) break;
+    try {
+      await parent.removeEntry(name);
+    } catch (err) {
+      if (isNotFoundError(err)) continue;
+      if (isNonEmptyDirRemoveError(err)) break;
+      throw err;
+    }
+  }
+}
+
 /** Writes `writes` into `root`, creating missing subdirectories and files, and returns new `lastModified` per path. */
 export async function writeDirectoryFiles(
   root: FileSystemDirectoryHandle,
   writes: readonly FolderWrite[],
+  options?: WriteFolderOptions,
 ): Promise<Record<string, number>> {
-  if (writes.length === 0) return {};
+  const removePaths = options?.removePaths ?? [];
+  if (writes.length === 0 && removePaths.length === 0) return {};
   await ensureHandlePermission(root, 'readwrite');
+  for (const relPath of removePaths) {
+    await removeNestedFile(root, relPath);
+  }
   const lastModifiedByPath: Record<string, number> = {};
   for (const { path, text } of writes) {
     const fh = await resolveNestedFileHandle(root, path, true);
@@ -193,8 +256,12 @@ export const fsAccessGateway: FileGateway = {
     if (!ref.handle) return undefined;
     return directoryLastModified(ref.handle, path);
   },
-  async writeFolder(ref: FolderRef, writes: readonly FolderWrite[]): Promise<Record<string, number>> {
+  async writeFolder(
+    ref: FolderRef,
+    writes: readonly FolderWrite[],
+    options?: WriteFolderOptions,
+  ): Promise<Record<string, number>> {
     if (!ref.handle) throw new Error('Folder has no writable handle');
-    return writeDirectoryFiles(ref.handle, writes);
+    return writeDirectoryFiles(ref.handle, writes, options);
   },
 };

@@ -151,8 +151,9 @@ plus `<section>/default.json` for every non-empty section).
   about to be written whose on-disk `lastModified` differs from the loaded one is listed in the conflict dialog
   (**Reload** to re-open the folder, **Overwrite**, **Cancel**). With no bound folder yet, **Save** behaves like
   **Save As**.
-- **Save As** (`Ctrl+Shift+S`) picks a folder; if it already contains `main.dclab.json`, DC Lab asks for confirmation
-  before overwriting, writes the whole project (`projectToFolder` or the current manifest), and binds to the new folder.
+- **Save As** (`Ctrl+Shift+S`) picks a folder; if it already contains `main.dclab.json` (or matched project data files),
+  DC Lab asks for confirmation before overwriting, removes any prior matched project data files not part of the newly
+  saved project, writes the whole project (`projectToFolder` or the current manifest), and binds to the new folder.
 - **⟳ Reload** (next to `Open ▾`, `Ctrl+R`, while `Ctrl+Shift+R` still reloads the page): re-reads the bound project
   folder from disk (re-evaluating all globs so files added, edited, or removed outside the app appear) and replaces the
   project with it (no prompt); disabled until a writable folder is open. The bound folder name is shown in the top bar.
