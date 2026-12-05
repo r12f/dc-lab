@@ -4309,4 +4309,275 @@ describe('synthesizeDcLayoutFromTopo', () => {
       }
     }
   });
+
+  it('pairs linked companion groups per tier/pod cohort when multiple tiers share a multi-device rack design', () => {
+    const acmeSwitchRack: RackDesign = {
+      ...newDesign('acme-switch-rack', 'Acme Switch Rack', 'network-42ru-600', 'ASR'),
+      placements: [
+        ...makePlacements('switch-32x400g-qsfpdd', [40], 'sw'),
+        ...makePlacements('fiber-housing-2ru-96xmpo8', [37], 'fh'),
+      ],
+    };
+    const designs1x1 = [acmeSwitchRack];
+    const lookup1x1: DesignLookup = (id) => designs1x1.find((d) => d.id === id);
+
+    // 1. 2-tier structured-cabling topology (`(t0, fh0)` and `(t1, fh1)` sharing `Acme Switch Rack`):
+    const structuredYaml = [
+      'topology: acme-structured-fabric',
+      'version: 1',
+      'device_set_groups:',
+      '  t0:',
+      '    role: tor',
+      '    count: 2',
+      '    device_type: switch-32x400g-qsfpdd',
+      '    ports:',
+      '      up:',
+      '        ports: p{1-4}',
+      '        optic: qsfpdd-400g-dr4',
+      '  fh0:',
+      '    role: patch-panel',
+      '    count: 2',
+      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    ports:',
+      '      front: fc1/{1-4}',
+      '      rear:  rc1/{1-4}',
+      '  t1:',
+      '    role: leaf',
+      '    count: 2',
+      '    device_type: switch-32x400g-qsfpdd',
+      '    ports:',
+      '      down:',
+      '        ports: p{1-4}',
+      '        optic: qsfpdd-400g-dr4',
+      '  fh1:',
+      '    role: patch-panel',
+      '    count: 2',
+      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    ports:',
+      '      front: fc1/{1-4}',
+      '      rear:  rc1/{1-4}',
+      'topo:',
+      '  - name: t0-fh0',
+      '    from: { group: t0,  ports: up }',
+      '    to:   { group: fh0, ports: front }',
+      '    pattern: { type: round-robin, per_pair: 4 }',
+      '    cable: mpo8-smf',
+      '  - name: t1-fh1',
+      '    from: { group: t1,  ports: down }',
+      '    to:   { group: fh1, ports: front }',
+      '    pattern: { type: round-robin, per_pair: 4 }',
+      '    cable: mpo8-smf',
+      '  - name: fh0-fh1',
+      '    from: { group: fh0, ports: rear }',
+      '    to:   { group: fh1, ports: rear }',
+      '    pattern: { type: mesh, per_pair: 2 }',
+      '    cable: mpo8-160f-trunk-smf',
+    ].join('\n');
+
+    for (const variantYaml of [
+      structuredYaml,
+      // Explicitly pinned `rack_design` on all 4 groups:
+      structuredYaml.replaceAll(
+        'device_type: switch-32x400g-qsfpdd',
+        'device_type: switch-32x400g-qsfpdd\n    rack_design: acme-switch-rack',
+      ).replaceAll(
+        'device_type: fiber-housing-2ru-96xmpo8',
+        'device_type: fiber-housing-2ru-96xmpo8\n    rack_design: acme-switch-rack',
+      ),
+    ]) {
+      const vTopo = parseVirtual(variantYaml);
+      expect(vTopo.problems).toEqual([]);
+      const res = synthesizeDcLayoutFromTopo({
+        topo: vTopo,
+        rackDesigns: designs1x1,
+        lib,
+      });
+
+      expect(res.problems).toEqual([]);
+      expect(res.warnings).toEqual([]);
+      expect(res.layout.assignments).toHaveLength(4);
+      expect(res.cableStats.inRackCables).toBe(16);
+      expect(res.cableStats.crossRackCables).toBe(1);
+
+      expect(
+        res.groupPlans.map((p) => ({
+          group: p.group,
+          designId: p.designId,
+          sharedDesign: p.sharedDesign,
+          coLocatedGroups: p.coLocatedGroups,
+          rackCount: p.rackCount,
+          spareSlots: p.spareSlots,
+        })),
+      ).toEqual([
+        {
+          group: 't0',
+          designId: 'acme-switch-rack',
+          sharedDesign: true,
+          coLocatedGroups: ['t0', 'fh0'],
+          rackCount: 2,
+          spareSlots: 0,
+        },
+        {
+          group: 'fh0',
+          designId: 'acme-switch-rack',
+          sharedDesign: true,
+          coLocatedGroups: ['t0', 'fh0'],
+          rackCount: 2,
+          spareSlots: 0,
+        },
+        {
+          group: 't1',
+          designId: 'acme-switch-rack',
+          sharedDesign: true,
+          coLocatedGroups: ['t1', 'fh1'],
+          rackCount: 2,
+          spareSlots: 0,
+        },
+        {
+          group: 'fh1',
+          designId: 'acme-switch-rack',
+          sharedDesign: true,
+          coLocatedGroups: ['t1', 'fh1'],
+          rackCount: 2,
+          spareSlots: 0,
+        },
+      ]);
+
+      const written = setPhysicalTopoSections(variantYaml, {
+        deviceLabels: res.deviceLabels,
+        mapping: res.mapping,
+      });
+      expect(parseVirtual(written).problems).toEqual([]);
+
+      const evalRes = evaluatePhysicalTopoMapping(lib, lookup1x1, res.layout, vTopo, res.deviceLabels, res.mapping);
+      expect(evalRes.problems).toEqual([]);
+      const t0Assigns = evalRes.byGroup.get('t0')!.map((m) => m.device.assignmentId);
+      const fh0Assigns = evalRes.byGroup.get('fh0')!.map((m) => m.device.assignmentId);
+      const t1Assigns = evalRes.byGroup.get('t1')!.map((m) => m.device.assignmentId);
+      const fh1Assigns = evalRes.byGroup.get('fh1')!.map((m) => m.device.assignmentId);
+      expect(t0Assigns).toEqual(fh0Assigns);
+      expect(t1Assigns).toEqual(fh1Assigns);
+      expect(t0Assigns.some((id) => t1Assigns.includes(id))).toBe(false);
+
+      const dcBom = buildDcBom(lib, lookup1x1, res.layout);
+      expect(
+        dcBom
+          .filter((l) => l.kind === 'device' || l.kind === 'rack')
+          .map((l) => [l.item, l.qty]),
+      ).toEqual([
+        ['Network Rack 42RU', 4],
+        ['2RU 96x MPO-8 Fiber Housing (24x 4P)', 4],
+        ['32x400G QSFP-DD Switch', 4],
+      ]);
+    }
+
+    // 2. Cross-`device_type` inter-tier bridge (`t0 -> fh0 -> t1 -> fh1 -> t2` where `fh0 -> t1` and `fh1 -> t2` are mesh trunks):
+    //    keeps `(t0, fh0)` and `(t1, fh1)` paired in 2-rack bundles while placing excess `t2` in dedicated racks.
+    const bridgedYaml = [
+      'topology: acme-bridged-tiers',
+      'version: 1',
+      'device_set_groups:',
+      '  t0:  { role: tor,         count: 2, device_type: switch-32x400g-qsfpdd,       ports: { up:    { ports: "p{1-4}", optic: qsfpdd-400g-dr4 } } }',
+      '  fh0: { role: patch-panel, count: 2, device_type: fiber-housing-2ru-96xmpo8,   ports: { front: "fc1/{1-4}", rear: "rc1/{1-4}" } }',
+      '  t1:  { role: leaf,        count: 2, device_type: switch-32x400g-qsfpdd,       ports: { down:  { ports: "p{1-4}", optic: qsfpdd-400g-dr4 }, up: { ports: "p{5-8}", optic: qsfpdd-400g-dr4 } } }',
+      '  fh1: { role: patch-panel, count: 2, device_type: fiber-housing-2ru-96xmpo8,   ports: { front: "fc1/{1-4}", rear: "rc1/{1-4}" } }',
+      '  t2:  { role: spine,       count: 2, device_type: switch-32x400g-qsfpdd,       ports: { down:  { ports: "p{1-4}", optic: qsfpdd-400g-dr4 } } }',
+      'topo:',
+      '  - { name: t0-fh0, from: { group: t0,  ports: up },   to: { group: fh0, ports: front }, pattern: { type: round-robin, per_pair: 4 }, cable: mpo8-smf }',
+      '  - { name: fh0-t1, from: { group: fh0, ports: rear }, to: { group: t1,  ports: down },  pattern: { type: mesh,        per_pair: 2 }, cable: mpo8-smf }',
+      '  - { name: t1-fh1, from: { group: t1,  ports: up },   to: { group: fh1, ports: front }, pattern: { type: round-robin, per_pair: 4 }, cable: mpo8-smf }',
+      '  - { name: fh1-t2, from: { group: fh1, ports: rear }, to: { group: t2,  ports: down },  pattern: { type: mesh,        per_pair: 2 }, cable: mpo8-smf }',
+    ].join('\n');
+    const bridgedTopo = parseVirtual(bridgedYaml);
+    expect(bridgedTopo.problems).toEqual([]);
+    const bridgedRes = synthesizeDcLayoutFromTopo({
+      topo: bridgedTopo,
+      rackDesigns: designs1x1,
+      lib,
+    });
+    expect(Object.fromEntries(bridgedRes.groupPlans.map((p) => [p.group, p.coLocatedGroups]))).toEqual({
+      t0: ['t0', 'fh0'],
+      fh0: ['t0', 'fh0'],
+      t1: ['t1', 'fh1'],
+      fh1: ['t1', 'fh1'],
+      t2: ['t2'],
+    });
+    expect(bridgedRes.layout.assignments).toHaveLength(6);
+    expect(bridgedRes.warnings).toHaveLength(1);
+    expect(bridgedRes.warnings[0]).toContain('has only 1 "switch-32x400g-qsfpdd" slot(s)');
+
+    // 3. Multi-slot multi-device rack design (`4x switch + 4x fiber-housing`) across podded Tier 0 (`16`) + Spine Tier 1 (`8`):
+    //    separates `(t0 + fh0)` (`4` racks) and `(t1 + fh1)` (`2` racks) = `6` racks with `0` spare devices (instead of `8` mixed racks),
+    //    and deduplicates per-design capacity problems when `row_power_kw` is exceeded.
+    const quadSwitchRack: RackDesign = {
+      ...newDesign('acme-quad-switch-rack', 'Acme Quad Switch Rack', 'network-48ru-600-sidepods', 'QSR'),
+      placements: [
+        ...makePlacements('switch-32x400g-qsfpdd', [40, 38, 36, 34], 'sw'),
+        ...makePlacements('fiber-housing-2ru-96xmpo8', [20, 17, 14, 11], 'fh'),
+        ...makePlacements('switch-64x800g-osfp', [1], 'oob'),
+      ],
+    };
+    const quadDesigns = [quadSwitchRack];
+    const quadLookup: DesignLookup = (id) => quadDesigns.find((d) => d.id === id);
+    const quadYaml = [
+      'topology: acme-quad-structured',
+      'version: 1',
+      'device_set_groups:',
+      '  t0:',
+      '    role: tor',
+      '    count: 16',
+      '    device_type: switch-32x400g-qsfpdd',
+      '    partitions: [ { key: su, count: 2 } ]',
+      '    ports: { up: { ports: "p{1-16}", optic: qsfpdd-400g-dr4 } }',
+      '  fh0:',
+      '    role: patch-panel',
+      '    count: 16',
+      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    partitions: [ { key: su, count: 2 } ]',
+      '    ports: { front: "fc1/{1-16}", rear: "rc1/{1-16}" }',
+      '  t1:',
+      '    role: spine',
+      '    count: 8',
+      '    device_type: switch-32x400g-qsfpdd',
+      '    ports: { down: { ports: "p{1-32}", optic: qsfpdd-400g-dr4 } }',
+      '  fh1:',
+      '    role: patch-panel',
+      '    count: 8',
+      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    ports: { front: "fc1/{1-24},fc2/{1-8}", rear: "rc1/{1-24},rc2/{1-8}" }',
+      'topo:',
+      '  - { name: t0-fh0,  from: { group: t0,  key: "${su}", ports: up },   to: { group: fh0, key: "${su}", ports: front }, pattern: { type: round-robin, per_pair: 16 }, cable: mpo8-smf }',
+      '  - { name: t1-fh1,  from: { group: t1,  ports: down },               to: { group: fh1, ports: front },               pattern: { type: round-robin, per_pair: 32 }, cable: mpo8-smf }',
+      '  - { name: fh0-fh1, from: { group: fh0, ports: rear },               to: { group: fh1, ports: rear },                pattern: { type: mesh,        per_pair: 2 },  cable: mpo8-160f-trunk-smf }',
+    ].join('\n');
+    const quadTopo = parseVirtual(quadYaml);
+    expect(quadTopo.problems).toEqual([]);
+    const quadRes = synthesizeDcLayoutFromTopo({
+      topo: quadTopo,
+      rackDesigns: quadDesigns,
+      lib,
+    });
+    expect(quadRes.problems).toEqual([]);
+    expect(quadRes.warnings).toEqual([]);
+    expect(quadRes.layout.assignments).toHaveLength(6);
+    expect(Object.fromEntries(quadRes.groupPlans.map((p) => [p.group, [p.coLocatedGroups, p.rackCount, p.spareSlots]]))).toEqual({
+      t0: [['t0', 'fh0'], 4, 0],
+      fh0: [['t0', 'fh0'], 4, 0],
+      t1: [['t1', 'fh1'], 2, 0],
+      fh1: [['t1', 'fh1'], 2, 0],
+    });
+    const quadEval = evaluatePhysicalTopoMapping(lib, quadLookup, quadRes.layout, quadTopo, quadRes.deviceLabels, quadRes.mapping);
+    expect(quadEval.problems).toEqual([]);
+
+    const lowPowerRes = synthesizeDcLayoutFromTopo({
+      topo: quadTopo,
+      rackDesigns: quadDesigns,
+      lib,
+      dcSpec: { tilesPerRow: 1, rowPowerKw: 0.1 },
+    });
+    expect(lowPowerRes.problems).toEqual([
+      expect.stringContaining('requires 2 tiles, exceeding tiles_per_row (1)'),
+      expect.stringContaining('exceeding row_power_kw (0.1 kW)'),
+    ]);
+  });
 });

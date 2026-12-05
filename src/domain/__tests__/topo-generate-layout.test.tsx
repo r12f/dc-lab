@@ -2377,4 +2377,131 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     });
     expect(inlineFlowCommit.nextSource).toContain('dc: { colo_power_kw: 100 }\n');
   });
+
+  it('co-locates (t0 + fh0) and (t1 + fh1) into 4 shared racks with 1 cross-rack trunk in GenerateLayoutDialog when multiple tiers share one multi-device rack design', () => {
+    const acmeSwitchRack = {
+      ...newDesign('acme-switch-rack', 'Acme Switch Rack', 'network-42ru-600', 'ASR'),
+      placements: [
+        newPlacement('sw1', 'switch-32x400g-qsfpdd', 'SW1', { kind: 'rack', position: 40, face: 'front' }),
+        newPlacement('fh1', 'fiber-housing-2ru-96xmpo8', 'FH1', { kind: 'rack', position: 37, face: 'front' }),
+      ],
+    };
+    const rackDesigns = [acmeSwitchRack];
+    const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
+
+    const source = [
+      'topology: acme-structured-fabric',
+      'version: 1',
+      '',
+      'device_set_groups:',
+      '  t0:',
+      '    role: tor',
+      '    count: 2',
+      '    device_type: switch-32x400g-qsfpdd',
+      '    ports:',
+      '      up:',
+      '        ports: p{1-4}',
+      '        optic: qsfpdd-400g-dr4',
+      '',
+      '  fh0:',
+      '    role: patch-panel',
+      '    count: 2',
+      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    ports:',
+      '      front: fc1/{1-4}',
+      '      rear:  rc1/{1-4}',
+      '',
+      '  t1:',
+      '    role: leaf',
+      '    count: 2',
+      '    device_type: switch-32x400g-qsfpdd',
+      '    ports:',
+      '      down:',
+      '        ports: p{1-4}',
+      '        optic: qsfpdd-400g-dr4',
+      '',
+      '  fh1:',
+      '    role: patch-panel',
+      '    count: 2',
+      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    ports:',
+      '      front: fc1/{1-4}',
+      '      rear:  rc1/{1-4}',
+      '',
+      'topo:',
+      '  - name: t0-fh0',
+      '    from: { group: t0,  ports: up }',
+      '    to:   { group: fh0, ports: front }',
+      '    pattern: { type: round-robin, per_pair: 4 }',
+      '    cable: mpo8-smf',
+      '',
+      '  - name: t1-fh1',
+      '    from: { group: t1,  ports: down }',
+      '    to:   { group: fh1, ports: front }',
+      '    pattern: { type: round-robin, per_pair: 4 }',
+      '    cable: mpo8-smf',
+      '',
+      '  - name: fh0-fh1',
+      '    from: { group: fh0, ports: rear }',
+      '    to:   { group: fh1, ports: rear }',
+      '    pattern: { type: mesh, per_pair: 2 }',
+      '    cable: mpo8-160f-trunk-smf',
+    ].join('\n');
+
+    const virtual = parseVirtual(source);
+    expect(virtual.problems).toEqual([]);
+    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+
+    const html = renderToStaticMarkup(
+      <GenerateLayoutDialog
+        topo={{ id: 'acme-structured-fabric', name: 'Acme Structured Fabric', source }}
+        virtual={virtual}
+        lib={lib}
+        rackDesigns={rackDesigns}
+        existingLayouts={[]}
+        onCancel={() => {}}
+        onConfirm={() => {}}
+      />,
+    );
+
+    expect(html).not.toContain('placing excess groups in dedicated racks');
+    expect(html).not.toContain('Shared (t0 + fh1)');
+    expect(html).toContain('Shared (t0 + fh0)');
+    expect(html).toContain('Shared (t1 + fh1)');
+    expect(html).toContain('<div class="stat-label">Total racks</div><div class="stat-value">4</div>');
+    expect(html).toContain('<div class="stat-label">Cross-rack cables</div><div class="stat-value">1</div>');
+
+    const commit = buildGeneratedLayoutCommit({
+      topo: { name: 'Acme Structured Fabric', source },
+      virtual,
+      lib,
+      rackDesigns,
+      existingLayouts: [],
+      layoutName: 'Acme Structured Fabric',
+    });
+
+    expect(commit.synthesis.warnings).toEqual([]);
+    expect(commit.layout.assignments).toHaveLength(4);
+    expect(floorWarnings(commit.layout)).toEqual([]);
+    expect(computeDcMetrics(lib, designs, commit.layout).warnings).toEqual([]);
+
+    const dcBom = buildDcBom(lib, designs, commit.layout);
+    expect(dcBom.filter((l) => l.kind === 'rack' || l.kind === 'device').map((l) => [l.item, l.qty])).toEqual([
+      ['Network Rack 42RU', 4],
+      ['2RU 96x MPO-8 Fiber Housing (24x 4P)', 4],
+      ['32x400G QSFP-DD Switch', 4],
+    ]);
+
+    const parsedWritten = parseVirtual(commit.nextSource);
+    expect(parsedWritten.problems).toEqual([]);
+    const evalRes = fromTopo.evaluatePhysicalTopoMapping(
+      lib,
+      designs,
+      commit.layout,
+      virtual,
+      commit.synthesis.deviceLabels,
+      commit.synthesis.mapping,
+    );
+    expect(evalRes.problems).toEqual([]);
+  });
 });
