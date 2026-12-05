@@ -2,7 +2,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import RAIL_EXAMPLE_RAW from '../../../examples/rail-32plane-512su-8x100g.dclab.json?raw';
+import RAIL_EXAMPLE_RAW from './fixtures/legacy-project.dclab.json?raw';
 import { TopBar } from '../../app/top-bar';
 import { SAVE_FOLDER_UNSUPPORTED_TOOLTIP } from '../../io/fallback-gateway';
 import { adaptDirectoryHandle } from '../../io/fs-access-gateway';
