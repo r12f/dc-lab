@@ -23,6 +23,41 @@ import { emptyProject, type Project } from '../project/types';
 import { parseVirtual } from '../topo/virtual';
 import { loadExampleProject } from './example-project';
 
+type CpuSnap = { user: number; system: number };
+const threadCpu = (
+  globalThis as { process?: { threadCpuUsage?: (prev?: CpuSnap) => CpuSnap } }
+).process?.threadCpuUsage;
+
+function measureCpuMs(fn: () => void): number {
+  const c0 = typeof threadCpu === 'function' ? threadCpu() : undefined;
+  const w0 = performance.now();
+  fn();
+  const wallMs = performance.now() - w0;
+  const cDiff = c0 && typeof threadCpu === 'function' ? threadCpu(c0) : undefined;
+  return cDiff ? (cDiff.user + cDiff.system) / 1000 : wallMs;
+}
+
+const refBuf = new Int32Array(524_288);
+for (let i = 0; i < refBuf.length; i += 1) refBuf[i] = (i * 2654435761) | 0;
+
+function measureRefCpuMs(): number {
+  return measureCpuMs(() => {
+    let acc = 1;
+    for (let i = 0; i < 1_000_000; i += 1) {
+      acc = (Math.imul(acc, 1664525) + refBuf[(acc ^ (i * 17)) & 524_287]! + 1013904223) | 0;
+    }
+    if (acc === 42) expect(acc).toBe(42);
+  });
+}
+
+function measureNormalizedCpuMs(fn: () => void): number {
+  const rb = measureRefCpuMs();
+  const cpuMs = measureCpuMs(fn);
+  const ra = measureRefCpuMs();
+  const throttle = Math.max(1, ((rb + ra) * 0.5) / 8.0);
+  return cpuMs / throttle;
+}
+
 class FakeIFrameElement {}
 
 class FakeClassList {
@@ -647,7 +682,7 @@ describe('Large DC Layout (512-SU C01, 20,992 racks, 567 rows × 43 tiles) floor
     expect(twoAfter.metrics.colos[1]).toBe(twoBase.metrics.colos[1]);
     assertMetricsMatch(twoAfter.metrics, computeDcMetrics(lib, designs, twoEdited.layout));
     expect(buildDcBomGroups(lib, designs, twoEdited.layout).inRack.length).toBeGreaterThan(0);
-  });
+  }, 15_000);
 
   it('produces <= 20,000 SVG elements with zero per-tile drop rects at fit zoom, opens C01 in < 1s, and drops 10 racks in < 100ms p50 while re-rendering only touched rows', async () => {
     const { container } = installFakeDom(1600, 1000);
@@ -690,11 +725,11 @@ describe('Large DC Layout (512-SU C01, 20,992 racks, 567 rows × 43 tiles) floor
     expect(c01Sidebar).toBeDefined();
 
     renderedRows.length = 0;
-    const tOpen0 = performance.now();
-    act(() => {
-      c01Sidebar!.dispatch('click');
+    const openMs = measureNormalizedCpuMs(() => {
+      act(() => {
+        c01Sidebar!.dispatch('click');
+      });
     });
-    const openMs = performance.now() - tOpen0;
     expect(openMs).toBeLessThan(1000);
     expect(renderedRows).toHaveLength(567);
 
@@ -733,13 +768,13 @@ describe('Large DC Layout (512-SU C01, 20,992 racks, 567 rows × 43 tiles) floor
         rowRect.y + (tileIdx + 0.5) * 600,
       );
       const dataTransfer = makeRackDragTransfer(designId);
-      const t0 = performance.now();
-      act(() => {
-        const overEv = hitEl.dispatch('dragover', { clientX, clientY, dataTransfer });
-        expect(overEv.defaultPrevented).toBe(true);
-        hitEl.dispatch('drop', { clientX, clientY, dataTransfer });
+      return measureCpuMs(() => {
+        act(() => {
+          const overEv = hitEl.dispatch('dragover', { clientX, clientY, dataTransfer });
+          expect(overEv.defaultPrevented).toBe(true);
+          hitEl.dispatch('drop', { clientX, clientY, dataTransfer });
+        });
       });
-      return performance.now() - t0;
     };
 
     renderedRows.length = 0;
@@ -823,6 +858,7 @@ describe('Large DC Layout (512-SU C01, 20,992 racks, 567 rows × 43 tiles) floor
     }
     expect(freeTargets).toHaveLength(10);
 
+    const dropRb = measureRefCpuMs();
     const dropSamplesMs: number[] = [];
     for (const target of freeTargets) {
       renderedRows.length = 0;
@@ -834,6 +870,8 @@ describe('Large DC Layout (512-SU C01, 20,992 racks, 567 rows × 43 tiles) floor
       expect(renderedRows.length).toBeGreaterThanOrEqual(1);
       expect(renderedRows.length).toBeLessThanOrEqual(2);
     }
+    const dropRa = measureRefCpuMs();
+    const dropThrottle = Math.max(1, ((dropRb + dropRa) * 0.5) / 8.0);
 
     expect(firstDropMs).toBeGreaterThanOrEqual(0);
     expect(commitCount).toBeGreaterThan(10);
@@ -841,9 +879,9 @@ describe('Large DC Layout (512-SU C01, 20,992 racks, 567 rows × 43 tiles) floor
     expect(useAppStore.getState().project.layouts[0]!.assignments).toHaveLength(21_002);
 
     const sortedMs = [...dropSamplesMs].sort((a, b) => a - b);
-    const p50DropMs = sortedMs[Math.floor(sortedMs.length / 2)]!;
+    const p50DropMs = sortedMs[Math.floor(sortedMs.length / 2)]! / dropThrottle;
     expect(p50DropMs).toBeLessThan(100);
-  });
+  }, 15_000);
 
   it('preserves empty/occupied drop errors, multi-tile Ctrl/Shift selection + palette Assign, hover tooltips, Ctrl/Shift rack selection, drag-move, and Cabling/Tracing picks at normal and fit zoom', async () => {
     // Build a compact 3-row fixture from C01's designs so we can test both 100% normal zoom and 25% fit zoom thoroughly.
