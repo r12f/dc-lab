@@ -3,7 +3,7 @@ import { bracketDepth, mappingColon, parseInlineYaml, withoutComment } from './y
 
 export const TOPOLOGY_SCHEMA = 'dc-lab/topology@1';
 
-/** A topology file kept in the project: its id and complete YAML source (spec/10-topology-compiler.md). */
+/** A topology file kept in the project: its id and complete YAML source (spec/l12/topology-dsl.md). */
 export interface Topology {
   id: string;
   source: string;

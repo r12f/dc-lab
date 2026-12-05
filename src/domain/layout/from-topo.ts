@@ -6103,7 +6103,7 @@ function computeCableLengthStatsFromGraph(
 }
 
 // ---------------------------------------------------------------------------
-// 5. `device_labels` & `mapping` synthesis (`spec/10-topology-compiler.md`)
+// 5. `device_labels` & `mapping` synthesis (`spec/l12/topology-dsl.md`, `spec/l12/topology-compiler.md`)
 // ---------------------------------------------------------------------------
 
 function sanitizeLabelIdentifier(raw: string): string {
@@ -6721,7 +6721,7 @@ function roleMatchesPhysicalDevice(groupRole: string, dev: EvaluatedPhysicalDevi
 }
 
 /**
- * Evaluates `device_labels` and `mapping` (`spec/10-topology-compiler.md`) against every mounted physical
+ * Evaluates `device_labels` and `mapping` (`spec/l12/topology-dsl.md`, `spec/l12/topology-compiler.md`) against every mounted physical
  * device in `layout.assignments`, verifying member counts, partition sizes, and collision-free group assignment.
  */
 export function evaluatePhysicalTopoMapping(

@@ -1,4 +1,4 @@
-/** Starting source of a new topology: the generic example of spec/10-topology-compiler.md. */
+/** Starting source of a new topology in Topo Builder (see spec/l12/topology-dsl.md). */
 export const SAMPLE_TOPOLOGY = `schema: dc-lab/topology@1
 name: New topology
 
