@@ -31,6 +31,15 @@ import {
   type ProjectFolder,
 } from '../domain/project/folder';
 import { pruneProjectPropertyValues, pruneStoredPropertyValues } from '../domain/project/property-cleanup';
+import {
+  cascadeRackDesignRename,
+  isKebabCaseId,
+  isProjectItemKey,
+  projectItemIdProblem,
+  renameProjectItem,
+  type ProjectItemKey,
+  type RenameProjectItemResult,
+} from '../domain/project/rename';
 import { mergeProjects } from '../domain/project/serializer';
 import type { PropertyDef, PropertyValue } from '../domain/properties/types';
 import { isAllowedPropertyValueForTarget, normalizePropertyDef, withValue } from '../domain/properties/properties';
@@ -44,6 +53,14 @@ import { useTopoExport } from './topo-export';
 import type { ModuleTab, UiSlice } from './ui-slice';
 
 export type ListKey = 'devices' | 'racks' | 'optics' | 'cableMedia' | 'variants' | 'rackDesigns' | 'layouts' | 'topologies';
+export {
+  isKebabCaseId,
+  isProjectItemKey,
+  projectItemIdProblem,
+  renameProjectItem,
+  type ProjectItemKey,
+  type RenameProjectItemResult,
+};
 type CatalogKey = 'devices' | 'racks' | 'optics' | 'cableMedia';
 type ItemOf<K extends ListKey> = Project[K][number];
 
@@ -635,6 +652,7 @@ function reconcileSelectedAfterHistory(
   selected: UiSlice['selected'] | undefined,
   nextProject: Project,
   prevProject: Project,
+  renamedLayoutIds?: ReadonlySet<string>,
 ): Partial<Pick<UiSlice, 'selected'>> {
   if (!selected) return {};
   const ownerIdsByTarget: Record<ItemTarget, Set<string>> = {
@@ -670,7 +688,9 @@ function reconcileSelectedAfterHistory(
     prevVariantIds,
   );
   const prevLayoutIds = new Set(prevProject.layouts.map((l) => l.id));
-  const addedLayout = nextProject.layouts.find((l) => !prevLayoutIds.has(l.id));
+  const addedLayout = nextProject.layouts.find(
+    (l) => !prevLayoutIds.has(l.id) && !renamedLayoutIds?.has(l.id),
+  );
   const layout = addedLayout
     ? addedLayout.id
     : selected.layout && nextProject.layouts.some((l) => l.id === selected.layout)
@@ -723,12 +743,71 @@ function reconcileLayoutEpochsAfterHistory(
 }
 
 interface FolderRenameOp {
+  readonly key: ListKey;
   readonly section: FolderSection;
   readonly from: string;
   readonly to: string;
 }
 
 const folderRenamesByPrev = new WeakMap<Project, readonly FolderRenameOp[]>();
+const layoutEpochsByPrev = new WeakMap<
+  Project,
+  { readonly before: Record<string, number>; readonly after: Record<string, number> }
+>();
+
+function renameLayoutEpoch(
+  epochs: Record<string, number>,
+  from: string,
+  to: string,
+): Record<string, number> {
+  if (!from || !to || from === to) return epochs;
+  const hadFrom = Object.hasOwn(epochs, from);
+  const hadTo = Object.hasOwn(epochs, to);
+  if (!hadFrom && !hadTo) return epochs;
+  const fromEpoch = hadFrom ? epochs[from] : 0;
+  const toEpoch = hadTo ? Math.max(fromEpoch, epochs[to] + 1) : fromEpoch;
+  const { [from]: _dropped, ...rest } = epochs;
+  void _dropped;
+  return { ...rest, [to]: toEpoch };
+}
+
+function applySelectionRenames(
+  selected: UiSlice['selected'] | undefined,
+  ops: readonly FolderRenameOp[] | undefined,
+  reverse = false,
+): UiSlice['selected'] | undefined {
+  if (!selected || !ops || ops.length === 0) return selected;
+  let cur = selected;
+  if (reverse) {
+    for (let i = ops.length - 1; i >= 0; i -= 1) {
+      const patched = reconcileSelectedForItemRename(cur, ops[i].key, ops[i].to, ops[i].from);
+      if (patched.selected) cur = patched.selected;
+    }
+  } else {
+    for (const op of ops) {
+      const patched = reconcileSelectedForItemRename(cur, op.key, op.from, op.to);
+      if (patched.selected) cur = patched.selected;
+    }
+  }
+  return cur;
+}
+
+function applyTraceRenames(ops: readonly FolderRenameOp[] | undefined, reverse = false): void {
+  if (!ops || ops.length === 0) return;
+  if (reverse) {
+    for (let i = ops.length - 1; i >= 0; i -= 1) {
+      if (ops[i].key === 'layouts') {
+        useTraces.getState().renameLayout(ops[i].to, ops[i].from);
+      }
+    }
+  } else {
+    for (const op of ops) {
+      if (op.key === 'layouts') {
+        useTraces.getState().renameLayout(op.from, op.to);
+      }
+    }
+  }
+}
 
 function applyFolderRenames(
   folder: ProjectFolder | undefined,
@@ -877,17 +956,7 @@ function cascadeItemRename(
   }
 
   if (key === 'rackDesigns') {
-    let layoutsChanged = false;
-    const layouts = next.layouts.map((l) => {
-      if (!l.assignments.some((a) => a.designId === from)) return l;
-      layoutsChanged = true;
-      return {
-        ...l,
-        assignments: l.assignments.map((a) => (a.designId === from ? { ...a, designId: to } : a)),
-      };
-    });
-    if (layoutsChanged) next = { ...next, layouts };
-    return { project: next, extraRenames };
+    return { project: cascadeRackDesignRename(next, from, to), extraRenames };
   }
 
   const target = CATALOG_TARGET[key];
@@ -907,7 +976,7 @@ function cascadeItemRename(
     return { ...v, itemId: to };
   });
   if (renamedGenericVariant) {
-    extraRenames.push({ section: 'items', from: oldGid, to: newGid });
+    extraRenames.push({ key: 'variants', section: 'items', from: oldGid, to: newGid });
   }
 
   const oldOptic = key === 'optics' ? from : undefined;
@@ -1118,8 +1187,11 @@ export interface ProjectSlice {
     selection?: { tab: ModuleTab; id: string },
   ): void;
   update<K extends ListKey>(key: K, id: string, fn: (item: ItemOf<K>) => ItemOf<K>): void;
-  /** Renames an item's `id` in `project[key]` and updates `folder` (`renameItemInFolder`) so it stays in its file. */
-  renameItem(key: ListKey, oldId: string, newId: string): void;
+  /**
+   * Renames an item's `id` in `project[key]`, cascading all references and updating `folder` (`renameItemInFolder`),
+   * selection, session traces, and `layoutEpochs` in one undo step. Returns an error message if rejected.
+   */
+  renameItem(key: ListKey, oldId: string, newId: string): string | undefined;
   remove(key: ListKey, id: string): void;
   /** Atomically commits a synthesized or replaced `DcLayout` together with its topology YAML write-back as one undoable step. */
   commitGeneratedLayout(layout: DcLayout, topoId: string, nextSource: string): void;
@@ -1368,29 +1440,70 @@ export const createProjectSlice: StateCreator<
         const cascaded = cascadeItemRename(nextProject, key, id, renamedTo);
         nextProject = cascaded.project;
         const ops: FolderRenameOp[] = [
-          { section: LIST_KEY_TO_SECTION[key], from: id, to: renamedTo },
+          { key, section: LIST_KEY_TO_SECTION[key], from: id, to: renamedTo },
           ...cascaded.extraRenames,
         ];
         folderRenamesByPrev.set(s.project, ops);
         nextFolder = applyFolderRenames(s.folder, ops, false);
-        if (key === 'layouts') useTraces.getState().removeLayout(id);
+        if (key === 'layouts') {
+          const nextEpochs = renameLayoutEpoch(s.layoutEpochs, id, renamedTo);
+          layoutEpochsByPrev.set(s.project, { before: s.layoutEpochs, after: nextEpochs });
+          useTraces.getState().renameLayout(id, renamedTo);
+        }
       }
+      const nextEpochs =
+        renamedTo !== undefined && key === 'layouts'
+          ? layoutEpochsByPrev.get(s.project)?.after ?? s.layoutEpochs
+          : s.layoutEpochs;
       return {
         project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject,
         past: pushPast(s.past, s.project),
         future: [],
         ...(nextFolder !== s.folder ? { folder: nextFolder } : {}),
         ...(renamedTo !== undefined ? reconcileSelectedForItemRename(s.selected, key, id, renamedTo) : {}),
-        ...(renamedTo !== undefined && key === 'layouts'
-          ? { layoutEpochs: nextLayoutEpoch(nextLayoutEpoch(s.layoutEpochs, id), renamedTo) }
-          : {}),
+        ...(nextEpochs !== s.layoutEpochs ? { layoutEpochs: nextEpochs } : {}),
       };
     });
     syncSessionTraces(get().project);
   },
   renameItem: (key, oldId, newId) => {
-    if (!newId || oldId === newId) return;
+    if (isProjectItemKey(key)) {
+      let error: string | undefined;
+      let changed = false;
+      set((s) => {
+        const res = renameProjectItem(s.project, key, oldId, newId);
+        if (res.error) {
+          error = res.error;
+          return s;
+        }
+        if (res.project === s.project) return s;
+        changed = true;
+        const ops: FolderRenameOp[] = [{ key, section: LIST_KEY_TO_SECTION[key], from: oldId, to: newId }];
+        folderRenamesByPrev.set(s.project, ops);
+        const nextFolder = applyFolderRenames(s.folder, ops, false);
+        let nextEpochs = s.layoutEpochs;
+        if (key === 'layouts') {
+          nextEpochs = renameLayoutEpoch(s.layoutEpochs, oldId, newId);
+          layoutEpochsByPrev.set(s.project, { before: s.layoutEpochs, after: nextEpochs });
+          useTraces.getState().renameLayout(oldId, newId);
+        }
+        return {
+          project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(res.project) : res.project,
+          past: pushPast(s.past, s.project),
+          future: [],
+          ...(nextFolder !== s.folder ? { folder: nextFolder } : {}),
+          ...reconcileSelectedForItemRename(s.selected, key, oldId, newId),
+          ...(nextEpochs !== s.layoutEpochs ? { layoutEpochs: nextEpochs } : {}),
+        };
+      });
+      if (changed) {
+        syncSessionTraces(get().project);
+      }
+      return error;
+    }
+    if (!newId || oldId === newId) return undefined;
     get().update(key, oldId, (item) => ({ ...item, id: newId }));
+    return undefined;
   },
   remove: (key, id) => {
     if (key === 'layouts') useTraces.getState().removeLayout(id);
@@ -1447,15 +1560,26 @@ export const createProjectSlice: StateCreator<
     set((s) => {
       if (s.past.length === 0) return s;
       const prev = s.past[s.past.length - 1]!;
-      const layoutEpochs = reconcileLayoutEpochsAfterHistory(s.layoutEpochs, s.project, prev);
-      const nextFolder = applyFolderRenames(s.folder, folderRenamesByPrev.get(prev), true);
+      const ops = folderRenamesByPrev.get(prev);
+      applyTraceRenames(ops, true);
+      const savedEpochs = layoutEpochsByPrev.get(prev);
+      const layoutEpochs = savedEpochs
+        ? savedEpochs.before
+        : reconcileLayoutEpochsAfterHistory(s.layoutEpochs, s.project, prev);
+      const nextFolder = applyFolderRenames(s.folder, ops, true);
+      const mappedSelected = applySelectionRenames(s.selected, ops, true);
+      const renamedLayoutIds = ops
+        ? new Set(ops.filter((op) => op.key === 'layouts').map((op) => op.from))
+        : undefined;
+      const reconciled = reconcileSelectedAfterHistory(mappedSelected, prev, s.project, renamedLayoutIds);
+      const finalSelected = reconciled.selected ?? mappedSelected;
       return {
         project: prev,
         past: s.past.slice(0, -1),
         future: [s.project, ...s.future],
         ...(nextFolder !== s.folder ? { folder: nextFolder } : {}),
         ...(layoutEpochs !== s.layoutEpochs ? { layoutEpochs } : {}),
-        ...reconcileSelectedAfterHistory(s.selected, prev, s.project),
+        ...(finalSelected !== s.selected ? { selected: finalSelected } : {}),
       };
     });
     syncSessionTraces(get().project);
@@ -1464,15 +1588,26 @@ export const createProjectSlice: StateCreator<
     set((s) => {
       if (s.future.length === 0) return s;
       const [next, ...restFuture] = s.future;
-      const layoutEpochs = reconcileLayoutEpochsAfterHistory(s.layoutEpochs, s.project, next!);
-      const nextFolder = applyFolderRenames(s.folder, folderRenamesByPrev.get(s.project), false);
+      const ops = folderRenamesByPrev.get(s.project);
+      applyTraceRenames(ops, false);
+      const savedEpochs = layoutEpochsByPrev.get(s.project);
+      const layoutEpochs = savedEpochs
+        ? savedEpochs.after
+        : reconcileLayoutEpochsAfterHistory(s.layoutEpochs, s.project, next!);
+      const nextFolder = applyFolderRenames(s.folder, ops, false);
+      const mappedSelected = applySelectionRenames(s.selected, ops, false);
+      const renamedLayoutIds = ops
+        ? new Set(ops.filter((op) => op.key === 'layouts').map((op) => op.to))
+        : undefined;
+      const reconciled = reconcileSelectedAfterHistory(mappedSelected, next!, s.project, renamedLayoutIds);
+      const finalSelected = reconciled.selected ?? mappedSelected;
       return {
         project: next!,
         past: pushPast(s.past, s.project),
         future: restFuture,
         ...(nextFolder !== s.folder ? { folder: nextFolder } : {}),
         ...(layoutEpochs !== s.layoutEpochs ? { layoutEpochs } : {}),
-        ...reconcileSelectedAfterHistory(s.selected, next!, s.project),
+        ...(finalSelected !== s.selected ? { selected: finalSelected } : {}),
       };
     });
     syncSessionTraces(get().project);

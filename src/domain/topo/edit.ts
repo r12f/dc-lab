@@ -820,3 +820,126 @@ export function addLink(src: string, link: Obj): { source: string; index: number
 export function deleteLink(src: string, index: number): string {
   return setYamlIn(src, ['topo', index], undefined);
 }
+
+const FALLBACK_RACK_DESIGN_LINE_RE =
+  /^((?:[^"'#]|"[^"\\]*(?:\\.[^"\\]*)*"|'[^']*')*?(?:^|[{,\s])(?:"rack_design"|'rack_design'|rack_design)\s*:\s*)("([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)'|([^,#}\]\s]+))(.*)$/;
+
+function rewriteRackDesignMatchField(
+  src: string,
+  basePath: YamlPath,
+  clause: YamlValue | undefined,
+  from: string,
+  to: string,
+): string {
+  if (!isObj(clause) || !Object.hasOwn(clause, 'rack_design')) return src;
+  let out = src;
+  const raw = clause.rack_design;
+  if (Array.isArray(raw)) {
+    raw.forEach((item, idx) => {
+      if (scalarStr(item).trim() === from) {
+        out = setYamlIn(out, [...basePath, 'rack_design', idx], to);
+      }
+    });
+  } else if (scalarStr(raw).trim() === from) {
+    out = setYamlIn(out, [...basePath, 'rack_design'], to);
+  }
+  return out;
+}
+
+/**
+ * Losslessly rewrites every reference to rack design `from` -> `to` in a topology YAML source
+ * (`device_set_groups.<group>.rack_design`, plus any `rack_design` entries in `device_labels` or `mapping`),
+ * preserving all comments, blank lines, and surrounding formatting.
+ */
+export function renameRackDesignInTopo(src: string, from: string, to: string): string {
+  if (!from || !to || from === to || !src.includes(from)) return src;
+  try {
+    const parsed = parseYaml(src);
+    if (!isObj(parsed)) return src;
+    let out = src;
+
+    for (const [group, g] of Object.entries(groupsOf(parsed))) {
+      if (isObj(g) && scalarStr(g.rack_design).trim() === from) {
+        out = setGroupField(out, group, ['rack_design'], to);
+      }
+    }
+
+    const d1 = topoDoc(out);
+    if (Array.isArray(d1.device_labels)) {
+      d1.device_labels.forEach((lbl, li) => {
+        if (!isObj(lbl) || !Array.isArray(lbl.values)) return;
+        const isRackDesignLabel = scalarStr(lbl.name).trim() === 'rack_design';
+        lbl.values.forEach((val, vi) => {
+          if (!isObj(val)) return;
+          if (isRackDesignLabel && scalarStr(val.value).trim() === from) {
+            out = setYamlIn(out, ['device_labels', li, 'values', vi, 'value'], to);
+          }
+          if (Array.isArray(val.match)) {
+            val.match.forEach((cl, ci) => {
+              out = rewriteRackDesignMatchField(
+                out,
+                ['device_labels', li, 'values', vi, 'match', ci],
+                cl,
+                from,
+                to,
+              );
+            });
+          } else {
+            out = rewriteRackDesignMatchField(
+              out,
+              ['device_labels', li, 'values', vi, 'match'],
+              val.match,
+              from,
+              to,
+            );
+          }
+        });
+      });
+    }
+
+    const d2 = topoDoc(out);
+    mappingOf(d2).forEach((m, mi) => {
+      if (!isObj(m)) return;
+      if (scalarStr(m.rack_design).trim() === from) {
+        out = setYamlIn(out, ['mapping', mi, 'rack_design'], to);
+      }
+      if (!Array.isArray(m.members)) return;
+      m.members.forEach((batch, bi) => {
+        if (!isObj(batch)) return;
+        if (scalarStr(batch.rack_design).trim() === from) {
+          out = setYamlIn(out, ['mapping', mi, 'members', bi, 'rack_design'], to);
+        }
+        out = rewriteRackDesignMatchField(
+          out,
+          ['mapping', mi, 'members', bi, 'select'],
+          batch.select,
+          from,
+          to,
+        );
+      });
+    });
+
+    return out;
+  } catch {
+    const eol = src.includes('\r\n') ? '\r\n' : '\n';
+    let changed = false;
+    const nextLines = src.split(/\r?\n/).map((rawLine) => {
+      const noComment = withoutComment(rawLine);
+      if (!noComment.includes(from)) return rawLine;
+      const commentSuffix = rawLine.slice(noComment.length);
+      const m = FALLBACK_RACK_DESIGN_LINE_RE.exec(noComment);
+      if (!m) return rawLine;
+      const val = (m[3] ?? m[4] ?? m[5] ?? '').trim();
+      if (val !== from) return rawLine;
+      changed = true;
+      const rawToken = m[2] ?? '';
+      const nextToken = rawToken.startsWith('"')
+        ? `"${to}"`
+        : rawToken.startsWith("'")
+          ? `'${to}'`
+          : to;
+      return `${m[1]}${nextToken}${m[6]}${commentSuffix}`;
+    });
+    return changed ? nextLines.join(eol) : src;
+  }
+}

@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type PointerEvent } from 'react';
+import { useCallback, useMemo, useRef, useState, type PointerEvent } from 'react';
 import type { Library } from '../../domain/library/library';
 import { findColo, updateColo, type DcLayout, type RackAssignment } from '../../domain/layout/types';
 import { newColo } from '../../domain/layout/factory';
@@ -54,7 +54,7 @@ export function useDragMove(
 ) {
   const pressRef = useRef<Drag | undefined>(undefined);
   const [drag, setDrag] = useState<Drag>();
-  const colo = findColo(layout, coloId) ?? newColo();
+  const colo = useMemo(() => findColo(layout, coloId) ?? newColo(), [layout, coloId]);
   const rotation = layout.viewRotation ?? 0;
 
   const coloGeom = useMemo(() => {
@@ -64,36 +64,39 @@ export function useDragMove(
     return { plan, order, orderIdx };
   }, [colo]);
 
-  const computeRackStep = (y0: number, x: number, y: number, id: string): { dRow: number; dTile: number } => {
-    const a = assignmentById ? assignmentById.get(id) : layout.assignments.find((item) => item.id === id);
-    if (!a) return { dRow: 0, dTile: 0 };
-    const { plan, order, orderIdx } = coloGeom;
-    const from = orderIdx.get(a.rowId) ?? -1;
-    const row = order[from];
-    const fromRect = row && plan.rects.get(row.id);
-    if (!row || !fromRect) return { dRow: 0, dTile: 0 };
-    let bestI = from;
-    let bestDist = Infinity;
-    for (let i = 0; i < order.length; i++) {
-      const r = order[i]!;
-      const rect = plan.rects.get(r.id);
-      if (!rect) continue;
-      const dist = Math.hypot(
-        Math.max(rect.x - x, 0, x - rect.x - rect.widthMm),
-        Math.max(rect.y - y, 0, y - rect.y - rect.depthMm),
-      );
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestI = i;
+  const computeRackStep = useCallback(
+    (y0: number, x: number, y: number, id: string): { dRow: number; dTile: number } => {
+      const a = assignmentById ? assignmentById.get(id) : layout.assignments.find((item) => item.id === id);
+      if (!a) return { dRow: 0, dTile: 0 };
+      const { plan, order, orderIdx } = coloGeom;
+      const from = orderIdx.get(a.rowId) ?? -1;
+      const row = order[from];
+      const fromRect = row && plan.rects.get(row.id);
+      if (!row || !fromRect) return { dRow: 0, dTile: 0 };
+      let bestI = from;
+      let bestDist = Infinity;
+      for (let i = 0; i < order.length; i++) {
+        const r = order[i]!;
+        const rect = plan.rects.get(r.id);
+        if (!rect) continue;
+        const dist = Math.hypot(
+          Math.max(rect.x - x, 0, x - rect.x - rect.widthMm),
+          Math.max(rect.y - y, 0, y - rect.y - rect.depthMm),
+        );
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestI = i;
+        }
       }
-    }
-    const to = order[bestI]!;
-    const toRect = plan.rects.get(to.id)!;
-    // Tile offset: where the pointer is in the target row vs where it was pressed in its own row.
-    const t0 = (y0 - fromRect.y) / row.tileWidthMm;
-    const t1 = (y - toRect.y) / to.tileWidthMm;
-    return { dRow: bestI - from, dTile: Math.round(t1 - t0) };
-  };
+      const to = order[bestI]!;
+      const toRect = plan.rects.get(to.id)!;
+      // Tile offset: where the pointer is in the target row vs where it was pressed in its own row.
+      const t0 = (y0 - fromRect.y) / row.tileWidthMm;
+      const t1 = (y - toRect.y) / to.tileWidthMm;
+      return { dRow: bestI - from, dTile: Math.round(t1 - t0) };
+    },
+    [assignmentById, coloGeom, layout.assignments],
+  );
 
   const start = (kind: DragKind, id: string, ids: string[] = [id]) => (e: PointerEvent<SVGElement>) => {
     if (e.button !== undefined && e.button !== 0) return;
@@ -141,89 +144,92 @@ export function useDragMove(
   };
 
   /** Layout with the drag applied (or the layout itself when not dragging), plus any rack-move error. */
-  const evaluateDrag = (d: Drag | undefined): { layout: DcLayout; rackError?: string } => {
-    if (!d?.moved) return { layout };
-    const dx = d.x - d.x0;
-    const dy = d.y - d.y0;
-    const { plan } = coloGeom;
-    switch (d.kind) {
-      case 'row':
-      case 'aisle': {
-        const r = plan.rects.get(d.id);
-        return {
-          layout: r
-            ? updateColo(layout, colo.id, (c) => ({
+  const evaluateDrag = useCallback(
+    (d: Drag | undefined): { layout: DcLayout; rackError?: string } => {
+      if (!d?.moved) return { layout };
+      const dx = d.x - d.x0;
+      const dy = d.y - d.y0;
+      const { plan } = coloGeom;
+      switch (d.kind) {
+        case 'row':
+        case 'aisle': {
+          const r = plan.rects.get(d.id);
+          return {
+            layout: r
+              ? updateColo(layout, colo.id, (c) => ({
+                  ...c,
+                  sequence: reorderTo(c, d.id, r.x + r.widthMm / 2 + dx, r.y + Math.min(r.depthMm, 2000) / 2 + dy),
+                }))
+              : layout,
+          };
+        }
+        case 'tray': {
+          const t = colo.trays.find((x) => x.id === d.id);
+          if (t?.floating) {
+            const y = clampFloatingTrayY(colo, (t.y ?? 0) + dy, t.widthMm);
+            return {
+              layout: updateColo(layout, colo.id, (c) => ({
                 ...c,
-                sequence: reorderTo(c, d.id, r.x + r.widthMm / 2 + dx, r.y + Math.min(r.depthMm, 2000) / 2 + dy),
-              }))
-            : layout,
-        };
-      }
-      case 'tray': {
-        const t = colo.trays.find((x) => x.id === d.id);
-        if (t?.floating) {
-          const y = clampFloatingTrayY(colo, (t.y ?? 0) + dy, t.widthMm);
+                trays: c.trays.map((x) => (x.id === d.id ? { ...x, y } : x)),
+              })),
+            };
+          }
+          const overId = nearestBand(plan, d.x, d.y);
+          return {
+            layout: overId
+              ? updateColo(layout, colo.id, (c) => ({
+                  ...c,
+                  trays: c.trays.map((x) =>
+                    x.id === d.id ? { ...x, overId, offsetMm: x.overId === overId ? x.offsetMm : undefined } : x,
+                  ),
+                }))
+              : layout,
+          };
+        }
+        case 'aisle-width': {
+          const a = colo.aisles.find((x) => x.id === d.id);
+          if (!a) return { layout };
+          const widthMm = aisleWidth(a.widthMm, a.cross ? dy : dx);
           return {
             layout: updateColo(layout, colo.id, (c) => ({
               ...c,
-              trays: c.trays.map((x) => (x.id === d.id ? { ...x, y } : x)),
+              aisles: c.aisles.map((x) => (x.id === d.id ? { ...x, widthMm } : x)),
             })),
           };
         }
-        const overId = nearestBand(plan, d.x, d.y);
-        return {
-          layout: overId
-            ? updateColo(layout, colo.id, (c) => ({
-                ...c,
-                trays: c.trays.map((x) =>
-                  x.id === d.id ? { ...x, overId, offsetMm: x.overId === overId ? x.offsetMm : undefined } : x,
-                ),
-              }))
-            : layout,
-        };
+        case 'assignment': {
+          const step =
+            d.dRow !== undefined && d.dTile !== undefined
+              ? { dRow: d.dRow, dTile: d.dTile }
+              : computeRackStep(d.y0, d.x, d.y, d.id);
+          const r = moveAssignments(lib, designs, layout, d.ids, step.dRow, step.dTile);
+          return { layout: r.error ? layout : r.layout, rackError: r.error };
+        }
+        case 'facility':
+          return {
+            layout: updateColo(layout, colo.id, (c) => ({
+              ...c,
+              facilities: c.facilities.map((f) =>
+                f.id === d.id ? { ...f, ...clampToRoom(c, snap(f.x + dx), snap(f.y + dy), f.widthMm, f.depthMm) } : f,
+              ),
+            })),
+          };
+        case 'door': {
+          const spot = nearestWallSpot(colo, d.x, d.y, colo.doors.find((x) => x.id === d.id)?.widthMm ?? 0);
+          return {
+            layout: updateColo(layout, colo.id, (c) => ({
+              ...c,
+              doors: c.doors.map((x) => (x.id === d.id ? clampDoor(c, { ...x, ...spot }) : x)),
+            })),
+          };
+        }
       }
-      case 'aisle-width': {
-        const a = colo.aisles.find((x) => x.id === d.id);
-        if (!a) return { layout };
-        const widthMm = aisleWidth(a.widthMm, a.cross ? dy : dx);
-        return {
-          layout: updateColo(layout, colo.id, (c) => ({
-            ...c,
-            aisles: c.aisles.map((x) => (x.id === d.id ? { ...x, widthMm } : x)),
-          })),
-        };
-      }
-      case 'assignment': {
-        const step =
-          d.dRow !== undefined && d.dTile !== undefined
-            ? { dRow: d.dRow, dTile: d.dTile }
-            : computeRackStep(d.y0, d.x, d.y, d.id);
-        const r = moveAssignments(lib, designs, layout, d.ids, step.dRow, step.dTile);
-        return { layout: r.error ? layout : r.layout, rackError: r.error };
-      }
-      case 'facility':
-        return {
-          layout: updateColo(layout, colo.id, (c) => ({
-            ...c,
-            facilities: c.facilities.map((f) =>
-              f.id === d.id ? { ...f, ...clampToRoom(c, snap(f.x + dx), snap(f.y + dy), f.widthMm, f.depthMm) } : f,
-            ),
-          })),
-        };
-      case 'door': {
-        const spot = nearestWallSpot(colo, d.x, d.y, colo.doors.find((x) => x.id === d.id)?.widthMm ?? 0);
-        return {
-          layout: updateColo(layout, colo.id, (c) => ({
-            ...c,
-            doors: c.doors.map((x) => (x.id === d.id ? clampDoor(c, { ...x, ...spot }) : x)),
-          })),
-        };
-      }
-    }
-    return { layout };
-  };
+      return { layout };
+    },
+    [colo, coloGeom, computeRackStep, designs, layout, lib],
+  );
 
-  const evaluated = useMemo(() => evaluateDrag(drag), [drag, layout, colo, coloGeom, lib, designs]);
+  const evaluated = useMemo(() => evaluateDrag(drag), [drag, evaluateDrag]);
 
   const preview = (): DcLayout => evaluated.layout;
 

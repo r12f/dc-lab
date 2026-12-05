@@ -215,6 +215,7 @@ class FakeNode {
 
     const path: FakeNode[] = [];
     if (bubbles) {
+      // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
       for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) path.push(cur);
     } else {
       path.push(this);
@@ -369,6 +370,7 @@ class FakeElement extends FakeNode {
 
   closest(selector: string): FakeElement | null {
     const tag = selector.toLowerCase();
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) {
       if (cur instanceof FakeElement && cur.tagName.toLowerCase() === tag) return cur;
     }

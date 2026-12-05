@@ -345,6 +345,7 @@ class FakeElement extends FakeNode {
   }
 
   closest(selector: string): FakeElement | null {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     let cur: FakeNode | null = this;
     while (cur) {
       if (cur instanceof FakeElement && cur.matchesSelector(selector)) return cur;
@@ -419,6 +420,7 @@ class FakeElement extends FakeNode {
     if (this.disabled) return;
     const bubbles = init.bubbles ?? true;
     const chain: FakeNode[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) {
       chain.push(cur);
     }
@@ -732,11 +734,10 @@ describe('Topo Builder group header and collapsed box click jitter vs drag', () 
 
       const hasResetBoxPositionsInGroupsMenu = (): boolean => {
         const groupsBtn = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent === 'Groups ▾')[0]!;
-        let present = false;
         act(() => {
           groupsBtn.click();
         });
-        present =
+        const present =
           container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent === 'Reset box positions').length > 0;
         act(() => {
           groupsBtn.click();

@@ -164,6 +164,7 @@ class FakeNode {
 
   dispatch(type: string, extra?: Partial<FakeDomEvent>): FakeDomEvent {
     const path: FakeNode[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     let cur: FakeNode | null = this;
     while (cur) {
       path.push(cur);
@@ -403,6 +404,7 @@ class FakeElement extends FakeNode {
       .split(',')
       .map((s) => s.trim().toUpperCase())
       .filter(Boolean);
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     let cur: FakeNode | null = this;
     while (cur) {
       if (cur instanceof FakeElement && tags.includes(cur.tagName)) return cur;

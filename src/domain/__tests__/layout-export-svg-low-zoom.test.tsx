@@ -201,6 +201,7 @@ class FakeNode {
     ev.nativeEvent = ev;
 
     const ancestors: FakeNode[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) ancestors.push(cur);
 
     for (let i = ancestors.length - 1; i >= 0 && !stopped; i--) {
@@ -420,6 +421,7 @@ class FakeElement extends FakeNode {
 
   closest(selector: string): FakeElement | null {
     const tag = selector.toLowerCase();
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) {
       if (cur instanceof FakeElement && cur.tagName.toLowerCase() === tag) return cur;
     }

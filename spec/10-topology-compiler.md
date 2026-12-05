@@ -331,8 +331,8 @@ Realize (wire) and check are actions in the app, not part of the file.
 
 Topology files are kept in the project (`topologies[]`: `{ id, source }`; `source` is the complete topology YAML text — holding `schema: dc-lab/topology@1`, `name`, virtual/physical/mapping sections, and tool-managed `view` and `bom` sections — saved as typed).
 
-- **Sidebar**: the project's topologies (+ New starts from the full example below, ⧉ duplicate, ✕ delete), and the
-  selected one's `Topology name` (`topo.left-top.meta`, backed by top-level `name:` in `source`). Under the list (divider draggable), the **inspector** (`topo.left-bottom`):
+- **Sidebar**: the project's topologies (showing each topology's `name`, or `id` when `name` is empty, with a filter matching `name`, `id`, and YAML source; + New starts from the full example below, ⧉ duplicate, ✕ delete), and the
+  selected one's `Topology name` (`topo.left-top.meta`, backed by top-level `name:` in `source`). Under the list (divider draggable), the **inspector** (`topo.left-bottom`) starts with the topology's **Id** field (lowercase kebab-case, unique across `topologies`, committed on Enter or blur with an inline error when invalid or taken; renaming updates folder bindings and selection in one undo step):
   - when nothing is selected in the diagram, **DC spec** (`topo.left-bottom.dc-spec`): edits top-level `dc:` in place
     (`DC id`, `Colo rows`, `Colo columns`, `Colo power (kW)`, `Row blocks`, `Rows / block`, `Tiles / row`, `Row power (kW)`) and shows a
     derived per-colo + DC total summary (e.g. `4 × 8 = 32 colos × 40 rows × 40 tiles · 30,000 kW per colo · 960,000 kW DC`) when
@@ -360,7 +360,7 @@ Topology files are kept in the project (`topologies[]`: `{ id, source }`; `sourc
   `{ }` / `[ ]`, only the value) it changes, so comments and alignment stay; a new key goes where the file's key
   order puts it. Renaming a group renames the link ends and mapping entries naming it and carries its moved /
   collapsed state; renaming a partition key updates sibling `per` references, the group's `id_format`, link ends (`key`
-  and `filters`), and `mapping` `set_keys`; renaming a pool renames the link ends using it. The panel needs the file to parse.
+  and `filters`), and `mapping` `set_keys`; renaming a pool renames the link ends using it; renaming a rack design's `id` in Rack Designer losslessly rewrites matching `rack_design` / `device_labels` / `mapping` entries across every topology's YAML source. The panel needs the file to parse.
 - **Left pane — code**: the YAML source, monospace, line numbers, Tab inserts two spaces. Under it the problems found
   in the file (YAML syntax with its line; keys a group, partition or pool does not take; undefined groups, pools or
   partition keys; `per` naming an unknown, forward, cyclic or multi-key parent; a partition `count` that does not split the group or each parent set into whole equal sets; `sizes` with invalid/overlapping range keys or sums not matching `group.count` / each parent set's size; `map` without `from.key` and `to.key`, or map values that are not strings; a pool too small for a link spec; device types, pool ports,

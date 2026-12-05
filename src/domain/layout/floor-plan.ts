@@ -232,8 +232,8 @@ function coloFloorWarnings(c: Colo): string[] {
 }
 
 /** Arrangement problems: overlapping colos, overflowing the room or rack area, facilities intruding into it, trays over nothing. */
-export function floorWarnings(src: Colo | DcLayout): string[] {
-  if (!isDcLayout(src)) return coloFloorWarnings(src);
+export function floorWarnings(src: Colo | Pick<DcLayout, 'colos'>): string[] {
+  if (!('colos' in src)) return coloFloorWarnings(src);
   if (src.colos.length <= 1) return src.colos[0] ? coloFloorWarnings(src.colos[0]) : [];
   const out = [...coloOverlaps(src).warnings];
   for (const c of src.colos) {

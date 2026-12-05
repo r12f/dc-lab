@@ -1142,7 +1142,6 @@ function partitionDesignCohorts(opts: PartitionDesignCohortsOptions): {
         const r = cand.totalWeight > EPS ? cand.inRackWeight / cand.totalWeight : 0;
         if (r > bestRatio + EPS || (Math.abs(r - bestRatio) <= EPS && cand.inRackWeight > best.inRackWeight)) {
           best = cand;
-          bestRatio = r;
         }
       }
     }
@@ -5485,7 +5484,7 @@ function assignTemplatesAcrossColoGrid(
         passes += 1;
         for (let u = 0; u < U; u++) {
           const cCur = coloOfU[u];
-          let curV = costMat[u * coloCount + cCur];
+          const curV = costMat[u * coloCount + cCur];
           for (let cAlt = 0; cAlt < coloCount; cAlt++) {
             if (cAlt === cCur || used[cAlt] >= cap[cAlt]) continue;
             const altV = costMat[u * coloCount + cAlt];
@@ -5493,7 +5492,6 @@ function assignTemplatesAcrossColoGrid(
               used[cCur] -= 1;
               used[cAlt] += 1;
               coloOfU[u] = cAlt;
-              curV = altV;
               moved = true;
               break;
             }
@@ -5741,7 +5739,7 @@ function assignTemplatesAcrossColoGrid(
           const baseRow = c * rowsPerColo;
           let bestRowX = coloCenterX[c];
           let bestRowY = coloCenterY[c];
-          let directCost = 0;
+          let directCost: number;
           if (peers.length > 0) {
             let minRowCost = Infinity;
             for (let r = 0; r < Math.max(1, estPop); r++) {
@@ -7060,7 +7058,7 @@ export function evaluatePhysicalTopoMapping(
           return v === 'desc' ? -1 : 1;
         };
         const dirSign = resolveDir(a.dev);
-        let cmp = 0;
+        let cmp: number;
         if (rule.by === 'u') {
           cmp = a.dev.u - b.dev.u;
         } else if (rule.by === 'location') {

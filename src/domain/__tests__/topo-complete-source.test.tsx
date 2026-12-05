@@ -294,6 +294,7 @@ class FakeElement extends FakeNode {
 
   closest(selector: string): FakeElement | null {
     const cls = selector.startsWith('.') ? selector.slice(1) : undefined;
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- iterative DOM ancestor cursor walk
     let cur: FakeNode | null = this;
     while (cur) {
       if (cur instanceof FakeElement) {
@@ -374,6 +375,7 @@ class FakeElement extends FakeNode {
       },
     };
     const path: FakeNode[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- iterative DOM ancestor cursor walk
     let cur: FakeNode | null = this;
     while (cur) {
       path.push(cur);

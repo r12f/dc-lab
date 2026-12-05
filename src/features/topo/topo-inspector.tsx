@@ -33,6 +33,7 @@ import type { TopoLinkEditHint } from '../../domain/topo/bom';
 import type { VirtualTopo } from '../../domain/topo/virtual';
 import { Button } from '../../ui/button';
 import { Field, Section } from '../../ui/fields';
+import { ItemIdField } from '../../ui/item-id-field';
 import { ItemSource } from '../../ui/item-source';
 import { groupPartitionKeys, LinkEndFiltersEditor, LinkEndKeyField, LinkMapEditor } from './link-panel-editors';
 
@@ -61,7 +62,7 @@ const scalarKeyText = (v: YamlValue | undefined): string =>
   v === undefined || v === null || typeof v === 'object' ? '' : String(v).trim();
 
 function formatSizesEntryKey(k: string): string {
-  return k === '' || k.trim() !== k || /[:#"'{}\[\]]/.test(k)
+  return k === '' || k.trim() !== k || /[:#"'{}[\]]/.test(k)
     ? `"${k.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
     : k;
 }
@@ -531,6 +532,8 @@ interface Props {
   onSource(source: string, renamed?: { from: string; to: string }, linkEdit?: TopoLinkEditHint): void;
   /** Optional notification when one of `group`'s partition keys is renamed (`from` -> `to`). */
   onPartitionRename?(group: string, from: string, to: string): void;
+  /** Optional notification when the topology's project `id` is renamed (`oldId` -> `newId`). */
+  onRenameId?(oldId: string, newId: string): void;
 }
 
 /**
@@ -586,6 +589,7 @@ export const TopoInspector = memo(function TopoInspector(props: Props) {
   return (
     <div className="topo-insp">
       <ItemSource section="topologies" itemId={topoId} />
+      {topoId && <ItemIdField itemKey="topologies" itemId={topoId} onRenamed={props.onRenameId} />}
       {body}
     </div>
   );

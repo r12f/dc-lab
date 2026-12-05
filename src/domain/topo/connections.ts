@@ -148,7 +148,7 @@ function writePositiveIntAscii(buf: Uint8Array, pos: number, value: number): num
     tmp = Math.floor(tmp / 10);
     digits += 1;
   }
-  let end = pos + digits;
+  const end = pos + digits;
   let cur = value;
   for (let p = end - 1; p >= pos; p--) {
     const next = Math.floor(cur / 10);

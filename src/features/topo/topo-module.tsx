@@ -331,15 +331,22 @@ export function TopoModule() {
   const lastValidSourceByTopoRef = useRef<
     Map<string, { lastValid?: string; lastValidGroups?: string; lastSeen: string }>
   >(new Map());
+  const renamedTopoIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
+    if (renamedTopoIdRef.current !== undefined && renamedTopoIdRef.current === selectedId) {
+      renamedTopoIdRef.current = undefined;
+      return;
+    }
+    renamedTopoIdRef.current = undefined;
     setSelection(undefined);
     setGenerateOpen(false);
   }, [selectedId]);
   const topo = topologies.find((t) => t.id === selectedId);
+  const topoId = topo?.id;
   const rawSource = topo?.source;
   // Parse off the typing path: the diagram follows the source a frame later on big files.
   const source = useDeferredValue(rawSource ?? '');
-  const virtual = useMemo(() => parseVirtual(source, topo?.id ?? ''), [source, topo?.id]);
+  const virtual = useMemo(() => parseVirtual(source, topoId ?? ''), [source, topoId]);
   // Device types, rack_design bindings, and port maps are checked against Devices, Optics & Cables, and Rack Designer.
   const hardware = useMemo(() => topoHardware(lib, virtual), [lib, virtual]);
   const problems = useMemo(
@@ -625,6 +632,23 @@ export function TopoModule() {
     [],
   );
 
+  const handleRenameTopoId = useCallback((oldId: string, newId: string) => {
+    renamedTopoIdRef.current = newId;
+    const epoch = useAppStore.getState().projectEpoch;
+    const oldKey = `${epoch}:${oldId}`;
+    const newKey = `${epoch}:${newId}`;
+    const tracked = lastValidSourceByTopoRef.current.get(oldKey);
+    if (tracked) {
+      lastValidSourceByTopoRef.current.delete(oldKey);
+      lastValidSourceByTopoRef.current.set(newKey, tracked);
+    }
+    setPartitionByTopo((prev) => {
+      if (!Object.hasOwn(prev, oldKey)) return prev;
+      const { [oldKey]: map, ...rest } = prev;
+      return { ...rest, [newKey]: map };
+    });
+  }, []);
+
   const handleEditorChange = useCallback(
     (v: string) => applySourceEdit(v, { fromEditor: true }),
     [applySourceEdit],
@@ -689,9 +713,10 @@ export function TopoModule() {
     [],
   );
 
+  const topoSource = topo?.source;
   const liveVirtual = useMemo(
-    () => (topo && topo.source !== source ? parseVirtual(topo.source, topo.id) : virtual),
-    [topo, source, virtual],
+    () => (topoSource !== undefined && topoSource !== source ? parseVirtual(topoSource, topoId ?? '') : virtual),
+    [topoId, topoSource, source, virtual],
   );
   const generateDisabledReason =
     !yamlValid || liveVirtual.problems.length > 0
@@ -737,7 +762,7 @@ export function TopoModule() {
           selectedId={selectedId}
           items={topologies.map((t) => ({
             id: t.id,
-            name: topologyName(t.source) || t.id,
+            name: topologyName(t.source).trim() || t.id,
             path: [],
             keywords: t.source.slice(0, 400),
           }))}
@@ -781,6 +806,7 @@ export function TopoModule() {
                 onSelect={setSelection}
                 onSource={setSource}
                 onPartitionRename={handlePartitionRename}
+                onRenameId={handleRenameTopoId}
               />
             )
           }
@@ -814,7 +840,7 @@ export function TopoModule() {
             diagramPane={
               <TopoDiagramPane
                 topoId={topo.id}
-                topoName={topoDisplayName || topo.id}
+                topoName={topoDisplayName.trim() || topo.id}
                 virtual={virtual}
                 diagram={diagram}
                 options={options}

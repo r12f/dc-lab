@@ -4,6 +4,8 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
 
 ## Model
 
+- `id` — unique lowercase kebab-case identifier across `rackDesigns`; renaming an `id` (`renameProjectItem`) updates every `designId` assignment across all `layouts` and losslessly rewrites matching `rack_design` / `device_labels` / `mapping` references across all `topologies` YAML sources in a single undo step.
+- `name`, `abbr` — display name and 1–4 character uppercase abbreviation.
 - `templateId` — rack template.
 - `placements[]` — a device instance:
   - `deviceId`, `label` (instance id, e.g. `T0-1`)
@@ -94,11 +96,11 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
 
 ## UI
 
-- Every design has an **abbreviation**: 1–4 upper-case letters/digits (e.g. `GPU`, `T0`, `CDU`),
+- Every design has an **Id** (lowercase kebab-case, unique across `rackDesigns`, committed on Enter or blur with an inline error when invalid or taken; renaming updates all layout assignments, topology `rack_design` / `mapping` YAML references, folder bindings, and selection in one undo step), a **Name**, and an **abbreviation**: 1–4 upper-case letters/digits (e.g. `GPU`, `T0`, `CDU`),
   suggested from the name (word initials, or the first 4 letters of a single word) and editable in the
   New form and the inspector; shown on DC Layout rack tiles and as the sidebar badge. Older projects get
   one derived from the design name. The inspector also lets the user switch an existing design's **Rack template** (including recovering a design whose custom template was deleted).
-- Sidebar: rack designs grouped by template, with a text filter (name, template, device labels and
+- Sidebar: rack designs grouped by template, showing each design's `name` (falling back to `id` when `name` is empty), with a text filter (`name`, `id`, template, device labels and
   names); New (pick template), Duplicate, Delete.
 - Sidebar layout: rack designs on top, **device palette below taking the rest**; the boundary is draggable
   (double-click resets; height saved in app preferences).

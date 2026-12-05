@@ -525,7 +525,7 @@ function removeTopLevelEntry(
 ): string {
   const hadTrailingNewline = source.endsWith('\n');
   let removeStart = entry.blockStart;
-  let removeEnd = entry.nextLineStart;
+  const removeEnd = entry.nextLineStart;
 
   // Collapse double blank lines when removing an entry that was set off by blank lines on both sides.
   if (

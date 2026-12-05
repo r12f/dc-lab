@@ -571,6 +571,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         if (!ev.target) ev.target = this;
         if (!ev.srcElement) ev.srcElement = this;
         const path: FakeNode[] = [];
+        // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
         for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) path.push(cur);
         if (ev.bubbles && path[path.length - 1] !== this.ownerDocument) path.push(this.ownerDocument);
         for (let i = path.length - 1; i >= 0 && !ev.stopped; i -= 1) {
@@ -1388,6 +1389,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         if (!ev.target) ev.target = this;
         if (!ev.srcElement) ev.srcElement = this;
         const path: FakeNode[] = [];
+        // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
         for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) path.push(cur);
         if (ev.bubbles && path[path.length - 1] !== this.ownerDocument) path.push(this.ownerDocument);
         for (let i = path.length - 1; i >= 0 && !ev.stopped; i -= 1) {
@@ -1955,6 +1957,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         if (!ev.target) ev.target = this;
         if (!ev.srcElement) ev.srcElement = this;
         const path: FakeNode[] = [];
+        // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
         for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) path.push(cur);
         if (ev.bubbles && path[path.length - 1] !== this.ownerDocument) path.push(this.ownerDocument);
         for (let i = path.length - 1; i >= 0 && !ev.stopped; i -= 1) {

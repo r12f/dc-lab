@@ -262,6 +262,7 @@ describe('Rack Designer CablingView port cabled status and run click-select unde
       dispatch(type: string, extra: Record<string, unknown> = {}): void {
         if (this instanceof FakeElement && this.disabled) return;
         const chain: FakeNode[] = [];
+        // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
         for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) chain.push(cur);
         let stopped = false;
         const ev: Record<string, unknown> = {
@@ -356,6 +357,7 @@ describe('Rack Designer CablingView port cabled status and run click-select unde
       }
       closest(selector: string): FakeElement | null {
         const parts = selector.split(',').map((s) => s.trim()).filter(Boolean);
+        // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
         for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) {
           if (cur instanceof FakeElement && parts.some((p) => cur!.matchesSimple(p))) return cur;
         }

@@ -19,6 +19,7 @@ interface TraceState {
   add(t: TopoTrace): void;
   remove(id: string): void;
   removeLayout(layoutId: string): void;
+  renameLayout(oldId: string, newId: string): void;
   reconcile(lib: Library, designs: DesignLookup, layouts: readonly DcLayout[]): void;
   clear(): void;
   rename(id: string, name: string): void;
@@ -47,6 +48,13 @@ export const useTraces = create<TraceState>()((set) => ({
       offsets,
     };
   }),
+  renameLayout: (oldId, newId) =>
+    set((s) => {
+      if (!oldId || !newId || oldId === newId || !s.traces.some((t) => t.layoutId === oldId)) return s;
+      return {
+        traces: s.traces.map((t) => (t.layoutId === oldId ? { ...t, layoutId: newId } : t)),
+      };
+    }),
   reconcile: (lib, designs, layouts) =>
     set((s) => {
       if (!s.traces.length) return s;
@@ -85,7 +93,8 @@ export const useTraces = create<TraceState>()((set) => ({
       const dy = Number.isFinite(o.dy) ? o.dy || 0 : 0;
       if (dx === 0 && dy === 0) {
         if (!prev || !Object.hasOwn(prev, block)) return s;
-        const { [block]: _drop, ...rest } = prev;
+        const rest = { ...prev };
+        delete rest[block];
         return { offsets: { ...s.offsets, [traceId]: rest } };
       }
       if (prev && Object.hasOwn(prev, block) && prev[block].dx === dx && prev[block].dy === dy) {

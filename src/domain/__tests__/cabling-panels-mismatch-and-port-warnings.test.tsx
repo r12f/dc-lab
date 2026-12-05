@@ -122,6 +122,7 @@ function createFakeDom() {
     }
     dispatch(type: string, extra: Record<string, unknown> = {}): void {
       const chain: FakeNode[] = [];
+      // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
       for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) chain.push(cur);
       let stopped = false;
       const ev: Record<string, unknown> = {
@@ -241,6 +242,7 @@ function createFakeDom() {
       return false;
     }
     closest(sel: string): FakeElement | null {
+      // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
       for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) {
         if (cur instanceof FakeElement && cur.matchesSelector(sel)) return cur;
       }

@@ -299,7 +299,12 @@ function sequenceLayout(l: Json): Json {
     whitespace,
     facilities: l.facilities ?? [],
     sequence,
-    rows: rows.map(({ x: _x, y: _y, ...r }) => r),
+    rows: rows.map((row) => {
+      const r = { ...row };
+      delete r.x;
+      delete r.y;
+      return r;
+    }),
     aisles: aisles.map((a) => ({ id: a.id, kind: a.kind, widthMm: num(a.widthMm ?? 1200) })),
     trays: ((l.trays as Json[]) ?? []).map((t) => {
       const c = num(t.x) + num(t.widthMm) / 2;
@@ -331,7 +336,8 @@ export function migrateLayout(l: Json): Json {
   if (Array.isArray(l.colos)) {
     const colos = (l.colos as Json[]).map((c) => {
       const feeds = (c.feeds as Json[] | undefined) ?? [];
-      const { feeds: _feeds, ...rc } = c;
+      const rc = { ...c };
+      delete rc.feeds;
       return {
         ...rc,
         room: (c.room as Json | undefined) ?? { widthMm: 20000, depthMm: 16000 },

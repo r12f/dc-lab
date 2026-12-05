@@ -95,9 +95,10 @@ export function LayoutModule() {
     ? scoped
     : { key: layoutSessionKey, coloIds: [], traceSides: {}, sides: {} };
 
+  const layoutColos = layout?.colos;
   const validColoIds = useMemo(
-    () => (layout ? new Set(layout.colos.map((c) => c.id)) : undefined),
-    [layout?.colos],
+    () => (layoutColos ? new Set(layoutColos.map((c) => c.id)) : undefined),
+    [layoutColos],
   );
   const selectedColoIds = useMemo(() => {
     if (!validColoIds || !active.coloIds.length) return EMPTY_COLO_IDS;
@@ -167,7 +168,7 @@ export function LayoutModule() {
 
         const item: SidebarItem = {
           id: l.id,
-          name: l.name,
+          name: l.name.trim() || l.id,
           path: [],
           badge: `${l.assignments.length} racks`,
           children: l.colos.map((c) => {
@@ -175,7 +176,7 @@ export function LayoutModule() {
             const child: SidebarItem = {
               id: encodeColoSidebarId(l.id, c.id),
               matchId: '',
-              name: c.name,
+              name: c.name.trim() || c.id,
               path: [],
               badge: `${coloRackCounts.get(c.id) ?? 0} racks`,
             };
@@ -316,6 +317,21 @@ export function LayoutModule() {
     [layout, layoutSessionKey, openTrace],
   );
 
+  const handleRenameLayoutId = useCallback(
+    (oldId: string, newId: string) => {
+      const st = useAppStore.getState();
+      const oldKey = `${projectEpoch}:${oldId}:${Object.hasOwn(layoutEpochs, oldId) ? layoutEpochs[oldId] : 0}`;
+      const newKey = `${st.projectEpoch}:${newId}:${Object.hasOwn(st.layoutEpochs, newId) ? st.layoutEpochs[newId] : 0}`;
+      setColoByLayout((prev) => {
+        if (!Object.hasOwn(prev, oldKey)) return prev;
+        const { [oldKey]: remembered, ...rest } = prev;
+        return { ...rest, [newKey]: remembered };
+      });
+      setScoped((cur) => (cur.key === oldKey ? { ...cur, key: newKey } : cur));
+    },
+    [projectEpoch, layoutEpochs],
+  );
+
   const crossSides = useMemo(
     () => (cabling ? [sides.a, sides.b] : tracing ? [traceSides.a?.assignmentId, traceSides.b?.assignmentId] : undefined),
     [cabling, tracing, sides.a, sides.b, traceSides.a?.assignmentId, traceSides.b?.assignmentId],
@@ -421,15 +437,16 @@ export function LayoutModule() {
 
   const activeColoSidebarId = layout && activeColo ? encodeColoSidebarId(layout.id, activeColo.id) : undefined;
   const sidebarSelectedId = !dcOverview && activeColoSidebarId ? activeColoSidebarId : selectedId;
+  const layoutDisplayName = layout ? layout.name.trim() || layout.id : '';
   const canvasTitle = !layout
     ? ''
     : shownTrace
-      ? `${layout.name} — ${shownTrace.name}`
+      ? `${layoutDisplayName} — ${shownTrace.name}`
       : dcOverview
-        ? layout.name
+        ? layoutDisplayName
         : layout.colos.length > 1 && activeColo
-          ? `${layout.name} › ${activeColo.name}`
-          : layout.name;
+          ? `${layoutDisplayName} › ${activeColo.name.trim() || activeColo.id}`
+          : layoutDisplayName;
 
   const fitKey = !layout
     ? undefined
@@ -615,9 +632,10 @@ export function LayoutModule() {
             sides={sides} onSides={setSides} onChange={editor.setCrossCables} />
         : dcOverview || !activeColo
         ? <DcInspector key={`dc:${layoutSessionKey}`} lib={lib} designs={designs} layout={layout} derived={derived} metrics={dcOverviewMetrics} editor={editor}
-            selectedColoIds={selectedColoIds} onSelectColos={setSelectedColoIds} onOpenColo={openColoFloorPlan} />
+            selectedColoIds={selectedColoIds} onSelectColos={setSelectedColoIds} onOpenColo={openColoFloorPlan}
+            onRenameId={handleRenameLayoutId} />
         : <LayoutInspector key={layoutSessionKey} lib={lib} designs={designs} layout={layout} derived={derived} coloId={activeColo.id} editor={editor}
-            selection={sel} onSelect={setSel} />)}
+            selection={sel} onSelect={setSel} onRenameId={handleRenameLayoutId} />)}
     />
   );
 }

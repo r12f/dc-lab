@@ -153,6 +153,7 @@ export class FakeFsDirectoryHandle {
 
   seedFile(relPath: string, text: string, lastModified = this.nextTimestamp()): void {
     const parts = relPath.split('/').filter(Boolean);
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks directory path from this
     let cur: FakeFsDirectoryHandle = this;
     for (let i = 0; i < parts.length - 1; i += 1) {
       const seg = parts[i];
@@ -185,6 +186,7 @@ export class FakeFsDirectoryHandle {
 
   readTextSync(relPath: string): string | undefined {
     const parts = relPath.split('/').filter(Boolean);
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks directory path from this
     let cur: FakeFsDirectoryHandle | undefined = this;
     for (let i = 0; i < parts.length - 1; i += 1) {
       cur = cur?.dirs.get(parts[i]);
@@ -208,6 +210,7 @@ export class FakeFsDirectoryHandle {
 
   hasDirectory(relPath: string): boolean {
     const parts = relPath.split('/').filter(Boolean);
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks directory path from this
     let cur: FakeFsDirectoryHandle | undefined = this;
     for (const seg of parts) {
       cur = cur?.dirs.get(seg);
@@ -298,7 +301,7 @@ export class FakeFsDirectoryHandle {
 function createFakeIndexedDb(): IDBFactory {
   const stores = new Map<string, Map<string, unknown>>();
   return {
-    open(_name: string, _version?: number) {
+    open() {
       const req: Record<string, unknown> = {
         result: null,
         error: null,
@@ -495,6 +498,7 @@ class FakeNode {
 
   dispatch(type: string, init: Partial<FakeDomEvent> = {}): FakeDomEvent {
     const chain: FakeNode[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) chain.push(cur);
     let stopped = false;
     const ev: FakeDomEvent = {
