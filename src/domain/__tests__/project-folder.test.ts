@@ -18,8 +18,10 @@ import {
   applyFolderWrites,
   compareFolderPaths,
   defaultPathForGlob,
+  directoryForGlob,
   FOLDER_SECTIONS,
   hasManifestProblem,
+  isPerDesignSection,
   loadProjectFolder,
   matchFolderGlob,
   matchGlobPaths,
@@ -27,14 +29,19 @@ import {
   planFolderOverwrite,
   planFolderSave,
   PROJECT_FOLDER_ENTRY,
+  PROJECT_FOLDER_ENTRY_JSON,
+  PROJECT_FOLDER_ENTRY_YAML,
   PROJECT_FOLDER_SCHEMA,
   projectToFolder,
   renameItemInFolder,
+  SECTION_SCHEMAS,
   validateFolderGlob,
   type FolderFileRead,
+  type FolderSavePlan,
   type FolderWrite,
   type ProjectDirectory,
 } from '../project/folder';
+import { parseYamlData, stringifyYamlData } from '../yaml';
 import {
   normalizeProject,
   parseOpenedFile,
@@ -43,7 +50,7 @@ import {
   serializeProject,
   serializeRack,
 } from '../project/serializer';
-import { emptyProject, PROJECT_SCHEMA } from '../project/types';
+import { emptyProject, PROJECT_SCHEMA, type Project } from '../project/types';
 import { newRack, RACK_SCHEMA } from '../rack/types';
 import { TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
 import { SHIPPED_CATALOG } from './catalog-fixture';
@@ -81,6 +88,13 @@ class MemoryDirectory implements ProjectDirectory {
     writes.forEach((w, idx) => {
       this.store.set(w.path, { text: w.text, lastModified: timestamp + idx * 10 });
     });
+  }
+
+  applyPlan(plan: FolderSavePlan, timestamp = 5000): void {
+    for (const delPath of plan.deletes) {
+      this.store.delete(delPath);
+    }
+    this.applyWrites(plan.writes, timestamp);
   }
 
   textOf(path: string): string | undefined {
@@ -155,11 +169,15 @@ describe('project-folder glob matching, validation, sorting, and default path de
     { pattern: 'devices/r+1(a)[2].*.json', path: 'devices/r+1(a)[2].v1.json', expected: true },
     { pattern: 'devices/r+1(a)[2].*.json', path: 'devices/r11(a)[2].v1.json', expected: false },
 
-    // `main.dclab.json` is never a data file
+    // `main.dclab.json` and `main.dclab.yaml` are never data files
     { pattern: '*.json', path: 'main.dclab.json', expected: false },
     { pattern: '**/*.json', path: 'main.dclab.json', expected: false },
     { pattern: 'main.dclab.json', path: 'main.dclab.json', expected: false },
+    { pattern: '*.yaml', path: 'main.dclab.yaml', expected: false },
+    { pattern: '**/*.yaml', path: 'main.dclab.yaml', expected: false },
+    { pattern: 'main.dclab.yaml', path: 'main.dclab.yaml', expected: false },
     { pattern: '**', path: 'main.dclab.json', expected: false },
+    { pattern: '**', path: 'main.dclab.yaml', expected: false },
   ])('matchFolderGlob($pattern, $path) -> $expected', ({ pattern, path, expected }) => {
     expect(matchFolderGlob(pattern, path)).toBe(expected);
   });
@@ -209,14 +227,26 @@ describe('project-folder glob matching, validation, sorting, and default path de
 
   it.each([
     ['devices/*.json', 'devices/default.json'],
+    ['devices/*.yaml', 'devices/default.yaml'],
     ['devices/**/*.json', 'devices/default.json'],
+    ['devices/**/*.yaml', 'devices/default.yaml'],
     ['**/devices/**/*.json', 'devices/default.json'],
     ['devices/default.json', 'devices/default.json'],
     ['devices/sw-*.json', 'devices/sw-default.json'],
     ['*.json', 'default.json'],
-    ['devices/**', 'devices/default.json'],
+    ['devices/**', 'devices/default.yaml'],
   ])('defaultPathForGlob(%j) -> %j', (pattern, expected) => {
     expect(defaultPathForGlob(pattern)).toBe(expected);
+  });
+
+  it.each([
+    ['racks/*.yaml', 'racks'],
+    ['racks/default.json', 'racks'],
+    ['custom/sub/racks/**/*.yaml', 'custom/sub/racks'],
+    ['**/layouts/*.yaml', 'layouts'],
+    ['*.yaml', ''],
+  ])('directoryForGlob(%j) -> %j', (pattern, expected) => {
+    expect(directoryForGlob(pattern)).toBe(expected);
   });
 });
 
@@ -226,7 +256,7 @@ describe('loadProjectFolder deduplication, problem reporting, and legacy migrati
     const dExtra = { ...newDevice('dev-1'), name: 'Leaf Switch' };
     const dir = new MemoryDirectory(
       {
-        [PROJECT_FOLDER_ENTRY]: jsonText({
+        [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
           schema: PROJECT_FOLDER_SCHEMA,
           name: 'Dedup test',
           devices: [
@@ -239,7 +269,7 @@ describe('loadProjectFolder deduplication, problem reporting, and legacy migrati
         'README.md': '# Ignored non-matched file\n',
       },
       // Deliberately reverse OS directory listing order
-      ['README.md', 'devices/1.json', 'devices/default.json', PROJECT_FOLDER_ENTRY],
+      ['README.md', 'devices/1.json', 'devices/default.json', PROJECT_FOLDER_ENTRY_JSON],
     );
 
     const { project, folder, problems } = await loadProjectFolder(dir);
@@ -285,7 +315,7 @@ describe('loadProjectFolder deduplication, problem reporting, and legacy migrati
     const wrongSchemaItem = { ...newOptic('wrong-kind', 'module'), schema: OPTIC_SCHEMA };
 
     const dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Problems test',
         unknown_section: [],
@@ -310,14 +340,14 @@ describe('loadProjectFolder deduplication, problem reporting, and legacy migrati
     // Unknown section key on main.dclab.json
     const unknownSec = problems.filter((p) => p.kind === 'unknown-section');
     expect(unknownSec).toHaveLength(1);
-    expect(unknownSec[0].file).toBe(PROJECT_FOLDER_ENTRY);
+    expect(unknownSec[0].file).toBe(PROJECT_FOLDER_ENTRY_JSON);
     expect(unknownSec[0].message).toContain('unknown_section');
 
     // Invalid globs on main.dclab.json
     const badGlobs = problems.filter((p) => p.kind === 'invalid-glob');
     expect(badGlobs).toHaveLength(3);
     for (const p of badGlobs) {
-      expect(p.file).toBe(PROJECT_FOLDER_ENTRY);
+      expect(p.file).toBe(PROJECT_FOLDER_ENTRY_JSON);
     }
 
     // Duplicate ID within devices/1.json
@@ -359,34 +389,34 @@ describe('loadProjectFolder deduplication, problem reporting, and legacy migrati
     expect(missingRes.problems[0].file).toBe(PROJECT_FOLDER_ENTRY);
     expect(hasManifestProblem(missingRes.problems)).toBe(true);
 
-    const badJsonDir = new MemoryDirectory({ [PROJECT_FOLDER_ENTRY]: '{oops' });
+    const badJsonDir = new MemoryDirectory({ [PROJECT_FOLDER_ENTRY_JSON]: '{oops' });
     const badJsonRes = await loadProjectFolder(badJsonDir);
     expect(badJsonRes.problems).toHaveLength(1);
     expect(badJsonRes.problems[0].kind).toBe('invalid-json');
-    expect(badJsonRes.problems[0].file).toBe(PROJECT_FOLDER_ENTRY);
+    expect(badJsonRes.problems[0].file).toBe(PROJECT_FOLDER_ENTRY_JSON);
     expect(hasManifestProblem(badJsonRes.problems)).toBe(true);
     for (const sec of FOLDER_SECTIONS) {
       expect(badJsonRes.folder.manifest[sec].length).toBeGreaterThan(0);
     }
 
-    const arrayRootDir = new MemoryDirectory({ [PROJECT_FOLDER_ENTRY]: '[]' });
+    const arrayRootDir = new MemoryDirectory({ [PROJECT_FOLDER_ENTRY_JSON]: '[]' });
     const arrayRootRes = await loadProjectFolder(arrayRootDir);
     expect(arrayRootRes.problems).toHaveLength(1);
     expect(arrayRootRes.problems[0].kind).toBe('invalid-manifest');
-    expect(arrayRootRes.problems[0].file).toBe(PROJECT_FOLDER_ENTRY);
+    expect(arrayRootRes.problems[0].file).toBe(PROJECT_FOLDER_ENTRY_JSON);
     expect(hasManifestProblem(arrayRootRes.problems)).toBe(true);
 
     const v1Dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY]: jsonText({ schema: 'dc-lab/project@1', name: 'Old' }),
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({ schema: 'dc-lab/project@1', name: 'Old' }),
     });
     const v1Res = await loadProjectFolder(v1Dir);
     expect(v1Res.problems).toHaveLength(1);
     expect(v1Res.problems[0].kind).toBe('schema-mismatch');
-    expect(v1Res.problems[0].file).toBe(PROJECT_FOLDER_ENTRY);
+    expect(v1Res.problems[0].file).toBe(PROJECT_FOLDER_ENTRY_JSON);
     expect(hasManifestProblem(v1Res.problems)).toBe(true);
 
     const badMetaDir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 42,
         propertyDefs: [null, { id: '', name: 'Bad' }],
@@ -408,7 +438,6 @@ describe('loadProjectFolder deduplication, problem reporting, and legacy migrati
   it('accepts and migrates legacy design@1 and layout@1 item schemas in data files', async () => {
     const legacyDesign = {
       schema: 'dc-lab/design@1',
-      id: 'legacy-rack',
       name: 'Compute Pod Rack',
       templateId: 'network-42ru-600',
       placements: [],
@@ -416,7 +445,6 @@ describe('loadProjectFolder deduplication, problem reporting, and legacy migrati
     };
     const legacyLayout = {
       schema: LEGACY_LAYOUT_SCHEMA,
-      id: 'legacy-hall',
       name: 'Legacy Hall',
       room: { widthMm: 20000, depthMm: 16000 },
       rows: [],
@@ -427,22 +455,24 @@ describe('loadProjectFolder deduplication, problem reporting, and legacy migrati
     };
 
     const dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Legacy items',
         racks: [{ schema: 'dc-lab/rack-design@1', path: 'racks/*.json' }],
         layouts: [{ schema: LAYOUT_SCHEMA, path: 'layouts/*.json' }],
       }),
-      'racks/pod.json': jsonText(legacyDesign),
-      'layouts/hall.json': jsonText(legacyLayout),
+      'racks/legacy-rack.json': jsonText(legacyDesign),
+      'layouts/legacy-hall.json': jsonText(legacyLayout),
     });
 
     const { project, problems } = await loadProjectFolder(dir);
     expect(problems).toEqual([]);
     expect(project.rackDesigns).toHaveLength(1);
+    expect(project.rackDesigns[0].id).toBe('legacy-rack');
     expect(project.rackDesigns[0].schema).toBe('dc-lab/rack-design@1');
     expect(project.rackDesigns[0].abbr).toBe('CP');
     expect(project.layouts).toHaveLength(1);
+    expect(project.layouts[0].id).toBe('legacy-hall');
     expect(project.layouts[0].schema).toBe(LAYOUT_SCHEMA);
     expect(project.layouts[0].colos).toHaveLength(1);
   });
@@ -461,7 +491,7 @@ describe('loadProjectFolder deduplication, problem reporting, and legacy migrati
     };
 
     const dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Normalization & Proto Safety',
         propertyDefs: [
@@ -480,15 +510,16 @@ describe('loadProjectFolder deduplication, problem reporting, and legacy migrati
     expect(project.variants[0].properties).toEqual({ 'dev-prop': 'kept' });
     expect(folder.itemFiles.devices.constructor).toBe('devices/ctor.json');
     expect(folder.itemFiles.items.toString).toBe('items/proto.json');
-    expect(planFolderSave(folder, project)).toEqual([]);
+    expect(planFolderSave(folder, project)).toEqual({ writes: [], deletes: [] });
 
     const renamedFolder = renameItemInFolder(folder, 'devices', 'constructor', 'valueOf');
     const renamedProject = {
       ...project,
       devices: [{ ...project.devices[0], id: 'valueOf' }],
     };
-    const writes = planFolderSave(renamedFolder, renamedProject);
-    expect(writes.map((w) => w.path)).toEqual(['devices/ctor.json']);
+    const plan = planFolderSave(renamedFolder, renamedProject);
+    expect(plan.writes.map((w) => w.path)).toEqual(['devices/ctor.json']);
+    expect(plan.deletes).toEqual([]);
   });
 });
 
@@ -496,32 +527,28 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
   it('produces 0 writes without edits, and writes only devices/2.json when editing one device in devices/2.json', async () => {
     const patchPanel = DEVICE_TEMPLATES.find((t) => t.id === 'patch-panel')!.build('pp-1');
     const dev2 = { ...newDevice('sw-2'), name: 'Spine Switch' };
-    const topo = {
-      schema: TOPOLOGY_SCHEMA,
-      id: 't-1',
-      source: 'schema: dc-lab/topology@1\nname: Topo 1\ndevice_set_groups:\n  g1:\n    role: leaf\n    count: 2\n',
-    };
+    const topoSource = 'schema: dc-lab/topology@1\nname: Topo 1\ndevice_set_groups:\n  g1:\n    role: leaf\n    count: 2\n';
 
     const dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Minimal Save Test',
         devices: [{ schema: DEVICE_SCHEMA, path: 'devices/*.json' }],
-        topologies: [{ schema: TOPOLOGY_SCHEMA, path: 'topologies/*.json' }],
+        topologies: [{ schema: TOPOLOGY_SCHEMA, path: 'topologies/*.yaml' }],
       }),
       'devices/1.json': jsonText([patchPanel]),
       'devices/2.json': jsonText([dev2]),
-      'topologies/1.json': jsonText([topo]),
+      'topologies/t-1.yaml': topoSource,
     });
 
     const { project, folder, problems } = await loadProjectFolder(dir);
     expect(problems).toEqual([]);
 
-    // Load -> planFolderSave without edits -> 0 writes
-    expect(planFolderSave(folder, project)).toEqual([]);
+    // Load -> planFolderSave without edits -> 0 writes, 0 deletes
+    expect(planFolderSave(folder, project)).toEqual({ writes: [], deletes: [] });
 
     // Even if in-memory device carries derived passThroughOf twins or topology carries stale view for removed group,
-    // save transforms normalize them back to identical saved output -> 0 writes
+    // save transforms normalize them back to identical saved output -> 0 writes, 0 deletes
     const withRuntimeTwins = {
       ...project,
       devices: [withPassThrough(project.devices[0]), project.devices[1]],
@@ -532,9 +559,9 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
         },
       ],
     };
-    expect(planFolderSave(folder, withRuntimeTwins)).toEqual([]);
+    expect(planFolderSave(folder, withRuntimeTwins)).toEqual({ writes: [], deletes: [] });
 
-    // Edit one device in devices/2.json -> ONLY devices/2.json is written
+    // Edit one device in devices/2.json -> ONLY devices/2.json is written (in new `{ schema, items }` form keeping JSON format!)
     const editedProject = {
       ...project,
       devices: [
@@ -542,16 +569,20 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
         { ...project.devices[1], name: 'Updated Spine Switch' },
       ],
     };
-    const writes = planFolderSave(folder, editedProject);
-    expect(writes.map((w) => w.path)).toEqual(['devices/2.json']);
-    expect(writes[0].text.endsWith('\n')).toBe(true);
-    expect(JSON.parse(writes[0].text)).toEqual([
-      { ...project.devices[1], name: 'Updated Spine Switch' },
-    ]);
+    const plan = planFolderSave(folder, editedProject);
+    expect(plan.deletes).toEqual([]);
+    expect(plan.writes.map((w) => w.path)).toEqual(['devices/2.json']);
+    expect(plan.writes[0].text.endsWith('\n')).toBe(true);
+    const { schema: _s2, ...expectedDev2 } = { ...project.devices[1], name: 'Updated Spine Switch' };
+    void _s2;
+    expect(JSON.parse(plan.writes[0].text)).toEqual({
+      schema: DEVICE_SCHEMA,
+      items: [expectedDev2],
+    });
 
-    // Applying writes updates folder state so a subsequent save without further edits yields 0 writes
-    const updatedFolder = applyFolderWrites(folder, editedProject, writes);
-    expect(planFolderSave(updatedFolder, editedProject)).toEqual([]);
+    // Applying writes updates folder state so a subsequent save without further edits yields 0 writes / 0 deletes
+    const updatedFolder = applyFolderWrites(folder, editedProject, plan);
+    expect(planFolderSave(updatedFolder, editedProject)).toEqual({ writes: [], deletes: [] });
   });
 
   it('appends new items to the first matched file (devices/1.json before devices/2.json, or entry 0 before entry 1) and preserves intra-file item order', async () => {
@@ -561,7 +592,7 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
 
     const dir = new MemoryDirectory(
       {
-        [PROJECT_FOLDER_ENTRY]: jsonText({
+        [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
           schema: PROJECT_FOLDER_SCHEMA,
           name: 'Order test',
           devices: [
@@ -573,7 +604,7 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
         'devices/2.json': jsonText([devC]),
       },
       // Listed out of order; code-point sorting still makes devices/1.json first
-      ['devices/2.json', 'devices/1.json', PROJECT_FOLDER_ENTRY],
+      ['devices/2.json', 'devices/1.json', PROJECT_FOLDER_ENTRY_JSON],
     );
 
     const { project, folder } = await loadProjectFolder(dir);
@@ -585,10 +616,13 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
       ...project,
       devices: [devC, devB, devA, devNew],
     };
-    const writes = planFolderSave(folder, nextProject);
-    expect(writes.map((w) => w.path)).toEqual(['devices/1.json']);
-    const savedIds = (JSON.parse(writes[0].text) as { id: string }[]).map((d) => d.id);
-    expect(savedIds).toEqual(['dev-a', 'dev-b', 'dev-new']);
+    const plan = planFolderSave(folder, nextProject);
+    expect(plan.deletes).toEqual([]);
+    expect(plan.writes.map((w) => w.path)).toEqual(['devices/1.json']);
+    const parsedDoc = JSON.parse(plan.writes[0].text) as { schema: string; items: { id: string }[] };
+    expect(parsedDoc.schema).toBe(DEVICE_SCHEMA);
+    expect(parsedDoc.items.map((d) => d.id)).toEqual(['dev-a', 'dev-b', 'dev-new']);
+    expect(parsedDoc.items.every((d) => !('schema' in d))).toBe(true);
   });
 
   it('prefers entry 0 (devices/default.json) over entry 1 (devices/1.json) for new items when both files exist, and avoids rewriting compact untouched files', async () => {
@@ -597,7 +631,7 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
 
     const dir = new MemoryDirectory({
       // Compact JSON without pretty formatting on untouched files
-      [PROJECT_FOLDER_ENTRY]: JSON.stringify({
+      [PROJECT_FOLDER_ENTRY_JSON]: JSON.stringify({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Entry priority',
         devices: [
@@ -610,23 +644,23 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
     });
 
     const { project, folder } = await loadProjectFolder(dir);
-    expect(planFolderSave(folder, project)).toEqual([]);
+    expect(planFolderSave(folder, project)).toEqual({ writes: [], deletes: [] });
 
     const added = { ...newDevice('dev-added'), name: 'Added' };
     const nextProject = { ...project, devices: [...project.devices, added] };
-    const writes = planFolderSave(folder, nextProject);
+    const plan = planFolderSave(folder, nextProject);
 
     // Only devices/default.json is written; devices/1.json and main.dclab.json stay untouched
-    expect(writes.map((w) => w.path)).toEqual(['devices/default.json']);
-    expect((JSON.parse(writes[0].text) as { id: string }[]).map((d) => d.id)).toEqual([
-      'dev-def',
-      'dev-added',
-    ]);
+    expect(plan.deletes).toEqual([]);
+    expect(plan.writes.map((w) => w.path)).toEqual(['devices/default.json']);
+    expect(
+      (JSON.parse(plan.writes[0].text) as { items: { id: string }[] }).items.map((d) => d.id),
+    ).toEqual(['dev-def', 'dev-added']);
   });
 
   it('creates devices/default.json when folder has no matched files and manifest only has devices/*.json (or **/*.json)', async () => {
     const dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Empty Folder Glob Fallback',
         devices: [{ schema: DEVICE_SCHEMA, path: 'devices/*.json' }],
@@ -636,7 +670,7 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
 
     const { project, folder, problems } = await loadProjectFolder(dir);
     expect(problems).toEqual([]);
-    expect(planFolderSave(folder, project)).toEqual([]);
+    expect(planFolderSave(folder, project)).toEqual({ writes: [], deletes: [] });
 
     const addedDevice = newDevice('sw-first');
     const addedOptic = newOptic('opt-first', 'module');
@@ -646,21 +680,28 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
       optics: [addedOptic],
     };
 
-    const writes = planFolderSave(folder, nextProject);
-    expect(writes.map((w) => w.path)).toEqual([
+    const plan = planFolderSave(folder, nextProject);
+    expect(plan.deletes).toEqual([]);
+    expect(plan.writes.map((w) => w.path)).toEqual([
       'devices/default.json',
       'optics/default.json',
     ]);
-    expect(JSON.parse(writes[0].text)).toEqual([addedDevice]);
-    expect(JSON.parse(writes[1].text)).toEqual([
-      { schema: OPTIC_SCHEMA, ...addedOptic },
-    ]);
+    const { schema: _ds, ...addedDeviceNoSchema } = addedDevice;
+    void _ds;
+    expect(JSON.parse(plan.writes[0].text)).toEqual({
+      schema: DEVICE_SCHEMA,
+      items: [addedDeviceNoSchema],
+    });
+    expect(JSON.parse(plan.writes[1].text)).toEqual({
+      schema: OPTIC_SCHEMA,
+      items: [addedOptic],
+    });
   });
 
-  it('writes [] when deleting the last item of a file and never deletes the file', async () => {
+  it('writes { schema, items: [] } when deleting the last item of a multi-item file and never deletes the file', async () => {
     const d1 = newDevice('d1');
     const dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Delete last item',
         devices: [{ schema: DEVICE_SCHEMA, path: 'devices/*.json' }],
@@ -670,23 +711,26 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
 
     const { project, folder } = await loadProjectFolder(dir);
     const emptied = { ...project, devices: [] };
-    const writes = planFolderSave(folder, emptied);
-    expect(writes).toEqual([{ path: 'devices/only.json', text: '[]\n' }]);
+    const plan = planFolderSave(folder, emptied);
+    expect(plan.deletes).toEqual([]);
+    expect(plan.writes).toEqual([
+      { path: 'devices/only.json', text: jsonText({ schema: DEVICE_SCHEMA, items: [] }) },
+    ]);
 
-    // Reloading after writing []\n succeeds with 0 problems and 0 further writes
-    dir.applyWrites(writes);
+    // Reloading after writing `{ schema, items: [] }` succeeds with 0 problems and 0 further writes
+    dir.applyPlan(plan);
     const reloaded = await loadProjectFolder(dir);
     expect(reloaded.problems).toEqual([]);
     expect(reloaded.project.devices).toEqual([]);
-    expect(planFolderSave(reloaded.folder, reloaded.project)).toEqual([]);
+    expect(planFolderSave(reloaded.folder, reloaded.project)).toEqual({ writes: [], deletes: [] });
   });
 
-  it('preserves single-object form while holding one item and converts to an array when a second item lands in it', async () => {
+  it('loads legacy bare-item file and rewrites it in { schema, items } form when saved', async () => {
     const d1 = { ...newDevice('d1'), name: 'Single Device' };
     const dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
-        name: 'Single object form',
+        name: 'Legacy bare item form',
         devices: [{ schema: DEVICE_SCHEMA, path: 'devices/*.json' }],
       }),
       'devices/solo.json': jsonText(d1),
@@ -694,41 +738,45 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
 
     const { project, folder } = await loadProjectFolder(dir);
     expect(folder.files[0].form).toBe('single');
+    expect(planFolderSave(folder, project)).toEqual({ writes: [], deletes: [] });
 
-    // Editing the single item keeps single-object JSON (not an array)
+    // Editing the item rewrites devices/solo.json in `{ schema, items }` form (keeping JSON format)
     const edited1 = {
       ...project,
       devices: [{ ...project.devices[0], name: 'Edited Single Device' }],
     };
-    const writes1 = planFolderSave(folder, edited1);
-    expect(writes1).toHaveLength(1);
-    expect(writes1[0].path).toBe('devices/solo.json');
-    const parsedSingle = JSON.parse(writes1[0].text) as unknown;
-    expect(Array.isArray(parsedSingle)).toBe(false);
-    expect((parsedSingle as { name: string }).name).toBe('Edited Single Device');
+    const plan1 = planFolderSave(folder, edited1);
+    expect(plan1.deletes).toEqual([]);
+    expect(plan1.writes).toHaveLength(1);
+    expect(plan1.writes[0].path).toBe('devices/solo.json');
+    const parsed1 = JSON.parse(plan1.writes[0].text) as { schema: string; items: Record<string, unknown>[] };
+    expect(parsed1.schema).toBe(DEVICE_SCHEMA);
+    expect(parsed1.items).toHaveLength(1);
+    expect(parsed1.items[0].name).toBe('Edited Single Device');
+    expect(parsed1.items[0]).not.toHaveProperty('schema');
 
-    // Adding a second item turns devices/solo.json into a 2-item array
+    // Adding a second item appends to `items`
     const d2 = { ...newDevice('d2'), name: 'Second Device' };
     const edited2 = {
       ...edited1,
       devices: [...edited1.devices, d2],
     };
-    const writes2 = planFolderSave(folder, edited2);
-    expect(writes2).toHaveLength(1);
-    expect(writes2[0].path).toBe('devices/solo.json');
-    const parsedArr = JSON.parse(writes2[0].text) as unknown;
-    expect(Array.isArray(parsedArr)).toBe(true);
-    expect((parsedArr as { id: string }[]).map((x) => x.id)).toEqual(['d1', 'd2']);
+    const plan2 = planFolderSave(folder, edited2);
+    expect(plan2.deletes).toEqual([]);
+    expect(plan2.writes).toHaveLength(1);
+    expect(plan2.writes[0].path).toBe('devices/solo.json');
+    const parsed2 = JSON.parse(plan2.writes[0].text) as { schema: string; items: { id: string }[] };
+    expect(parsed2.items.map((x) => x.id)).toEqual(['d1', 'd2']);
   });
 
-  it('keeps a renamed item in its original file and slot via renameItemInFolder', async () => {
+  it('keeps a renamed multi-item item in its original file and slot via renameItemInFolder', async () => {
     const d1 = { ...newDevice('d1'), name: 'Device 1' };
     const d2a = { ...newDevice('d2a'), name: 'Device 2A' };
     const d2b = { ...newDevice('d2b'), name: 'Device 2B' };
     const solo = { ...newDevice('solo-old'), name: 'Solo' };
 
     const dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Rename test',
         devices: [{ schema: DEVICE_SCHEMA, path: 'devices/*.json' }],
@@ -757,24 +805,23 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
       }),
     };
 
-    const writes = planFolderSave(nextFolder, nextProject);
+    const plan = planFolderSave(nextFolder, nextProject);
+    expect(plan.deletes).toEqual([]);
     // devices/1.json and main.dclab.json are untouched!
-    expect(writes.map((w) => w.path)).toEqual(['devices/2.json', 'devices/3-solo.json']);
+    expect(plan.writes.map((w) => w.path)).toEqual(['devices/2.json', 'devices/3-solo.json']);
 
-    // d2a-renamed stays at index 0 before d2b in devices/2.json
-    expect((JSON.parse(writes[0].text) as { id: string }[]).map((x) => x.id)).toEqual([
-      'd2a-renamed',
-      'd2b',
-    ]);
-    // solo-new stays a single JSON object in devices/3-solo.json
-    const parsedSolo = JSON.parse(writes[1].text) as unknown;
-    expect(Array.isArray(parsedSolo)).toBe(false);
-    expect((parsedSolo as { id: string }).id).toBe('solo-new');
+    // d2a-renamed stays at index 0 before d2b in devices/2.json (rewritten in `{ schema, items }` form)
+    expect(
+      (JSON.parse(plan.writes[0].text) as { items: { id: string }[] }).items.map((x) => x.id),
+    ).toEqual(['d2a-renamed', 'd2b']);
+    const parsedSolo = JSON.parse(plan.writes[1].text) as { schema: string; items: { id: string }[] };
+    expect(parsedSolo.schema).toBe(DEVICE_SCHEMA);
+    expect(parsedSolo.items.map((x) => x.id)).toEqual(['solo-new']);
   });
 
-  it('writes main.dclab.json only when name, inline settings, or sections changed', async () => {
+  it('writes main.dclab.json only when name, inline settings, or sections changed (preserving JSON format)', async () => {
     const dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Original Name',
         devices: [{ schema: DEVICE_SCHEMA, path: 'devices/*.json' }],
@@ -782,13 +829,14 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
     });
 
     const { project, folder } = await loadProjectFolder(dir);
-    expect(planFolderSave(folder, project)).toEqual([]);
+    expect(planFolderSave(folder, project)).toEqual({ writes: [], deletes: [] });
 
     // Name change -> writes main.dclab.json
     const renamed = { ...project, name: 'Updated Name' };
-    const nameWrites = planFolderSave(folder, renamed);
-    expect(nameWrites.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY]);
-    expect((JSON.parse(nameWrites[0].text) as { name: string }).name).toBe('Updated Name');
+    const namePlan = planFolderSave(folder, renamed);
+    expect(namePlan.deletes).toEqual([]);
+    expect(namePlan.writes.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY_JSON]);
+    expect((JSON.parse(namePlan.writes[0].text) as { name: string }).name).toBe('Updated Name');
 
     // Settings change -> writes main.dclab.json
     const withSettings = {
@@ -804,8 +852,8 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
       ],
       builtinProperties: { 'switch-64x800g-osfp--generic': { 'asset-tag': 'AT-1' } },
     };
-    const settingsWrites = planFolderSave(folder, withSettings);
-    expect(settingsWrites.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY]);
+    const settingsPlan = planFolderSave(folder, withSettings);
+    expect(settingsPlan.writes.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY_JSON]);
 
     // Section entries change -> writes main.dclab.json
     const modifiedSectionsFolder = {
@@ -818,30 +866,35 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
         ],
       },
     };
-    const secWrites = planFolderSave(modifiedSectionsFolder, project);
-    expect(secWrites.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY]);
+    const secPlan = planFolderSave(modifiedSectionsFolder, project);
+    expect(secPlan.writes.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY_JSON]);
   });
 });
 
 describe('newProjectFolder and projectToFolder conversion (including rail-32plane-512su-8x100g)', () => {
-  it('creates a new project folder with <section>/default.json and <section>/*.json per section', async () => {
+  it('creates a new YAML project folder with multi-item default.yaml + *.yaml and per-design *.yaml entries', async () => {
     const { project, folder, writes } = newProjectFolder('Fresh DC');
     expect(project).toEqual(emptyProject('Fresh DC'));
-    expect(writes.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY]);
-    expect(planFolderSave(folder, project)).toEqual([]);
+    expect(folder.entryPath).toBe(PROJECT_FOLDER_ENTRY_YAML);
+    expect(writes.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY_YAML]);
+    expect(planFolderSave(folder, project)).toEqual({ writes: [], deletes: [] });
 
     for (const sec of FOLDER_SECTIONS) {
-      expect(folder.manifest[sec].map((e) => e.path)).toEqual([
-        `${sec}/default.json`,
-        `${sec}/*.json`,
-      ]);
+      if (isPerDesignSection(sec)) {
+        expect(folder.manifest[sec].map((e) => e.path)).toEqual([`${sec}/*.yaml`]);
+      } else {
+        expect(folder.manifest[sec].map((e) => e.path)).toEqual([
+          `${sec}/default.yaml`,
+          `${sec}/*.yaml`,
+        ]);
+      }
     }
 
     const dir = MemoryDirectory.fromWrites(writes);
     const loaded = await loadProjectFolder(dir);
     expect(loaded.problems).toEqual([]);
     expect(loaded.project).toEqual(emptyProject('Fresh DC'));
-    expect(planFolderSave(loaded.folder, loaded.project)).toEqual([]);
+    expect(planFolderSave(loaded.folder, loaded.project)).toEqual({ writes: [], deletes: [] });
   });
 
   it('converts a project with items across all 8 sections (including schema-less in-memory items) and round-trips cleanly', async () => {
@@ -889,26 +942,50 @@ describe('newProjectFolder and projectToFolder conversion (including rail-32plan
     };
     const { folder, writes } = projectToFolder(inMemoryNoSchema);
     expect(writes.map((w) => w.path)).toEqual([
-      PROJECT_FOLDER_ENTRY,
-      'devices/default.json',
-      'optics/default.json',
-      'cables/default.json',
-      'rack_frames/default.json',
-      'racks/default.json',
-      'items/default.json',
-      'layouts/default.json',
-      'topologies/default.json',
+      PROJECT_FOLDER_ENTRY_YAML,
+      'devices/default.yaml',
+      'optics/default.yaml',
+      'cables/default.yaml',
+      'rack_frames/default.yaml',
+      'racks/custom-design.yaml',
+      'items/default.yaml',
+      'layouts/custom-layout.yaml',
+      'topologies/custom-topo.yaml',
     ]);
-    expect(planFolderSave(folder, inMemoryNoSchema)).toEqual([]);
+    expect(planFolderSave(folder, inMemoryNoSchema)).toEqual({ writes: [], deletes: [] });
+
+    // Verify file-level schema & omitted per-item schema / per-design id
+    for (const sec of ['devices', 'optics', 'cables', 'rack_frames', 'items'] as const) {
+      const doc = parseYamlData(writes.find((w) => w.path === `${sec}/default.yaml`)!.text) as {
+        schema: string;
+        items: Record<string, unknown>[];
+      };
+      expect(doc.schema).toBe(SECTION_SCHEMAS[sec]);
+      expect(doc.items).toHaveLength(1);
+      expect(doc.items[0]).not.toHaveProperty('schema');
+    }
+    const designDoc = parseYamlData(writes.find((w) => w.path === 'racks/custom-design.yaml')!.text) as Record<
+      string,
+      unknown
+    >;
+    expect(designDoc.schema).toBe(SECTION_SCHEMAS.racks);
+    expect(designDoc).not.toHaveProperty('id');
+    const layoutDoc = parseYamlData(writes.find((w) => w.path === 'layouts/custom-layout.yaml')!.text) as Record<
+      string,
+      unknown
+    >;
+    expect(layoutDoc.schema).toBe(SECTION_SCHEMAS.layouts);
+    expect(layoutDoc).not.toHaveProperty('id');
+    expect(writes.find((w) => w.path === 'topologies/custom-topo.yaml')!.text).toBe(topo.source);
 
     const dir = MemoryDirectory.fromWrites(writes);
     const loaded = await loadProjectFolder(dir);
     expect(loaded.problems).toEqual([]);
     expect(loaded.project).toEqual(sourceProject);
-    expect(planFolderSave(loaded.folder, loaded.project)).toEqual([]);
+    expect(planFolderSave(loaded.folder, loaded.project)).toEqual({ writes: [], deletes: [] });
   });
 
-  it('opens legacy-project.dclab.json (dc-lab/project@1 copy of rail-32plane-512su-8x100g.dclab.json) via parseOpenedFile and converts to a folder that loads back deep-equal', async () => {
+  it('opens legacy-project.dclab.json (dc-lab/project@1 copy of rail-32plane-512su-8x100g.dclab.json) via parseOpenedFile and converts to a YAML folder that loads back deep-equal', async () => {
     const rawOriginal = JSON.parse(LEGACY_PROJECT_RAW) as Record<string, unknown>;
     expect(rawOriginal.schema).toBe(PROJECT_SCHEMA);
     const expected = normalizeProject(rawOriginal);
@@ -920,19 +997,29 @@ describe('newProjectFolder and projectToFolder conversion (including rail-32plan
 
     const { folder, writes } = projectToFolder(opened.project);
     expect(writes.map((w) => w.path)).toEqual([
-      PROJECT_FOLDER_ENTRY,
-      'devices/default.json',
-      'racks/default.json',
-      'topologies/default.json',
+      PROJECT_FOLDER_ENTRY_YAML,
+      'devices/default.yaml',
+      'racks/nvl72-800g-compute-rack.yaml',
+      'racks/t0-leaf-rack-8x64x800g.yaml',
+      'racks/t1-spine-rack-8x64x800g.yaml',
+      'racks/cdu-sidecar-110kw.yaml',
+      'topologies/rail-32plane-512su-8x100g.yaml',
     ]);
-    expect(planFolderSave(folder, opened.project)).toEqual([]);
+    expect(planFolderSave(folder, opened.project)).toEqual({ writes: [], deletes: [] });
 
     const dir = MemoryDirectory.fromWrites(writes);
     const loaded = await loadProjectFolder(dir);
     expect(loaded.problems).toEqual([]);
-    expect(loaded.project).toEqual(opened.project);
-    expect(loaded.project).toEqual(expected);
-    expect(planFolderSave(loaded.folder, loaded.project)).toEqual([]);
+    const byId = <T extends { id: string }>(xs: readonly T[]) => [...xs].sort((a, b) => compareFolderPaths(a.id, b.id));
+    expect({ ...loaded.project, rackDesigns: byId(loaded.project.rackDesigns) }).toEqual({
+      ...opened.project,
+      rackDesigns: byId(opened.project.rackDesigns),
+    });
+    expect({ ...loaded.project, rackDesigns: byId(loaded.project.rackDesigns) }).toEqual({
+      ...expected,
+      rackDesigns: byId(expected.rackDesigns),
+    });
+    expect(planFolderSave(loaded.folder, loaded.project)).toEqual({ writes: [], deletes: [] });
 
     // Ensure no internal tracking symbols remain on any loaded item
     for (const key of [
@@ -1090,15 +1177,40 @@ describe('standalone exported catalog JSON files placed inside dc-lab/project@2 
       sourceLib.variants.of(customCable.id),
     )}\n`;
 
-    // Place all 4 standalone exports into a fresh dc-lab/project@2 folder (`target-cluster/`):
-    const { writes: initWrites } = newProjectFolder('Target Cluster');
-    const dir = MemoryDirectory.fromWrites(initWrites);
-    dir.applyWrites([
-      { path: 'devices/new-switch.json', text: exportedDeviceJson },
-      { path: 'rack_frames/new-rack.json', text: exportedRackJson },
-      { path: 'optics/new-optic.json', text: exportedOpticJson },
-      { path: 'cables/new-aec.json', text: exportedCableJson },
-    ]);
+    // Place all 4 standalone exports into a JSON dc-lab/project@2 folder (`target-cluster/`):
+    const dir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
+        schema: PROJECT_FOLDER_SCHEMA,
+        name: 'Target Cluster',
+        propertyDefs: [],
+        builtinProperties: {},
+        builtinProfiles: {},
+        devices: [
+          { schema: DEVICE_SCHEMA, path: 'devices/default.json' },
+          { schema: DEVICE_SCHEMA, path: 'devices/*.json' },
+        ],
+        optics: [
+          { schema: OPTIC_SCHEMA, path: 'optics/default.json' },
+          { schema: OPTIC_SCHEMA, path: 'optics/*.json' },
+        ],
+        cables: [
+          { schema: CABLE_SCHEMA, path: 'cables/default.json' },
+          { schema: CABLE_SCHEMA, path: 'cables/*.json' },
+        ],
+        rack_frames: [
+          { schema: RACK_SCHEMA, path: 'rack_frames/default.json' },
+          { schema: RACK_SCHEMA, path: 'rack_frames/*.json' },
+        ],
+        items: [
+          { schema: ITEM_SCHEMA, path: 'items/default.json' },
+          { schema: ITEM_SCHEMA, path: 'items/*.json' },
+        ],
+      }),
+      'devices/new-switch.json': exportedDeviceJson,
+      'rack_frames/new-rack.json': exportedRackJson,
+      'optics/new-optic.json': exportedOpticJson,
+      'cables/new-aec.json': exportedCableJson,
+    });
 
     const loaded = await loadProjectFolder(dir);
     expect(loaded.problems).toEqual([]);
@@ -1162,9 +1274,10 @@ describe('standalone exported catalog JSON files placed inside dc-lab/project@2 
           : v,
       ),
     };
-    const saveWrites = planFolderSave(loaded.folder, renamedProject);
-    expect(saveWrites.map((w) => w.path)).toEqual([
-      PROJECT_FOLDER_ENTRY,
+    const savePlan = planFolderSave(loaded.folder, renamedProject);
+    expect(savePlan.deletes).toEqual([]);
+    expect(savePlan.writes.map((w) => w.path)).toEqual([
+      PROJECT_FOLDER_ENTRY_JSON,
       'devices/new-switch.json',
       'optics/new-optic.json',
       'cables/new-aec.json',
@@ -1172,41 +1285,47 @@ describe('standalone exported catalog JSON files placed inside dc-lab/project@2 
       'items/default.json',
     ]);
 
-    // Single-object catalog files remain single JSON objects without `variants`, `propertyDefs`, or `properties`:
+    // Saved catalog files are rewritten in `{ schema, items }` form without `variants`, `propertyDefs`, `properties`, or per-item `schema`:
     for (const catPath of [
       'devices/new-switch.json',
       'rack_frames/new-rack.json',
       'optics/new-optic.json',
       'cables/new-aec.json',
     ]) {
-      const parsed = JSON.parse(saveWrites.find((w) => w.path === catPath)!.text) as Record<string, unknown>;
-      expect(Array.isArray(parsed)).toBe(false);
-      expect(parsed).not.toHaveProperty('variants');
-      expect(parsed).not.toHaveProperty('propertyDefs');
-      expect(parsed).not.toHaveProperty('properties');
+      const parsed = JSON.parse(savePlan.writes.find((w) => w.path === catPath)!.text) as {
+        schema: string;
+        items: Record<string, unknown>[];
+      };
+      expect(Array.isArray(parsed.items)).toBe(true);
+      expect(parsed.items).toHaveLength(1);
+      expect(parsed.items[0]).not.toHaveProperty('schema');
+      expect(parsed.items[0]).not.toHaveProperty('variants');
+      expect(parsed.items[0]).not.toHaveProperty('propertyDefs');
+      expect(parsed.items[0]).not.toHaveProperty('properties');
     }
 
     const savedManifest = JSON.parse(
-      saveWrites.find((w) => w.path === PROJECT_FOLDER_ENTRY)!.text,
+      savePlan.writes.find((w) => w.path === PROJECT_FOLDER_ENTRY_JSON)!.text,
     ) as { propertyDefs: { id: string; name: string }[] };
     expect(savedManifest.propertyDefs.map((d) => [d.id, d.name])).toEqual([
       ['property-1', 'Lead time'],
       ['property-2', 'Qualification'],
     ]);
 
-    const savedItems = JSON.parse(
-      saveWrites.find((w) => w.path === 'items/default.json')!.text,
-    ) as ItemVariant[];
-    expect(savedItems.every((v) => v.schema === ITEM_SCHEMA)).toBe(true);
-    expect(savedItems.map((v) => v.id)).toContain('new-switch-item');
-    expect(savedItems.map((v) => v.id)).toContain('new-switch--generic');
+    const savedItemsDoc = JSON.parse(
+      savePlan.writes.find((w) => w.path === 'items/default.json')!.text,
+    ) as { schema: string; items: ItemVariant[] };
+    expect(savedItemsDoc.schema).toBe(ITEM_SCHEMA);
+    expect(savedItemsDoc.items.every((v) => !('schema' in v))).toBe(true);
+    expect(savedItemsDoc.items.map((v) => v.id)).toContain('new-switch-item');
+    expect(savedItemsDoc.items.map((v) => v.id)).toContain('new-switch--generic');
 
     // Flushing writes and reloading from disk yields a deep-equal Project with 0 problems and 0 further writes:
-    dir.applyWrites(saveWrites);
+    dir.applyPlan(savePlan);
     const reloaded = await loadProjectFolder(dir);
     expect(reloaded.problems).toEqual([]);
     expect(reloaded.project).toEqual(renamedProject);
-    expect(planFolderSave(reloaded.folder, reloaded.project)).toEqual([]);
+    expect(planFolderSave(reloaded.folder, reloaded.project)).toEqual({ writes: [], deletes: [] });
   });
 
   it('reconciles colliding property-1 IDs across independent standalone files, merges same-name definitions across targets, synthesizes legacy defs without re-enabling excluded targets, and keeps items/*.json authoritative', async () => {
@@ -1276,7 +1395,7 @@ describe('standalone exported catalog JSON files placed inside dc-lab/project@2 
     };
 
     const dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Collision Cluster',
         propertyDefs: [
@@ -1332,9 +1451,10 @@ describe('standalone exported catalog JSON files placed inside dc-lab/project@2 
     });
 
     // Untouched `devices/default.json` is NOT rewritten on Save:
-    const writes = planFolderSave(folder, project);
-    expect(writes.map((w) => w.path)).toEqual([
-      PROJECT_FOLDER_ENTRY,
+    const plan = planFolderSave(folder, project);
+    expect(plan.deletes).toEqual([]);
+    expect(plan.writes.map((w) => w.path)).toEqual([
+      PROJECT_FOLDER_ENTRY_JSON,
       'devices/new-switch.json',
       'rack_frames/legacy-rack.json',
       'items/default.json',
@@ -1347,7 +1467,7 @@ describe('planFolderOverwrite stale project data-file cleanup', () => {
     const oldSwitch = { ...newDevice('new-switch'), schema: DEVICE_SCHEMA, name: 'Acme Spine Switch' };
     const oldRackDesign = newDesign('old-rack', 'Old Rack', 'rack-42u-600x1200', 'OR');
     const dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Cluster V1',
         devices: [
@@ -1364,7 +1484,7 @@ describe('planFolderOverwrite stale project data-file cleanup', () => {
       '.git/HEAD': 'ref: refs/heads/main\n',
     });
 
-    // Overwriting with an empty Cluster V2 removes all old matched data files and keeps README.md, docs/diagram.svg, and .git/*
+    // Overwriting with an empty Cluster V2 (YAML) removes all old matched data files AND superseded main.dclab.json, keeping README.md, docs/diagram.svg, and .git/*
     const { folder: v2Folder, writes: v2Writes } = newProjectFolder('Cluster V2');
     const planEmpty = await planFolderOverwrite(dir, v2Folder.manifest, v2Writes);
     expect(planEmpty.matchedPaths).toEqual([
@@ -1375,10 +1495,11 @@ describe('planFolderOverwrite stale project data-file cleanup', () => {
     expect(planEmpty.removePaths).toEqual([
       'custom-hw/switches/spine.json',
       'devices/default.json',
+      'main.dclab.json',
       'racks/default.json',
     ]);
 
-    // When the new project writes `racks/default.json`, `racks/default.json` is excluded from `removePaths`
+    // When the new YAML project writes `racks/v2-rack.yaml`, old `racks/default.json` and `main.dclab.json` are still removed
     const v2WithRack = {
       ...emptyProject('Cluster V2'),
       rackDesigns: [newDesign('v2-rack', 'V2 Rack', 'rack-42u-600x1200', 'V2')],
@@ -1392,18 +1513,20 @@ describe('planFolderOverwrite stale project data-file cleanup', () => {
     expect(planWithRack.removePaths).toEqual([
       'custom-hw/switches/spine.json',
       'devices/default.json',
+      'main.dclab.json',
+      'racks/default.json',
     ]);
   });
 
   it('falls back to effective next-manifest globs when the existing main.dclab.json is malformed or missing', async () => {
     const dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY]: '{ invalid json',
+      [PROJECT_FOLDER_ENTRY_JSON]: '{ invalid json',
       'devices/default.json': '[]\n',
       'optics/extra.json': '[]\n',
       'notes.txt': 'keep me\n',
     });
 
-    // Even if `nextManifest` has empty section arrays, default section globs still catch `<section>/*.json`
+    // Even if `nextManifest` has empty section arrays, default section globs still catch legacy `<section>/*.json`
     const sparseManifest = {
       devices: [],
       optics: [],
@@ -1415,9 +1538,356 @@ describe('planFolderOverwrite stale project data-file cleanup', () => {
       topologies: [],
     };
     const plan = await planFolderOverwrite(dir, sparseManifest, [
-      { path: PROJECT_FOLDER_ENTRY, text: '{}\n' },
+      { path: PROJECT_FOLDER_ENTRY_JSON, text: '{}\n' },
     ]);
     expect(plan.matchedPaths).toEqual(['devices/default.json', 'optics/extra.json']);
     expect(plan.removePaths).toEqual(['devices/default.json', 'optics/extra.json']);
+  });
+});
+
+describe('YAML default layout, per-design files, file-level schema, and deletes/renames', () => {
+  it('reads .yaml, .yml, and .json data files and entries by extension and preserves format on rewrite', async () => {
+    const devYaml = { ...newDevice('sw-yaml'), name: 'YAML Switch' };
+    const devYml = { ...newDevice('sw-yml'), name: 'YML Switch' };
+    const devJson = { ...newDevice('sw-json'), name: 'JSON Switch' };
+    const { schema: _s1, ...devYamlBody } = devYaml;
+    const { schema: _s2, ...devYmlBody } = devYml;
+    const { schema: _s3, ...devJsonBody } = devJson;
+    void _s1;
+    void _s2;
+    void _s3;
+
+    const dir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY_YAML]: stringifyYamlData({
+        schema: PROJECT_FOLDER_SCHEMA,
+        name: 'Mixed Formats',
+        devices: [
+          { schema: DEVICE_SCHEMA, path: 'devices/*.yaml' },
+          { schema: DEVICE_SCHEMA, path: 'devices/*.yml' },
+          { schema: DEVICE_SCHEMA, path: 'devices/*.json' },
+        ],
+      }),
+      'devices/a.yaml': stringifyYamlData({ schema: DEVICE_SCHEMA, items: [devYamlBody] }),
+      'devices/b.yml': stringifyYamlData({ schema: DEVICE_SCHEMA, items: [devYmlBody] }),
+      'devices/c.json': jsonText({ schema: DEVICE_SCHEMA, items: [devJsonBody] }),
+    });
+
+    const { project, folder, problems } = await loadProjectFolder(dir);
+    expect(problems).toEqual([]);
+    expect(project.devices.map((d) => d.id)).toEqual(['sw-yaml', 'sw-yml', 'sw-json']);
+    expect(planFolderSave(folder, project)).toEqual({ writes: [], deletes: [] });
+
+    // Edit one device in each file -> each file keeps its format (.yaml, .yml as YAML; .json as JSON)
+    const edited = {
+      ...project,
+      devices: project.devices.map((d) => ({ ...d, name: `${d.name} v2` })),
+    };
+    const plan = planFolderSave(folder, edited);
+    expect(plan.deletes).toEqual([]);
+    expect(plan.writes.map((w) => w.path)).toEqual(['devices/a.yaml', 'devices/b.yml', 'devices/c.json']);
+    expect(plan.writes[0].text.startsWith('schema: dc-lab/device@1\n')).toBe(true);
+    expect(plan.writes[1].text.startsWith('schema: dc-lab/device@1\n')).toBe(true);
+    expect(plan.writes[2].text.startsWith('{\n')).toBe(true);
+    expect((JSON.parse(plan.writes[2].text) as { schema: string; items: { name: string }[] }).items[0].name).toBe(
+      'JSON Switch v2',
+    );
+  });
+
+  it('reports a manifest problem when both main.dclab.yaml and main.dclab.json are present', async () => {
+    const dir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY_YAML]: stringifyYamlData({ schema: PROJECT_FOLDER_SCHEMA, name: 'YAML Entry' }),
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({ schema: PROJECT_FOLDER_SCHEMA, name: 'JSON Entry' }),
+    });
+
+    const loaded = await loadProjectFolder(dir);
+    expect(loaded.problems).toHaveLength(1);
+    expect(loaded.problems[0].kind).toBe('duplicate-manifest');
+    expect(hasManifestProblem(loaded.problems)).toBe(true);
+    expect(loaded.problems[0].message).toContain(PROJECT_FOLDER_ENTRY_YAML);
+    expect(loaded.problems[0].message).toContain(PROJECT_FOLDER_ENTRY_JSON);
+  });
+
+  it('handles unedited save (0 writes / 0 deletes), single-design edit, new, delete, and rename across racks, layouts, and topologies', async () => {
+    const rackA = newDesign('rack-a', 'Rack A', 'network-42ru-600', 'RA');
+    const rackB = newDesign('rack-b', 'Rack B', 'network-42ru-600', 'RB');
+    const layoutA = newLayout('layout-a', 'Hall A');
+    const topoASource = [
+      '# Custom comment header',
+      'schema: dc-lab/topology@1',
+      'name: Fabric A  # inline comment',
+      '',
+      'device_set_groups:',
+      '  leaf:',
+      '    role: leaf',
+      '    count: 4',
+      '    ports:',
+      '      down: { ports: p{1-4} }',
+      '',
+    ].join('\n');
+    const topoA: Topology = { id: 'fabric-a', source: topoASource };
+
+    const initialProject: Project = normalizeProject({
+      ...emptyProject('Per-Design Lifecycle'),
+      rackDesigns: [rackA, rackB],
+      layouts: [layoutA],
+      topologies: [topoA],
+    });
+    const { writes: initialWrites } = projectToFolder(initialProject);
+    const dir = MemoryDirectory.fromWrites(initialWrites);
+
+    // 1. Load new-layout folder -> 0 problems, 0 writes / 0 deletes
+    const loaded = await loadProjectFolder(dir);
+    expect(loaded.problems).toEqual([]);
+    expect(loaded.project.topologies[0].source).toBe(topoASource);
+    expect(planFolderSave(loaded.folder, loaded.project)).toEqual({ writes: [], deletes: [] });
+
+    // 2. Edit one rack design -> ONLY its file is written (no id field, schema at top, 0 deletes)
+    const editedRackProject = {
+      ...loaded.project,
+      rackDesigns: loaded.project.rackDesigns.map((d) =>
+        d.id === 'rack-a' ? { ...d, name: 'Rack A Updated' } : d,
+      ),
+    };
+    const editPlan = planFolderSave(loaded.folder, editedRackProject);
+    expect(editPlan.deletes).toEqual([]);
+    expect(editPlan.writes.map((w) => w.path)).toEqual(['racks/rack-a.yaml']);
+    const editedRackDoc = parseYamlData(editPlan.writes[0].text) as Record<string, unknown>;
+    expect(Object.keys(editedRackDoc)[0]).toBe('schema');
+    expect(editedRackDoc.schema).toBe(SECTION_SCHEMAS.racks);
+    expect(editedRackDoc.name).toBe('Rack A Updated');
+    expect(editedRackDoc).not.toHaveProperty('id');
+
+    dir.applyPlan(editPlan);
+    const folderAfterEdit = applyFolderWrites(loaded.folder, editedRackProject, editPlan);
+    expect(planFolderSave(folderAfterEdit, editedRackProject)).toEqual({ writes: [], deletes: [] });
+
+    // 3. New design in each per-design section -> creates `<dir>/<id>.yaml` (topology byte-identical)
+    const rackC = newDesign('rack-c', 'Rack C', 'network-42ru-600', 'RC');
+    const layoutB = newLayout('layout-b', 'Hall B');
+    const topoBSource = '# New topology without trailing newline\nschema: dc-lab/topology@1\nname: Fabric B';
+    const topoB: Topology = { id: 'fabric-b', source: topoBSource };
+    const withNewProject: Project = {
+      ...editedRackProject,
+      rackDesigns: [...editedRackProject.rackDesigns, rackC],
+      layouts: [...editedRackProject.layouts, layoutB],
+      topologies: [...editedRackProject.topologies, topoB],
+    };
+    const newPlan = planFolderSave(folderAfterEdit, withNewProject);
+    expect(newPlan.deletes).toEqual([]);
+    expect(newPlan.writes.map((w) => w.path)).toEqual([
+      'racks/rack-c.yaml',
+      'layouts/layout-b.yaml',
+      'topologies/fabric-b.yaml',
+    ]);
+    expect(newPlan.writes.find((w) => w.path === 'topologies/fabric-b.yaml')!.text).toBe(topoBSource);
+
+    dir.applyPlan(newPlan);
+    const folderAfterNew = applyFolderWrites(folderAfterEdit, withNewProject, newPlan);
+    expect(planFolderSave(folderAfterNew, withNewProject)).toEqual({ writes: [], deletes: [] });
+
+    // 4. Delete a design -> deletes its file, 0 writes
+    const deletedProject: Project = {
+      ...withNewProject,
+      rackDesigns: withNewProject.rackDesigns.filter((d) => d.id !== 'rack-b'),
+      layouts: withNewProject.layouts.filter((l) => l.id !== 'layout-a'),
+      topologies: withNewProject.topologies.filter((t) => t.id !== 'fabric-a'),
+    };
+    const delPlan = planFolderSave(folderAfterNew, deletedProject);
+    expect(delPlan.writes).toEqual([]);
+    expect(delPlan.deletes).toEqual([
+      'layouts/layout-a.yaml',
+      'racks/rack-b.yaml',
+      'topologies/fabric-a.yaml',
+    ]);
+
+    dir.applyPlan(delPlan);
+    const folderAfterDel = applyFolderWrites(folderAfterNew, deletedProject, delPlan);
+    expect(planFolderSave(folderAfterDel, deletedProject)).toEqual({ writes: [], deletes: [] });
+
+    // 5. Rename a design id -> writes new file and deletes old file
+    const renamedProject: Project = {
+      ...deletedProject,
+      rackDesigns: deletedProject.rackDesigns.map((d) =>
+        d.id === 'rack-a' ? { ...d, id: 'rack-alpha' } : d,
+      ),
+      layouts: deletedProject.layouts.map((l) =>
+        l.id === 'layout-b' ? { ...l, id: 'layout-beta' } : l,
+      ),
+      topologies: deletedProject.topologies.map((t) =>
+        t.id === 'fabric-b' ? { ...t, id: 'fabric-beta' } : t,
+      ),
+    };
+    const folderAfterRenameCall = renameItemInFolder(
+      renameItemInFolder(
+        renameItemInFolder(folderAfterDel, 'racks', 'rack-a', 'rack-alpha'),
+        'layouts',
+        'layout-b',
+        'layout-beta',
+      ),
+      'topologies',
+      'fabric-b',
+      'fabric-beta',
+    );
+    const renamePlan = planFolderSave(folderAfterRenameCall, renamedProject);
+    expect(renamePlan.writes.map((w) => w.path)).toEqual([
+      'racks/rack-alpha.yaml',
+      'layouts/layout-beta.yaml',
+      'topologies/fabric-beta.yaml',
+    ]);
+    expect(renamePlan.deletes).toEqual([
+      'layouts/layout-b.yaml',
+      'racks/rack-a.yaml',
+      'topologies/fabric-b.yaml',
+    ]);
+    expect(renamePlan.writes.find((w) => w.path === 'topologies/fabric-beta.yaml')!.text).toBe(topoBSource);
+
+    dir.applyPlan(renamePlan);
+    const reloaded = await loadProjectFolder(dir);
+    expect(reloaded.problems).toEqual([]);
+    expect(reloaded.project.rackDesigns.map((d) => d.id)).toEqual(['rack-alpha', 'rack-c']);
+    expect(reloaded.project.layouts.map((l) => l.id)).toEqual(['layout-beta']);
+    expect(reloaded.project.topologies).toEqual([{ id: 'fabric-beta', source: topoBSource }]);
+    expect(planFolderSave(reloaded.folder, reloaded.project)).toEqual({ writes: [], deletes: [] });
+  });
+
+  it('migrates legacy racks/default.json with 4 designs and legacy JSON-wrapped topology to per-design .yaml files and deletes legacy files', async () => {
+    const r1 = newDesign('rack-1', 'Rack 1', 'network-42ru-600', 'R1');
+    const r2 = newDesign('rack-2', 'Rack 2', 'network-42ru-600', 'R2');
+    const r3 = newDesign('rack-3', 'Rack 3', 'network-42ru-600', 'R3');
+    const r4 = newDesign('rack-4', 'Rack 4', 'network-42ru-600', 'R4');
+    const topoSource = 'schema: dc-lab/topology@1\nname: Legacy Fabric\ndevice_set_groups:\n  s:\n    role: server\n    count: 2\n';
+
+    const dir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
+        schema: PROJECT_FOLDER_SCHEMA,
+        name: 'Legacy Multi-Design',
+        racks: [
+          { schema: SECTION_SCHEMAS.racks, path: 'racks/default.json' },
+          { schema: SECTION_SCHEMAS.racks, path: 'racks/*.json' },
+        ],
+        topologies: [
+          { schema: TOPOLOGY_SCHEMA, path: 'topologies/default.json' },
+          { schema: TOPOLOGY_SCHEMA, path: 'topologies/*.json' },
+        ],
+      }),
+      'racks/default.json': jsonText([r1, r2, r3, r4]),
+      'topologies/default.json': jsonText([
+        { schema: TOPOLOGY_SCHEMA, id: 'legacy-topo', source: topoSource },
+      ]),
+    });
+
+    const loaded = await loadProjectFolder(dir);
+    expect(loaded.problems).toEqual([]);
+    expect(loaded.project.rackDesigns.map((d) => d.id)).toEqual(['rack-1', 'rack-2', 'rack-3', 'rack-4']);
+    expect(loaded.project.topologies).toEqual([{ id: 'legacy-topo', source: topoSource }]);
+
+    const plan = planFolderSave(loaded.folder, loaded.project);
+    expect(plan.writes.map((w) => w.path)).toEqual([
+      PROJECT_FOLDER_ENTRY_JSON,
+      'racks/rack-1.yaml',
+      'racks/rack-2.yaml',
+      'racks/rack-3.yaml',
+      'racks/rack-4.yaml',
+      'topologies/legacy-topo.yaml',
+    ]);
+    expect(plan.deletes).toEqual(['racks/default.json', 'topologies/default.json']);
+    expect(plan.writes.find((w) => w.path === 'topologies/legacy-topo.yaml')!.text).toBe(topoSource);
+
+    // Applying writes + deletes and reloading loads all 4 designs + topology with 0 problems and 0 further writes/deletes
+    dir.applyPlan(plan);
+    const reloaded = await loadProjectFolder(dir);
+    expect(reloaded.problems).toEqual([]);
+    expect(reloaded.project.rackDesigns.map((d) => d.id)).toEqual(['rack-1', 'rack-2', 'rack-3', 'rack-4']);
+    expect(reloaded.project.topologies).toEqual([{ id: 'legacy-topo', source: topoSource }]);
+    expect(planFolderSave(reloaded.folder, reloaded.project)).toEqual({ writes: [], deletes: [] });
+  });
+
+  it('reports file-level schema mismatch, per-design id mismatch, and duplicate-stem problems naming the files', async () => {
+    const validRack = newDesign('good-rack', 'Good Rack', 'network-42ru-600', 'GR');
+    const { id: _id, ...validRackBody } = validRack;
+    void _id;
+
+    const dir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY_YAML]: stringifyYamlData({
+        schema: PROJECT_FOLDER_SCHEMA,
+        name: 'Validation Problems',
+        devices: [{ schema: DEVICE_SCHEMA, path: 'devices/*.yaml' }],
+        racks: [
+          { schema: SECTION_SCHEMAS.racks, path: 'racks/*.yaml' },
+          { schema: SECTION_SCHEMAS.racks, path: 'racks/*.yml' },
+        ],
+        layouts: [{ schema: LAYOUT_SCHEMA, path: 'layouts/*.yaml' }],
+        topologies: [{ schema: TOPOLOGY_SCHEMA, path: 'topologies/*.yaml' }],
+      }),
+      // Multi-item file schema mismatch
+      'devices/wrong.yaml': stringifyYamlData({
+        schema: OPTIC_SCHEMA,
+        items: [{ id: 'd1', name: 'Wrong Schema Device' }],
+      }),
+      // Per-design rack id mismatch
+      'racks/stem-a.yaml': stringifyYamlData({
+        ...validRackBody,
+        id: 'different-id',
+      }),
+      // Per-design duplicate stem (.yaml and .yml)
+      'racks/dup-rack.yaml': stringifyYamlData(validRackBody),
+      'racks/dup-rack.yml': stringifyYamlData({ ...validRackBody, name: 'Duplicate Copy' }),
+      // Layout file schema mismatch
+      'layouts/bad-layout.yaml': stringifyYamlData({
+        schema: DEVICE_SCHEMA,
+        name: 'Wrong Schema Layout',
+      }),
+      // Topology schema mismatch & id mismatch
+      'topologies/bad-schema.yaml': 'schema: dc-lab/rack-design@1\nname: Wrong\n',
+      'topologies/bad-id.yaml': 'schema: dc-lab/topology@1\nid: not-bad-id\nname: Bad ID\n',
+    });
+
+    const { project, folder, problems } = await loadProjectFolder(dir);
+    expect(project.rackDesigns.map((d) => d.id)).toEqual(['dup-rack']);
+
+    // File-level schema mismatch problems
+    const devMismatch = problems.find((p) => p.kind === 'schema-mismatch' && p.file === 'devices/wrong.yaml');
+    expect(devMismatch?.message).toContain('devices/wrong.yaml');
+    const layoutMismatch = problems.find((p) => p.kind === 'schema-mismatch' && p.file === 'layouts/bad-layout.yaml');
+    expect(layoutMismatch?.message).toContain('layouts/bad-layout.yaml');
+    const topoMismatch = problems.find((p) => p.kind === 'schema-mismatch' && p.file === 'topologies/bad-schema.yaml');
+    expect(topoMismatch?.message).toContain('topologies/bad-schema.yaml');
+
+    // ID mismatch problems
+    const rackIdMismatch = problems.find((p) => p.kind === 'id-mismatch' && p.file === 'racks/stem-a.yaml');
+    expect(rackIdMismatch?.message).toContain('racks/stem-a.yaml');
+    expect(rackIdMismatch?.message).toContain('different-id');
+    const topoIdMismatch = problems.find((p) => p.kind === 'id-mismatch' && p.file === 'topologies/bad-id.yaml');
+    expect(topoIdMismatch?.message).toContain('topologies/bad-id.yaml');
+
+    // Duplicate stem problem naming both files
+    const dupStem = problems.find((p) => p.kind === 'duplicate-id' && p.file === 'racks/dup-rack.yml');
+    expect(dupStem).toBeDefined();
+    expect(dupStem!.firstFile).toBe('racks/dup-rack.yaml');
+    expect(dupStem!.message).toContain('racks/dup-rack.yaml');
+    expect(dupStem!.message).toContain('racks/dup-rack.yml');
+
+    // Saving untouched project never deletes rejected/problematic files!
+    expect(planFolderSave(folder, project)).toEqual({ writes: [], deletes: [] });
+  });
+
+  it('writes new designs to <directory of first entry>/<id>.yaml for custom nested directories', async () => {
+    const dir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY_YAML]: stringifyYamlData({
+        schema: PROJECT_FOLDER_SCHEMA,
+        name: 'Custom Dir',
+        racks: [{ schema: SECTION_SCHEMAS.racks, path: 'hw/designs/**/*.yaml' }],
+      }),
+    });
+
+    const loaded = await loadProjectFolder(dir);
+    expect(loaded.problems).toEqual([]);
+    const nextProject: Project = {
+      ...loaded.project,
+      rackDesigns: [newDesign('pod-rack', 'Pod Rack', 'network-42ru-600', 'PR')],
+    };
+    const plan = planFolderSave(loaded.folder, nextProject);
+    expect(plan.deletes).toEqual([]);
+    expect(plan.writes.map((w) => w.path)).toEqual(['hw/designs/pod-rack.yaml']);
   });
 });

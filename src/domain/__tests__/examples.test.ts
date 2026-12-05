@@ -5,8 +5,9 @@ import { computeRackMetrics } from '../design/metrics';
 import { Library } from '../library/library';
 import {
   compareFolderPaths,
+  isProjectFolderEntry,
+  loadProjectFolder,
   planFolderSave,
-  PROJECT_FOLDER_ENTRY,
   PROJECT_FOLDER_SCHEMA,
 } from '../project/folder';
 import { estimateTopoBom, topologyBom } from '../topo/bom';
@@ -59,17 +60,27 @@ describe('examples/*/main.dclab.json', () => {
   });
 
   for (const folderName of exampleFolders) {
-    it(`examples/${folderName} loads with zero problems, round-trips with 0 writes on an unedited save, and validates every rack design and topology`, async () => {
+    it(`examples/${folderName} loads with zero problems, migrates cleanly on save with 0 subsequent writes/deletes, and validates every rack design and topology`, async () => {
       const { project, folder, problems } = await loadExampleFolder(folderName);
       expect(problems).toEqual([]);
       expect(folder.manifest.schema).toBe(PROJECT_FOLDER_SCHEMA);
-      expect(planFolderSave(folder, project)).toEqual([]);
 
+      const plan = planFolderSave(folder, project);
       const prefix = `${folderName}/`;
+      const copy = new Map<string, string>();
+      for (const [relPath, text] of EXAMPLE_FILES_BY_REL_PATH) {
+        if (relPath.startsWith(prefix)) copy.set(relPath.slice(prefix.length), text);
+      }
+      for (const delPath of plan.deletes) copy.delete(delPath);
+      for (const w of plan.writes) copy.set(w.path, w.text);
+      const reloaded = await loadProjectFolder(createRawDirectory(copy));
+      expect(reloaded.problems).toEqual([]);
+      expect(planFolderSave(reloaded.folder, reloaded.project)).toEqual({ writes: [], deletes: [] });
+
       const diskDataFiles = allRelPaths
         .filter((p) => p.startsWith(prefix))
         .map((p) => p.slice(prefix.length))
-        .filter((p) => p !== PROJECT_FOLDER_ENTRY)
+        .filter((p) => !isProjectFolderEntry(p))
         .sort(compareFolderPaths);
       expect(folder.files.map((f) => f.path).sort(compareFolderPaths)).toEqual(diskDataFiles);
 

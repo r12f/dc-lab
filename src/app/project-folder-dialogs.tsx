@@ -1,4 +1,4 @@
-import { PROJECT_FOLDER_ENTRY, type FolderProblem } from '../domain/project/folder';
+import { isProjectFolderEntry, PROJECT_FOLDER_ENTRY, type FolderProblem } from '../domain/project/folder';
 import { Button } from '../ui/button';
 import { useEscapeLayer } from '../ui/escape-layer';
 
@@ -9,7 +9,7 @@ export interface FolderProblemsDialogProps {
   onClose(): void;
 }
 
-/** Modal dialog listing load problems (`file` + `message`), either after opening valid items or when `main.dclab.json` rejected the load. */
+/** Modal dialog listing load problems (`file` + `message`), either after opening valid items or when the entry manifest rejected the load. */
 export function FolderProblemsDialog({
   folderName,
   problems,
@@ -20,9 +20,10 @@ export function FolderProblemsDialog({
     onClose();
   });
 
+  const manifestFile = problems.find((p) => isProjectFolderEntry(p.file))?.file ?? PROJECT_FOLDER_ENTRY;
   const summary = opened
     ? `"${folderName}" opened with ${problems.length} problem${problems.length === 1 ? '' : 's'}. Valid items were loaded; problematic entries were skipped.`
-    : `"${folderName}" could not be loaded because ${PROJECT_FOLDER_ENTRY} is invalid. The current project was kept unchanged.`;
+    : `"${folderName}" could not be loaded because ${manifestFile} is invalid. The current project was kept unchanged.`;
 
   return (
     <div

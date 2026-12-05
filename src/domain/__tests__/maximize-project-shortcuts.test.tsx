@@ -5,10 +5,7 @@ import { setCanWriteBackOverride } from '../../io/gateway';
 import { useMaximize } from '../../state/maximize';
 import { PROJECT_FOLDER_ENTRY } from '../project/folder';
 import { emptyProject } from '../project/types';
-
-function jsonText(v: unknown): string {
-  return `${JSON.stringify(v, null, 2)}\n`;
-}
+import { parseYamlData, stringifyYamlData } from '../yaml';
 
 function notFoundError(message: string): Error {
   const err = new Error(message);
@@ -818,14 +815,13 @@ describe('designer.canvas.maximize + shell.topbar.project shortcuts and beforeun
       clickButton(env.container, (el) => el.textContent.trim() === 'Save', 'Save');
     });
 
+    const layoutId = useAppStore.getState().project.layouts[0]!.id;
+    const layoutPath = `layouts/${layoutId}.yaml`;
     const coloNamesOnDisk = (dir: FakeFsDirectoryHandle): string[] => {
-      const raw = dir.readTextSync('layouts/default.json');
+      const raw = dir.readTextSync(layoutPath);
       expect(raw).toBeDefined();
-      const parsed = JSON.parse(raw!) as
-        | { colos: { id: string; name: string }[] }
-        | { colos: { id: string; name: string }[] }[];
-      const layout = Array.isArray(parsed) ? parsed[0]! : parsed;
-      return layout.colos.map((c) => c.name);
+      const parsed = parseYamlData(raw!) as { colos: { id: string; name: string }[] };
+      return parsed.colos.map((c) => c.name);
     };
 
     expect(coloNamesOnDisk(acmeDc)).toEqual(['C01']);
@@ -908,18 +904,14 @@ describe('designer.canvas.maximize + shell.topbar.project shortcuts and beforeun
     expect(useAppStore.getState().file?.name).toBe('acme-dc-v2');
     expect(coloNamesOnDisk(acmeDcV2)).toEqual(['C01', 'C02', 'C03', 'C04']);
 
-    // `Ctrl+R` while bound to `acme-dc-v2`: externally edit `layouts/default.json` to keep only `C01` + `C02`,
+    // `Ctrl+R` while bound to `acme-dc-v2`: externally edit the layout file to keep only `C01` + `C02`,
     // then press `Ctrl+R` -> reloads folder in place (preventing browser page reload) while staying maximized!
-    const v2Parsed = JSON.parse(acmeDcV2.readTextSync('layouts/default.json')!) as
-      | { colos: { id: string; name: string }[]; [k: string]: unknown }
-      | { colos: { id: string; name: string }[]; [k: string]: unknown }[];
-    const v2Layout = Array.isArray(v2Parsed) ? v2Parsed[0]! : v2Parsed;
+    const v2Layout = parseYamlData(acmeDcV2.readTextSync(layoutPath)!) as {
+      colos: { id: string; name: string }[];
+      [k: string]: unknown;
+    };
     const trimmedLayout = { ...v2Layout, colos: v2Layout.colos.slice(0, 2) };
-    acmeDcV2.seedFile(
-      'layouts/default.json',
-      jsonText(Array.isArray(v2Parsed) ? [trimmedLayout] : trimmedLayout),
-      50_000,
-    );
+    acmeDcV2.seedFile(layoutPath, stringifyYamlData(trimmedLayout), 50_000);
     await act(async () => {
       keyEv = env.doc.defaultView.dispatchKey('r', { ctrlKey: true });
     });
@@ -930,7 +922,7 @@ describe('designer.canvas.maximize + shell.topbar.project shortcuts and beforeun
     // `Ctrl+O` while maximized -> opens `other-dc` folder cleanly:
     const otherDc = new FakeFsDirectoryHandle('other-dc', {
       [PROJECT_FOLDER_ENTRY]: acmeDc.readTextSync(PROJECT_FOLDER_ENTRY)!.replace('Untitled project', 'Other DC'),
-      'layouts/default.json': acmeDc.readTextSync('layouts/default.json')!,
+      [layoutPath]: acmeDc.readTextSync(layoutPath)!,
     });
     env.setNextDirectory(otherDc);
     await act(async () => {
@@ -947,7 +939,7 @@ describe('designer.canvas.maximize + shell.topbar.project shortcuts and beforeun
     act(() => {
       clickButton(env.container, (el) => el.textContent.trim() === '+ Colo', '+ Colo C05 on other-dc');
     });
-    otherDc.seedFile('layouts/default.json', acmeDcV2.readTextSync('layouts/default.json')!, 90_000);
+    otherDc.seedFile(layoutPath, acmeDcV2.readTextSync(layoutPath)!, 90_000);
 
     await act(async () => {
       keyEv = env.doc.defaultView.dispatchKey('s', { ctrlKey: true });
@@ -965,7 +957,7 @@ describe('designer.canvas.maximize + shell.topbar.project shortcuts and beforeun
     expect(useMaximize.getState().maximized).toBe(true);
 
     // Corrupt a data file and press `Ctrl+R` while maximized -> `FolderProblemsDialog` is visible outside `[hidden]`:
-    otherDc.seedFile('devices/broken.json', '{ invalid json', 95_000);
+    otherDc.seedFile('devices/broken.yaml', 'schema: [unclosed', 95_000);
     await act(async () => {
       keyEv = env.doc.defaultView.dispatchKey('r', { ctrlKey: true });
     });
@@ -1100,11 +1092,12 @@ describe('designer.canvas.maximize + shell.topbar.project shortcuts and beforeun
     expect(env.doc.defaultView.dispatchBeforeUnload().defaultPrevented).toBe(true);
     fabricDir.writeEvents.length = 0;
 
+    const topoId = useAppStore.getState().project.topologies[0]!.id;
     await act(async () => {
       const saveEv = env.doc.defaultView.dispatchKey('s', { ctrlKey: true });
       expect(saveEv.defaultPrevented).toBe(true);
     });
-    expect(fabricDir.writeEvents.map((w) => w.path)).toEqual(['topologies/default.json']);
+    expect(fabricDir.writeEvents.map((w) => w.path)).toEqual([`topologies/${topoId}.yaml`]);
     expect(env.doc.defaultView.dispatchBeforeUnload().defaultPrevented).toBe(false);
   });
 });

@@ -1,6 +1,17 @@
-export const PROJECT_FOLDER_ENTRY = 'main.dclab.json';
+export const PROJECT_FOLDER_ENTRY_YAML = 'main.dclab.yaml';
+export const PROJECT_FOLDER_ENTRY_JSON = 'main.dclab.json';
+export const PROJECT_FOLDER_ENTRY = PROJECT_FOLDER_ENTRY_YAML;
+export const PROJECT_FOLDER_ENTRIES = [
+  PROJECT_FOLDER_ENTRY_YAML,
+  PROJECT_FOLDER_ENTRY_JSON,
+] as const;
 
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
+
+/** True when `path` is one of the project-folder entry files (`main.dclab.yaml` or `main.dclab.json`). */
+export function isProjectFolderEntry(path: string): boolean {
+  return path === PROJECT_FOLDER_ENTRY_YAML || path === PROJECT_FOLDER_ENTRY_JSON;
+}
 
 /**
  * Validates a relative POSIX glob pattern from the project-folder root.
@@ -21,9 +32,9 @@ export function validateFolderGlob(pattern: string): string | undefined {
   return undefined;
 }
 
-/** True when `path` is a valid relative POSIX candidate data-file path (never `main.dclab.json`). */
+/** True when `path` is a valid relative POSIX candidate data-file path (never an entry manifest). */
 export function isValidFolderDataPath(path: string): boolean {
-  if (path === PROJECT_FOLDER_ENTRY) return false;
+  if (isProjectFolderEntry(path)) return false;
   return validateFolderGlob(path) === undefined;
 }
 
@@ -82,7 +93,7 @@ function collapseGlobstars(segments: readonly string[]): string[] {
  * Matches a relative POSIX `path` against a folder `pattern`:
  * - `*` and `?` match within a single path segment;
  * - `**` matches zero or more directories;
- * - `main.dclab.json` and invalid paths never match.
+ * - entry manifests (`main.dclab.yaml`, `main.dclab.json`) and invalid paths never match.
  */
 export function matchFolderGlob(pattern: string, path: string): boolean {
   if (validateFolderGlob(pattern) !== undefined) return false;
@@ -128,12 +139,22 @@ export function matchGlobPaths(pattern: string, candidates: readonly string[]): 
 
 /**
  * Derives the fallback target file path for a glob pattern when no existing file matches:
- * removes each `** /` segment and replaces `*` with `default` (`devices/*.json` -> `devices/default.json`).
+ * removes each `** /` segment and replaces `*` with `default` (`devices/*.yaml` -> `devices/default.yaml`).
  */
 export function defaultPathForGlob(pattern: string): string {
   const withoutGlobstar = pattern
     .replace(/\*\*\//g, '')
-    .replace(/\/\*\*$/g, '/default.json')
-    .replace(/^\*\*$/g, 'default.json');
+    .replace(/\/\*\*$/g, '/default.yaml')
+    .replace(/^\*\*$/g, 'default.yaml');
   return withoutGlobstar.replace(/\*/g, 'default').replace(/\?/g, 'default');
+}
+
+/**
+ * Derives the target directory for a section's glob entry (empty string for root):
+ * `racks/*.yaml` -> `racks`, `racks/default.json` -> `racks`, `custom/racks/** / *.yaml` -> `custom/racks`, `*.yaml` -> `""`.
+ */
+export function directoryForGlob(pattern: string): string {
+  const concrete = defaultPathForGlob(pattern);
+  const slash = concrete.lastIndexOf('/');
+  return slash >= 0 ? concrete.slice(0, slash) : '';
 }
