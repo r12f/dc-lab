@@ -6,15 +6,15 @@ import { FolderProblemsDialog, SaveConflictDialog } from './project-folder-dialo
 import { RecentFilesMenu } from './recent-files-menu';
 import { useProjectFile } from './use-project-file';
 
-/** Project name, bound folder status, and New / Open ▾ / Reload / Save / Save As. */
-export function ProjectMenu() {
+export type ProjectFileState = ReturnType<typeof useProjectFile>;
+
+export function ProjectMenuControls({ pf }: { pf: ProjectFileState }) {
   const name = useAppStore((s) => s.project.name);
   const renameProject = useAppStore((s) => s.renameProject);
-  const pf = useProjectFile();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       const k = e.key.toLowerCase();
       if (k === 's') {
         e.preventDefault();
@@ -37,58 +37,63 @@ export function ProjectMenu() {
     : `Not saved to a folder yet${pf.dirty ? ' (unsaved changes)' : ''}`;
 
   return (
-    <>
-      <div className="project-menu">
-        <input
-          className="project-name"
-          value={name}
-          onChange={(e) => renameProject(e.target.value)}
-          title="Project name"
+    <div className="project-menu">
+      <input
+        className="project-name"
+        value={name}
+        onChange={(e) => renameProject(e.target.value)}
+        title="Project name"
+      />
+      <span className="file-status" title={fileTitle}>
+        <span className="file-name">{pf.file?.name ?? 'unsaved'}</span>
+        {pf.dirty && (
+          <span className="file-dirty" aria-label="Unsaved changes">
+            •
+          </span>
+        )}
+      </span>
+      <Button onClick={pf.newProject}>New</Button>
+      <span className="split-btn">
+        <Button onClick={() => void pf.open()} title="Open a project folder (Ctrl+O)">
+          Open
+        </Button>
+        <RecentFilesMenu
+          onOpenFolder={() => void pf.open()}
+          onOpenFile={() => void pf.openFile()}
+          onOpenRecent={(h) => void pf.openRecent(h)}
         />
-        <span className="file-status" title={fileTitle}>
-          <span className="file-name">{pf.file?.name ?? 'unsaved'}</span>
-          {pf.dirty && (
-            <span className="file-dirty" aria-label="Unsaved changes">
-              •
-            </span>
-          )}
-        </span>
-        <Button onClick={pf.newProject}>New</Button>
-        <span className="split-btn">
-          <Button onClick={() => void pf.open()} title="Open a project folder (Ctrl+O)">
-            Open
-          </Button>
-          <RecentFilesMenu
-            onOpenFolder={() => void pf.open()}
-            onOpenFile={() => void pf.openFile()}
-            onOpenRecent={(h) => void pf.openRecent(h)}
-          />
-        </span>
-        <Button
-          className="btn-icon"
-          disabled={!pf.canReload}
-          onClick={() => void pf.reload()}
-          aria-label="Reload"
-          title={pf.canReload ? `Reload ${pf.file?.name} from disk (Ctrl+R)` : 'Open a project folder first'}
-        >
-          ⟳
-        </Button>
-        <Button
-          variant="primary"
-          disabled={!pf.canSave}
-          onClick={() => void pf.save()}
-          title={pf.canSave ? 'Save (Ctrl+S)' : SAVE_FOLDER_UNSUPPORTED_TOOLTIP}
-        >
-          Save
-        </Button>
-        <Button
-          disabled={!pf.canSave}
-          onClick={() => void pf.saveAs()}
-          title={pf.canSave ? 'Save As (Ctrl+Shift+S)' : SAVE_FOLDER_UNSUPPORTED_TOOLTIP}
-        >
-          Save As
-        </Button>
-      </div>
+      </span>
+      <Button
+        className="btn-icon"
+        disabled={!pf.canReload}
+        onClick={() => void pf.reload()}
+        aria-label="Reload"
+        title={pf.canReload ? `Reload ${pf.file?.name} from disk (Ctrl+R)` : 'Open a project folder first'}
+      >
+        ⟳
+      </Button>
+      <Button
+        variant="primary"
+        disabled={!pf.canSave}
+        onClick={() => void pf.save()}
+        title={pf.canSave ? 'Save (Ctrl+S)' : SAVE_FOLDER_UNSUPPORTED_TOOLTIP}
+      >
+        Save
+      </Button>
+      <Button
+        disabled={!pf.canSave}
+        onClick={() => void pf.saveAs()}
+        title={pf.canSave ? 'Save As (Ctrl+Shift+S)' : SAVE_FOLDER_UNSUPPORTED_TOOLTIP}
+      >
+        Save As
+      </Button>
+    </div>
+  );
+}
+
+export function ProjectMenuDialogs({ pf }: { pf: ProjectFileState }) {
+  return (
+    <>
       {pf.dialog?.kind === 'problems' && (
         <FolderProblemsDialog
           folderName={pf.dialog.folderName}
@@ -106,6 +111,17 @@ export function ProjectMenu() {
           onCancel={pf.cancelConflict}
         />
       )}
+    </>
+  );
+}
+
+/** Project name, bound folder status, and New / Open ▾ / Reload / Save / Save As. */
+export function ProjectMenu() {
+  const pf = useProjectFile();
+  return (
+    <>
+      <ProjectMenuControls pf={pf} />
+      <ProjectMenuDialogs pf={pf} />
     </>
   );
 }
