@@ -2,7 +2,7 @@ import type { DeviceDefinition } from './types';
 import { canHaveZeroHeight, categoryPickerLabel } from './categories';
 import { isModeFeasible, validateProfile } from './breakout';
 import { PSU_GROUP_ID } from './ports';
-import { isFiberConnector } from '../ports/form-factors';
+import { isMultiFiber } from '../optics/connectors';
 
 export function validateDevice(device: DeviceDefinition): string[] {
   const errors: string[] = [];
@@ -35,7 +35,7 @@ export function validateDevice(device: DeviceDefinition): string[] {
       }
       if (twin) claimedRearIds.add(twin);
     }
-    if (isFiberConnector(g.formFactor) && !g.cableGender) errors.push(`${g.label}: set which ${g.formFactor} cable gender it takes (male / female)`);
+    if (isMultiFiber(g.formFactor) && !g.cableGender) errors.push(`${g.label}: set which ${g.formFactor} cable gender it takes (male / female)`);
     for (const m of g.breakoutModes) {
       if (!isModeFeasible(g, m)) errors.push(`${g.label}: ${m} exceeds ${g.speedGbps}G`);
     }

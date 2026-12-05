@@ -96,8 +96,9 @@ export interface PortGroup {
   /** Pluggable cages: module heat sink the cage takes (IHS or RHS, not interchangeable); unset = RHS. */
   heatSink?: HeatSink;
   /**
-   * Fiber connector ports (MPO, MMC, LC…): gender of the cable connector the port takes — `male` = plug a male
-   * (pinned) cable end in here. Only cable ends of this gender fit. Required for every fiber port.
+   * Multi-fiber connector ports (MPO, MTP, MMC…): gender of the cable connector the port takes — `male` = plug a male
+   * (pinned) cable end in here. Only cable ends of this gender fit. Required for multi-fiber ports; omitted on
+   * genderless simplex/duplex fiber connectors (LC, MDC, SC, FC, ST, CS, SN).
    */
   cableGender?: ConnectorGender;
   /** Fiber ports driven by co-packaged / near-packaged optics. */

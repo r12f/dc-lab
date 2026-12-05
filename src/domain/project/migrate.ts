@@ -105,10 +105,24 @@ function mapValues(obj: unknown, fn: (v: unknown) => unknown): Json {
 }
 
 function migrateGroup(g: Json): Json {
-  const { connector, gender, ...rest } = g;
-  // `gender` (briefly the port's own gender) became `cableGender` (the cable end it takes).
-  const cableGender = g.cableGender ?? gender;
-  return { ...rest, formFactor: g.formFactor ?? connector, role: g.role ?? inferRole(g), ...(cableGender ? { cableGender } : {}) };
+  const { connector, gender, cableGender: rawCableGender, passThrough: rawPassThrough, ...rest } = g;
+  const formFactor = g.formFactor ?? connector;
+  const multiFiber = isMultiFiber(String(formFactor ?? ''));
+  // `gender` (briefly the port's own gender) became `cableGender` (the cable end it takes) on multi-fiber ports.
+  const cableGender = multiFiber ? (rawCableGender ?? gender) : undefined;
+  let passThrough = rawPassThrough;
+  if (isPlainObj(rawPassThrough) && !multiFiber && 'rearCableGender' in rawPassThrough) {
+    const { rearCableGender: _rg, ...ptRest } = rawPassThrough;
+    void _rg;
+    passThrough = ptRest;
+  }
+  return {
+    ...rest,
+    formFactor,
+    role: g.role ?? inferRole(g),
+    ...(cableGender ? { cableGender } : {}),
+    ...(passThrough !== undefined ? { passThrough } : {}),
+  };
 }
 
 /** Group fields a pass-through panel's front and rear groups share (anything else may differ). */
