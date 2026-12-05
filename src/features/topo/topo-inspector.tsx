@@ -1,5 +1,6 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { Library } from '../../domain/library/library';
+import { isEditableEscapeTarget, useEscapeLayer } from '../../ui/escape-layer';
 import { parseInlineYaml, type YamlValue } from '../../domain/topo/yaml';
 import { flowYaml, type EditOptions, type YamlPath } from '../../domain/topo/yaml-edit';
 import {
@@ -567,16 +568,11 @@ export const TopoInspector = memo(function TopoInspector(props: Props) {
     if (isStaleSelection) onSelect(undefined);
   }, [isStaleSelection, onSelect]);
 
-  useEffect(() => {
-    if (!selection || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as { tagName?: string } | null)?.tagName?.toUpperCase();
-      const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
-      if (e.key === 'Escape' && !typing) onSelect(undefined);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selection, onSelect]);
+  useEscapeLayer('selection', Boolean(selection), (e) => {
+    if (isEditableEscapeTarget(e.target)) return false;
+    onSelect(undefined);
+    return true;
+  });
 
   const topoId = props.topoId ?? '';
   let body;

@@ -30,57 +30,40 @@ export function ModuleLayout({ sidebar, canvas, inspector, module }: Props) {
   // Collapsed panes become a thin rail (RAIL px) holding the expand button.
   const sideCol = collapsed.sidebar ? `${RAIL}px` : `minmax(0, ${panes.sidebar}px)`;
   const inspCol = collapsed.inspector ? `${RAIL}px` : `minmax(0, ${inspectorW}px)`;
-  const columns = `${sideCol} 0 minmax(240px, 1fr)${inspector ? ` 0 ${inspCol}` : ''}`;
-  // Maximized: only the canvas (side panes stay mounted but hidden, so their state survives).
-  if (maximized) {
-    return (
-      <div className="module" style={{ gridTemplateColumns: '1fr' }}>
-        <aside className="sidebar" hidden>{sidebar}</aside>
-        <main className="canvas-pane">{canvas}</main>
-        {inspector && <aside className="inspector" hidden>{inspector}</aside>}
-      </div>
-    );
-  }
-  const showSide = !collapsed.sidebar;
-  const showInsp = !!inspector && !collapsed.inspector;
+  const columns = maximized ? '1fr' : `${sideCol} 0 minmax(240px, 1fr)${inspector ? ` 0 ${inspCol}` : ''}`;
+  const showSide = !maximized && !collapsed.sidebar;
+  const showInsp = !maximized && !!inspector && !collapsed.inspector;
   return (
     <div className="module" style={{ gridTemplateColumns: columns }}>
-      {/* Collapsed: a thin rail with an expand button; the pane stays mounted (hidden) so its state survives. */}
-      {showSide ? (
-        <div className="pane-wrap">
-          <aside className="sidebar">{sidebar}</aside>
-          <button type="button" className="pane-toggle pane-toggle-left" title="Collapse sidebar (Ctrl+[)" aria-label="Collapse sidebar"
-            onClick={() => togglePane('sidebar')}>«</button>
-        </div>
-      ) : (
-        <>
-          <aside className="sidebar" hidden>{sidebar}</aside>
-          <button type="button" className="pane-rail pane-rail-left" title="Expand sidebar (Ctrl+[)" aria-label="Expand sidebar"
-            onClick={() => togglePane('sidebar')}><b>»</b><span>Sidebar</span></button>
-        </>
+      {/* Hidden or maximized panes stay mounted inside stable keyed wrappers so canvas and pane state survive. */}
+      <div key="sidebar-pane" className="pane-wrap" hidden={!showSide}>
+        <aside className="sidebar" hidden={!showSide}>{sidebar}</aside>
+        <button type="button" className="pane-toggle pane-toggle-left" title="Collapse sidebar (Ctrl+[)" aria-label="Collapse sidebar"
+          onClick={() => togglePane('sidebar')}>«</button>
+      </div>
+      {!maximized && !showSide && (
+        <button key="sidebar-rail" type="button" className="pane-rail pane-rail-left" title="Expand sidebar (Ctrl+[)" aria-label="Expand sidebar"
+          onClick={() => togglePane('sidebar')}><b>»</b><span>Sidebar</span></button>
       )}
-      {showSide ? (
-        <Splitter label="Sidebar width" width={panes.sidebar} direction={1}
+      {!maximized && (showSide ? (
+        <Splitter key="sidebar-splitter" label="Sidebar width" width={panes.sidebar} direction={1}
           onResize={(px) => setPaneWidth('sidebar', px)} onReset={() => setPaneWidth('sidebar', DEFAULT_PANES.sidebar)} />
-      ) : <span />}
-      <main className="canvas-pane">{canvas}</main>
-      {inspector && (showInsp ? (
-        <>
-          <Splitter label="Inspector width" width={inspectorW} direction={-1} onResize={resizeInspector} onReset={resetInspector} />
-          <div className="pane-wrap">
-            <aside className="inspector">{inspector}</aside>
-            <button type="button" className="pane-toggle pane-toggle-right" title="Collapse inspector (Ctrl+])" aria-label="Collapse inspector"
-              onClick={() => togglePane('inspector')}>»</button>
-          </div>
-        </>
-      ) : (
-        <>
-          <span />
-          <aside className="inspector" hidden>{inspector}</aside>
-          <button type="button" className="pane-rail pane-rail-right" title="Expand inspector (Ctrl+])" aria-label="Expand inspector"
-            onClick={() => togglePane('inspector')}><b>«</b><span>Inspector</span></button>
-        </>
-      ))}
+      ) : <span key="sidebar-splitter-gap" />)}
+      <main key="canvas-pane" className="canvas-pane">{canvas}</main>
+      {inspector && !maximized && (showInsp ? (
+        <Splitter key="inspector-splitter" label="Inspector width" width={inspectorW} direction={-1} onResize={resizeInspector} onReset={resetInspector} />
+      ) : <span key="inspector-splitter-gap" />)}
+      {inspector && (
+        <div key="inspector-pane" className="pane-wrap" hidden={!showInsp}>
+          <aside className="inspector" hidden={!showInsp}>{inspector}</aside>
+          <button type="button" className="pane-toggle pane-toggle-right" title="Collapse inspector (Ctrl+])" aria-label="Collapse inspector"
+            onClick={() => togglePane('inspector')}>»</button>
+        </div>
+      )}
+      {inspector && !maximized && !showInsp && (
+        <button key="inspector-rail" type="button" className="pane-rail pane-rail-right" title="Expand inspector (Ctrl+])" aria-label="Expand inspector"
+          onClick={() => togglePane('inspector')}><b>«</b><span>Inspector</span></button>
+      )}
     </div>
   );
 }

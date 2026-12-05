@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { RackDesign } from '../../domain/design/types';
 import { slugify, uniqueId } from '../../domain/ids';
 import {
@@ -11,6 +11,7 @@ import type { Library } from '../../domain/library/library';
 import { setDcField, setPhysicalTopoSections, type DcField } from '../../domain/topo/edit';
 import type { Topology, VirtualTopo } from '../../domain/topo/virtual';
 import { Button } from '../../ui/button';
+import { useEscapeLayer } from '../../ui/escape-layer';
 import { Field, Section } from '../../ui/fields';
 import { StatGrid, WarningList } from '../../ui/stat-grid';
 
@@ -232,16 +233,9 @@ export function GenerateLayoutDialog({
     initialInputRowPowerKw !== undefined ? String(initialInputRowPowerKw) : '',
   );
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onCancel]);
+  useEscapeLayer('dialog', true, () => {
+    onCancel();
+  });
 
   const parsedColoRows = parsePositiveIntDraft(coloRowsRaw);
   const parsedColoColumns = parsePositiveIntDraft(coloColumnsRaw);

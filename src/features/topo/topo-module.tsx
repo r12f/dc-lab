@@ -624,6 +624,7 @@ export function TopoModule() {
   }, [update]);
 
   const handleOpenGenerateLayout = useCallback(() => setGenerateOpen(true), []);
+  const handleCancelGenerateLayout = useCallback(() => setGenerateOpen(false), []);
 
   const handleConfirmGenerateLayout = useCallback(
     (commit: GeneratedLayoutCommit) => {
@@ -797,7 +798,7 @@ export function TopoModule() {
         lib={lib}
         rackDesigns={rackDesigns}
         existingLayouts={layouts}
-        onCancel={() => setGenerateOpen(false)}
+        onCancel={handleCancelGenerateLayout}
         onConfirm={handleConfirmGenerateLayout}
       />
     )}

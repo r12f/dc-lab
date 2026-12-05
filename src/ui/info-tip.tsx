@@ -1,5 +1,4 @@
 import {
-  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -9,6 +8,7 @@ import {
   type MouseEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { isInsideHiddenAncestor, useEscapeLayer } from './escape-layer';
 
 const GAP = 8;
 const MARGIN = 8;
@@ -191,14 +191,11 @@ export function InfoTip({ text, label = 'More information', open: controlledOpen
     };
   }, [wantOpen, offscreen, text]);
 
-  useEffect(() => {
-    if (!shown || typeof window === 'undefined') return;
-    const onWindowKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') dispatch('escape');
-    };
-    window.addEventListener('keydown', onWindowKeyDown);
-    return () => window.removeEventListener('keydown', onWindowKeyDown);
-  }, [shown]);
+  useEscapeLayer('tooltip', shown, () => {
+    if (isInsideHiddenAncestor(triggerRef.current)) return false;
+    dispatch('escape');
+    return true;
+  });
 
   const tooltipEl = shown ? (
     <div
@@ -226,7 +223,10 @@ export function InfoTip({ text, label = 'More information', open: controlledOpen
         onFocus={() => dispatch('focus')}
         onBlur={() => dispatch('blur')}
         onClick={stopInfoTipClick}
-        onKeyDown={(e) => handleInfoTipKeyDown(e, dispatch)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && typeof window !== 'undefined') return;
+          handleInfoTipKeyDown(e, dispatch);
+        }}
       >
         ⓘ
       </span>

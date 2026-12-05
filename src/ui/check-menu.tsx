@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from './button';
+import { isInsideHiddenAncestor, useEscapeLayer } from './escape-layer';
 
 export interface CheckMenuItem {
   id: string;
@@ -35,13 +36,16 @@ interface Props {
 export function CheckMenu({ label, items, hidden, onChange, title, info, minChecked = 0, noBulk, compact }: Props) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement | null>(null);
+  useEscapeLayer('menu', open, () => {
+    if (isInsideHiddenAncestor(root.current)) return false;
+    setOpen(false);
+    return true;
+  });
   useEffect(() => {
     if (!open) return;
     const down = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
     window.addEventListener('pointerdown', down);
-    window.addEventListener('keydown', key);
-    return () => { window.removeEventListener('pointerdown', down); window.removeEventListener('keydown', key); };
+    return () => window.removeEventListener('pointerdown', down);
   }, [open]);
 
   const checked = items.filter((i) => !hidden.has(i.id)).length;

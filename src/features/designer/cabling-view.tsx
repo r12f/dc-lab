@@ -21,6 +21,7 @@ import { LEG_STYLE, modeColor, roleColor, type LegStyle } from '../devices/drawi
 import { useTheme } from '../../theme/use-theme';
 import { ROLE_TRAITS } from '../../domain/device/roles';
 import { Button } from '../../ui/button';
+import { isEditableEscapeTarget, useEscapeLayer } from '../../ui/escape-layer';
 import { SelectField } from '../../ui/fields';
 import type { DesignEditor } from './use-design-editor';
 import { onFace, sideMountSpan, slotTop, type SideName } from '../../domain/rack/side-elements';
@@ -648,19 +649,23 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
   const drag = useRef<{ adding: boolean; keys: Set<string>; cableId: string | undefined } | undefined>(undefined);
   const [hover, setHover] = useState<string>();
 
+  // Escape clears the highlighted run and the selection once higher UI layers are closed (ignored while typing in a field).
+  useEscapeLayer('selection', true, (e) => {
+    if (isEditableEscapeTarget(e.target)) return false;
+    if (drag.current === undefined && selectedCableId === undefined && selection.length === 0) {
+      return false;
+    }
+    drag.current = undefined;
+    onSelectCable(undefined);
+    setSelection([]);
+    return true;
+  });
+
   useEffect(() => {
     const up = () => { drag.current = undefined; };
-    // Escape clears the highlighted run and the selection (ignored while typing in a field).
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || (e.target as HTMLElement | null)?.closest?.('input, select, textarea')) return;
-      drag.current = undefined;
-      onSelectCable(undefined);
-      setSelection([]);
-    };
     window.addEventListener('pointerup', up);
-    window.addEventListener('keydown', key);
-    return () => { window.removeEventListener('pointerup', up); window.removeEventListener('keydown', key); };
-  }, [onSelectCable]);
+    return () => window.removeEventListener('pointerup', up);
+  }, []);
 
   // Filters hide device boxes and cable polylines only; port occupancy, issues and edits always use the full design.
   const unmounted = useMemo(() => design.placements.filter((p) => isUnmountedPlacement(lib, design, p)), [lib, design]);
