@@ -541,7 +541,7 @@ describe('Large DC Layout (512-SU C01, 20,992 racks, 567 rows × 43 tiles) floor
     designs = (id) => byId.get(id);
 
     const topo = project512.topologies[0]!;
-    const virtual = parseVirtual(topo.source);
+    const virtual = parseVirtual(topo.source, topo.id);
     expect(virtual.problems).toEqual([]);
 
     const commit = buildGeneratedLayoutCommit({
@@ -550,7 +550,7 @@ describe('Large DC Layout (512-SU C01, 20,992 racks, 567 rows × 43 tiles) floor
       lib,
       rackDesigns: project512.rackDesigns,
       existingLayouts: [],
-      layoutName: topo.name,
+      layoutName: virtual.name || topo.id,
     });
     layout512 = commit.layout;
     c01 = layout512.colos[0]!;

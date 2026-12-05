@@ -350,8 +350,8 @@ describe('Unmounted placements excluded across Rack Designer, DC Layout, and Top
     ]);
 
     const topoSource = [
-      'topology: spine-fabric',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: spine-fabric',
       'device_set_groups:',
       '  leaf:',
       '    role: leaf',
@@ -421,7 +421,7 @@ describe('Unmounted placements excluded across Rack Designer, DC Layout, and Top
     // 4. Generate DC Layout provisions 4 Spine Racks (`4 -> 4 racks`, `0` spare slots) + 2 Leaf Racks = 6 racks & 6 switches total:
     const dialogHtml = renderToStaticMarkup(
       <GenerateLayoutDialog
-        topo={{ id: 'spine-fabric', name: 'spine-fabric', source: topoSource }}
+        topo={{ id: 'spine-fabric', source: topoSource }}
         virtual={virtual}
         lib={lib}
         rackDesigns={rackDesigns}

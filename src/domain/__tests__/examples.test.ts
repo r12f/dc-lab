@@ -9,7 +9,7 @@ import {
   PROJECT_FOLDER_ENTRY,
   PROJECT_FOLDER_SCHEMA,
 } from '../project/folder';
-import { estimateTopoBom } from '../topo/bom';
+import { estimateTopoBom, topologyBom } from '../topo/bom';
 import { streamTopoConnectionsCsv } from '../topo/connections';
 import { deviceIdProblems } from '../topo/devices';
 import { DEFAULT_OPTIONS, layoutDiagram } from '../topo/diagram';
@@ -163,13 +163,13 @@ describe('examples/*/main.dclab.json', () => {
     const topo = project.topologies[0];
     expect(topo.id).toBe('rail-32plane-512su-8x100g');
 
-    const v = parseVirtual(topo.source);
+    const v = parseVirtual(topo.source, topo.id);
     const hw = topoHardware(lib, v);
     expect(hw.get('server')?.profile?.id).toBe('be-8x100g');
     expect(hw.get('t0')?.profile?.id).toBe('all-8x100g');
     expect(hw.get('t1')?.profile?.id).toBe('all-8x100g');
 
-    const bom = estimateTopoBom(lib, v, topo.bom ?? {});
+    const bom = estimateTopoBom(lib, v, topologyBom(topo.source) ?? {});
     expect(v.groups.reduce((sum, g) => sum + g.count, 0)).toBe(155_648);
     expect(bom.links).toBe(8_388_608);
     const firstCsvChunk = streamTopoConnectionsCsv(lib, v, { hardware: hw }).next().value!;

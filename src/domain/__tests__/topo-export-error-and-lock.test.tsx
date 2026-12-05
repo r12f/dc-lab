@@ -10,8 +10,8 @@ import { parseVirtual } from '../topo/virtual';
 
 const lib = new Library(BUILTIN_CATALOG, emptyProject());
 
-const SCALE_200K_YAML = `topology: pod-200k
-version: 1
+const SCALE_200K_YAML = `schema: dc-lab/topology@1
+name: pod-200k
 dc:
   id: dc1
 device_set_groups:

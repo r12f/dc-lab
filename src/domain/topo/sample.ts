@@ -1,6 +1,6 @@
 /** Starting source of a new topology: the generic example of spec/10-topology-compiler.md. */
-export const SAMPLE_TOPOLOGY = `topology: example-backend
-version: 1
+export const SAMPLE_TOPOLOGY = `schema: dc-lab/topology@1
+name: New topology
 
 # 1. VIRTUAL: device set groups and how they connect. No physical location.
 device_set_groups:

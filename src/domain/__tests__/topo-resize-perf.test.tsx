@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject, type Project } from '../project/types';
-import { TOPOLOGY_SCHEMA, parseVirtual } from '../topo/virtual';
+import { parseVirtual } from '../topo/virtual';
 import * as bomMod from '../topo/bom';
 import * as diagramMod from '../topo/diagram';
 import * as hardwareMod from '../topo/hardware';
@@ -427,7 +427,8 @@ afterEach(() => {
   prevGlobals.clear();
 });
 
-const MULTI_TIER_TOPO = `topology: clos-pod
+const MULTI_TIER_TOPO = `schema: dc-lab/topology@1
+name: clos-pod
 device_set_groups:
   server:
     role: server
@@ -520,9 +521,7 @@ describe('Topo Builder splitter resize isolation and compatibleLinkCables memoiz
       },
       topologies: [
         {
-          schema: TOPOLOGY_SCHEMA,
           id: 'clos-pod',
-          name: 'Clos Pod',
           source: MULTI_TIER_TOPO,
         },
       ],

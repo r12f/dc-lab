@@ -1,5 +1,5 @@
 import { analyzeGroupPartitions, type EqualAnalyzedPartition, type MemberPartitionCoord } from './partitions';
-import type { Partition, Problem, VGroup, VirtualTopo } from './virtual';
+import type { Partition, Problem, VGroup } from './virtual';
 
 export const DEFAULT_ID_FORMAT = '{group.id}-{device.index}';
 
@@ -12,7 +12,9 @@ export type DeviceGroupInput = VGroup & {
   idFormat?: string;
 };
 
-export interface TopoContextInput extends Pick<VirtualTopo, 'name'> {
+export interface TopoContextInput {
+  id?: string;
+  name?: string;
   dc?: { id?: string };
 }
 
@@ -78,10 +80,14 @@ function hasOwn(record: Readonly<Record<string, unknown>>, key: string): boolean
   return Object.prototype.hasOwnProperty.call(record, key);
 }
 
+function resolveTopologyId(topo?: TopoContextInput): string {
+  return topo?.id ?? '';
+}
+
 function resolveDcId(topo?: TopoContextInput): string {
   const dcId = topo?.dc?.id;
   if (dcId !== undefined && dcId.trim().length > 0) return dcId;
-  return topo?.name ?? '';
+  return resolveTopologyId(topo);
 }
 
 function effectiveIdFormat(idFormat: string | undefined): string {
@@ -255,7 +261,7 @@ function lookupTokenValue(name: string, ctx: DeviceIdContext, topo?: TopoContext
     case 'dc.id':
       return ctx.dcId !== undefined ? ctx.dcId : resolveDcId(topo);
     case 'topology.id':
-      return ctx.topologyId !== undefined ? ctx.topologyId : (topo?.name ?? '');
+      return ctx.topologyId !== undefined ? ctx.topologyId : resolveTopologyId(topo);
     case 'group.id':
       return ctx.groupId;
     case 'group.role':
@@ -334,12 +340,12 @@ export function formatDeviceId(
   return renderParsedSegments(segments, ctx, topo);
 }
 
-export function buildGroupDevices(group: DeviceGroupInput, topo: TopoContextInput = { name: '' }): TopoDevice[] {
+export function buildGroupDevices(group: DeviceGroupInput, topo: TopoContextInput = {}): TopoDevice[] {
   const coords = decomposeGroup(group);
   if (coords.length === 0) return [];
 
   const dcId = resolveDcId(topo);
-  const topologyId = topo.name;
+  const topologyId = resolveTopologyId(topo);
   const segments = parseIdTemplate(effectiveIdFormat(group.idFormat));
 
   return coords.map((coord) => {
@@ -383,14 +389,14 @@ export function topoDeviceIdMap(topo: DeviceTopoInput): Map<string, string[]> {
  */
 export function createGroupDeviceIdFormatter(
   group: DeviceGroupInput,
-  topo: TopoContextInput = { name: '' },
+  topo: TopoContextInput = {},
 ): (memberIdx: number) => string {
   const total = group.count;
   const fallback = (memberIdx: number): string => `${group.name}-${memberIdx + 1}`;
   if (!Number.isInteger(total) || total <= 0) return fallback;
 
   const dcId = resolveDcId(topo);
-  const topologyId = topo.name;
+  const topologyId = resolveTopologyId(topo);
   const segments = parseIdTemplate(effectiveIdFormat(group.idFormat));
   const partitions = group.partitions;
 
@@ -538,7 +544,7 @@ export function supportedIdVariables(
   topo?: TopoContextInput,
 ): IdVariableHint[] {
   const dcExample = resolveDcId(topo) || 'dc1';
-  const topoExample = topo?.name || 'topology';
+  const topoExample = resolveTopologyId(topo) || 'topology';
   const layout = analyzeGroupLayout(group);
 
   const setCount = layout.valid ? layout.setCount : 1;
@@ -611,7 +617,7 @@ export function createGroupIdPreviewer(
   const lastCoord = layout.last;
   const totalCount = layout.count;
   const dcId = resolveDcId(topo);
-  const topologyId = topo?.name ?? '';
+  const topologyId = resolveTopologyId(topo);
   const firstCtx: DeviceIdContext = {
     dcId,
     topologyId,
@@ -736,7 +742,7 @@ function simplifyTemplateForGroup(
   layout: GroupLayoutSummary,
 ): SimplifiedTemplate {
   const dcVal = resolveDcId(topo);
-  const topoVal = topo.name ?? '';
+  const topoVal = resolveTopologyId(topo);
   const literals: string[] = [''];
   const vars: VarTokenSpec[] = [];
 

@@ -14,8 +14,8 @@ const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
 describe('Topo Builder OCS and native fiber ports', () => {
   it('accepts lc-smf on 64x64 Optical Circuit Switch, omits 1x0G mode, and populates BOM and Connections CSV Speed and Cable IDs', () => {
-    const source = `topology: ocs-spine
-version: 1
+    const source = `schema: dc-lab/topology@1
+name: ocs-spine
 device_set_groups:
   t1:
     role: leaf
@@ -94,8 +94,8 @@ topo:
   });
 
   it('supports mpo12-4xlc-smf-breakout into OCS and preserves rated breakout profile selection across mixed rated + unrated links', () => {
-    const breakoutSource = `topology: dr4-ocs
-version: 1
+    const breakoutSource = `schema: dc-lab/topology@1
+name: dr4-ocs
 device_set_groups:
   leaf:
     role: leaf
@@ -155,8 +155,8 @@ topo:
       },
     );
 
-    const mixedSource = `topology: mixed-ocs
-version: 1
+    const mixedSource = `schema: dc-lab/topology@1
+name: mixed-ocs
 device_set_groups:
   leaf:
     role: leaf
@@ -196,8 +196,8 @@ topo:
   });
 
   it('validates fiber housing front/rear pass-through cableGender, empty breakoutProfiles devices, unrated-to-unrated blank Speed, and hides optics on native fiber pools', () => {
-    const housingSource = `topology: structured-fiber
-version: 1
+    const housingSource = `schema: dc-lab/topology@1
+name: structured-fiber
 device_set_groups:
   sw:
     role: leaf

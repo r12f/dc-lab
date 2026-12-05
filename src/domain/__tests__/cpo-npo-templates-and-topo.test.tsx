@@ -73,8 +73,8 @@ describe('CPO/NPO switch templates cableGender, Topo Builder ELSFP laser modules
     const rackElsLine = buildRackBom(lib, rackDesign).find((l) => l.itemTypeId === 'elsfp-laser');
     expect(rackElsLine?.qty).toBe(16);
 
-    const yaml = `topology: cpo-fabric
-version: 1
+    const yaml = `schema: dc-lab/topology@1
+name: cpo-fabric
 device_set_groups:
   t0:
     role: tor

@@ -17,7 +17,18 @@ import { ModuleLayout } from '../../ui/module-layout';
 import { Sidebar } from '../../ui/sidebar';
 import { CanvasFrame, EmptyCanvas } from '../../ui/canvas-frame';
 import { Splitter } from '../../ui/splitter';
-import { TOPOLOGY_SCHEMA, parseVirtual, type Problem, type Topology, type VirtualTopo } from '../../domain/topo/virtual';
+import {
+  pruneTopoBom,
+  setTopologyBom,
+  setTopologyName,
+  setTopologyView,
+  topLevelBlockText,
+  topoBomsEqual,
+  topologyBom,
+  topologyName,
+  topologyView,
+} from '../../domain/topo/source';
+import { parseVirtual, type Problem, type Topology, type VirtualTopo } from '../../domain/topo/virtual';
 import {
   DEFAULT_OPTIONS,
   diagramViewsEqual,
@@ -328,7 +339,7 @@ export function TopoModule() {
   const rawSource = topo?.source;
   // Parse off the typing path: the diagram follows the source a frame later on big files.
   const source = useDeferredValue(rawSource ?? '');
-  const virtual = useMemo(() => parseVirtual(source), [source]);
+  const virtual = useMemo(() => parseVirtual(source, topo?.id ?? ''), [source, topo?.id]);
   // Device types, rack_design bindings, and port maps are checked against Devices, Optics & Cables, and Rack Designer.
   const hardware = useMemo(() => topoHardware(lib, virtual), [lib, virtual]);
   const problems = useMemo(
@@ -410,7 +421,10 @@ export function TopoModule() {
     () => ({ ports, partition: activePartition }),
     [ports, activePartition],
   );
-  const view = useMemo(() => pruneDiagramView(topo?.view, docGroupSet), [topo?.view, docGroupSet]);
+  const rawView = topo ? topologyView(topo.source) : undefined;
+  const rawBom = topo ? topologyBom(topo.source) : undefined;
+  const topoDisplayName = topo ? topologyName(topo.source) : '';
+  const view = useMemo(() => pruneDiagramView(rawView, docGroupSet), [rawView, docGroupSet]);
   // Each box names its device type as the Devices module does (an id it lacks: as written, flagged in the problems).
   const devices = useMemo(
     () =>
@@ -430,11 +444,20 @@ export function TopoModule() {
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
 
-  /** A new file text; a renamed group carries its moved / collapsed state, split choice and selection along, while deleted groups are pruned. */
-  const setSource = useCallback(
-    (next: string, renamed?: { from: string; to: string }, linkEdit?: TopoLinkEditHint) => {
+  const applySourceEdit = useCallback(
+    (
+      next: string,
+      opts?: {
+        renamed?: { from: string; to: string };
+        linkEdit?: TopoLinkEditHint;
+        fromEditor?: boolean;
+      },
+    ) => {
       const curTopo = topoRef.current;
       if (!curTopo) return;
+      const renamed = opts?.renamed;
+      const linkEdit = opts?.linkEdit;
+      const fromEditor = Boolean(opts?.fromEditor);
       const topoKey = `${useAppStore.getState().projectEpoch}:${curTopo.id}`;
       let groupBaselineForOptions = curTopo.source;
       update('topologies', curTopo.id, (t) => {
@@ -450,36 +473,63 @@ export function TopoModule() {
                 ? tracked.lastValidGroups
                 : t.source);
         groupBaselineForOptions = groupBaselineSource;
-        const nextItems = reconcileTopoBomItems(baselineSource, next, t.bom?.items, linkEdit);
-        const nextView = reconcileDiagramView(t.view, next, renamed, groupBaselineSource);
-        const nextValid = parseTopoLinkNames(next) !== undefined;
+
+        let nextSource = next;
+        const nextValid = parseTopoLinkNames(nextSource) !== undefined;
         const prevHadGroups = parseTopoGroupNames(groupBaselineSource) !== undefined;
-        const nextGroupsValid = parseTopoGroupNames(next, prevHadGroups) !== undefined;
-        lastValidSourceByTopoRef.current.set(topoKey, {
-          lastValid: nextValid ? next : (parseTopoLinkNames(baselineSource) !== undefined ? baselineSource : undefined),
-          lastValidGroups: nextGroupsValid ? next : (prevHadGroups ? groupBaselineSource : undefined),
-          lastSeen: next,
-        });
-        const nextBom: TopoBomSettings | undefined = nextItems
-          ? (t.bom && nextItems === t.bom.items ? t.bom : { ...t.bom, items: nextItems })
-          : undefined;
-        const viewUnchanged =
-          nextView === undefined ? !Object.hasOwn(t, 'view') : diagramViewsEqual(t.view, nextView);
-        const bomUnchanged =
-          nextBom === undefined ? !Object.hasOwn(t, 'bom') : nextBom === t.bom;
-        if (next === t.source && viewUnchanged && bomUnchanged) {
-          return t;
+        const nextGroupsValid = parseTopoGroupNames(nextSource, prevHadGroups) !== undefined;
+
+        if (!fromEditor) {
+          const prevBom = topologyBom(t.source);
+          const nextItems = reconcileTopoBomItems(baselineSource, nextSource, prevBom?.items, linkEdit);
+          const prevView = topologyView(t.source);
+          const nextView = reconcileDiagramView(prevView, nextSource, renamed, groupBaselineSource);
+          if (!diagramViewsEqual(topologyView(nextSource), nextView)) {
+            nextSource = setTopologyView(nextSource, nextView);
+          }
+          const nextBom = nextItems ? { items: nextItems } : undefined;
+          if (!topoBomsEqual(topologyBom(nextSource), nextBom)) {
+            nextSource = setTopologyBom(nextSource, nextBom);
+          }
+        } else {
+          if (nextGroupsValid) {
+            const nextViewSlice = topLevelBlockText(nextSource, 'view');
+            if (
+              nextViewSlice !== undefined &&
+              (nextViewSlice === topLevelBlockText(t.source, 'view') ||
+                nextViewSlice === topLevelBlockText(groupBaselineSource, 'view'))
+            ) {
+              const curView = topologyView(nextSource);
+              const nextView = reconcileDiagramView(curView, nextSource, undefined, groupBaselineSource);
+              if (!diagramViewsEqual(curView, nextView)) {
+                nextSource = setTopologyView(nextSource, nextView);
+              }
+            }
+          }
+          if (nextValid) {
+            const nextBomSlice = topLevelBlockText(nextSource, 'bom');
+            if (
+              nextBomSlice !== undefined &&
+              (nextBomSlice === topLevelBlockText(t.source, 'bom') ||
+                nextBomSlice === topLevelBlockText(baselineSource, 'bom'))
+            ) {
+              const curBom = topologyBom(nextSource);
+              const nextItems = reconcileTopoBomItems(baselineSource, nextSource, curBom?.items, linkEdit);
+              const nextBom = nextItems ? { items: nextItems } : undefined;
+              if (!topoBomsEqual(curBom, nextBom)) {
+                nextSource = setTopologyBom(nextSource, nextBom);
+              }
+            }
+          }
         }
-        const { bom: _prevBom, view: _prevView, ...rest } = t;
-        void _prevBom;
-        void _prevView;
-        const resolvedView = viewUnchanged ? t.view : nextView;
-        return {
-          ...rest,
-          source: next,
-          ...(resolvedView ? { view: resolvedView } : {}),
-          ...(nextBom ? { bom: nextBom } : {}),
-        };
+
+        lastValidSourceByTopoRef.current.set(topoKey, {
+          lastValid: nextValid ? nextSource : (parseTopoLinkNames(baselineSource) !== undefined ? baselineSource : undefined),
+          lastValidGroups: nextGroupsValid ? nextSource : (prevHadGroups ? groupBaselineSource : undefined),
+          lastSeen: nextSource,
+        });
+
+        return nextSource === t.source ? t : { ...t, source: nextSource };
       });
       setPartitionByTopo((prev) => {
         const cur = Object.hasOwn(prev, topoKey) ? prev[topoKey] : undefined;
@@ -498,6 +548,13 @@ export function TopoModule() {
       }
     },
     [update],
+  );
+
+  /** A new file text; a renamed group carries its moved / collapsed state, split choice and selection along, while deleted groups are pruned. */
+  const setSource = useCallback(
+    (next: string, renamed?: { from: string; to: string }, linkEdit?: TopoLinkEditHint) =>
+      applySourceEdit(next, { renamed, linkEdit }),
+    [applySourceEdit],
   );
 
   /** "+ New": a group (one device, one pool), or a link from the selected group (else the first) to another one. */
@@ -568,7 +625,10 @@ export function TopoModule() {
     [],
   );
 
-  const handleEditorChange = useCallback((v: string) => setSource(v), [setSource]);
+  const handleEditorChange = useCallback(
+    (v: string) => applySourceEdit(v, { fromEditor: true }),
+    [applySourceEdit],
+  );
   const handleToggleCode = useCallback(() => togglePane('topoCode'), [togglePane]);
 
   const handleLinkCable = useCallback(
@@ -584,12 +644,10 @@ export function TopoModule() {
       const curTopo = topoRef.current;
       if (!curTopo) return;
       update('topologies', curTopo.id, (t) => {
-        const nextBom = b.items && Object.keys(b.items).length > 0 ? b : undefined;
-        if (nextBom === undefined && !Object.hasOwn(t, 'bom')) return t;
-        if (nextBom === t.bom) return t;
-        const { bom: _prevBom, ...rest } = t;
-        void _prevBom;
-        return nextBom ? { ...rest, bom: nextBom } : rest;
+        const nextBom = pruneTopoBom(b);
+        if (topoBomsEqual(topologyBom(t.source), nextBom)) return t;
+        const nextSource = setTopologyBom(t.source, nextBom);
+        return nextSource === t.source ? t : { ...t, source: nextSource };
       });
     },
     [update],
@@ -601,12 +659,9 @@ export function TopoModule() {
       if (!curTopo) return;
       update('topologies', curTopo.id, (t) => {
         const nextView = reconcileDiagramView(vw, t.source);
-        const viewUnchanged =
-          nextView === undefined ? !Object.hasOwn(t, 'view') : diagramViewsEqual(t.view, nextView);
-        if (viewUnchanged) return t;
-        const { view: _prevView, ...rest } = t;
-        void _prevView;
-        return nextView ? { ...rest, view: nextView } : rest;
+        if (diagramViewsEqual(topologyView(t.source), nextView)) return t;
+        const nextSource = setTopologyView(t.source, nextView);
+        return nextSource === t.source ? t : { ...t, source: nextSource };
       });
     },
     [update],
@@ -616,10 +671,8 @@ export function TopoModule() {
     const curTopo = topoRef.current;
     if (!curTopo) return;
     update('topologies', curTopo.id, (t) => {
-      if (!Object.hasOwn(t, 'view')) return t;
-      const { view: _prevView, ...rest } = t;
-      void _prevView;
-      return rest;
+      const nextSource = setTopologyView(t.source, undefined);
+      return nextSource === t.source ? t : { ...t, source: nextSource };
     });
   }, [update]);
 
@@ -637,8 +690,8 @@ export function TopoModule() {
   );
 
   const liveVirtual = useMemo(
-    () => (topo && topo.source !== source ? parseVirtual(topo.source) : virtual),
-    [topo?.source, source, virtual],
+    () => (topo && topo.source !== source ? parseVirtual(topo.source, topo.id) : virtual),
+    [topo, source, virtual],
   );
   const generateDisabledReason =
     !yamlValid || liveVirtual.problems.length > 0
@@ -649,9 +702,7 @@ export function TopoModule() {
 
   const create = () => {
     const t: Topology = {
-      schema: TOPOLOGY_SCHEMA,
       id: uniqueId(slugify('topology'), topologies.map((x) => x.id)),
-      name: 'New topology',
       source: SAMPLE_TOPOLOGY,
     };
     upsert('topologies', t);
@@ -660,10 +711,10 @@ export function TopoModule() {
   const duplicate = (id: string) => {
     const src = topologies.find((t) => t.id === id);
     if (!src) return;
+    const baseName = topologyName(src.source) || src.id;
     const copy = normalizeTopology({
-      ...structuredClone(src),
       id: uniqueId(`${src.id}-copy`, topologies.map((x) => x.id)),
-      name: `${src.name} (copy)`,
+      source: setTopologyName(src.source, `${baseName} (copy)`),
     });
     const srcKey = `${projectEpoch}:${src.id}`;
     const copyKey = `${projectEpoch}:${copy.id}`;
@@ -684,7 +735,12 @@ export function TopoModule() {
           title="Topologies"
           filterable
           selectedId={selectedId}
-          items={topologies.map((t) => ({ id: t.id, name: t.name, path: [], keywords: t.source.slice(0, 400) }))}
+          items={topologies.map((t) => ({
+            id: t.id,
+            name: topologyName(t.source) || t.id,
+            path: [],
+            keywords: t.source.slice(0, 400),
+          }))}
           onSelect={(id) => select('topo', id)}
           onNew={create}
           onDuplicate={duplicate}
@@ -701,9 +757,12 @@ export function TopoModule() {
                 <input
                   aria-label="Topology name"
                   title="Topology name"
-                  value={topo.name}
+                  value={topoDisplayName}
                   onChange={(e) =>
-                    update('topologies', topo.id, (t) => (t.name === e.target.value ? t : { ...t, name: e.target.value }))
+                    update('topologies', topo.id, (t) => {
+                      const nextSource = setTopologyName(t.source, e.target.value);
+                      return nextSource === t.source ? t : { ...t, source: nextSource };
+                    })
                   }
                 />
               </div>
@@ -715,7 +774,6 @@ export function TopoModule() {
                 lib={lib}
                 rackDesigns={rackDesigns}
                 topoId={topo.id}
-                topoName={topo.name}
                 source={topo.source}
                 virtual={virtual}
                 hardware={hardware}
@@ -756,7 +814,7 @@ export function TopoModule() {
             diagramPane={
               <TopoDiagramPane
                 topoId={topo.id}
-                topoName={topo.name}
+                topoName={topoDisplayName || topo.id}
                 virtual={virtual}
                 diagram={diagram}
                 options={options}
@@ -780,7 +838,7 @@ export function TopoModule() {
                 hardware={hardware}
                 yamlValid={yamlValid}
                 onLinkCable={handleLinkCable}
-                settings={topo.bom ?? NO_BOM}
+                settings={rawBom ?? NO_BOM}
                 filename={topo.id}
                 onChange={handleBomChange}
               />

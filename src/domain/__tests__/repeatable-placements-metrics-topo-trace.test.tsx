@@ -141,8 +141,8 @@ describe('repeatable device placements across Rack Designer metrics, Generate La
     leafRack.placements.push(sw);
 
     const yamlSrc = [
-      'topology: Repeatable Server Test',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: Repeatable Server Test',
       'device_set_groups:',
       '  server:',
       `    device_type: ${acmeServer.id}`,
@@ -191,7 +191,7 @@ describe('repeatable device placements across Rack Designer metrics, Generate La
     // Render GenerateLayoutDialog preview and verify `8 → 2 racks` (not `8 → 8 racks`) and `Total racks: 4`.
     const dialogHtml = renderToStaticMarkup(
       <GenerateLayoutDialog
-        topo={{ id: 'repeatable-test', name: 'Repeatable Server Test', source: yamlSrc }}
+        topo={{ id: 'repeatable-test', source: yamlSrc }}
         virtual={topo}
         lib={lib}
         rackDesigns={rackDesigns}
@@ -394,8 +394,8 @@ describe('repeatable device placements across Rack Designer metrics, Generate La
 
     const topo = parseVirtual(
       [
-        'topology: Dual Leaf Repeatable Trace',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: Dual Leaf Repeatable Trace',
         'device_set_groups:',
         '  server:',
         `    device_type: ${dualPortServer.id}`,

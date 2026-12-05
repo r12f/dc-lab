@@ -211,13 +211,13 @@ describe('Amortized O(1) ID/label allocators and multi-colo duplication scale', 
       project.builtinProfiles,
     );
     const topo = project.topologies.find((t) => t.id === 'rail-32plane-512su-8x100g') ?? project.topologies[0]!;
-    const virtual = parseVirtual(topo.source);
+    const virtual = parseVirtual(topo.source, topo.id);
     const synth = synthesizeDcLayoutFromTopo({
       topo: virtual,
       rackDesigns: project.rackDesigns,
       lib,
       layoutId: 'rail-32-colo',
-      layoutName: topo.name,
+      layoutName: virtual.name || topo.id,
       dcSpec: { ...virtual.dc, coloRows: 4, coloColumns: 8, coloPowerKw: 30_000 },
     });
     const layout = synth.layout;

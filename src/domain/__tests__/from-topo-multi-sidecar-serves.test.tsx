@@ -18,7 +18,7 @@ import type { DesignLookup } from '../layout/tiles';
 import type { DcLayout } from '../layout/types';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { parseVirtual, TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
+import { parseVirtual, type Topology } from '../topo/virtual';
 import { SHIPPED_CATALOG } from './catalog-fixture';
 
 const noopEditor = {
@@ -117,8 +117,8 @@ describe('synthesizeDcLayoutFromTopo multi-sidecar CDU and Power row serves pool
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
 
     const source = [
-      'topology: acme-pod',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-pod',
       'dc:',
       '  id: hall-a',
       '  row_blocks: 1',
@@ -147,9 +147,7 @@ describe('synthesizeDcLayoutFromTopo multi-sidecar CDU and Power row serves pool
     ].join('\n');
 
     const topo: Topology = {
-      schema: TOPOLOGY_SCHEMA,
       id: 'acme-pod',
-      name: 'Acme Pod',
       source,
     };
     const virtual = parseVirtual(source);
@@ -359,8 +357,8 @@ describe('synthesizeDcLayoutFromTopo multi-sidecar CDU and Power row serves pool
 
     const topo = parseVirtual(
       [
-        'topology: acme-busbar-row',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: acme-busbar-row',
         'dc:',
         '  id: hall-b',
         '  row_blocks: 1',
@@ -492,8 +490,8 @@ describe('synthesizeDcLayoutFromTopo multi-sidecar CDU and Power row serves pool
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
 
     const source = [
-      'topology: acme-wide-row',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-wide-row',
       'dc:',
       '  tiles_per_row: 20',
       '  row_power_kw: 400',
@@ -537,9 +535,7 @@ describe('synthesizeDcLayoutFromTopo multi-sidecar CDU and Power row serves pool
     ].join('\n');
 
     const topo: Topology = {
-      schema: TOPOLOGY_SCHEMA,
       id: 'acme-wide-row',
-      name: 'Acme Wide Row',
       source,
     };
     const virtual = parseVirtual(source);

@@ -22,7 +22,7 @@ import { buildDcBom, computeDcMetrics } from '../layout/metrics';
 import type { DesignLookup } from '../layout/tiles';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { parseVirtual, TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
+import { parseVirtual, type Topology } from '../topo/virtual';
 import { SHIPPED_CATALOG } from './catalog-fixture';
 
 const noopEditor = {
@@ -131,8 +131,8 @@ describe('Generate DC Layout Power Rack sidecars for built-in busbar-fed GPU tra
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
 
     const source = [
-      'topology: acme-busbar-pod',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-busbar-pod',
       '',
       'device_set_groups:',
       '  server:',
@@ -157,12 +157,10 @@ describe('Generate DC Layout Power Rack sidecars for built-in busbar-fed GPU tra
     ].join('\n');
 
     const topo: Topology = {
-      schema: TOPOLOGY_SCHEMA,
       id: 'acme-busbar-pod',
-      name: 'acme-busbar-pod',
       source,
     };
-    const virtual = parseVirtual(source);
+    const virtual = parseVirtual(source, topo.id);
     expect(virtual.problems).toEqual([]);
 
     // 1. GenerateLayoutDialog (topo.canvas.toolbar) previews Total racks = 6 (2 GPU + 1 TOR + 2 CDU + 1 PWR).
@@ -186,7 +184,7 @@ describe('Generate DC Layout Power Rack sidecars for built-in busbar-fed GPU tra
       lib,
       rackDesigns,
       existingLayouts: [],
-      layoutName: topo.name,
+      layoutName: 'acme-busbar-pod',
     });
     const { layout } = commit;
     expect(floorWarnings(layout)).toEqual([]);
@@ -342,8 +340,8 @@ describe('Generate DC Layout Power Rack sidecars for built-in busbar-fed GPU tra
     };
     const mgmtTopo = parseVirtual(
       [
-        'topology: mgmt-busbar-only',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: mgmt-busbar-only',
         'device_set_groups:',
         '  mgmt_sw:',
         '    role: tor',
@@ -411,8 +409,8 @@ describe('Generate DC Layout Power Rack sidecars for built-in busbar-fed GPU tra
 
     const selfTopo = parseVirtual(
       [
-        'topology: self-powered-mgx',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: self-powered-mgx',
         'device_set_groups:',
         '  server:',
         '    role: server',

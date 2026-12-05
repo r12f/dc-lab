@@ -10,7 +10,7 @@ import * as fromTopo from '../layout/from-topo';
 import { floorWarnings } from '../layout/floor-plan';
 import { buildDcBom, computeDcMetrics } from '../layout/metrics';
 import type { DesignLookup } from '../layout/tiles';
-import { parseVirtual, TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
+import { parseVirtual, topologyName, type Topology } from '../topo/virtual';
 import { estimateTopoBom } from '../topo/bom';
 import { expandTopoConnections } from '../topo/connections';
 import { DEFAULT_OPTIONS, layoutDiagram } from '../topo/diagram';
@@ -43,12 +43,10 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       };
 
       const validTopo: Topology = {
-        schema: TOPOLOGY_SCHEMA,
         id: 'pod-topo',
-        name: 'Pod Alpha',
         source: [
-          'topology: pod-alpha',
-          'version: 1',
+          'schema: dc-lab/topology@1',
+          'name: Pod Alpha',
           '# Preserve top comment',
           'dc:',
           '  id: dc-west',
@@ -83,17 +81,13 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       };
 
       const emptyGroupsTopo: Topology = {
-        schema: TOPOLOGY_SCHEMA,
-        id: 'empty-topo',
-        name: 'Empty Topo',
-        source: 'topology: empty\nversion: 1\ndevice_set_groups: {}\ntopo: []\n',
+                id: 'empty-topo',
+        source: 'schema: dc-lab/topology@1\nname: empty\ndevice_set_groups: {}\ntopo: []\n',
       };
 
       const brokenYamlTopo: Topology = {
-        schema: TOPOLOGY_SCHEMA,
         id: 'broken-topo',
-        name: 'Broken Topo',
-        source: 'topology: [\n',
+        source: 'schema: dc-lab/topology@1\nname: [\n',
       };
 
       useAppStore.getState().setProject({
@@ -107,7 +101,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       const htmlValid = renderToStaticMarkup(
         <TopoDiagramPane
           topoId={validTopo.id}
-          topoName={validTopo.name}
+          topoName={topologyName(validTopo.source) || validTopo.id}
           virtual={virtual}
           diagram={layoutDiagram(virtual, DEFAULT_OPTIONS)}
           options={DEFAULT_OPTIONS}
@@ -131,7 +125,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       const htmlEmpty = renderToStaticMarkup(
         <TopoDiagramPane
           topoId={emptyGroupsTopo.id}
-          topoName={emptyGroupsTopo.name}
+          topoName={topologyName(emptyGroupsTopo.source) || emptyGroupsTopo.id}
           virtual={emptyVirtual}
           diagram={layoutDiagram(emptyVirtual, DEFAULT_OPTIONS)}
           options={DEFAULT_OPTIONS}
@@ -154,7 +148,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       const htmlBroken = renderToStaticMarkup(
         <TopoDiagramPane
           topoId={brokenYamlTopo.id}
-          topoName={brokenYamlTopo.name}
+          topoName={topologyName(brokenYamlTopo.source) || brokenYamlTopo.id}
           virtual={brokenVirtual}
           diagram={layoutDiagram(brokenVirtual, DEFAULT_OPTIONS)}
           options={DEFAULT_OPTIONS}
@@ -172,7 +166,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       );
       expect(htmlBroken).toMatch(/<button[^>]*disabled=""[^>]*title="[^"]*YAML[^"]*"[^>]*>Generate Layout<\/button>/i);
 
-      // 4. Render GenerateLayoutDialog on validTopo: defaults Layout name = topo.name ("Pod Alpha") and Row blocks = 2 from virtual.dc
+      // 4. Render GenerateLayoutDialog on validTopo: defaults Layout name = topologyName(topo.source) || topo.id ("Pod Alpha") and Row blocks = 2 from virtual.dc
       //    and invokes `synthesizeDcLayoutFromTopo` once (no duplicate initial synthesis).
       const lib = new Library(SHIPPED_CATALOG, useAppStore.getState().project);
       const synthSpy = vi.spyOn(fromTopo, 'synthesizeDcLayoutFromTopo');
@@ -209,7 +203,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         lib,
         rackDesigns: [srvRack, torRack],
         existingLayouts: [],
-        layoutName: validTopo.name,
+        layoutName: topologyName(validTopo.source) || validTopo.id,
         dcSpec: virtual.dc,
       });
       applyGeneratedLayoutToStore(validTopo.id, commit1);
@@ -314,12 +308,10 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     const lib = new Library(SHIPPED_CATALOG, emptyProject());
 
     const topo: Topology = {
-      schema: TOPOLOGY_SCHEMA,
-      id: 'mixed-topo',
-      name: 'Mixed Pod',
+            id: 'mixed-topo',
       source: [
-        'topology: mixed-pod',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: mixed-pod',
         'device_set_groups:',
         '  server:',
         '    role: server',
@@ -378,7 +370,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       lib,
       rackDesigns,
       existingLayouts: [],
-      layoutName: topo.name,
+      layoutName: topologyName(topo.source) || topo.id,
     });
     expect(floorWarnings(commit.layout)).toEqual([]);
     expect(computeDcMetrics(lib, designs, commit.layout).warnings).toEqual([]);
@@ -433,7 +425,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
         lib,
         rackDesigns: project.rackDesigns,
         existingLayouts: project.layouts,
-        layoutName: topo.name,
+        layoutName: topologyName(topo.source) || topo.id,
       });
       reParsed = parseVirtual(commit.nextSource);
       metrics = computeDcMetrics(lib, designs, commit.layout);
@@ -466,7 +458,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
           lib,
           rackDesigns: project.rackDesigns,
           existingLayouts: project.layouts,
-          layoutName: `${topo.name} 9x64`,
+          layoutName: `${topologyName(topo.source) || topo.id} 9x64`,
           dcSpec: spec,
           writeBackDeviceLabels: false,
         });
@@ -746,8 +738,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     const lib = new Library(SHIPPED_CATALOG, emptyProject());
 
     const acmeSource = [
-      'topology: acme-pod',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-pod',
       'dc:',
       '  id: hall-a',
       '  row_blocks: 1',
@@ -779,9 +771,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       '    cable: dac-400g-qsfpdd',
     ].join('\n');
     const acmeTopo: Topology = {
-      schema: TOPOLOGY_SCHEMA,
-      id: 'acme-pod',
-      name: 'acme-pod',
+            id: 'acme-pod',
       source: acmeSource,
     };
     const acmeVirtual = parseVirtual(acmeSource);
@@ -1022,8 +1012,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     };
     const wideDesigns = [wideServerRack];
     const narrowHallSource = [
-      'topology: narrow-hall',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: narrow-hall',
       'dc:',
       '  id: narrow-a',
       '  row_blocks: 1',
@@ -1040,9 +1030,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       'topo: []',
     ].join('\n');
     const narrowTopo: Topology = {
-      schema: TOPOLOGY_SCHEMA,
-      id: 'narrow-hall',
-      name: 'narrow-hall',
+            id: 'narrow-hall',
       source: narrowHallSource,
     };
     const narrowVirtual = parseVirtual(narrowHallSource);
@@ -1079,8 +1067,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
 
     const makeSource = (rowPosLine: string) =>
       [
-        'topology: stamp-row-pos',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: stamp-row-pos',
         'dc:',
         '  id: hall-rp',
         '  row_blocks: 2',
@@ -1118,7 +1106,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     const srcCenter = makeSource('');
     const virtCenter = parseVirtual(srcCenter);
     const commitCenter = buildGeneratedLayoutCommit({
-      topo: { name: 'Stamp Center', source: srcCenter },
+      topo: { source: srcCenter },
       virtual: virtCenter,
       lib,
       rackDesigns,
@@ -1140,7 +1128,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     const virtEnds = parseVirtual(srcEnds);
     const dialogEndsHtml = renderToStaticMarkup(
       <GenerateLayoutDialog
-        topo={{ id: 't-ends', name: 'Stamp Ends', source: srcEnds }}
+        topo={{ id: 't-ends', source: srcEnds }}
         virtual={virtEnds}
         lib={lib}
         rackDesigns={rackDesigns}
@@ -1152,7 +1140,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     expect(dialogEndsHtml).toContain('<div class="stat-label">Total racks</div><div class="stat-value">24</div>');
 
     const commitEnds = buildGeneratedLayoutCommit({
-      topo: { name: 'Stamp Ends', source: srcEnds },
+      topo: { source: srcEnds },
       virtual: virtEnds,
       lib,
       rackDesigns,
@@ -1190,8 +1178,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     // 1. `acme-torus-ring`: Topo BOM bills 32 MPO-12 cables across 8 single-switch racks (`16 × 2`);
     //    `GenerateLayoutDialog` Preview displays `Cross-rack cables = 32`, non-zero `Avg cable length`, and centers `R02-03..04`.
     const ringYaml = [
-      'topology: acme-torus-ring',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-torus-ring',
       'dc:',
       '  tiles_per_row: 6',
       'device_set_groups:',
@@ -1220,7 +1208,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
 
     const ringDialogHtml = renderToStaticMarkup(
       <GenerateLayoutDialog
-        topo={{ id: 'topo-ring', name: 'acme-torus-ring', source: ringYaml }}
+        topo={{ id: 'topo-ring', source: ringYaml }}
         virtual={ringVirt}
         lib={lib}
         rackDesigns={rackDesigns}
@@ -1234,7 +1222,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     expect(ringDialogHtml).not.toContain('<div class="stat-label">Avg cable length</div><div class="stat-value">0.0 m</div>');
 
     const ringCommit = buildGeneratedLayoutCommit({
-      topo: { name: 'acme-torus-ring', source: ringYaml },
+      topo: { source: ringYaml },
       virtual: ringVirt,
       lib,
       rackDesigns,
@@ -1251,8 +1239,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     // 2. `acme-plane-rr`: `expandTopoConnections` pairs `t1-k <-> t2-k` (`k = 1..4`) inside 4 co-located `Dual Switch Rack`s;
     //    `GenerateLayoutDialog` Preview displays `Cross-rack cables = 0` and `Avg cable length = 0.0 m`.
     const planeRrYaml = [
-      'topology: acme-plane-rr',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-plane-rr',
       'device_set_groups:',
       '  t1:',
       '    role: leaf',
@@ -1290,7 +1278,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
 
     const planeRrDialogHtml = renderToStaticMarkup(
       <GenerateLayoutDialog
-        topo={{ id: 'topo-plane-rr', name: 'acme-plane-rr', source: planeRrYaml }}
+        topo={{ id: 'topo-plane-rr', source: planeRrYaml }}
         virtual={planeRrVirt}
         lib={lib}
         rackDesigns={rackDesigns}
@@ -1557,8 +1545,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     const lib = new Library(SHIPPED_CATALOG, emptyProject());
 
     const fabricSource = [
-      'topology: acme-16su-fabric',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-16su-fabric',
       'device_set_groups:',
       '  t0:',
       '    role: tor',
@@ -1583,9 +1571,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       '    pattern: { type: mesh, per_pair: 1 }',
     ].join('\n');
     const fabricTopo: Topology = {
-      schema: TOPOLOGY_SCHEMA,
-      id: 'acme-16su-fabric',
-      name: 'acme-16su-fabric',
+            id: 'acme-16su-fabric',
       source: fabricSource,
     };
     const fabricVirtual = parseVirtual(fabricSource);
@@ -1803,8 +1789,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     };
 
     const source = [
-      'topology: clos-pod',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: clos-pod',
       'dc:',
       '  colo_rows: 1',
       '  colo_columns: 2',
@@ -1852,7 +1838,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
 
     const html = renderToStaticMarkup(
       <GenerateLayoutDialog
-        topo={{ id: 'clos-pod', name: 'Clos Pod', source }}
+        topo={{ id: 'clos-pod', source }}
         virtual={virtual}
         lib={lib}
         rackDesigns={[srvRack, torRack, spineRack]}
@@ -2131,8 +2117,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     const lib = new Library(SHIPPED_CATALOG, emptyProject());
 
     const prefilledSource = [
-      'topology: acme-fabric',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-fabric',
       '',
       'dc:',
       '  colo_rows: 2',
@@ -2167,9 +2153,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       '',
     ].join('\n');
     const prefilledTopo: Topology = {
-      schema: TOPOLOGY_SCHEMA,
-      id: 'acme-fabric',
-      name: 'New topology',
+            id: 'acme-fabric',
       source: prefilledSource,
     };
     const prefilledVirtual = parseVirtual(prefilledSource);
@@ -2339,7 +2323,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     );
     const underSizedRowBlocksVirt = parseVirtual(underSizedRowBlocksSource);
     const underSizedRowBlocksCommit = buildGeneratedLayoutCommit({
-      topo: { name: 'New topology', source: underSizedRowBlocksSource },
+      topo: { source: underSizedRowBlocksSource },
       virtual: underSizedRowBlocksVirt,
       lib,
       rackDesigns,
@@ -2357,7 +2341,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     );
     const inlineFlowVirt = parseVirtual(inlineFlowSource);
     const inlineFlowCommit = buildGeneratedLayoutCommit({
-      topo: { name: 'New topology', source: inlineFlowSource },
+      topo: { source: inlineFlowSource },
       virtual: inlineFlowVirt,
       lib,
       rackDesigns,
@@ -2380,8 +2364,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
 
     const source = [
-      'topology: acme-structured-fabric',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-structured-fabric',
       '',
       'device_set_groups:',
       '  t0:',
@@ -2444,7 +2428,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
 
     const html = renderToStaticMarkup(
       <GenerateLayoutDialog
-        topo={{ id: 'acme-structured-fabric', name: 'Acme Structured Fabric', source }}
+        topo={{ id: 'acme-structured-fabric', source }}
         virtual={virtual}
         lib={lib}
         rackDesigns={rackDesigns}
@@ -2462,7 +2446,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     expect(html).toContain('<div class="stat-label">Cross-rack cables</div><div class="stat-value">1</div>');
 
     const commit = buildGeneratedLayoutCommit({
-      topo: { name: 'Acme Structured Fabric', source },
+      topo: { source },
       virtual,
       lib,
       rackDesigns,

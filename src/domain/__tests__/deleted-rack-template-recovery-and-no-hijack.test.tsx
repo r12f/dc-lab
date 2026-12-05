@@ -78,8 +78,8 @@ describe('Custom Rack template deletion consistency, non-hijacking + New IDs, an
     store.getState().upsert('rackDesigns', computeRack);
 
     // 3. Synthesize 2-rack DC Layout from pod-a topology (`R01` uses `3 / 8` tiles: `[0, 1.5)` and `[1.5, 3)`):
-    const topoYaml = `topology: pod-a
-version: 1
+    const topoYaml = `schema: dc-lab/topology@1
+name: pod-a
 device_set_groups:
   leaf:
     role: leaf

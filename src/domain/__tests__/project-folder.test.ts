@@ -496,11 +496,10 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
   it('produces 0 writes without edits, and writes only devices/2.json when editing one device in devices/2.json', async () => {
     const patchPanel = DEVICE_TEMPLATES.find((t) => t.id === 'patch-panel')!.build('pp-1');
     const dev2 = { ...newDevice('sw-2'), name: 'Spine Switch' };
-    const topo: Topology = {
+    const topo = {
       schema: TOPOLOGY_SCHEMA,
       id: 't-1',
-      name: 'Topo 1',
-      source: 'topology: t-1\nversion: 1\ndevice_set_groups:\n  g1:\n    role: leaf\n    count: 2\n',
+      source: 'schema: dc-lab/topology@1\nname: Topo 1\ndevice_set_groups:\n  g1:\n    role: leaf\n    count: 2\n',
     };
 
     const dir = new MemoryDirectory({
@@ -862,10 +861,8 @@ describe('newProjectFolder and projectToFolder conversion (including rail-32plan
     };
     const layout = newLayout('custom-layout', 'Hall 1');
     const topo: Topology = {
-      schema: TOPOLOGY_SCHEMA,
       id: 'custom-topo',
-      name: 'Mesh',
-      source: 'topology: custom-topo\nversion: 1\n',
+      source: 'schema: dc-lab/topology@1\nname: Mesh\n',
     };
 
     const sourceProject = normalizeProject({
@@ -919,7 +916,7 @@ describe('newProjectFolder and projectToFolder conversion (including rail-32plan
     const opened = parseOpenedFile(LEGACY_PROJECT_RAW);
     expect(opened.kind).toBe('project');
     expect(opened.project).toEqual(expected);
-    expect(serializeProject(opened.project)).toBe(LEGACY_PROJECT_RAW.trimEnd());
+    expect(serializeProject(opened.project)).toBe(serializeProject(expected));
 
     const { folder, writes } = projectToFolder(opened.project);
     expect(writes.map((w) => w.path)).toEqual([

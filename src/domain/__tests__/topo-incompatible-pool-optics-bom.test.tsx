@@ -76,8 +76,8 @@ describe('Topo Builder Estimated BOM, Link BOM, and CSV exports on incompatible 
       optics: [customOptic],
     });
 
-    const initialYaml = `topology: pod-fabric
-version: 1
+    const initialYaml = `schema: dc-lab/topology@1
+name: pod-fabric
 device_set_groups:
   t0:
     role: tor

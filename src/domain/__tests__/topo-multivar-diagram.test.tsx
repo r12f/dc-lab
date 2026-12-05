@@ -55,8 +55,8 @@ function resolveLineEndpoints(
 
 describe('Topo Builder diagram slicing and device pairing on multi-variable partition link keys', () => {
   it('slices mapped multi-variable chained keys (key: "${su}.${plane}" with map) without 0 dev sets and wires exact mapped planes', () => {
-    const yaml = `topology: acme-mapped-chain
-version: 1
+    const yaml = `schema: dc-lab/topology@1
+name: acme-mapped-chain
 
 device_set_groups:
   t0:
@@ -147,8 +147,8 @@ topo:
   });
 
   it('wires unmapped multi-variable chained keys (key: "${su}-${rack}") 1-to-1 per (su, rack) and preserves rack pairing when switched to by rack', () => {
-    const yaml = `topology: acme-chained-rack-mgmt
-version: 1
+    const yaml = `schema: dc-lab/topology@1
+name: acme-chained-rack-mgmt
 
 device_set_groups:
   server:

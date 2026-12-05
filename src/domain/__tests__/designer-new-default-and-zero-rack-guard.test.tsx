@@ -7,7 +7,7 @@ import { rackRole } from '../rack/types';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { synthesizeDcLayoutFromTopo } from '../layout/from-topo';
-import { parseVirtual, TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
+import { parseVirtual, type Topology } from '../topo/virtual';
 import {
   defaultRackTemplateId,
   NewDesignForm,
@@ -55,7 +55,8 @@ describe('Rack Designer + New default IT template & Generate Layout 0-rack guard
       ],
     };
     const source = [
-      'topology: Leaf Pod',
+      'schema: dc-lab/topology@1',
+      'name: Leaf Pod',
       'dc:',
       '  id: pod1',
       'device_set_groups:',
@@ -82,7 +83,8 @@ describe('Rack Designer + New default IT template & Generate Layout 0-rack guard
   it('disables Generate when Total racks is 0, warns on infrastructure-template designs, and refuses to wipe existing device_labels / mapping', () => {
     const lib = new Library(SHIPPED_CATALOG, emptyProject());
     const source = [
-      'topology: Leaf Pod',
+      'schema: dc-lab/topology@1',
+      'name: Leaf Pod',
       'dc:',
       '  id: pod1',
       'device_set_groups:',
@@ -103,12 +105,10 @@ describe('Rack Designer + New default IT template & Generate Layout 0-rack guard
       '      - select: { rack: R01-01 }',
     ].join('\n');
     const topo: Topology = {
-      schema: TOPOLOGY_SCHEMA,
       id: 'leaf-pod',
-      name: 'Leaf Pod',
       source,
     };
-    const virtual = parseVirtual(source);
+    const virtual = parseVirtual(source, topo.id);
     expect(virtual.problems).toEqual([]);
 
     // Misconfigured switch design on a CDU sidecar rack template
@@ -142,7 +142,7 @@ describe('Rack Designer + New default IT template & Generate Layout 0-rack guard
       lib,
       rackDesigns: [accidentalCduSwitchRack],
       existingLayouts: [],
-      layoutName: topo.name,
+      layoutName: 'Leaf Pod',
       writeBackDeviceLabels: true,
     });
     expect(commitZero.layout.assignments).toHaveLength(0);

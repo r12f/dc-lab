@@ -1,22 +1,29 @@
 import { parseYaml, YamlError, type YamlValue } from './yaml';
 import { planLinkInstanceSlices } from './expand';
 import { analyzeGroupPartitions, expandSizesMap, validateGroupPartitions } from './partitions';
-import type { DiagramView } from './diagram';
-import type { TopoBomSettings } from './bom';
+import {
+  setTopologyBom,
+  setTopologyName,
+  setTopologySchema,
+  setTopologyView,
+  TOPOLOGY_SCHEMA,
+  topologyBom,
+  topologyName,
+  topologyView,
+  type Topology,
+} from './source';
 
-export const TOPOLOGY_SCHEMA = 'dc-lab/topology@1';
-
-/** A topology file kept in the project: its YAML source (spec/10-topology-compiler.md). */
-export interface Topology {
-  schema?: typeof TOPOLOGY_SCHEMA;
-  id: string;
-  name: string;
-  source: string;
-  /** Diagram view: moved and collapsed group boxes. */
-  view?: DiagramView;
-  /** Items bought for the estimated BOM's lines. */
-  bom?: TopoBomSettings;
-}
+export {
+  setTopologyBom,
+  setTopologyName,
+  setTopologySchema,
+  setTopologyView,
+  TOPOLOGY_SCHEMA,
+  topologyBom,
+  topologyName,
+  topologyView,
+  type Topology,
+};
 
 export type GroupRowPosition = 'center' | 'ends';
 
@@ -100,6 +107,7 @@ export interface DcSpec {
 }
 export interface Problem { line?: number; message: string }
 export interface VirtualTopo {
+  id: string;
   name: string;
   dc?: DcSpec;
   groups: VGroup[];
@@ -144,6 +152,19 @@ export function expandPorts(pat: string): string[] {
   return items.flatMap((it) => expandPorts(pat.slice(0, m.index) + it + pat.slice(m.index + m[0].length)));
 }
 
+/** Top-level keys of a topology file, in the order the file writes them. */
+export const TOP_KEYS = [
+  'schema',
+  'name',
+  'dc',
+  'scope',
+  'device_set_groups',
+  'topo',
+  'device_labels',
+  'mapping',
+  'view',
+  'bom',
+];
 /** Keys of the optional top-level `dc` map. */
 export const DC_KEYS = [
   'id',
@@ -189,15 +210,24 @@ export function keyVars(key: string): string[] {
 }
 
 /** Parses the virtual part (device_set_groups + topo) of a topology file. */
-export function parseVirtual(source: string): VirtualTopo {
+export function parseVirtual(source: string, id = ''): VirtualTopo {
   const problems: Problem[] = [];
   let doc: YamlValue;
   try {
     doc = parseYaml(source);
   } catch (e) {
-    return { name: '', groups: [], links: [], problems: [{ line: e instanceof YamlError ? e.line : undefined, message: (e as Error).message }] };
+    return { id, name: '', groups: [], links: [], problems: [{ line: e instanceof YamlError ? e.line : undefined, message: (e as Error).message }] };
   }
-  if (!isObj(doc)) return { name: '', groups: [], links: [], problems: [{ message: 'The file must be a map (topology, device_set_groups, topo, ...).' }] };
+  if (!isObj(doc)) return { id, name: '', groups: [], links: [], problems: [{ message: 'The file must be a map (schema, name, device_set_groups, topo, ...).' }] };
+  problems.push(...extraKeys('file', doc, TOP_KEYS));
+  if (doc.schema !== undefined && doc.schema !== TOPOLOGY_SCHEMA) {
+    const got = doc.schema === null || typeof doc.schema !== 'object' ? String(doc.schema) : JSON.stringify(doc.schema);
+    problems.push({ message: `schema: expected "${TOPOLOGY_SCHEMA}", got "${got}"` });
+  }
+  if (doc.name !== undefined && doc.name !== null && typeof doc.name === 'object') {
+    problems.push({ message: 'name: must be a string' });
+  }
+  const parsedName = doc.name === undefined || doc.name === null || typeof doc.name === 'object' ? '' : String(doc.name);
   let dc: DcSpec | undefined;
   if (doc.dc !== undefined) {
     if (!isObj(doc.dc)) problems.push({ message: 'dc: must be a map' });
@@ -566,7 +596,7 @@ export function parseVirtual(source: string): VirtualTopo {
       }
     }
   }
-  return { name: str(doc.topology) ?? '', ...(dc ? { dc } : {}), groups, links, problems };
+  return { id, name: parsedName, ...(dc ? { dc } : {}), groups, links, problems };
 }
 
 interface UniformKeySpec {

@@ -13,7 +13,7 @@ import {
 } from '../topo/diagram';
 import { addGroup, deleteGroup, newGroupName, renameGroup } from '../topo/edit';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
-import { parseVirtual, TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
+import { parseVirtual, setTopologyView, topologyView, type Topology } from '../topo/virtual';
 
 interface FakeDomEvent {
   type: string;
@@ -711,7 +711,7 @@ describe('Topo Builder deleted group view and partition split cleanup', () => {
     expect(reconcileDiagramOptions(initialOptions, headerTypo, undefined, withGroup)).toBe(initialOptions);
 
     // Deleting the entire `device_set_groups:` block or clearing the editor prunes all group overrides.
-    expect(reconcileDiagramView(mixedView, 'topology: example-backend\nversion: 1\n', undefined, withGroup)).toBeUndefined();
+    expect(reconcileDiagramView(mixedView, 'schema: dc-lab/topology@1\nname: example-backend\n', undefined, withGroup)).toBeUndefined();
     expect(reconcileDiagramView(mixedView, '', undefined, withGroup)).toBeUndefined();
 
     // Renaming an unmoved/expanded group (`t1` -> `group`) drops any stale `group` target entry instead of inheriting it.
@@ -727,16 +727,13 @@ describe('Topo Builder deleted group view and partition split cleanup', () => {
     const vRenamed = parseVirtual(renamedT1ToGroup);
     expect(shownNesting(vRenamed.groups.find((g) => g.name === 'group')!, reconciledOpts, vRenamed)).toBe('plane');
 
-    // Opening or serializing a `.dclab.json` with orphaned `topologies[].view` keys heals it cleanly.
+    // Opening or serializing a `.dclab.json` with orphaned `view:` keys heals it cleanly.
     const staleTopo: Topology = {
-      schema: TOPOLOGY_SCHEMA,
       id: 'topology',
-      name: 'New topology',
-      source: SAMPLE_TOPOLOGY,
-      view: initialView,
+      source: setTopologyView(SAMPLE_TOPOLOGY, initialView),
     };
     const normalizedTopo = normalizeTopology(staleTopo);
-    expect(normalizedTopo.view).toBeUndefined();
+    expect(topologyView(normalizedTopo.source)).toBeUndefined();
     expect('view' in normalizedTopo).toBe(false);
 
     const rawSavedWithOrphan = JSON.stringify({
@@ -744,9 +741,11 @@ describe('Topo Builder deleted group view and partition split cleanup', () => {
       topologies: [staleTopo],
     });
     const opened = parseOpenedFile(rawSavedWithOrphan);
-    expect(opened.project.topologies[0]!.view).toBeUndefined();
+    expect(topologyView(opened.project.topologies[0]!.source)).toBeUndefined();
     expect('view' in opened.project.topologies[0]!).toBe(false);
-    expect(JSON.parse(serializeProject({ ...emptyProject(), topologies: [staleTopo] })).topologies[0].view).toBeUndefined();
+    expect(
+      topologyView(JSON.parse(serializeProject({ ...emptyProject(), topologies: [staleTopo] })).topologies[0].source),
+    ).toBeUndefined();
   });
 
   it('clears Reset box positions, saved view JSON, and partition overrides when deleting a moved/collapsed group in TopoModule, and spawns recreated group expanded at default position', async () => {
@@ -764,9 +763,7 @@ describe('Topo Builder deleted group view and partition split cleanup', () => {
         ...emptyProject(),
         topologies: [
           {
-            schema: TOPOLOGY_SCHEMA,
             id: 'topology',
-            name: 'New topology',
             source: SAMPLE_TOPOLOGY,
           },
         ],
@@ -875,7 +872,7 @@ describe('Topo Builder deleted group view and partition split cleanup', () => {
         doc.defaultView.dispatch('pointerup', { button: 0, clientX: 324, clientY: 234 });
       });
 
-      expect(useAppStore.getState().project.topologies[0]!.view).toEqual({
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toEqual({
         collapsed: ['group'],
         offsets: { group: { dx: 224, dy: 134 } },
       });
@@ -896,9 +893,9 @@ describe('Topo Builder deleted group view and partition split cleanup', () => {
         deleteGroupBtn.click();
       });
 
-      // Step 6: `topologies[0].view` is cleared, `Groups ▾` hides `Reset box positions`, and saved JSON has no `view`.
+      // Step 6: `view:` in `source` is cleared, `Groups ▾` hides `Reset box positions`, and saved JSON has no `view`.
       const afterDeleteTopo = useAppStore.getState().project.topologies[0]!;
-      expect(afterDeleteTopo.view).toBeUndefined();
+      expect(topologyView(afterDeleteTopo.source)).toBeUndefined();
       expect('view' in afterDeleteTopo).toBe(false);
 
       const savedJson = JSON.parse(serializeProject(useAppStore.getState().project));
@@ -914,14 +911,14 @@ describe('Topo Builder deleted group view and partition split cleanup', () => {
       act(() => {
         useAppStore.getState().undo();
       });
-      expect(useAppStore.getState().project.topologies[0]!.view).toEqual({
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toEqual({
         collapsed: ['group'],
         offsets: { group: { dx: 224, dy: 134 } },
       });
       act(() => {
         useAppStore.getState().redo();
       });
-      expect(useAppStore.getState().project.topologies[0]!.view).toBeUndefined();
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toBeUndefined();
 
       // Step 7: Click `+ New ▾` -> `Device set group` to create a fresh `group`.
       addDeviceSetGroupViaToolbar();
@@ -931,7 +928,7 @@ describe('Topo Builder deleted group view and partition split cleanup', () => {
       expect(recreatedBox.getAttribute('transform')).toBe('translate(1131.5,933)');
       expect(recreatedBox.textContent).toContain('▾');
       expect(recreatedBox.textContent).toContain('device 1 of 1');
-      expect(useAppStore.getState().project.topologies[0]!.view).toBeUndefined();
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toBeUndefined();
 
       // Adding a partition to the recreated `group` uses its automatic default split (`part1`), not stale `none`.
       const recreatedAddPartBtn = container.queryAll(
@@ -957,22 +954,24 @@ describe('Topo Builder deleted group view and partition split cleanup', () => {
       act(() => {
         findCollapseToggle(findGroupBoxG('group')!).click();
       });
-      expect(useAppStore.getState().project.topologies[0]!.view).toEqual({ collapsed: ['group'] });
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toEqual({ collapsed: ['group'] });
 
       const yamlTextarea = container.queryAll((el) => el.tagName === 'TEXTAREA')[0]!;
       expect(yamlTextarea).toBeDefined();
+      const brokenWithView = setTopologyView(`${SAMPLE_TOPOLOGY}\n  broken_syntax`, { collapsed: ['group'] });
       act(() => {
-        valueSetter.call(yamlTextarea, `${SAMPLE_TOPOLOGY}\n  broken_syntax`);
+        valueSetter.call(yamlTextarea, brokenWithView);
         yamlTextarea.dispatch('input', { bubbles: true });
       });
       // Mid-typing syntax error keeps view intact until YAML parses again.
-      expect(useAppStore.getState().project.topologies[0]!.view).toEqual({ collapsed: ['group'] });
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toEqual({ collapsed: ['group'] });
 
+      const removedGroupWithView = setTopologyView(SAMPLE_TOPOLOGY, { collapsed: ['group'] });
       act(() => {
-        valueSetter.call(yamlTextarea, SAMPLE_TOPOLOGY);
+        valueSetter.call(yamlTextarea, removedGroupWithView);
         yamlTextarea.dispatch('input', { bubbles: true });
       });
-      expect(useAppStore.getState().project.topologies[0]!.view).toBeUndefined();
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toBeUndefined();
 
       toggleGroupsMenu();
       expect(

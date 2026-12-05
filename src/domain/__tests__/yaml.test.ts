@@ -177,13 +177,14 @@ describe('YAML data reader and writer', () => {
       project.builtinProfiles,
     );
     const topo = project.topologies[0]!;
+    const virtual = parseVirtual(topo.source, topo.id);
     const commit = buildGeneratedLayoutCommit({
       topo,
-      virtual: parseVirtual(topo.source),
+      virtual,
       lib,
       rackDesigns: project.rackDesigns,
       existingLayouts: project.layouts,
-      layoutName: topo.name,
+      layoutName: virtual.name || topo.id,
     });
     generatedLayout = commit.layout;
   }, 30_000);

@@ -28,7 +28,8 @@ describe('Topo Builder multi-connector passive fiber housings and sidepod patch 
   const lib = new Library(SHIPPED_CATALOG, emptyProject());
 
   it('validates mmc16-2xmpo8-y-smf breakout and computes exact 1-per-link receptacle and BOM quantities on fiber-housing-80xmmc16', () => {
-    const source = `topology: Housing Repro
+    const source = `schema: dc-lab/topology@1
+name: Housing Repro
 device_set_groups:
   leaf:
     role: leaf
@@ -140,7 +141,8 @@ topo:
   });
 
   it('supports indexed connector sub-ports (a, b, ...) up to connectorsPerPort and rejects out-of-range sub-ports', () => {
-    const indexedSource = `topology: Indexed Dual-MMC Housing
+    const indexedSource = `schema: dc-lab/topology@1
+name: Indexed Dual-MMC Housing
 device_set_groups:
   leaf:
     role: leaf
@@ -258,7 +260,8 @@ topo: []
     };
     const customLib = new Library(SHIPPED_CATALOG, { ...emptyProject(), devices: [sidepodPanel] });
 
-    const source = `topology: Sidepod Shuffle & Asymmetric Trunk
+    const source = `schema: dc-lab/topology@1
+name: Sidepod Shuffle & Asymmetric Trunk
 device_set_groups:
   tor:
     role: tor

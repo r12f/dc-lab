@@ -9,7 +9,7 @@ import { estimateTopoBom, reconcileTopoBomItems, topoLinkPickKeys, withTopoBomPi
 import { newLinkName } from '../topo/edit';
 import { topoHardware } from '../topo/hardware';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
-import { parseVirtual, TOPOLOGY_SCHEMA } from '../topo/virtual';
+import { parseVirtual } from '../topo/virtual';
 import { parseYaml, type YamlValue } from '../topo/yaml';
 import { canAcceptLinkName, TopoInspector } from '../../features/topo/topo-inspector';
 import { TopoModule } from '../../features/topo/topo-module';
@@ -293,7 +293,8 @@ afterEach(() => {
   prevGlobals.clear();
 });
 
-const DUPLICATE_UPLINK_YAML = `topology: dup-uplinks
+const DUPLICATE_UPLINK_YAML = `schema: dc-lab/topology@1
+name: dup-uplinks
 device_set_groups:
   leaf_a:
     role: leaf
@@ -334,7 +335,8 @@ describe('Topo Builder duplicate link names, Link BOM SKU isolation, and positiv
       'group leaf_a: pool up needs 16 ports per device across uplink, uplink, pool up has 8',
     ]);
 
-    const vDefaultCollision = parseVirtual(`topology: default-collision
+    const vDefaultCollision = parseVirtual(`schema: dc-lab/topology@1
+name: default-collision
 device_set_groups:
   a: { role: leaf, count: 2, ports: { p: p{1-8} } }
   b: { role: spine, count: 2, ports: { p: p{1-8} } }
@@ -371,7 +373,8 @@ topo:
     expect(canAcceptLinkName(parsedDoc.topo, 1, 'link 2')).toBe(true);
     expect(canAcceptLinkName(parsedDoc.topo, 1, 'uplink-b')).toBe(true);
 
-    const unnamedOne = `topology: t
+    const unnamedOne = `schema: dc-lab/topology@1
+name: t
 device_set_groups:
   a: { role: leaf, count: 2, ports: { p: p1 } }
 topo:
@@ -394,7 +397,7 @@ topo:
           ...emptyProject(),
           devices: [sw],
           topologies: [
-            { schema: TOPOLOGY_SCHEMA, id: 'dup', name: 'Dup Uplinks', source: DUPLICATE_UPLINK_YAML },
+            { id: 'dup', source: DUPLICATE_UPLINK_YAML },
           ],
         },
         selected: { ...prevSelected, topo: 'dup' },
@@ -490,7 +493,8 @@ topo:
   });
 
   it('rejects 0 in GroupPanel Count, Partition count, and LinkPanel Links per pair / duplicate Link name inputs, and flags non-positive counts in parseVirtual', async () => {
-    const vZero = parseVirtual(`topology: zero-counts
+    const vZero = parseVirtual(`schema: dc-lab/topology@1
+name: zero-counts
 device_set_groups:
   g0:
     role: server

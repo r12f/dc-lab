@@ -23,8 +23,8 @@ import {
 
 const lib = new Library(BUILTIN_CATALOG, emptyProject());
 
-const RAIL_SCALE_3_6M_YAML = `topology: rail-scale
-version: 1
+const RAIL_SCALE_3_6M_YAML = `schema: dc-lab/topology@1
+name: rail-scale
 dc:
   id: dc1
 device_set_groups:
@@ -118,7 +118,7 @@ describe('Topo Builder Export Connections CSV streaming save & UI behavior', () 
       const lockedDownloads: string[] = [];
       const actionsTree = TopoBomActions({
         lib,
-        topo: parseVirtual('topology: tiny\ndevice_set_groups:\n  a: { role: tor, count: 1, ports: { p: e1 } }\n  b: { role: leaf, count: 1, ports: { p: e1 } }\ntopo:\n  - { name: l1, from: { group: a, ports: p }, to: { group: b, ports: p }, pattern: { type: mesh, per_pair: 1 } }\n'),
+        topo: parseVirtual('schema: dc-lab/topology@1\nname: tiny\ndevice_set_groups:\n  a: { role: tor, count: 1, ports: { p: e1 } }\n  b: { role: leaf, count: 1, ports: { p: e1 } }\ntopo:\n  - { name: l1, from: { group: a, ports: p }, to: { group: b, ports: p }, pattern: { type: mesh, per_pair: 1 } }\n'),
         bom: { lines: [], cableBom: [], links: 1 },
         filename: 'tiny',
         isExportLocked: () => locked,
@@ -205,8 +205,8 @@ describe('Topo Builder Export Connections CSV streaming save & UI behavior', () 
 
       // 3. `< 100,000` links (or non-FS-Access browser) -> collects Uint8Array[] into Blob via `downloadChunks` with 60_000ms revoke delay:
       delete g.window;
-      const boundaryYaml = `topology: pod-40k
-version: 1
+      const boundaryYaml = `schema: dc-lab/topology@1
+name: pod-40k
 dc:
   id: dc1
 device_set_groups:
@@ -313,7 +313,8 @@ topo:
   });
 
   it('preserves byte-for-byte parity between connectionsToCsvChunks and connectionsToCsv and guards single-string overflow cleanly', () => {
-    const sample = parseVirtual(`topology: mini
+    const sample = parseVirtual(`schema: dc-lab/topology@1
+name: mini
 device_set_groups:
   a: { role: tor, count: 2, device_type: switch-64x800g-osfp, ports: { p: { ports: "osfp{1-3}", optic: osfp-800g-dr8-ihs } } }
   b: { role: leaf, count: 2, device_type: switch-64x800g-osfp, ports: { p: { ports: "osfp{1-3}", optic: osfp-800g-dr8-ihs } } }

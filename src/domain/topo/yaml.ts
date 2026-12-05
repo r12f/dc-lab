@@ -36,12 +36,42 @@ function depthDelta(s: string): number {
   return d;
 }
 
+function unescapeDoubleQuoted(inner: string): string {
+  if (!inner.includes('\\')) return inner;
+  return inner.replace(
+    /\\(?:(["\\/bfnrt0])|x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8}))/g,
+    (m, ch?: string, hex2?: string, hex4?: string, hex8?: string) => {
+      if (ch !== undefined) {
+        switch (ch) {
+          case 'b': return '\b';
+          case 'f': return '\f';
+          case 'n': return '\n';
+          case 'r': return '\r';
+          case 't': return '\t';
+          case '0': return '\0';
+          default: return ch;
+        }
+      }
+      const code = parseInt((hex2 ?? hex4 ?? hex8)!, 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    },
+  );
+}
+
+function setMapProp(out: { [k: string]: YamlValue }, k: string, v: YamlValue): void {
+  if (k === '__proto__') {
+    Object.defineProperty(out, k, { value: v, writable: true, enumerable: true, configurable: true });
+  } else {
+    out[k] = v;
+  }
+}
+
 function scalar(raw: string, no: number): YamlValue {
   const s = raw.trim();
   if (s === '' || s === '~' || s === 'null') return null;
   if (s[0] === '"') {
     if (!s.endsWith('"') || s.length < 2) throw new YamlError('unterminated string', no);
-    return s.slice(1, -1).replace(/\\(["\\nt])/g, (_, c: string) => (c === 'n' ? '\n' : c === 't' ? '\t' : c));
+    return unescapeDoubleQuoted(s.slice(1, -1));
   }
   if (s[0] === "'") {
     if (!s.endsWith("'") || s.length < 2) throw new YamlError('unterminated string', no);
@@ -89,7 +119,7 @@ function parseFlow(src: string, no: number): YamlValue {
         const k = token(':');
         if (src[i] !== ':') throw new YamlError(`expected ':' after "${k}"`, no);
         i++;
-        out[keyText(k, no)] = value();
+        setMapProp(out, keyText(k, no), value());
         ws();
         if (src[i] === ',') { i++; continue; }
         if (src[i] === '}') { i++; return out; }
@@ -205,9 +235,9 @@ export function parseYaml(text: string): YamlValue {
       const c = keyColon(ln.text);
       if (c < 0) throw new YamlError(`expected "key: value", got "${ln.text}"`, ln.no);
       const k = keyText(ln.text.slice(0, c), ln.no);
-      if (k in out) throw new YamlError(`duplicate key "${k}"`, ln.no);
+      if (Object.hasOwn(out, k)) throw new YamlError(`duplicate key "${k}"`, ln.no);
       p++;
-      out[k] = afterKey(ln.text.slice(c + 1).trim(), indent, ln.no);
+      setMapProp(out, k, afterKey(ln.text.slice(c + 1).trim(), indent, ln.no));
     }
     if (p < lines.length && lines[p].indent > indent) throw new YamlError('bad indentation', lines[p].no);
     return out;

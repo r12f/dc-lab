@@ -6735,7 +6735,8 @@ export function evaluatePhysicalTopoMapping(
   mapping: readonly SynthesizedGroupMapping[],
   options?: { dcCode?: string },
 ): PhysicalMappingEvaluation {
-  const dcCode = options?.dcCode ?? topo.dc?.id ?? '';
+  const dcCode =
+    options?.dcCode ?? (topo.dc?.id && topo.dc.id.trim().length > 0 ? topo.dc.id : undefined) ?? topo.id ?? '';
   const devices: EvaluatedPhysicalDevice[] = [];
 
   const mountedByDesign = new Map<

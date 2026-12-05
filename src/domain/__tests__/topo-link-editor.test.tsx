@@ -445,8 +445,8 @@ describe('Topo Builder link editor (topo.left-bottom.link-editor): key variable 
   });
 
   it('inserts ${su} into an empty key via chip click, inserts at caret, updates chips when group changes, edits filters & map, and round-trips YAML byte-identically', async () => {
-    const richYaml = `topology: lossless-roundtrip
-version: 1
+    const richYaml = `schema: dc-lab/topology@1
+name: lossless-roundtrip
 dc:
   id: dc-north  # facility code
 
@@ -719,8 +719,8 @@ mapping:
   });
 
   it('writes filters as a flow map even on block-formatted link ends, surfaces invalid filter keys via parseVirtual, and supports ${<key>.index} in keys', () => {
-    const blockLinkYaml = `topology: block-link
-version: 1
+    const blockLinkYaml = `schema: dc-lab/topology@1
+name: block-link
 device_set_groups:
   a:
     role: leaf

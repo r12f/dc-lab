@@ -13,7 +13,7 @@ import {
 import { emptyProject, type Project } from '../project/types';
 import { estimateTopoBom } from '../topo/bom';
 import { hardwareProblems, topoHardware } from '../topo/hardware';
-import { parseVirtual, TOPOLOGY_SCHEMA } from '../topo/virtual';
+import { parseVirtual, topologyBom } from '../topo/virtual';
 import { SHIPPED_CATALOG } from './catalog-fixture';
 
 interface FakeDomEvent {
@@ -611,8 +611,8 @@ afterEach(async () => {
   prevGlobals.clear();
 });
 
-const ACME_POD_YAML = `topology: acme-pod
-version: 1
+const ACME_POD_YAML = `schema: dc-lab/topology@1
+name: acme-pod
 device_set_groups:
   t0:
     role: tor
@@ -889,7 +889,7 @@ describe('Topo Builder deleted custom references are never hijacked by + New or 
       expect(hardwareProblems(lib, v, hw, curProject.rackDesigns).map((p) => p.message)).toEqual(
         EXPECTED_MISSING_PROBLEMS,
       );
-      const bom = estimateTopoBom(lib, v, curProject.topologies[0]!.bom ?? {}, hw);
+      const bom = estimateTopoBom(lib, v, topologyBom(curProject.topologies[0]!.source) ?? {}, hw);
       expect(bom.lines.some((l) => l.item.includes('Acme 48x1G Mgmt Switch'))).toBe(false);
       expect(bom.lines.some((l) => l.item.includes('Acme 10G SFP+ Optic'))).toBe(false);
       expect(bom.cableBom[0]?.qty).toBe(0);
@@ -909,11 +909,9 @@ describe('Topo Builder deleted custom references are never hijacked by + New or 
       // Step 7: Also verify `Duplicate` (`⧉`) never reuses `*-copy` IDs referenced in a topology after deletion!
       await act(async () => {
         useAppStore.getState().upsert('topologies', {
-          schema: TOPOLOGY_SCHEMA,
           id: 'copy-pod',
-          name: 'copy-pod',
-          source: `topology: copy-pod
-version: 1
+          source: `schema: dc-lab/topology@1
+name: copy-pod
 device_set_groups:
   t0:
     role: tor
@@ -968,8 +966,8 @@ topo:
   it('reserves IDs from incomplete links, mid-edit syntactically invalid YAML, and standalone layouts, and frees IDs once unreferenced', () => {
     const incompleteAndBrokenTopos = [
       {
-        source: `topology: incomplete-links
-version: 1
+        source: `schema: dc-lab/topology@1
+name: incomplete-links
 device_set_groups:
   leaf:
     device_type: custom-leaf-sw
@@ -984,7 +982,8 @@ topo:
 `,
       },
       {
-        source: `topology: mid-edit-broken
+        source: `schema: dc-lab/topology@1
+name: mid-edit-broken
 # device_type: commented-out-switch
 # optic: commented-out-optic
 # cable: commented-out-cable
@@ -1018,9 +1017,7 @@ topo:
       ...emptyProject(),
       layouts: [standaloneLayout],
       topologies: incompleteAndBrokenTopos.map((t, idx) => ({
-        schema: TOPOLOGY_SCHEMA,
         id: `t-${idx}`,
-        name: `Topo ${idx}`,
         source: t.source,
       })),
     };

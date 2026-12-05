@@ -9,14 +9,14 @@ import {
 import type { DcLayout } from '../../domain/layout/types';
 import type { Library } from '../../domain/library/library';
 import { setDcField, setPhysicalTopoSections, type DcField } from '../../domain/topo/edit';
-import type { Topology, VirtualTopo } from '../../domain/topo/virtual';
+import { topologyName, type Topology, type VirtualTopo } from '../../domain/topo/virtual';
 import { Button } from '../../ui/button';
 import { useEscapeLayer } from '../../ui/escape-layer';
 import { Field, Section } from '../../ui/fields';
 import { StatGrid, WarningList } from '../../ui/stat-grid';
 
 export interface BuildGeneratedLayoutCommitOptions {
-  topo: Pick<Topology, 'name' | 'source'>;
+  topo: Pick<Topology, 'source'> & { id?: string };
   virtual: VirtualTopo;
   lib: Library;
   rackDesigns: readonly RackDesign[];
@@ -63,7 +63,11 @@ function formatPreviewTiles(tiles: number): string {
  * preserving an existing layout's `id` when `layoutName.trim()` matches an existing layout.
  */
 export function buildGeneratedLayoutCommit(opts: BuildGeneratedLayoutCommitOptions): GeneratedLayoutCommit {
-  const trimmedName = opts.layoutName.trim() || opts.topo.name.trim() || 'Generated layout';
+  const trimmedName =
+    opts.layoutName.trim() ||
+    topologyName(opts.topo.source).trim() ||
+    opts.virtual.name.trim() ||
+    'Generated layout';
   const existing = opts.existingLayouts.find((l) => l.name.trim() === trimmedName);
   const layoutId = existing
     ? existing.id
@@ -172,7 +176,7 @@ export function buildGeneratedLayoutCommit(opts: BuildGeneratedLayoutCommitOptio
 }
 
 export interface GenerateLayoutDialogProps {
-  topo: Pick<Topology, 'id' | 'name' | 'source'>;
+  topo: Topology;
   virtual: VirtualTopo;
   lib: Library;
   rackDesigns: readonly RackDesign[];
@@ -208,7 +212,7 @@ export function GenerateLayoutDialog({
   const initialInputTilesPerRow = virtual.dc?.tilesPerRow;
   const initialInputRowPowerKw = virtual.dc?.rowPowerKw;
 
-  const [layoutName, setLayoutName] = useState(topo.name);
+  const [layoutName, setLayoutName] = useState(() => topologyName(topo.source) || topo.id);
   const [writeBackDeviceLabels, setWriteBackDeviceLabels] = useState(true);
   const [confirmedOverwriteId, setConfirmedOverwriteId] = useState<string | undefined>(undefined);
   const [coloRowsRaw, setColoRowsRaw] = useState(() =>
@@ -276,12 +280,13 @@ export function GenerateLayoutDialog({
     ],
   );
 
+  const topoDisplayName = topologyName(topo.source);
   const trimmedName = layoutName.trim();
   const existingMatch = existingLayouts.find((l) => l.name.trim() === trimmedName);
   const targetLayoutId = existingMatch
     ? existingMatch.id
     : uniqueId(
-        slugify(trimmedName || topo.name || 'layout'),
+        slugify(trimmedName || topoDisplayName || topo.id || 'layout'),
         existingLayouts.map((x) => x.id),
       );
 
@@ -331,10 +336,10 @@ export function GenerateLayoutDialog({
       layout: {
         ...coreSynthesis.layout,
         id: targetLayoutId,
-        name: (trimmedName || topo.name).trim() || 'Generated layout',
+        name: (trimmedName || topoDisplayName).trim() || 'Generated layout',
       },
     }),
-    [coreSynthesis, targetLayoutId, trimmedName, topo.name],
+    [coreSynthesis, targetLayoutId, trimmedName, topoDisplayName],
   );
 
   const hasProblems = preview.problems.length > 0;

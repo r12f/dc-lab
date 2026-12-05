@@ -12,7 +12,7 @@ import {
   withTopoBomPick,
 } from '../topo/bom';
 import { deleteGroup, deleteLink, renameGroup, setLinkField } from '../topo/edit';
-import { parseVirtual, TOPOLOGY_SCHEMA } from '../topo/virtual';
+import { parseVirtual, setTopologyBom, topologyBom } from '../topo/virtual';
 import { formatPower } from '../units';
 import { SHIPPED_CATALOG } from './catalog-fixture';
 
@@ -518,8 +518,8 @@ afterEach(async () => {
   prevGlobals.clear();
 });
 
-const UNNAMED_TWO_LINKS_YAML = `topology: example-backend
-version: 1
+const UNNAMED_TWO_LINKS_YAML = `schema: dc-lab/topology@1
+name: example-backend
 
 device_set_groups:
   server:
@@ -553,8 +553,8 @@ topo:
     cable: aec-800g
 `;
 
-const UNNAMED_T0_T1_ONLY_YAML = `topology: example-backend
-version: 1
+const UNNAMED_T0_T1_ONLY_YAML = `schema: dc-lab/topology@1
+name: example-backend
 
 device_set_groups:
   server:
@@ -621,9 +621,7 @@ describe('Topo Builder Link BOM SKU picks across unnamed and duplicate-named lin
         variants: [sku1m, sku3m],
         topologies: [
           {
-            schema: TOPOLOGY_SCHEMA,
             id: 'example-backend',
-            name: 'New topology',
             source: UNNAMED_TWO_LINKS_YAML,
           },
         ],
@@ -661,7 +659,7 @@ describe('Topo Builder Link BOM SKU picks across unnamed and duplicate-named lin
       selectOption(pnLink1, 'acme-aec800-1m');
       selectOption(pnLink2, 'acme-aec800-3m');
 
-      expect(useAppStore.getState().project.topologies[0]!.bom?.items).toEqual({
+      expect(topologyBom(useAppStore.getState().project.topologies[0]!.source)?.items).toEqual({
         [linkPickKey('link 1')]: 'acme-aec800-1m',
         [linkPickKey('link 2')]: 'acme-aec800-3m',
       });
@@ -686,12 +684,12 @@ describe('Topo Builder Link BOM SKU picks across unnamed and duplicate-named lin
 
       // Step 6 of repro: remaining t0 -> t1 row (now link 1) keeps Acme SKU-AEC800-3M (32 W, 1.02 kW) and Typical power = 57.02 kW
       const afterDeleteTopo = useAppStore.getState().project.topologies[0]!;
-      expect(afterDeleteTopo.bom?.items).toEqual({
+      expect(topologyBom(afterDeleteTopo.source)?.items).toEqual({
         [linkPickKey('link 1')]: 'acme-aec800-3m',
       });
 
       const lib = new Library(SHIPPED_CATALOG, useAppStore.getState().project);
-      const afterDeleteBom = estimateTopoBom(lib, parseVirtual(afterDeleteTopo.source), afterDeleteTopo.bom ?? {});
+      const afterDeleteBom = estimateTopoBom(lib, parseVirtual(afterDeleteTopo.source), topologyBom(afterDeleteTopo.source) ?? {});
       expect(afterDeleteBom.cableBom).toHaveLength(1);
       expect(afterDeleteBom.cableBom[0]).toMatchObject({
         link: 'link 1',
@@ -735,7 +733,7 @@ describe('Topo Builder Link BOM SKU picks across unnamed and duplicate-named lin
         yamlEditor.dispatch('input', { bubbles: true });
       });
       // Mid-typing syntax error preserves pick untouched
-      expect(useAppStore.getState().project.topologies[0]!.bom?.items).toEqual({
+      expect(topologyBom(useAppStore.getState().project.topologies[0]!.source)?.items).toEqual({
         [linkPickKey('link 1')]: 'acme-aec800-3m',
       });
 
@@ -748,19 +746,20 @@ describe('Topo Builder Link BOM SKU picks across unnamed and duplicate-named lin
         yamlEditor.dispatch('input', { bubbles: true });
       });
       // Once from+to parse on the inserted link, t0 -> t1 shifts to link 2 and carries Acme SKU-AEC800-3M along!
-      expect(useAppStore.getState().project.topologies[0]!.bom?.items).toEqual({
+      expect(topologyBom(useAppStore.getState().project.topologies[0]!.source)?.items).toEqual({
         [linkPickKey('link 2')]: 'acme-aec800-3m',
       });
 
+      const currentBomAfterHalf = topologyBom(useAppStore.getState().project.topologies[0]!.source);
       act(() => {
-        valueSetter.call(yamlEditor, UNNAMED_TWO_LINKS_YAML);
+        valueSetter.call(yamlEditor, setTopologyBom(UNNAMED_TWO_LINKS_YAML, currentBomAfterHalf));
         yamlEditor.dispatch('input', { bubbles: true });
       });
       const afterInsertTopo = useAppStore.getState().project.topologies[0]!;
-      expect(afterInsertTopo.bom?.items).toEqual({
+      expect(topologyBom(afterInsertTopo.source)?.items).toEqual({
         [linkPickKey('link 2')]: 'acme-aec800-3m',
       });
-      const afterInsertBom = estimateTopoBom(lib, parseVirtual(afterInsertTopo.source), afterInsertTopo.bom ?? {});
+      const afterInsertBom = estimateTopoBom(lib, parseVirtual(afterInsertTopo.source), topologyBom(afterInsertTopo.source) ?? {});
       expect(afterInsertBom.cableBom.map((r) => [r.link, r.fromGroup, r.toGroup, r.vendorModel, r.unitW, r.totalW])).toEqual([
         ['link 1', 'server', 't0', 'Generic 800G OSFP AEC', 0, 0],
         ['link 2', 't0', 't1', 'Acme SKU-AEC800-3M', 32, 1024],
@@ -796,8 +795,8 @@ describe('Topo Builder Link BOM SKU picks across unnamed and duplicate-named lin
     ).toBeUndefined();
 
     // 3. Reordering two unnamed links in YAML carries each link's SKU pick to its new positional key
-    const swappedUnnamedYaml = `topology: example-backend
-version: 1
+    const swappedUnnamedYaml = `schema: dc-lab/topology@1
+name: example-backend
 
 device_set_groups:
   server:
@@ -859,7 +858,8 @@ topo:
     });
 
     // 6. Duplicate-named links (`name: uplink`): deleting or inserting an earlier duplicate shifts occurrence keys cleanly
-    const dupTwoYaml = `topology: dup-uplinks
+    const dupTwoYaml = `schema: dc-lab/topology@1
+name: dup-uplinks
 device_set_groups:
   leaf_a: { role: tor, count: 2, device_type: switch-64x800g-osfp, ports: { up: osfp{1-32} } }
   spine_a: { role: spine, count: 2, device_type: switch-64x800g-osfp, ports: { down: osfp{1-16} } }
@@ -910,7 +910,8 @@ topo:
     ]);
 
     // 7. Two byte-for-byte identical unnamed links: explicit delete hint disambiguates deleting index 0 vs index 1
-    const identicalTwoYaml = `topology: identical-links
+    const identicalTwoYaml = `schema: dc-lab/topology@1
+name: identical-links
 device_set_groups:
   a: { role: tor, count: 2, device_type: switch-64x800g-osfp, ports: { p: osfp{1-16} } }
   b: { role: leaf, count: 2, device_type: switch-64x800g-osfp, ports: { p: osfp{1-16} } }

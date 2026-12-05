@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { estimateTopoBom } from '../topo/bom';
+import { estimateTopoBom, topologyBom } from '../topo/bom';
 import {
   CONNECTION_CSV_HEADERS,
   connectionsToCsv,
@@ -88,8 +88,8 @@ describe('streamTopoConnectionsCsv byte-for-byte parity & 8.39M-link constant-me
 
   it('matches connectionsToCsv(expandTopoConnections(...)) byte-for-byte across 4x4/4x2/2x2 shuffles, 1x4 breakouts, 1x1 MPO patches, perCable < 1 (; -joined), and multi-slice trunk carry-over', () => {
     // 1. 4x4 shuffle, 4x2 shuffle, 2x2 shuffle, 1x4 LC breakout, 1x1 multi-lane MPO patch, and multi-slice trunk carry-over:
-    const opticsAndShufflesYaml = `topology: shuffles-and-trunks
-version: 1
+    const opticsAndShufflesYaml = `schema: dc-lab/topology@1
+name: shuffles-and-trunks
 dc:
   id: dc7
 device_set_groups:
@@ -166,8 +166,8 @@ topo:
     assertExactByteParity(lib, opticsAndShufflesYaml, pnMap, 512);
 
     // 2. 2x2 shuffle + `perCable < 1` (`1x800G` over `2xDR4` -> 2 MPO-12 cables per 800G port, `; `-joined Cable IDs):
-    const subOneAnd2x2Yaml = `topology: sub-one-and-2x2
-version: 1
+    const subOneAnd2x2Yaml = `schema: dc-lab/topology@1
+name: sub-one-and-2x2
 device_set_groups:
   a800:
     role: tor
@@ -219,8 +219,8 @@ topo:
   });
 
   it('matches connectionsToCsv(expandTopoConnections(...)) byte-for-byte across map fan-in/fan-out, uneven sizes, intra-group mesh/round-robin, OCS/unrated, and unset/incompatible cables', () => {
-    const complexYaml = `topology: map-uneven-intra-ocs
-version: 1
+    const complexYaml = `schema: dc-lab/topology@1
+name: map-uneven-intra-ocs
 dc:
   id: lab1
 device_set_groups:
@@ -297,9 +297,9 @@ topo:
         project.builtinProfiles,
       );
       const topo = project.topologies[0];
-      const v = parseVirtual(topo.source);
+      const v = parseVirtual(topo.source, topo.id);
       const hw = topoHardware(railLib, v);
-      const bom = estimateTopoBom(railLib, v, topo.bom ?? {}, hw);
+      const bom = estimateTopoBom(railLib, v, topologyBom(topo.source) ?? {}, hw);
       expect(bom.links).toBe(8_388_608);
 
       const cablePnByLink = new Map(

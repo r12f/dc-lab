@@ -17,15 +17,26 @@ A file has three parts, written in this order:
 Design the virtual topology first, then describe the physical facts, then map one onto the other.
 
 ```yaml
-topology: <name>
-version: 1
+schema: dc-lab/topology@1
+name: <display name>
 dc: { id: <dc id>, colo_rows?, colo_columns?, colo_power_kw?, row_blocks?, rows_per_block?, tiles_per_row?, row_power_kw? } # optional
 scope: { ... }                 # optional
 device_set_groups: { ... }
 topo: [ ... ]
 device_labels: [ ... ]
 mapping: [ ... ]
+view: { offsets?: { <group>: { dx, dy } }, collapsed?: [<group>] }  # optional, tool-managed
+bom:  { items?: { <key>: <item variant id> } }                      # optional, tool-managed
 ```
+
+### Header (`schema`, `name`)
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dc-lab/topology@1` (checked by the parser when present) |
+| `name` | human-readable display name of the topology (edited via `Topology name` in the sidebar or directly in YAML; distinct from the topology's stable `id`) |
+
+Legacy `topology:` / `version: 1` headers and legacy `Topology` JSON fields (`name`, `view`, `bom`) are migrated into `schema:`, `name:`, `view:`, and `bom:` inside `source` on project load; `topology` and `version` are not valid keys in new files.
 
 ### `dc`
 
@@ -33,7 +44,7 @@ Optional top-level data center and per-colo specification, written in key order 
 
 | Field | Meaning |
 |---|---|
-| `id` | optional: DC identifier (used by `{dc.id}` in `id_format`; defaults to `topology` name) |
+| `id` | optional: DC identifier (used by `{dc.id}` in `id_format`; defaults to the topology `id`) |
 | `colo_rows` | optional (set together with `colo_columns`): north-to-south rows of colos in the DC grid (positive integer `>= 1`). Without `colo_rows` / `colo_columns`, the DC is one colo (`1 × 1`). |
 | `colo_columns` | optional (set together with `colo_rows`): west-to-east columns of colos in the DC grid (positive integer `>= 1`). |
 | `colo_power_kw` | optional: power limit per colo in kW (positive number `> 0`). Without `colo_power_kw`, a colo has no colo-level power limit. |
@@ -318,11 +329,10 @@ Realize (wire) and check are actions in the app, not part of the file.
 
 ## Topo Builder module
 
-Topology files are kept in the project (`topologies[]`: `{ id, name, source, view?, bom? }`, schema
-`dc-lab/topology@1`; the source is the YAML text, saved as typed).
+Topology files are kept in the project (`topologies[]`: `{ id, source }`; `source` is the complete topology YAML text — holding `schema: dc-lab/topology@1`, `name`, virtual/physical/mapping sections, and tool-managed `view` and `bom` sections — saved as typed).
 
 - **Sidebar**: the project's topologies (+ New starts from the full example below, ⧉ duplicate, ✕ delete), and the
-  selected one's `Topology name` (`topo.left-top.meta`). Under the list (divider draggable), the **inspector** (`topo.left-bottom`):
+  selected one's `Topology name` (`topo.left-top.meta`, backed by top-level `name:` in `source`). Under the list (divider draggable), the **inspector** (`topo.left-bottom`):
   - when nothing is selected in the diagram, **DC spec** (`topo.left-bottom.dc-spec`): edits top-level `dc:` in place
     (`DC id`, `Colo rows`, `Colo columns`, `Colo power (kW)`, `Row blocks`, `Rows / block`, `Tiles / row`, `Row power (kW)`) and shows a
     derived per-colo + DC total summary (e.g. `4 × 8 = 32 colos × 40 rows × 40 tiles · 30,000 kW per colo · 960,000 kW DC`) when
@@ -388,7 +398,8 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
   - a group box moves by dragging its header (kept inside the drawing's top-left corner; the drawing grows to hold
     it; lines follow on release) and collapses / expands with ▾ / ▸ in its header: a collapsed box is its header
     only, and each link spec touching it draws one thick line between box edges instead of device lines. Moves
-    and folds are saved with the topology (`view: { offsets: { <group>: { dx, dy } }, collapsed: [<group>] }`);
+    (committed once on drop) and folds are saved in top-level `view:` at the end of `source` (`view: { offsets: { <group>: { dx, dy } }, collapsed: [<group>] }`),
+    rewriting only `view:`'s block without disturbing comments or formatting elsewhere, omitted when empty, and ignored by the compiler;
   - a click on a box selects the group (outlined; a drag of its header only moves it), a click on a spec's lines
     (between boxes) or rule selects the spec (its lines stand out, the others turn faint grey); a click on the
     empty drawing or on the selected item again, or Escape, clears it;
@@ -399,8 +410,8 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
     and **Reset box positions** (shown when a box is moved or collapsed).
 - **Under the diagram — Estimated BOM From Virtual Topo** (the divider above it is draggable, double-click resets):
   what building the virtual topology takes, from each group's `device_type` at the breakout profile matched to its
-  ports, each pool's optic, and each link's cable. Procurement item picks are saved with the topology:
-  `bom: { items: { <item type>: <item>, "link:<link name>": <item> } }`.
+  ports, each pool's optic, and each link's cable. Procurement item picks are saved in top-level `bom:` at the end of `source`:
+  `bom: { items: { <item type>: <item>, "link:<link name>": <item> } }`, rewriting only `bom:`'s block without disturbing comments or formatting elsewhere, omitted when all picks are Generic, and ignored by the compiler.
   - header actions: **Export BOM CSV** (`<filename>-bom.csv`, unified `Device BOM` + `Link BOM` lines using
     `topoBomColumns`, merging same-SKU cables across links, keeping distinct vendor SKUs separate, and listing
     unconfigured links as `<link> (no cable)`) and **Export Connections CSV** (`<filename>-connections.csv`, disabled
@@ -434,7 +445,7 @@ Topology files are kept in the project (`topologies[]`: `{ id, name, source, vie
 The YAML reader covers block maps / lists, flow `{}` / `[]` (may span lines), quoted and plain scalars and `#`
 comments; anchors, tags and block scalars are not supported.
 
-Code (`src/domain/topo/`): `yaml.ts` reader; `yaml-edit.ts` in-place edits of the YAML text; `edit.ts` the panel's
+Code (`src/domain/topo/`): `yaml.ts` reader; `yaml-edit.ts` in-place edits of the YAML text; `source.ts` memoized `name` / `view` / `bom` metadata readers, lossless top-level writers, and legacy header migration; `edit.ts` the panel's
 topology edits (fields, add / rename / delete groups, pools and link specs); `partitions.ts` single-parent partition forest, flat splits and range-keyed `sizes`; `virtual.ts` parses groups and link specs (link and port counts,
 problems); `hardware.ts` puts pool ports on device ports, matches breakout profiles on the Devices module and checks pool optics and cables; `slice.ts` picks the
 drawn values; `ports.ts` lays out a device's ports and their use; `rule.ts` the rule text; `diagram.ts` the layout;
@@ -443,8 +454,8 @@ drawn values; `ports.ts` lays out a device's ports and their use; `rule.ts` the 
 ## Full example
 
 ```yaml
-topology: example-backend
-version: 1
+schema: dc-lab/topology@1
+name: Example backend
 
 device_set_groups:
   server:

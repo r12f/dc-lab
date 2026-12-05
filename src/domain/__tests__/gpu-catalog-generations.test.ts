@@ -5,7 +5,7 @@ import { emptyProject } from '../project/types';
 import { validateProfile } from '../device/breakout';
 import { resolvePort } from '../device/port-settings';
 import { cageOf, dataPorts, topoHardware } from '../topo/hardware';
-import { parseVirtual } from '../topo/virtual';
+import { parseVirtual, topologyBom } from '../topo/virtual';
 import { layoutFace, SMALL_PORT, type Box } from '../../features/devices/drawing/faceplate-layout';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
@@ -440,11 +440,11 @@ describe('GPU compute generations, MGX power shelves, 2RU 3-phase PDU, and racks
     expect(Object.keys(project.builtinProfiles)).toEqual(['gpu-tray-1ru-lc-4x1600g']);
     expect(project.builtinProfiles['gpu-tray-1ru-lc-4x1600g'].breakoutProfiles[1].groupDefaults.be.reach).toBe('2xDR4+');
 
-    // 5. topologies[].bom.items (both current & legacy bom shapes)
-    expect(project.topologies[0].bom?.items).toEqual({
+    // 5. topologies[].source bom: items (both current & legacy bom shapes)
+    expect(topologyBom(project.topologies[0].source)?.items).toEqual({
       'gpu-tray-1ru-lc-4x1600g': 'gpu-tray-1ru-lc-4x1600g--generic',
     });
-    expect(project.topologies[1].bom?.items).toEqual({
+    expect(topologyBom(project.topologies[1].source)?.items).toEqual({
       'gpu-tray-1ru-lc-4x1600g': 'custom-tray-v1',
     });
 

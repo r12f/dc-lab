@@ -363,14 +363,14 @@ describe('DC Layout Serves scoped + virtualized inspector & memoized DC summary'
     const designMap = new Map(project.rackDesigns.map((d) => [d.id, d]));
     const designs: DesignLookup = (id) => designMap.get(id);
     const topo = project.topologies[0];
-    const virtual = parseVirtual(topo.source);
+    const virtual = parseVirtual(topo.source, topo.id);
     const commit = buildGeneratedLayoutCommit({
       topo,
       virtual,
       lib,
       rackDesigns: project.rackDesigns,
       existingLayouts: [],
-      layoutName: topo.name,
+      layoutName: virtual.name || topo.id,
     });
     const generatedLayout: DcLayout = commit.layout;
     expect(generatedLayout.assignments).toHaveLength(20_992);

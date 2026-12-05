@@ -103,8 +103,8 @@ describe('Sidepod patch panels across Topo Builder compatibility, validation, la
     ]);
 
     const autoSource = [
-      'topology: leaf-sidepod-fabric',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: leaf-sidepod-fabric',
       '',
       'device_set_groups:',
       '  t0:',
@@ -156,7 +156,7 @@ describe('Sidepod patch panels across Topo Builder compatibility, validation, la
     // `GenerateLayoutDialog` in `Auto` mode maps both `t0` and `spp` onto 4 shared `Leaf Switch Rack` racks with 0 warnings:
     const dialogHtml = renderToStaticMarkup(
       <GenerateLayoutDialog
-        topo={{ id: 'leaf-sidepod-fabric', name: 'leaf-sidepod-fabric', source: autoSource }}
+        topo={{ id: 'leaf-sidepod-fabric', source: autoSource }}
         virtual={autoVirtual}
         lib={lib}
         rackDesigns={rackDesigns}
@@ -270,8 +270,8 @@ describe('Sidepod patch panels across Topo Builder compatibility, validation, la
 
     // Rack-local mesh (`1 t0 × 2 spp × 12 per_pair × 4 racks = 96 in-rack cables, 0 cross-rack cables`):
     const inRackMeshSource = [
-      'topology: leaf-sidepod-inrack',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: leaf-sidepod-inrack',
       'device_set_groups:',
       '  t0:',
       '    role: tor',
@@ -363,8 +363,8 @@ describe('Sidepod patch panels across Topo Builder compatibility, validation, la
     //    and maps an odd `count: 7` (`1` spare sidepod slot on the 4th rack) without collision at `u = 47`:
     const oddCountTopo = parseVirtual(
       [
-        'topology: odd-sidepod-count',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: odd-sidepod-count',
         'device_set_groups:',
         '  t0:',
         '    role: tor',
@@ -409,8 +409,8 @@ describe('Sidepod patch panels across Topo Builder compatibility, validation, la
     // 2. Sub-rack flat partition (`su: 2` + `panel: 8` of 1 panel each across 4 racks) separates `sidepod-l/1` and `sidepod-r/1` at `u = 47`:
     const subRackPartTopo = parseVirtual(
       [
-        'topology: sub-rack-sidepod-panels',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: sub-rack-sidepod-panels',
         'device_set_groups:',
         '  spp:',
         '    role: patch',
@@ -450,8 +450,8 @@ describe('Sidepod patch panels across Topo Builder compatibility, validation, la
     // 3. Two co-located `sidepod-patch-panel` groups (`spp_west` and `spp_east`) sharing `leaf-sidepod-rack` split `sidepod-l/1` and `sidepod-r/1` cleanly:
     const dualGroupsTopo = parseVirtual(
       [
-        'topology: dual-sidepod-groups',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: dual-sidepod-groups',
         'device_set_groups:',
         '  spp_west:',
         '    role: patch',

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { serializeProject } from '../project/serializer';
 import { emptyProject, type Project } from '../project/types';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
-import { TOPOLOGY_SCHEMA } from '../topo/virtual';
+import { topologyView } from '../topo/virtual';
 
 interface FakeDomEvent {
   type: string;
@@ -678,9 +678,7 @@ describe('Topo Builder group header and collapsed box click jitter vs drag', () 
         ...emptyProject('Acme Topo'),
         topologies: [
           {
-            schema: TOPOLOGY_SCHEMA,
             id: 'topology',
-            name: 'New topology',
             source: SAMPLE_TOPOLOGY,
           },
         ],
@@ -784,7 +782,7 @@ describe('Topo Builder group header and collapsed box click jitter vs drag', () 
       expect(findGroupBoxG('t0').getAttribute('transform')).toBe(t0InitialTransform);
       expect(findGroupBoxG('t0').getAttribute('opacity')).toBe('1');
       expect(useAppStore.getState().project).toBe(savedSnapshot);
-      expect(useAppStore.getState().project.topologies[0]!.view).toBeUndefined();
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toBeUndefined();
       expect(isDirty()).toBe(false);
       expect(useAppStore.getState().past).toHaveLength(baselinePastLen);
       expect(hasResetBoxPositionsInGroupsMenu()).toBe(false);
@@ -821,7 +819,7 @@ describe('Topo Builder group header and collapsed box click jitter vs drag', () 
       expect(isInspectorShowingDcSpec()).toBe(true);
 
       const collapsedT1Saved = useAppStore.getState().project;
-      expect(collapsedT1Saved.topologies[0]!.view).toEqual({ collapsed: ['t1'] });
+      expect(topologyView(collapsedT1Saved.topologies[0]!.source)).toEqual({ collapsed: ['t1'] });
       act(() => {
         useAppStore.getState().bindFile({ name: 'acme-topo.dclab.json' }, collapsedT1Saved);
       });
@@ -857,7 +855,7 @@ describe('Topo Builder group header and collapsed box click jitter vs drag', () 
       expect(zoomBtn.textContent).toBe('25%');
 
       const collapsedSavedSnapshot = useAppStore.getState().project;
-      expect(collapsedSavedSnapshot.topologies[0]!.view).toEqual({ collapsed: ['t1', 't0'] });
+      expect(topologyView(collapsedSavedSnapshot.topologies[0]!.source)).toEqual({ collapsed: ['t1', 't0'] });
       act(() => {
         useAppStore.getState().bindFile({ name: 'acme-topo.dclab.json' }, collapsedSavedSnapshot);
       });
@@ -868,10 +866,10 @@ describe('Topo Builder group header and collapsed box click jitter vs drag', () 
       expect(isInspectorShowingGroup('t0')).toBe(true);
       expect(findGroupBoxG('t0').getAttribute('transform')).toBe(collapsedTransform);
       expect(useAppStore.getState().project).toBe(collapsedSavedSnapshot);
-      expect(useAppStore.getState().project.topologies[0]!.view).toEqual({ collapsed: ['t1', 't0'] });
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toEqual({ collapsed: ['t1', 't0'] });
       expect(isDirty()).toBe(false);
       expect(useAppStore.getState().past).toHaveLength(collapsedPastLen);
-      expect(JSON.parse(serializeProject(useAppStore.getState().project)).topologies[0].view).toEqual({
+      expect(topologyView(JSON.parse(serializeProject(useAppStore.getState().project)).topologies[0].source)).toEqual({
         collapsed: ['t1', 't0'],
       });
 
@@ -924,7 +922,7 @@ describe('Topo Builder group header and collapsed box click jitter vs drag', () 
         dragRect.dispatch('click', { bubbles: true, button: 0, clientX: 930, clientY: 335 });
       });
       expect(isInspectorShowingGroup('t0')).toBe(true);
-      expect(useAppStore.getState().project.topologies[0]!.view).toEqual({
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toEqual({
         collapsed: ['t1', 't0'],
         offsets: { t0: { dx: 200, dy: 100 } },
       });
@@ -945,7 +943,7 @@ describe('Topo Builder group header and collapsed box click jitter vs drag', () 
         doc.defaultView.dispatch('pointermove', { buttons: 1, pointerId: 20, clientX: 500, clientY: 40 });
         doc.defaultView.dispatch('pointerup', { button: 0, pointerId: 20, clientX: 500, clientY: 40 });
       });
-      expect(useAppStore.getState().project.topologies[0]!.view).toEqual({
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toEqual({
         collapsed: ['t1', 't0'],
         offsets: { t2: { dx: 0, dy: -20 } },
       });
@@ -972,7 +970,7 @@ describe('Topo Builder group header and collapsed box click jitter vs drag', () 
         doc.defaultView.dispatch('pointermove', { buttons: 1, pointerId: 22, clientX: 500, clientY: 125 });
         doc.defaultView.dispatch('pointerup', { button: 0, pointerId: 22, clientX: 500, clientY: 125 });
       });
-      expect(useAppStore.getState().project.topologies[0]!.view).toEqual({
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toEqual({
         collapsed: ['t1', 't0'],
         offsets: { t2: { dx: 0, dy: 80 } },
       });
