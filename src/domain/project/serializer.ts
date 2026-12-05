@@ -220,13 +220,13 @@ export interface ParsedOpenedFile {
   openedEntity?: OpenedEntityRef;
 }
 
-function humanizePropertyId(id: string): string {
+export function humanizePropertyId(id: string): string {
   const spaced = id.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!spaced) return id;
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
 
-function inferPropertyType(value: PropertyValue): PropertyType {
+export function inferPropertyType(value: PropertyValue): PropertyType {
   if (typeof value === 'boolean') return 'boolean';
   if (typeof value === 'number' && Number.isFinite(value)) return 'number';
   return 'text';

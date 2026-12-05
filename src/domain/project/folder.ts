@@ -1,10 +1,12 @@
 import { DESIGN_SCHEMA } from '../design/types';
 import { withoutPassThroughTwins } from '../device/ports';
 import { DEVICE_SCHEMA, type DeviceDefinition } from '../device/types';
-import { ITEM_SCHEMA } from '../items/types';
+import { slugify, uniqueId, uniqueName } from '../ids';
+import { genericVariantId, ITEM_SCHEMA } from '../items/types';
 import { LAYOUT_SCHEMA, LEGACY_LAYOUT_SCHEMA } from '../layout/types';
 import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
-import type { PropertyDef, PropertyValue } from '../properties/types';
+import { normalizePropertyDef } from '../properties/properties';
+import type { PropertyDef, PropertyTarget, PropertyType, PropertyValue } from '../properties/types';
 import { RACK_SCHEMA } from '../rack/types';
 import { normalizeTopology } from '../topo/diagram';
 import { TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
@@ -17,7 +19,8 @@ import {
   PROJECT_FOLDER_ENTRY,
   validateFolderGlob,
 } from './glob';
-import { normalizeProject } from './serializer';
+import { pruneProjectPropertyValues } from './property-cleanup';
+import { humanizePropertyId, inferPropertyType, normalizeProject } from './serializer';
 import {
   emptyProject,
   PROJECT_FOLDER_SCHEMA,
@@ -105,6 +108,15 @@ const SECTION_ALLOWED_SCHEMAS: Readonly<Record<FolderSection, readonly string[]>
   layouts: [LAYOUT_SCHEMA, LEGACY_LAYOUT_SCHEMA],
   topologies: [TOPOLOGY_SCHEMA],
 };
+
+const CATALOG_SECTION_TARGET: Partial<Record<FolderSection, PropertyTarget>> = {
+  devices: 'device',
+  optics: 'optic',
+  cables: 'cable',
+  rack_frames: 'rack',
+};
+
+const VALID_PROPERTY_TYPES: ReadonlySet<PropertyType> = new Set(['text', 'number', 'boolean', 'select']);
 
 const MANIFEST_META_KEYS = new Set([
   'schema',
@@ -337,7 +349,7 @@ function itemMatchesEntrySchema(
   return false;
 }
 
-/** Applies per-item save transforms (`withoutPassThroughTwins`, `normalizeTopology`) and ensures canonical `schema`. */
+/** Applies per-item save transforms (`withoutPassThroughTwins`, `normalizeTopology`), strips standalone export bundles on catalog items, and ensures canonical `schema`. */
 export function serializeFolderItem(section: FolderSection, item: { id: string }): Record<string, unknown> {
   let transformed: unknown = item;
   if (section === 'devices') {
@@ -347,10 +359,265 @@ export function serializeFolderItem(section: FolderSection, item: { id: string }
   }
   const canonicalSchema = SECTION_SCHEMAS[section];
   const obj = transformed as Record<string, unknown>;
+  if (Object.hasOwn(CATALOG_SECTION_TARGET, section)) {
+    if (
+      obj.schema === canonicalSchema &&
+      !('variants' in obj) &&
+      !('propertyDefs' in obj) &&
+      !('properties' in obj) &&
+      !('vendor' in obj) &&
+      !('model' in obj)
+    ) {
+      return obj;
+    }
+    const {
+      schema: _prevSchema,
+      variants: _variants,
+      propertyDefs: _propertyDefs,
+      properties: _properties,
+      vendor: _vendor,
+      model: _model,
+      ...rest
+    } = obj;
+    void _prevSchema;
+    void _variants;
+    void _propertyDefs;
+    void _properties;
+    void _vendor;
+    void _model;
+    return { schema: canonicalSchema, ...rest };
+  }
   if (obj.schema === canonicalSchema) return obj;
   const { schema: _prevSchema, ...rest } = obj;
   void _prevSchema;
   return { schema: canonicalSchema, ...rest };
+}
+
+interface EmbeddedCatalogBundle {
+  readonly target: PropertyTarget;
+  readonly itemId: string;
+  readonly itemObj: Record<string, unknown>;
+  readonly rawVariants: readonly unknown[];
+  readonly rawPropertyDefs: readonly unknown[];
+}
+
+function parseRawPropertyDefs(rawList: unknown): PropertyDef[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: PropertyDef[] = [];
+  for (const raw of rawList) {
+    if (
+      !isPlainObject(raw) ||
+      typeof raw.id !== 'string' ||
+      raw.id.length === 0 ||
+      typeof raw.name !== 'string'
+    ) {
+      continue;
+    }
+    const rawType = raw.type;
+    const type: PropertyType =
+      typeof rawType === 'string' && VALID_PROPERTY_TYPES.has(rawType as PropertyType)
+        ? (rawType as PropertyType)
+        : 'text';
+    out.push(
+      normalizePropertyDef({
+        ...(raw as unknown as PropertyDef),
+        type,
+        showInBom: Boolean(raw.showInBom),
+      }),
+    );
+  }
+  return out;
+}
+
+function areDefsCompatible(a: PropertyDef, b: PropertyDef): boolean {
+  if (a.type !== b.type) return false;
+  if (a.type === 'number' && (a.unit ?? '') !== (b.unit ?? '')) return false;
+  return true;
+}
+
+function mergeCompatibleDef(existing: PropertyDef, incoming: PropertyDef): PropertyDef {
+  const appliesTo = [...new Set([...existing.appliesTo, ...incoming.appliesTo])];
+  const options =
+    existing.type === 'select'
+      ? [...new Set([...(existing.options ?? []), ...(incoming.options ?? [])])]
+      : undefined;
+  return normalizePropertyDef({
+    ...existing,
+    appliesTo,
+    ...(options !== undefined ? { options } : {}),
+  });
+}
+
+function reconcileEmbeddedCatalogBundles(
+  bundles: readonly EmbeddedCatalogBundle[],
+  manifestDefs: readonly PropertyDef[],
+  rawVariantsList: Record<string, unknown>[],
+): PropertyDef[] {
+  const mergedDefs: PropertyDef[] = manifestDefs.map((d) => ({
+    ...d,
+    appliesTo: [...d.appliesTo],
+    ...(d.options ? { options: [...d.options] } : {}),
+  }));
+  const authoredDefIds = new Set<string>(mergedDefs.map((d) => d.id));
+
+  const explicitVariantById = new Map<string, Record<string, unknown>>();
+  for (const v of rawVariantsList) {
+    if (typeof v.id === 'string' && v.id.length > 0) {
+      explicitVariantById.set(v.id, v);
+    }
+  }
+  const usedVariantIds = new Set<string>(explicitVariantById.keys());
+
+  for (const bundle of bundles) {
+    const propIdMap = new Map<string, string>();
+
+    for (const incoming of parseRawPropertyDefs(bundle.rawPropertyDefs)) {
+      const normName = incoming.name.trim().toLowerCase();
+      const sameIdIdx = mergedDefs.findIndex((d) => d.id === incoming.id);
+      if (sameIdIdx >= 0) {
+        const existing = mergedDefs[sameIdIdx]!;
+        if (existing.name.trim().toLowerCase() === normName && areDefsCompatible(existing, incoming)) {
+          mergedDefs[sameIdIdx] = mergeCompatibleDef(existing, incoming);
+          authoredDefIds.add(existing.id);
+          propIdMap.set(incoming.id, existing.id);
+          continue;
+        }
+        const sameNameIdx = mergedDefs.findIndex(
+          (d) => d.name.trim().toLowerCase() === normName && areDefsCompatible(d, incoming),
+        );
+        if (sameNameIdx >= 0) {
+          const matched = mergedDefs[sameNameIdx]!;
+          mergedDefs[sameNameIdx] = mergeCompatibleDef(matched, incoming);
+          authoredDefIds.add(matched.id);
+          propIdMap.set(incoming.id, matched.id);
+          continue;
+        }
+        const newId = uniqueId(slugify(incoming.name) || incoming.id, mergedDefs.map((d) => d.id));
+        const newName = uniqueName(incoming.name, mergedDefs.map((d) => d.name));
+        mergedDefs.push({ ...incoming, id: newId, name: newName });
+        authoredDefIds.add(newId);
+        propIdMap.set(incoming.id, newId);
+      } else {
+        const sameNameIdx = mergedDefs.findIndex(
+          (d) => d.name.trim().toLowerCase() === normName && areDefsCompatible(d, incoming),
+        );
+        if (sameNameIdx >= 0) {
+          const matched = mergedDefs[sameNameIdx]!;
+          mergedDefs[sameNameIdx] = mergeCompatibleDef(matched, incoming);
+          authoredDefIds.add(matched.id);
+          propIdMap.set(incoming.id, matched.id);
+          continue;
+        }
+        const newName = uniqueName(incoming.name, mergedDefs.map((d) => d.name));
+        mergedDefs.push(newName === incoming.name ? incoming : { ...incoming, name: newName });
+        authoredDefIds.add(incoming.id);
+        propIdMap.set(incoming.id, incoming.id);
+      }
+    }
+
+    const remapAndEnsureProps = (rawProps: unknown): Record<string, PropertyValue> | undefined => {
+      if (!isPlainObject(rawProps)) return undefined;
+      const out: Record<string, PropertyValue> = {};
+      for (const [rawKey, rawVal] of Object.entries(rawProps)) {
+        if (
+          typeof rawVal !== 'string' &&
+          typeof rawVal !== 'number' &&
+          typeof rawVal !== 'boolean'
+        ) {
+          continue;
+        }
+        let key = propIdMap.get(rawKey) ?? rawKey;
+        if (rawVal !== '') {
+          const existingIdx = mergedDefs.findIndex((d) => d.id === key);
+          if (existingIdx >= 0) {
+            const existing = mergedDefs[existingIdx]!;
+            if (!authoredDefIds.has(key) && !existing.appliesTo.includes(bundle.target)) {
+              const inferred = inferPropertyType(rawVal);
+              if (existing.type === inferred) {
+                mergedDefs[existingIdx] = {
+                  ...existing,
+                  appliesTo: [...existing.appliesTo, bundle.target],
+                };
+              } else {
+                const newKey = uniqueId(key, mergedDefs.map((d) => d.id));
+                mergedDefs.push({
+                  id: newKey,
+                  name: uniqueName(humanizePropertyId(rawKey), mergedDefs.map((d) => d.name)),
+                  appliesTo: [bundle.target],
+                  type: inferred,
+                  showInBom: true,
+                });
+                key = newKey;
+              }
+            }
+          } else {
+            mergedDefs.push({
+              id: key,
+              name: uniqueName(humanizePropertyId(rawKey), mergedDefs.map((d) => d.name)),
+              appliesTo: [bundle.target],
+              type: inferPropertyType(rawVal),
+              showInBom: true,
+            });
+          }
+        }
+        out[key] = rawVal;
+      }
+      return out;
+    };
+
+    const gid = genericVariantId(bundle.itemId);
+    if (explicitVariantById.has(gid)) {
+      delete bundle.itemObj.properties;
+    } else if (isPlainObject(bundle.itemObj.properties)) {
+      bundle.itemObj.properties = remapAndEnsureProps(bundle.itemObj.properties);
+    }
+
+    for (const rv of bundle.rawVariants) {
+      if (!isPlainObject(rv) || typeof rv.id !== 'string' || rv.id.length === 0) continue;
+      const isGen = rv.id.endsWith('--generic');
+      const remappedProps = isPlainObject(rv.properties)
+        ? remapAndEnsureProps(rv.properties)
+        : undefined;
+      const desiredId = isGen
+        ? gid
+        : typeof rv.itemId === 'string' &&
+            rv.itemId.length > 0 &&
+            rv.itemId !== bundle.itemId &&
+            rv.id.startsWith(`${rv.itemId}-`)
+          ? `${bundle.itemId}${rv.id.slice(rv.itemId.length)}`
+          : rv.id;
+
+      const explicitExisting = explicitVariantById.get(desiredId);
+      if (
+        explicitExisting !== undefined &&
+        (isGen ||
+          (explicitExisting.target === bundle.target &&
+            explicitExisting.itemId === bundle.itemId))
+      ) {
+        continue;
+      }
+
+      let finalId = desiredId;
+      if (usedVariantIds.has(finalId)) {
+        if (isGen) continue;
+        finalId = uniqueId(desiredId, usedVariantIds);
+      }
+      usedVariantIds.add(finalId);
+
+      const { schema: _s, properties: _p, ...restVariant } = rv;
+      void _s;
+      void _p;
+      rawVariantsList.push({
+        ...restVariant,
+        id: finalId,
+        target: bundle.target,
+        itemId: bundle.itemId,
+        ...(remappedProps !== undefined ? { properties: remappedProps } : {}),
+      });
+    }
+  }
+
+  return mergedDefs;
 }
 
 function formatDataFileValue(
@@ -512,10 +779,12 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     lastModified: number;
     form: FolderFileForm;
     itemIds: string[];
+    hasEmbeddedFields: boolean;
   }
 
   const pendingFiles: PendingFile[] = [];
   const pendingFileByPath = new Map<string, PendingFile>();
+  const embeddedBundles: EmbeddedCatalogBundle[] = [];
   const seenIdBySection = new Map<FolderSection, Map<string, string>>(
     FOLDER_SECTIONS.map((s) => [s, new Map<string, string>()]),
   );
@@ -580,6 +849,7 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
           lastModified: fileRead.lastModified,
           form,
           itemIds: [],
+          hasEmbeddedFields: false,
         };
         pendingFiles.push(pending);
         pendingFileByPath.set(filePath, pending);
@@ -626,10 +896,40 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
           }
           seenIds.set(rawId, filePath);
 
-          const migratedSchemaItem =
-            section === 'racks' && rawItem.schema === LEGACY_DESIGN_SCHEMA
-              ? { ...rawItem, schema: DESIGN_SCHEMA }
-              : { ...rawItem };
+          const catalogTarget = CATALOG_SECTION_TARGET[section];
+          const hasEmbeddedFields =
+            catalogTarget !== undefined &&
+            ('variants' in rawItem ||
+              'propertyDefs' in rawItem ||
+              'properties' in rawItem ||
+              'vendor' in rawItem ||
+              'model' in rawItem);
+          if (hasEmbeddedFields) {
+            pending.hasEmbeddedFields = true;
+          }
+
+          let migratedSchemaItem: Record<string, unknown>;
+          if (catalogTarget !== undefined && ('variants' in rawItem || 'propertyDefs' in rawItem)) {
+            const { variants: _ev, propertyDefs: _epd, ...restRawItem } = rawItem;
+            void _ev;
+            void _epd;
+            migratedSchemaItem = { ...restRawItem };
+          } else if (section === 'racks' && rawItem.schema === LEGACY_DESIGN_SCHEMA) {
+            migratedSchemaItem = { ...rawItem, schema: DESIGN_SCHEMA };
+          } else {
+            migratedSchemaItem = { ...rawItem };
+          }
+
+          if (hasEmbeddedFields && catalogTarget !== undefined) {
+            embeddedBundles.push({
+              target: catalogTarget,
+              itemId: rawId,
+              itemObj: migratedSchemaItem,
+              rawVariants: Array.isArray(rawItem.variants) ? rawItem.variants : [],
+              rawPropertyDefs: Array.isArray(rawItem.propertyDefs) ? rawItem.propertyDefs : [],
+            });
+          }
+
           (migratedSchemaItem as Record<symbol, SourceTag>)[SOURCE_TAG] = {
             section,
             filePath,
@@ -640,13 +940,21 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     }
   }
 
+  const manifestOnlyDefs = parseRawPropertyDefs(parsedManifestRaw.propertyDefs);
+  const reconciledPropertyDefs =
+    embeddedBundles.length > 0
+      ? reconcileEmbeddedCatalogBundles(embeddedBundles, manifestOnlyDefs, rawLists.variants)
+      : undefined;
+
   const rawProject: Record<string, unknown> = {
     schema: PROJECT_SCHEMA,
     ...(typeof parsedManifestRaw.name === 'string' ? { name: parsedManifestRaw.name } : {}),
     ...rawLists,
-    ...(Array.isArray(parsedManifestRaw.propertyDefs)
-      ? { propertyDefs: parsedManifestRaw.propertyDefs }
-      : {}),
+    ...(reconciledPropertyDefs !== undefined
+      ? { propertyDefs: reconciledPropertyDefs }
+      : Array.isArray(parsedManifestRaw.propertyDefs)
+        ? { propertyDefs: parsedManifestRaw.propertyDefs }
+        : {}),
     ...(isPlainObject(parsedManifestRaw.builtinProperties)
       ? { builtinProperties: parsedManifestRaw.builtinProperties }
       : {}),
@@ -704,6 +1012,12 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
         postSeen.set(id, tag.filePath);
         itemFiles[section][id] = tag.filePath;
         pendingFileByPath.get(tag.filePath)?.itemIds.push(id);
+      } else if (section === 'items') {
+        if (cleanItem.schema !== ITEM_SCHEMA) {
+          const { schema: _s, ...restItem } = cleanItem;
+          void _s;
+          cleanItem = { schema: ITEM_SCHEMA, ...restItem };
+        }
       } else {
         unindexedItemsJson[section].push(
           JSON.stringify(serializeFolderItem(section, cleanItem as { id: string })),
@@ -719,9 +1033,11 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
   const fileItemsJson: Record<string, readonly string[]> = {};
   const files: FolderMatchedFile[] = pendingFiles.map((pf) => {
     const byId = normalizedItemBySecAndId.get(pf.section)!;
-    fileItemsJson[pf.path] = pf.itemIds.map((id) =>
-      JSON.stringify(serializeFolderItem(pf.section, byId.get(id)!)),
-    );
+    if (!pf.hasEmbeddedFields) {
+      fileItemsJson[pf.path] = pf.itemIds.map((id) =>
+        JSON.stringify(serializeFolderItem(pf.section, byId.get(id)!)),
+      );
+    }
     return {
       path: pf.path,
       section: pf.section,
@@ -733,6 +1049,11 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     };
   });
 
+  const manifestBaselineDefs =
+    embeddedBundles.length === 0
+      ? normalized.propertyDefs
+      : pruneProjectPropertyValues({ ...emptyProject(), propertyDefs: manifestOnlyDefs }).propertyDefs;
+
   const manifest = buildManifest(normalized, sections);
   const folder: ProjectFolder = {
     manifest,
@@ -740,7 +1061,11 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     files,
     itemFiles,
     _baseline: {
-      manifest: buildManifestBaseline(normalized, sections, true),
+      manifest: buildManifestBaseline(
+        { ...normalized, propertyDefs: manifestBaselineDefs },
+        sections,
+        true,
+      ),
       fileItemsJson,
       unindexedItemsJson,
     },
