@@ -108,6 +108,7 @@ export function OpticsModule() {
             itemSelected={!!variant}
             selectedItemId={variant?.id}
             selectedItemBuiltin={!!variant && typeReadOnly && lib.variants.isSynthesized(variant.id)}
+            ownerSection={ref.catalog === 'cable' ? 'cables' : 'optics'}
             onLeaveItem={() => variant && cat.choose(ref)}>
             {optic ? (
               <OpticInspector optic={optic} readOnly={typeReadOnly} onChange={(o) => cat.save('optic', o)}

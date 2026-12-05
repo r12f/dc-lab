@@ -46,6 +46,7 @@ export function DeviceInspector(props: Props) {
   return (
     <ItemTabs items={props.header} itemCount={props.itemCount ?? 0} itemSelected={!!props.itemSelected}
       selectedItemId={props.selectedItemId} selectedItemBuiltin={props.selectedItemBuiltin}
+      ownerSection="devices"
       onLeaveItem={() => props.onLeaveItem?.()}>
       <ItemTypeBody {...props} />
     </ItemTabs>

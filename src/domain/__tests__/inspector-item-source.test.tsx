@@ -1,12 +1,14 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SHIPPED_CATALOG } from './catalog-fixture';
+import { loadExampleFolder } from './example-project';
 import { newDesign } from '../design/factory';
 import { newDevice } from '../device/factory';
 import { genericVariantId, ITEM_SCHEMA, type ItemVariant } from '../items/types';
 import { newLayout } from '../layout/factory';
 import { Library } from '../library/library';
 import { newCable, newOptic } from '../optics/factory';
+import { newPropertyDef } from '../properties/properties';
 import {
   applyFolderWrites,
   loadProjectFolder,
@@ -887,5 +889,295 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
 
     useAppStore.getState().redo();
     expect(selectItemSource(useAppStore.getState(), 'items', 'optic-sku-renamed')).toBe('items/optics-skus.json');
+  });
+
+  it('resolves synthesized Generic items of project catalog types to their parent catalog source across Devices, Optics & Cables, Racks, and examples/rail-32plane-512su-8x100g', async () => {
+    // 1. Shipped `examples/rail-32plane-512su-8x100g` folder: clean load with 0 planned writes
+    const rail = await loadExampleFolder();
+    expect(rail.problems).toEqual([]);
+    expect(planFolderSave(rail.folder, rail.project)).toEqual([]);
+
+    const railFolderRef: FolderRef = { kind: 'directory', name: 'rail-32plane-512su-8x100g' };
+    applySnapshot({
+      project: rail.project,
+      file: railFolderRef,
+      folder: rail.folder,
+      savedProject: rail.project,
+      selected: {
+        ...useAppStore.getState().selected,
+        devices: toItemKey(genericVariantId('gpu-tray-1ru-lc-4x800g')),
+      },
+    });
+    expect(selectItemSource(useAppStore.getState(), 'devices', 'gpu-tray-1ru-lc-4x800g')).toBe(
+      'devices/default.json',
+    );
+    expect(
+      selectItemSource(useAppStore.getState(), 'items', genericVariantId('gpu-tray-1ru-lc-4x800g')),
+    ).toBe('devices/default.json');
+    expect(extractSourceLines(renderToStaticMarkup(<DevicesModule />))).toEqual([
+      'Source: devices/default.json',
+    ]);
+
+    // 2. Saved and unsaved project catalog types across all 4 catalog sections (Devices, Racks, Optics, Cables)
+    const devSaved = { ...newDevice('acme-leaf'), name: 'Acme Leaf Switch' };
+    const devUnsaved = { ...newDevice('acme-spine'), name: 'Acme Spine Switch' };
+    const rackSaved = { ...newRack('acme-48ru'), name: 'Acme 48RU Rack' };
+    const rackUnsaved = { ...newRack('acme-52ou'), name: 'Acme 52OU Rack' };
+    const opticSaved = { ...newOptic('acme-dr8', 'module'), name: 'Acme 800G DR8' };
+    const opticUnsaved = { ...newOptic('acme-fr4', 'module'), name: 'Acme 400G FR4' };
+    const cableSaved = { ...newCable('acme-trunk'), name: 'Acme SMF Trunk' };
+    const cableUnsaved = { ...newCable('acme-dac'), name: 'Acme DAC' };
+
+    const dir = memoryDir({
+      [PROJECT_FOLDER_ENTRY]: jsonText({
+        schema: PROJECT_FOLDER_SCHEMA,
+        name: 'Acme Cluster',
+        devices: [
+          { schema: SECTION_SCHEMAS.devices, path: 'devices/default.json' },
+          { schema: SECTION_SCHEMAS.devices, path: 'devices/*.json' },
+        ],
+        rack_frames: [
+          { schema: SECTION_SCHEMAS.rack_frames, path: 'rack_frames/default.json' },
+          { schema: SECTION_SCHEMAS.rack_frames, path: 'rack_frames/*.json' },
+        ],
+        optics: [
+          { schema: SECTION_SCHEMAS.optics, path: 'optics/dc1/*.json' },
+        ],
+        cables: [
+          { schema: SECTION_SCHEMAS.cables, path: 'cables/*.json' },
+        ],
+        items: [
+          { schema: SECTION_SCHEMAS.items, path: 'items/default.json' },
+          { schema: SECTION_SCHEMAS.items, path: 'items/*.json' },
+        ],
+      }),
+      'devices/default.json': jsonText([serializeFolderItem('devices', devSaved)]),
+      'rack_frames/default.json': jsonText([serializeFolderItem('rack_frames', rackSaved)]),
+      'optics/dc1/modules.json': jsonText([serializeFolderItem('optics', opticSaved)]),
+      'cables/trunks.json': jsonText([serializeFolderItem('cables', cableSaved)]),
+    });
+
+    const loaded = await loadProjectFolder(dir);
+    expect(loaded.problems).toEqual([]);
+    expect(planFolderSave(loaded.folder, loaded.project)).toEqual([]);
+
+    const folderRef: FolderRef = { kind: 'directory', name: 'acme-cluster' };
+    applySnapshot({
+      project: loaded.project,
+      file: folderRef,
+      folder: loaded.folder,
+      savedProject: loaded.project,
+      selected: {
+        ...useAppStore.getState().selected,
+        devices: toItemKey(genericVariantId(devSaved.id)),
+        racks: toItemKey(genericVariantId(rackSaved.id)),
+        optics: toItemKey(genericVariantId(opticSaved.id)),
+      },
+    });
+
+    // Clean saved catalog types -> synthesized Generic items show their saved parent catalog file (never `(new)` or `items/default.json`):
+    expect(extractSourceLines(renderToStaticMarkup(<DevicesModule />))).toEqual([
+      'Source: devices/default.json',
+    ]);
+    expect(extractSourceLines(renderToStaticMarkup(<RacksModule />))).toEqual([
+      'Source: rack_frames/default.json',
+    ]);
+    expect(extractSourceLines(renderToStaticMarkup(<OpticsModule />))).toEqual([
+      'Source: optics/dc1/modules.json',
+    ]);
+    applySnapshot({
+      selected: {
+        ...useAppStore.getState().selected,
+        optics: toItemKey(genericVariantId(cableSaved.id)),
+      },
+    });
+    expect(extractSourceLines(renderToStaticMarkup(<OpticsModule />))).toEqual([
+      'Source: cables/trunks.json',
+    ]);
+
+    // Unbound project -> synthesized Generic items of project catalog types show `Source: Not saved yet`:
+    applySnapshot({ file: undefined, folder: newProjectFolder().folder });
+    expect(extractSourceLines(renderToStaticMarkup(<DevicesModule />))).toEqual([
+      'Source: Not saved yet',
+    ]);
+    expect(extractSourceLines(renderToStaticMarkup(<RacksModule />))).toEqual([
+      'Source: Not saved yet',
+    ]);
+    expect(extractSourceLines(renderToStaticMarkup(<OpticsModule />))).toEqual([
+      'Source: Not saved yet',
+    ]);
+
+    // Re-bind folder and add unsaved catalog types -> synthesized Generic items show the parent catalog write target `(new)`,
+    // and transition to the saved parent file once saved (with no `items/default.json` written):
+    const projectWithUnsavedTypes: Project = {
+      ...loaded.project,
+      devices: [...loaded.project.devices, devUnsaved],
+      racks: [...loaded.project.racks, rackUnsaved],
+      optics: [...loaded.project.optics, opticUnsaved],
+      cableMedia: [...loaded.project.cableMedia, cableUnsaved],
+    };
+    applySnapshot({
+      project: projectWithUnsavedTypes,
+      file: folderRef,
+      folder: loaded.folder,
+      savedProject: loaded.project,
+    });
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId(devUnsaved.id))).toBe(
+      'devices/default.json (new)',
+    );
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId(rackUnsaved.id))).toBe(
+      'rack_frames/default.json (new)',
+    );
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId(opticUnsaved.id))).toBe(
+      'optics/dc1/modules.json (new)',
+    );
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId(cableUnsaved.id))).toBe(
+      'cables/trunks.json (new)',
+    );
+
+    const typeSaveWrites = planFolderSave(loaded.folder, projectWithUnsavedTypes);
+    expect(typeSaveWrites.some((w) => w.path.startsWith('items/'))).toBe(false);
+    const folderAfterTypeSave = applyFolderWrites(loaded.folder, projectWithUnsavedTypes, typeSaveWrites);
+    applySnapshot({
+      project: projectWithUnsavedTypes,
+      folder: folderAfterTypeSave,
+      savedProject: projectWithUnsavedTypes,
+    });
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId(devUnsaved.id))).toBe(
+      'devices/default.json',
+    );
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId(rackUnsaved.id))).toBe(
+      'rack_frames/default.json',
+    );
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId(opticUnsaved.id))).toBe(
+      'optics/dc1/modules.json',
+    );
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId(cableUnsaved.id))).toBe(
+      'cables/trunks.json',
+    );
+
+    // 3. Renaming a saved catalog item ID while its synthesized Generic item is selected preserves its saved catalog source across undo/redo:
+    applySnapshot({
+      selected: {
+        ...useAppStore.getState().selected,
+        devices: toItemKey(genericVariantId(devSaved.id)),
+      },
+    });
+    useAppStore.getState().renameItem('devices', devSaved.id, 'acme-leaf-v2');
+    Object.assign(useAppStore.getInitialState(), {
+      project: useAppStore.getState().project,
+      folder: useAppStore.getState().folder,
+      selected: useAppStore.getState().selected,
+    });
+    expect(useAppStore.getState().selected.devices).toBe(toItemKey(genericVariantId('acme-leaf-v2')));
+    expect(extractSourceLines(renderToStaticMarkup(<DevicesModule />))).toEqual([
+      'Source: devices/default.json',
+    ]);
+    useAppStore.getState().undo();
+    Object.assign(useAppStore.getInitialState(), {
+      project: useAppStore.getState().project,
+      folder: useAppStore.getState().folder,
+      selected: useAppStore.getState().selected,
+    });
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId(devSaved.id))).toBe(
+      'devices/default.json',
+    );
+    useAppStore.getState().redo();
+    Object.assign(useAppStore.getInitialState(), {
+      project: useAppStore.getState().project,
+      folder: useAppStore.getState().folder,
+      selected: useAppStore.getState().selected,
+    });
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId('acme-leaf-v2'))).toBe(
+      'devices/default.json',
+    );
+
+    // 4. Materializing a Generic item in `project.variants` (e.g. setting a custom property) switches its source to `items/default.json (new)`,
+    //    `planFolderSave` writes `items/default.json`, saving clears `(new)`, and `undo` before save reverts to `devices/default.json`:
+    applySnapshot({
+      selected: {
+        ...useAppStore.getState().selected,
+        devices: toItemKey(genericVariantId('acme-leaf-v2')),
+      },
+    });
+    const propDef = newPropertyDef('lead-time', 'Lead time', ['device']);
+    useAppStore.getState().upsertPropertyDef(propDef);
+    useAppStore.getState().upsert('variants', {
+      schema: ITEM_SCHEMA,
+      id: genericVariantId('acme-leaf-v2'),
+      name: 'Generic Acme Leaf Switch',
+      target: 'device',
+      itemId: 'acme-leaf-v2',
+      vendor: 'Generic',
+      model: 'Acme Leaf Switch',
+      properties: { 'lead-time': '6 weeks' },
+    });
+    Object.assign(useAppStore.getInitialState(), {
+      project: useAppStore.getState().project,
+      folder: useAppStore.getState().folder,
+      selected: useAppStore.getState().selected,
+    });
+    expect(extractSourceLines(renderToStaticMarkup(<DevicesModule />))).toEqual([
+      'Source: items/default.json (new)',
+    ]);
+
+    // Undo variant materialization -> back to synthesized Generic -> `devices/default.json`
+    useAppStore.getState().undo();
+    applySnapshot({
+      project: useAppStore.getState().project,
+      folder: useAppStore.getState().folder,
+      selected: {
+        ...useAppStore.getState().selected,
+        devices: toItemKey(genericVariantId('acme-leaf-v2')),
+      },
+    });
+    expect(extractSourceLines(renderToStaticMarkup(<DevicesModule />))).toEqual([
+      'Source: devices/default.json',
+    ]);
+
+    // Redo variant materialization + flush `planFolderSave` -> `items/default.json` IS written and `(new)` clears
+    useAppStore.getState().redo();
+    const curState = useAppStore.getState();
+    const genericWrites = planFolderSave(curState.folder!, curState.project);
+    expect(genericWrites.map((w) => w.path)).toContain('items/default.json');
+    const folderAfterGenericSave = applyFolderWrites(curState.folder!, curState.project, genericWrites);
+    applySnapshot({
+      project: curState.project,
+      folder: folderAfterGenericSave,
+      savedProject: curState.project,
+      selected: {
+        ...curState.selected,
+        devices: toItemKey(genericVariantId('acme-leaf-v2')),
+      },
+    });
+    expect(extractSourceLines(renderToStaticMarkup(<DevicesModule />))).toEqual([
+      'Source: items/default.json',
+    ]);
+
+    // 5. `ownerSection` disambiguates synthesized Generic items when two catalog sections share the same base ID:
+    const sharedId = SHIPPED_CATALOG.devices[0]!.id;
+    const rackSameId = { ...newRack(sharedId), name: 'Custom Same-ID Rack' };
+    const sharedDir = memoryDir({
+      [PROJECT_FOLDER_ENTRY]: jsonText({
+        schema: PROJECT_FOLDER_SCHEMA,
+        name: 'Shared ID Folder',
+        rack_frames: [{ schema: SECTION_SCHEMAS.rack_frames, path: 'rack_frames/*.json' }],
+      }),
+      'rack_frames/custom.json': jsonText([serializeFolderItem('rack_frames', rackSameId)]),
+    });
+    const sharedLoaded = await loadProjectFolder(sharedDir);
+    expect(sharedLoaded.problems).toEqual([]);
+    applySnapshot({
+      project: sharedLoaded.project,
+      file: folderRef,
+      folder: sharedLoaded.folder,
+      savedProject: sharedLoaded.project,
+    });
+    expect(
+      selectItemSource(useAppStore.getState(), 'items', genericVariantId(sharedId), undefined, 'devices'),
+    ).toBe('Built-in');
+    expect(
+      selectItemSource(useAppStore.getState(), 'items', genericVariantId(sharedId), undefined, 'rack_frames'),
+    ).toBe('rack_frames/custom.json');
   });
 });
