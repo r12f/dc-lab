@@ -1,4 +1,10 @@
-# DC Lab
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo/dclab-logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/logo/dclab-logo-light.svg" />
+    <img alt="DC Lab" src="docs/images/logo/dclab-logo-light.svg" height="64" />
+  </picture>
+</h1>
 
 Data center prototyping in the browser across three integration levels — **L10** (Devices, Optics & Cables), **L11** (Racks, Rack Designer), and **L12** (DC Layout, Topo Builder).
 

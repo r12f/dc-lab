@@ -128,6 +128,7 @@ Human chat inputs follow the forgiving `.`-separated pattern:
 
 | Chat Shorthand (`聊天速记`) | Canonical Path (`标准 Path`) | Target UI Element |
 |---|---|---|
+| `顶栏.品牌` / `topbar.brand` | `shell.topbar.brand` | Brand logo (`BrandLogo`: tile + `dclab` wordmark) |
 | `顶栏.板块栏` / `topbar.tabs` | `shell.topbar.tabs` | Global module switcher buttons |
 | `顶栏.文件栏` / `顶栏.保存` | `shell.topbar.project` | Project name, folder status & `New / Open / Reload / Save / Save As` |
 | `顶栏.打开菜单` / `topbar.open-menu` | `shell.topbar.open-menu` | `Open ▾` menu (`Open folder…`, `Open file…`, recent folders & files) |
@@ -166,7 +167,7 @@ Every row below is machine-checked by `src/domain/__tests__/ui-map-sync.test.ts`
 
 | Canonical Path | Chat Shorthands | Source Component | DOM / Section Hook | UI Element (EN / 中文) |
 |---|---|---|---|---|
-| `shell.topbar.brand` | `顶栏.品牌`, `topbar.brand` | `src/app/top-bar.tsx` | `className="brand"` (`DC Lab`) | App title badge / 左上应用标题 |
+| `shell.topbar.brand` | `顶栏.品牌`, `topbar.brand` | `src/app/brand-logo.tsx` (`src/app/top-bar.tsx`) | `className="brand"` (`aria-label="DC Lab"`) | Brand logo (three-bar tile + `dclab` wordmark) / 左上品牌标识 |
 | `shell.topbar.tabs` | `顶栏.板块栏`, `topbar.tabs` | `src/app/top-bar.tsx` (`src/app/modules.ts`) | `className="tabs"` (`MODULES`) | Module switcher tabs / 六大板块切换栏 |
 | `shell.topbar.project` | `顶栏.文件栏`, `topbar.project` | `src/app/project-menu.tsx` (`src/app/use-project-file.ts`) | `className="project-menu"` (`aria-label="Reload"`) | Project name, folder state & New/Open folder/Reload/Save/Save As / 项目名称、目录状态与新建/打开项目目录/重载/保存操作栏 |
 | `shell.topbar.open-menu` | `顶栏.打开菜单`, `topbar.open-menu` | `src/app/recent-files-menu.tsx` | `Open folder…` + `Open file…` | `Open ▾` dropdown (`Open folder…`, `Open file…` & recent folders/files) / 打开下拉菜单（打开项目目录、单文件与最近记录） |

@@ -165,3 +165,51 @@ describe('shell.topbar.tabs L10 / L11 / L12 integration-level groups', () => {
     }
   });
 });
+
+describe('shell.topbar.brand BrandLogo', () => {
+  it('renders BrandLogo with role="img", aria-label="DC Lab", theme accent on lab, fixed blue tile, and no DC Lab text node', () => {
+    const html = renderToStaticMarkup(<TopBar />);
+    const brandMatch = /<div\s+class="brand"([^>]*)>([\s\S]*?)<\/div>\s*<nav\s+class="tabs"/.exec(html);
+    expect(brandMatch, 'expected <div class="brand"> immediately before <nav class="tabs">').not.toBeNull();
+
+    const [, brandAttrs, brandInner] = brandMatch!;
+    expect(brandAttrs).toContain('role="img"');
+    expect(brandAttrs).toContain('aria-label="DC Lab"');
+
+    // No text node (and specifically no "DC Lab" text) remains inside the brand slot.
+    const textContent = brandInner.replace(/<[^>]+>/g, '').trim();
+    expect(textContent).toBe('');
+    expect(brandInner).not.toContain('DC Lab');
+
+    // Inlined three-bar tile keeps fixed brand blue gradient and ~24px height.
+    const markMatch = /<svg\s+class="brand-mark"([^>]*)>([\s\S]*?)<\/svg>/.exec(brandInner);
+    expect(markMatch, 'expected inlined .brand-mark SVG').not.toBeNull();
+    expect(markMatch![1]).toContain('height="24"');
+    expect(markMatch![2]).toContain('stop-color="#3B82F6"');
+    expect(markMatch![2]).toContain('stop-color="#1E40AF"');
+    expect([...markMatch![2].matchAll(/<rect\b[^>]*fill="#FFFFFF"/g)]).toHaveLength(3);
+
+    // Inlined dclab wordmark (~18px high): "dc" uses currentColor, "lab" uses the theme accent CSS variable.
+    const wordmarkMatch = /<svg\s+class="brand-wordmark"([^>]*)>([\s\S]*?)<\/svg>/.exec(brandInner);
+    expect(wordmarkMatch, 'expected inlined .brand-wordmark SVG').not.toBeNull();
+    expect(wordmarkMatch![1]).toContain('height="18"');
+    const pathFills = [...wordmarkMatch![2].matchAll(/<path\b[^>]*fill="([^"]+)"/g)].map((m) => m[1]);
+    expect(pathFills).toHaveLength(5);
+    expect(pathFills.slice(0, 2)).toEqual(['currentColor', 'currentColor']);
+    for (const fill of pathFills.slice(2)) {
+      expect(fill).toMatch(/^var\(--(?:general-)?accent\b/);
+    }
+  });
+
+  it('styles .brand vertically centered with readable top-bar text color in both dark and light themes', async () => {
+    const fsMod = (await import(/* @vite-ignore */ `${'node:'}fs/promises`)) as {
+      readFile(path: URL, encoding: 'utf8'): Promise<string>;
+    };
+    const css = await fsMod.readFile(new URL('../../styles/app.css', import.meta.url), 'utf8');
+    const brandRule = /(?:^|\n)\.brand\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(brandRule).toContain('align-items: center');
+    expect(brandRule).toContain('color: var(--general-text)');
+    const lightBrandRule = /:root\[data-theme="light"\]\s+\.brand\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(lightBrandRule).toContain('color: var(--tab-focused-fg)');
+  });
+});

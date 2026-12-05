@@ -21,7 +21,7 @@ built-in catalog), [06-architecture.md](06-architecture.md) (code structure) and
 
 ## UI shell
 
-- **Top tab bar** selects the module. Project actions (New / Open ▾ / Save / Save As) and the theme picker live on the right of the bar.
+- **Top tab bar** starts with the `dclab` brand logo (`shell.topbar.brand`) on the left, followed by the module tabs. Project actions (New / Open ▾ / Save / Save As) and the theme picker live on the right of the bar.
 - **Left sidebar** in every module lists the module's items (built-in and project), grouped, with **+ New**, then **Duplicate** (⧉) and **Delete** (✕) in its header; the icon buttons act on the selected item and are disabled when nothing is selected.
 - **Main canvas** is an SVG drawing of the selected item. Every canvas supports **Export SVG**. The exported file has the
   drawing's size at 100 % zoom (not the canvas zoom, and not the drawing's internal units), and carries the app's
