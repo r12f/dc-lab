@@ -1,6 +1,6 @@
-import { useEffect } from 'react';
 import { PROJECT_FOLDER_ENTRY, type FolderProblem } from '../domain/project/folder';
 import { Button } from '../ui/button';
+import { useEscapeLayer } from '../ui/escape-layer';
 
 export interface FolderProblemsDialogProps {
   folderName: string;
@@ -16,16 +16,9 @@ export function FolderProblemsDialog({
   opened = true,
   onClose,
 }: FolderProblemsDialogProps) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  useEscapeLayer('dialog', true, () => {
+    onClose();
+  });
 
   const summary = opened
     ? `"${folderName}" opened with ${problems.length} problem${problems.length === 1 ? '' : 's'}. Valid items were loaded; problematic entries were skipped.`
@@ -94,16 +87,9 @@ export function SaveConflictDialog({
   onOverwrite,
   onCancel,
 }: SaveConflictDialogProps) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onCancel]);
+  useEscapeLayer('dialog', true, () => {
+    onCancel();
+  });
 
   return (
     <div

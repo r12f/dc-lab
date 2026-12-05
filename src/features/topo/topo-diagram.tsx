@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from 'react';
 import { paint, LAYOUT_PAINT } from '../../theme/paint';
+import { isEditableEscapeTarget, useEscapeLayer } from '../../ui/escape-layer';
 import {
   clampGroupBoxPosition,
   commitGroupBoxDrag,
@@ -99,15 +100,11 @@ export function TopoDiagramView({ topo, diagram, view, onView, selection, onSele
     [],
   );
 
-  useEffect(() => {
-    if (!selection) return;
-    const key = (e: KeyboardEvent) => {
-      const typing = (e.target as Element | null)?.closest?.('input, textarea, select');
-      if (e.key === 'Escape' && !typing) onSelect(undefined);
-    };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, [selection, onSelect]);
+  useEscapeLayer('selection', Boolean(selection), (e) => {
+    if (isEditableEscapeTarget(e.target)) return false;
+    onSelect(undefined);
+    return true;
+  });
 
   const setRef = (el: SVGSVGElement | null) => {
     svgEl.current = el;

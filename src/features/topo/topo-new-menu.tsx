@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '../../ui/button';
+import { isInsideHiddenAncestor, useEscapeLayer } from '../../ui/escape-layer';
 
 /** Toolbar "+ New" dropdown: adds a device set group (a block) or a link spec to the topology file. */
 export function TopoNewMenu({ onAdd, canLink, disabled }: {
@@ -11,13 +12,16 @@ export function TopoNewMenu({ onAdd, canLink, disabled }: {
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement | null>(null);
+  useEscapeLayer('menu', open, () => {
+    if (isInsideHiddenAncestor(root.current)) return false;
+    setOpen(false);
+    return true;
+  });
   useEffect(() => {
     if (!open) return;
     const down = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
     window.addEventListener('pointerdown', down);
-    window.addEventListener('keydown', key);
-    return () => { window.removeEventListener('pointerdown', down); window.removeEventListener('keydown', key); };
+    return () => window.removeEventListener('pointerdown', down);
   }, [open]);
   const pick = (kind: 'group' | 'link') => { onAdd(kind); setOpen(false); };
   return (

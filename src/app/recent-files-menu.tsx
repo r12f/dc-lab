@@ -7,6 +7,7 @@ import {
   type RecentHandle,
 } from '../io/recent-files';
 import { Button } from '../ui/button';
+import { isInsideHiddenAncestor, useEscapeLayer } from '../ui/escape-layer';
 
 const when = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
 
@@ -23,20 +24,21 @@ export function RecentFilesMenu({ onOpenFolder, onOpenFile, onOpenRecent }: Rece
   const ref = useRef<HTMLSpanElement>(null);
   const supported = supportsRecentFiles();
 
+  useEscapeLayer('menu', open, () => {
+    if (isInsideHiddenAncestor(ref.current)) return false;
+    setOpen(false);
+    return true;
+  });
+
   useEffect(() => {
     if (!open) return;
     if (supported) void listRecent().then(setItems);
     const close = (e: MouseEvent) => {
       if (!ref.current?.contains(e.target as Node)) setOpen(false);
     };
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
     window.addEventListener('mousedown', close);
-    window.addEventListener('keydown', esc);
     return () => {
       window.removeEventListener('mousedown', close);
-      window.removeEventListener('keydown', esc);
     };
   }, [open, supported]);
 

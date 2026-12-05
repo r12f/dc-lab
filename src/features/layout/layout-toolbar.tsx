@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '../../ui/button';
+import { isInsideHiddenAncestor, useEscapeLayer } from '../../ui/escape-layer';
 import { useAppStore } from '../../state/store';
 import type { LayoutEditor } from './use-layout-editor';
 import { isElementSelection, type ElementKind, type LayoutSelection } from './selection';
@@ -157,13 +158,16 @@ export function LayoutViewControls({ editor }: { editor: LayoutEditor }) {
 function AddMenu({ items }: { items: AddMenuItem[] }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLSpanElement | null>(null);
+  useEscapeLayer('menu', open, () => {
+    if (isInsideHiddenAncestor(root.current)) return false;
+    setOpen(false);
+    return true;
+  });
   useEffect(() => {
     if (!open) return;
     const down = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
-    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
     window.addEventListener('pointerdown', down);
-    window.addEventListener('keydown', key);
-    return () => { window.removeEventListener('pointerdown', down); window.removeEventListener('keydown', key); };
+    return () => window.removeEventListener('pointerdown', down);
   }, [open]);
   return (
     <span ref={root} className="dropdown">
