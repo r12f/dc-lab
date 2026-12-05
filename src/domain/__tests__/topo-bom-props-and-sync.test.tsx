@@ -177,6 +177,7 @@ class FakeElement extends FakeNode {
   click(): void {
     if (this.disabled) return;
     const chain: FakeNode[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) {
       chain.push(cur);
     }

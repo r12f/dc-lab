@@ -155,7 +155,18 @@ describe('topo tracing', () => {
   });
   it('every drawn line has cables on it; links without a cable id count by port, never 0', () => {
     const r = traceTopology(lib, designs, layout, { assignmentId: 'r1' });
-    const old = { id: 't', name: 'x', layoutId: 'l', a: { assignmentId: 'r1' }, start: r.start, links: r.links.map(({ cable: _c, ...l }) => l) };
+    const old = {
+      id: 't',
+      name: 'x',
+      layoutId: 'l',
+      a: { assignmentId: 'r1' },
+      start: r.start,
+      links: r.links.map((l) => {
+        const copy = { ...l };
+        delete copy.cable;
+        return copy;
+      }),
+    };
     for (const t of [{ ...old, links: r.links }, old]) {
       const d = traceDrawing(lib, designs, layout, t, new Set());
       expect(d.edges.length).toBeGreaterThan(0);

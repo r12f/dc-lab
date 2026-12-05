@@ -94,8 +94,9 @@ export function DcInspector({
     [layout.colos, selectedSet],
   );
   const geometryWarnings = useMemo(() => {
-    const overlapSet = new Set(coloOverlaps(layout).warnings);
-    return floorWarnings(layout).filter((w) => !overlapSet.has(w));
+    const colosOnly = { colos: layout.colos };
+    const overlapSet = new Set(coloOverlaps(colosOnly).warnings);
+    return floorWarnings(colosOnly).filter((w) => !overlapSet.has(w));
   }, [layout.colos]);
   const handleSelectSingleColo = useCallback(
     (coloId: string) => onSelectColos([coloId]),

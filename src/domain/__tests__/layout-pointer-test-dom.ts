@@ -323,6 +323,7 @@ export class FakeElement extends FakeNode {
   }
 
   closest(sel: string): FakeElement | null {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) {
       if (cur instanceof FakeElement && cur.matchesSelector(sel)) return cur;
     }
@@ -384,6 +385,7 @@ export class FakeElement extends FakeNode {
     let ty = 0;
     let rotDeg = 0;
     const ancestors: FakeElement[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeElement | null = this; cur && cur !== svg; cur = cur.parentElement) {
       ancestors.push(cur);
     }
@@ -453,6 +455,7 @@ export class FakeElement extends FakeNode {
   dispatch(type: string, init: DispatchInit = {}): FakeDomEvent {
     const bubbles = init.bubbles ?? true;
     const chain: FakeNode[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) {
       chain.push(cur);
     }

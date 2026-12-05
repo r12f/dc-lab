@@ -985,12 +985,7 @@ function buildComponentsFromIntPairs(
     const targets = uAdjTargets[u];
     const lanes = uAdjLanes[u];
     let idxMap = uAdjIndexMaps[u];
-    let pos = -1;
-    if (idxMap) {
-      pos = idxMap.get(v) ?? -1;
-    } else {
-      pos = targets.indexOf(v);
-    }
+    const pos = idxMap ? (idxMap.get(v) ?? -1) : targets.indexOf(v);
     if (pos === -1) {
       const nextPos = targets.length;
       targets.push(v);
@@ -1304,11 +1299,11 @@ function tryBuildSingleUniformPlan(
   }
 
   // Inter-group link (`ga.name !== gb.name`).
-  let sliceCount = 0;
-  let sFrom = 0;
-  let sTo = 0;
-  let allFromMatched = false;
-  let allToMatched = false;
+  let sliceCount: number;
+  let sFrom: number;
+  let sTo: number;
+  let allFromMatched: boolean;
+  let allToMatched: boolean;
 
   if (!link.from.key && !link.to.key) {
     sliceCount = 1;
@@ -3674,12 +3669,7 @@ export function assignLinkCableInstanceIds(
     const targets = uAdjTargets[u];
     const lanes = uAdjLanes[u];
     let idxMap = uAdjIndexMaps[u];
-    let pos = -1;
-    if (idxMap) {
-      pos = idxMap.get(v) ?? -1;
-    } else {
-      pos = targets.indexOf(v);
-    }
+    const pos = idxMap ? (idxMap.get(v) ?? -1) : targets.indexOf(v);
     if (pos === -1) {
       const nextPos = targets.length;
       targets.push(v);
@@ -4027,12 +4017,7 @@ export function buildIndexedComponentsFromSlots(
     const targets = uAdjTargets[u];
     const lanes = uAdjLanes[u];
     let idxMap = uAdjIndexMaps[u];
-    let pos = -1;
-    if (idxMap) {
-      pos = idxMap.get(v) ?? -1;
-    } else {
-      pos = targets.indexOf(v);
-    }
+    const pos = idxMap ? (idxMap.get(v) ?? -1) : targets.indexOf(v);
     if (pos === -1) {
       const nextPos = targets.length;
       targets.push(v);

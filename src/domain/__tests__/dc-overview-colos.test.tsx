@@ -167,6 +167,7 @@ class FakeNode {
       },
     };
     const chain: FakeNode[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) chain.push(cur);
     for (let i = chain.length - 1; i >= 0 && !stopped; i--) {
       ev.currentTarget = chain[i]!;
@@ -294,6 +295,7 @@ class FakeElement extends FakeNode {
   releasePointerCapture(): void {}
   closest(tag: string): FakeElement | null {
     const want = tag.toLowerCase();
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeElement | null = this; cur; cur = cur.parentElement) {
       if (cur.tagName.toLowerCase() === want) return cur;
     }
@@ -431,7 +433,7 @@ afterEach(async () => {
 });
 
 function makeOpticalSwitchRack(id: string, name: string, abbr: string): RackDesign {
-  let d = newDesign(id, name, 'network-42ru-600', abbr);
+  const d = newDesign(id, name, 'network-42ru-600', abbr);
   d.placements.push(
     newPlacement('srv1', 'gpu-tray-1ru-lc-4x800g', 'SRV1', { kind: 'rack', position: 1, face: 'front' }),
     newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 20, face: 'front' }),

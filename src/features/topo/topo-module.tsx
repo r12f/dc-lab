@@ -659,9 +659,10 @@ export function TopoModule() {
     [],
   );
 
+  const topoSource = topo?.source;
   const liveVirtual = useMemo(
-    () => (topo && topo.source !== source ? parseVirtual(topo.source) : virtual),
-    [topo?.source, source, virtual],
+    () => (topoSource !== undefined && topoSource !== source ? parseVirtual(topoSource) : virtual),
+    [topoSource, source, virtual],
   );
   const generateDisabledReason =
     !yamlValid || liveVirtual.problems.length > 0

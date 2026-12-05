@@ -62,7 +62,7 @@ const scalarKeyText = (v: YamlValue | undefined): string =>
   v === undefined || v === null || typeof v === 'object' ? '' : String(v).trim();
 
 function formatSizesEntryKey(k: string): string {
-  return k === '' || k.trim() !== k || /[:#"'{}\[\]]/.test(k)
+  return k === '' || k.trim() !== k || /[:#"'{}[\]]/.test(k)
     ? `"${k.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
     : k;
 }

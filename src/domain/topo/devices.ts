@@ -568,7 +568,7 @@ export function supportedIdVariables(
       valueExample = formatRangeExample(p.count);
     }
 
-    let bucketMax = 1;
+    let bucketMax: number;
     if (layout.valid) {
       bucketMax = layout.bucketMax.get(p.key) ?? 1;
     } else if (p.sizes) {

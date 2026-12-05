@@ -149,6 +149,7 @@ class FakeNode {
 
   dispatch(type: string, init: Partial<FakeDomEvent> = {}): FakeDomEvent {
     const chain: FakeNode[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) chain.push(cur);
     let stopped = false;
     const ev: FakeDomEvent = {

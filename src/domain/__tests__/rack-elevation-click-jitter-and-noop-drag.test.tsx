@@ -382,6 +382,7 @@ class FakeElement extends FakeNode {
   }
 
   closest(sel: string): FakeElement | null {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) {
       if (cur instanceof FakeElement && cur.matchesSelector(sel)) return cur;
     }
@@ -456,6 +457,7 @@ class FakeElement extends FakeNode {
     if (this.disabled) return;
     const bubbles = init.bubbles ?? true;
     const chain: FakeEventTarget[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) {
       chain.push(cur);
     }

@@ -162,6 +162,7 @@ class FakeNode {
       },
     };
     const chain: FakeNode[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) chain.push(cur);
     for (let i = chain.length - 1; i >= 0 && !stopped; i--) {
       ev.currentTarget = chain[i]!;
@@ -321,6 +322,7 @@ class FakeElement extends FakeNode {
   releasePointerCapture(): void {}
   closest(selector: string): FakeElement | null {
     const tags = selector.split(',').map((s) => s.trim().toLowerCase());
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeElement | null = this; cur; cur = cur.parentElement) {
       if (tags.includes(cur.tagName.toLowerCase())) return cur;
     }

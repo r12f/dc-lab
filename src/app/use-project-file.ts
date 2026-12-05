@@ -80,12 +80,7 @@ function stripFolderDiskBaseline(folder: ProjectFolder, project: Project): Proje
 }
 
 function parseSingleOpenedFile(fileName: string, text: string): ParsedOpenedFile {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(text);
-  } catch (err) {
-    throw err;
-  }
+  const raw: unknown = JSON.parse(text);
   if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { schema?: unknown }).schema === PROJECT_FOLDER_SCHEMA) {
     throw new Error(`${fileName} is a project folder entry file — use Open to open its folder.`);
   }

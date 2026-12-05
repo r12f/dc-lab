@@ -13,7 +13,7 @@ function workflowByName(filename: string): string {
 }
 
 describe('GitHub Actions CI workflow', () => {
-  it('defines pull_request and workflow_dispatch checks for typecheck, test, and build', () => {
+  it('defines pull_request and workflow_dispatch checks for lint, typecheck, test, and build', () => {
     const ci = workflowByName('ci.yml');
 
     expect(ci).toMatch(/\bon:\s*\n\s+pull_request:\s*\n\s+branches:\s*\[main\]/);
@@ -27,11 +27,13 @@ describe('GitHub Actions CI workflow', () => {
     expect(ci).toMatch(/cache:\s*npm/);
 
     const installIdx = ci.indexOf('- run: npm ci');
+    const lintIdx = ci.indexOf('- run: npm run lint');
     const typecheckIdx = ci.indexOf('- run: npm run typecheck');
     const testIdx = ci.indexOf('- run: npm test');
     const buildIdx = ci.indexOf('- run: npm run build');
     expect(installIdx).toBeGreaterThan(-1);
-    expect(typecheckIdx).toBeGreaterThan(installIdx);
+    expect(lintIdx).toBeGreaterThan(installIdx);
+    expect(typecheckIdx).toBeGreaterThan(lintIdx);
     expect(testIdx).toBeGreaterThan(typecheckIdx);
     expect(buildIdx).toBeGreaterThan(testIdx);
   });

@@ -309,6 +309,7 @@ describe('DC Layout non-empty & unique Row names and Rack labels', () => {
             ev._stopped = true;
           },
         };
+        // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
         let cur: FakeElement | FakeDocument | null = this;
         while (cur) {
           ev.currentTarget = cur;

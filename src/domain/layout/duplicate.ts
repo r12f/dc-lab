@@ -321,7 +321,8 @@ export function duplicateElements(l: DcLayout, kind: DuplicableKind, ids: string
         ),
       ];
       if (mapped.length > 0) return { ...a, serves: mapped };
-      const { serves: _serves, ...rest } = a;
+      const rest = { ...a };
+      delete rest.serves;
       return rest;
     });
     next = {

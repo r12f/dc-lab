@@ -464,7 +464,7 @@ export function clipStart(points: Pt[], box: Box): Pt[] {
     const b = points[i];
     const dx = b.x - a.x;
     const dy = b.y - a.y;
-    let p: Pt = b;
+    let p: Pt;
     if (dx === 0) {
       p = { x: a.x, y: Math.min(Math.max(dy > 0 ? box.y + box.depthMm : box.y, Math.min(a.y, b.y)), Math.max(a.y, b.y)) };
     } else if (dy === 0) {
