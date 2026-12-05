@@ -1040,6 +1040,205 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     expect(useAppStore.getState().project.devices.map((d) => d.id)).toEqual(['good-sw']);
   });
 
+  it('preserves the open project and never binds an empty manifest or overwrites main.dclab.json when Open, Recent, or Reload encounters an invalid main.dclab.json', async () => {
+    const env = installEnv({ chromium: true });
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    // 1. Fresh unbound session (`unsaved`): attempting to Open a folder with invalid `main.dclab.json`
+    //    surfaces the manifest problem without binding the folder, replacing the project, or enabling Reload.
+    const acmeSwitch = { ...newDevice('acme-leaf-sw'), schema: DEVICE_SCHEMA, name: 'Acme Leaf Switch' };
+    const { folder: validAcmeFolder } = newProjectFolder('Acme Cluster');
+    const validManifestText = jsonText(validAcmeFolder.manifest);
+    const brokenTrailingCommaManifest = validManifestText.replace(
+      '"name": "Acme Cluster",',
+      '"name": "Acme Cluster",,',
+    );
+    const acmeDir = new FakeFsDirectoryHandle('acme-cluster', {
+      [PROJECT_FOLDER_ENTRY]: brokenTrailingCommaManifest,
+      'devices/default.json': jsonText([acmeSwitch]),
+    });
+    env.setNextDirectory(acmeDir);
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+
+    expect(useAppStore.getState().file).toBeUndefined();
+    expect(env.container.queryAll((el) => el.classList.contains('file-name'))[0]?.textContent).toBe('unsaved');
+    expect(env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]?.disabled).toBe(true);
+    const openErrHeading = env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')[0];
+    expect(openErrHeading?.textContent).toBe('Project load problems');
+    expect(env.container.textContent).toContain('"acme-cluster" could not be loaded because main.dclab.json is invalid.');
+    expect(env.container.textContent).toContain('The current project was kept unchanged.');
+    expect(env.container.textContent).toContain('main.dclab.json: invalid JSON');
+
+    act(() => {
+      clickButton(env.container, 'OK');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')).toHaveLength(0);
+    expect(acmeDir.writeEvents).toEqual([]);
+
+    // 2. Fix `main.dclab.json` on disk and Open `acme-cluster` cleanly -> loads `Acme Cluster` + `Acme Leaf Switch` and binds `acme-cluster`.
+    acmeDir.seedFile(PROJECT_FOLDER_ENTRY, validManifestText, 2000);
+    env.setNextDirectory(acmeDir);
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+    expect(useAppStore.getState().project.name).toBe('Acme Cluster');
+    expect(useAppStore.getState().project.devices.map((d) => d.id)).toEqual(['acme-leaf-sw']);
+    expect(useAppStore.getState().file?.name).toBe('acme-cluster');
+
+    // 3. Corrupt `acme-cluster/main.dclab.json` outside DC Lab across every manifest failure class
+    //    (JSON syntax error, non-object root, wrong schema, invalid section, invalid glob, unknown section)
+    //    and click `⟳ Reload`: `Acme Cluster`, `Acme Leaf Switch`, and the bound valid manifest baseline stay intact!
+    const brokenManifestCases = [
+      { label: 'trailing comma JSON error', text: brokenTrailingCommaManifest, match: 'invalid JSON' },
+      { label: 'non-object root', text: '[]\n', match: 'expected a JSON object' },
+      {
+        label: 'wrong root schema',
+        text: jsonText({ schema: 'dc-lab/project@1', name: 'Acme Cluster' }),
+        match: 'expected schema "dc-lab/project@2"',
+      },
+      {
+        label: 'non-array section',
+        text: jsonText({ schema: PROJECT_FOLDER_SCHEMA, name: 'Acme Cluster', devices: 'devices/*.json' }),
+        match: 'section "devices" must be an array',
+      },
+      {
+        label: 'invalid glob in section',
+        text: jsonText({
+          schema: PROJECT_FOLDER_SCHEMA,
+          name: 'Acme Cluster',
+          devices: [{ schema: DEVICE_SCHEMA, path: '../devices/*.json' }],
+        }),
+        match: 'invalid glob "../devices/*.json"',
+      },
+      {
+        label: 'unknown manifest section',
+        text: jsonText({
+          schema: PROJECT_FOLDER_SCHEMA,
+          name: 'Acme Cluster',
+          device: [{ schema: DEVICE_SCHEMA, path: 'devices/*.json' }],
+        }),
+        match: 'unknown section "device"',
+      },
+    ];
+
+    let externalClock = 10_000;
+    for (const c of brokenManifestCases) {
+      externalClock += 100;
+      acmeDir.seedFile(PROJECT_FOLDER_ENTRY, c.text, externalClock);
+
+      const reloadBtn = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]!;
+      expect(reloadBtn.disabled).toBe(false);
+      await act(async () => {
+        reloadBtn.dispatch('click');
+      });
+
+      expect(useAppStore.getState().project.name, c.label).toBe('Acme Cluster');
+      expect(useAppStore.getState().project.devices.map((d) => d.id), c.label).toEqual(['acme-leaf-sw']);
+      expect(useAppStore.getState().file?.name, c.label).toBe('acme-cluster');
+      expect(useAppStore.getState().folder?.manifest.devices.length, c.label).toBe(2);
+      expect(env.container.textContent, c.label).toContain(
+        '"acme-cluster" could not be loaded because main.dclab.json is invalid.',
+      );
+      expect(env.container.textContent, c.label).toContain(c.match);
+
+      act(() => {
+        clickButton(env.container, 'OK');
+      });
+    }
+
+    // 4. Put the trailing-comma JSON typo back on disk, click `⟳ Reload`, dismiss the problems dialog,
+    //    and verify `Save` does NOT silently overwrite `main.dclab.json` with empty `[]` sections:
+    //    - Unedited `Save` writes nothing (leaving the user's hand-edited `main.dclab.json` untouched on disk).
+    //    - Renaming the project and clicking `Save` triggers `Files changed on disk` (`SaveConflictDialog`)
+    //      because `manifestLastModified` still reflects the last valid load rather than the broken file on disk,
+    //      and even if `Overwrite` is confirmed, all 8 section glob arrays and `devices/default.json` stay intact.
+    acmeDir.seedFile(PROJECT_FOLDER_ENTRY, brokenTrailingCommaManifest, 50_000);
+    acmeDir.writeEvents.length = 0;
+
+    await act(async () => {
+      env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]!.dispatch('click');
+    });
+    act(() => {
+      clickButton(env.container, 'OK');
+    });
+
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(acmeDir.writeEvents).toEqual([]);
+    expect(acmeDir.readTextSync(PROJECT_FOLDER_ENTRY)).toBe(brokenTrailingCommaManifest);
+
+    act(() => {
+      useAppStore.getState().renameProject('Acme Cluster Restored');
+    });
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+
+    // Must NOT silently overwrite `main.dclab.json` without a conflict dialog!
+    expect(acmeDir.writeEvents).toEqual([]);
+    expect(acmeDir.readTextSync(PROJECT_FOLDER_ENTRY)).toBe(brokenTrailingCommaManifest);
+    const conflictHeading = env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')[0];
+    expect(conflictHeading?.textContent).toBe('Files changed on disk');
+    expect(env.container.textContent).toContain(PROJECT_FOLDER_ENTRY);
+
+    act(() => {
+      clickButton(env.container, 'Cancel');
+    });
+    expect(acmeDir.readTextSync(PROJECT_FOLDER_ENTRY)).toBe(brokenTrailingCommaManifest);
+    expect(JSON.parse(acmeDir.readTextSync('devices/default.json')!)).toEqual([
+      expect.objectContaining({ id: 'acme-leaf-sw', name: 'Acme Leaf Switch' }),
+    ]);
+
+    // 5. Opening another broken folder via `Open` while `acme-cluster` is open also preserves `Acme Cluster` & `acme-cluster`
+    //    and does NOT remember `other-broken` in the Recent menu.
+    const otherBroken = new FakeFsDirectoryHandle('other-broken', {
+      [PROJECT_FOLDER_ENTRY]: '{ broken',
+    });
+    env.setNextDirectory(otherBroken);
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+    expect(useAppStore.getState().project.name).toBe('Acme Cluster Restored');
+    expect(useAppStore.getState().project.devices.map((d) => d.id)).toEqual(['acme-leaf-sw']);
+    expect(useAppStore.getState().file?.name).toBe('acme-cluster');
+    expect(env.container.textContent).toContain('"other-broken" could not be loaded because main.dclab.json is invalid.');
+    act(() => {
+      clickButton(env.container, 'OK');
+    });
+
+    // 6. Opening a remembered folder from `Open ▾ -> Recent` whose `main.dclab.json` became invalid
+    //    surfaces the manifest problem without wiping the open project or binding an empty manifest.
+    await act(async () => {
+      const caret = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Open menu')[0]!;
+      caret.dispatch('click');
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    const recentItems = env.container.queryAll((el) => el.classList.contains('dropdown-item'));
+    expect(recentItems.some((el) => el.textContent.includes('other-broken'))).toBe(false);
+    const acmeRecentItem = recentItems.find((el) => el.textContent.includes('acme-cluster/'));
+    expect(acmeRecentItem).toBeDefined();
+    await act(async () => {
+      acmeRecentItem!.dispatch('click');
+    });
+    expect(useAppStore.getState().project.name).toBe('Acme Cluster Restored');
+    expect(useAppStore.getState().project.devices.map((d) => d.id)).toEqual(['acme-leaf-sw']);
+    expect(env.container.textContent).toContain('"acme-cluster" could not be loaded because main.dclab.json is invalid.');
+    act(() => {
+      clickButton(env.container, 'OK');
+    });
+  });
+
   it('asks before overwriting when Save As picks a folder that already contains main.dclab.json, then writes and binds on confirm', async () => {
     const env = installEnv({ chromium: true });
     const sourceDir = buildMultiFileFolder('source-pod');

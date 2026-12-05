@@ -19,6 +19,7 @@ import {
   compareFolderPaths,
   defaultPathForGlob,
   FOLDER_SECTIONS,
+  hasManifestProblem,
   loadProjectFolder,
   matchFolderGlob,
   matchGlobPaths,
@@ -351,17 +352,29 @@ describe('loadProjectFolder deduplication, problem reporting, and legacy migrati
     expect(badJson!.message).toContain('devices/4-broken.json');
   });
 
-  it('reports invalid JSON or wrong schema on main.dclab.json', async () => {
+  it('reports invalid JSON, wrong schema, or invalid inline metadata on main.dclab.json without producing an empty []-section fallback folder', async () => {
     const missingDir = new MemoryDirectory({});
     const missingRes = await loadProjectFolder(missingDir);
     expect(missingRes.problems).toHaveLength(1);
     expect(missingRes.problems[0].file).toBe(PROJECT_FOLDER_ENTRY);
+    expect(hasManifestProblem(missingRes.problems)).toBe(true);
 
     const badJsonDir = new MemoryDirectory({ [PROJECT_FOLDER_ENTRY]: '{oops' });
     const badJsonRes = await loadProjectFolder(badJsonDir);
     expect(badJsonRes.problems).toHaveLength(1);
     expect(badJsonRes.problems[0].kind).toBe('invalid-json');
     expect(badJsonRes.problems[0].file).toBe(PROJECT_FOLDER_ENTRY);
+    expect(hasManifestProblem(badJsonRes.problems)).toBe(true);
+    for (const sec of FOLDER_SECTIONS) {
+      expect(badJsonRes.folder.manifest[sec].length).toBeGreaterThan(0);
+    }
+
+    const arrayRootDir = new MemoryDirectory({ [PROJECT_FOLDER_ENTRY]: '[]' });
+    const arrayRootRes = await loadProjectFolder(arrayRootDir);
+    expect(arrayRootRes.problems).toHaveLength(1);
+    expect(arrayRootRes.problems[0].kind).toBe('invalid-manifest');
+    expect(arrayRootRes.problems[0].file).toBe(PROJECT_FOLDER_ENTRY);
+    expect(hasManifestProblem(arrayRootRes.problems)).toBe(true);
 
     const v1Dir = new MemoryDirectory({
       [PROJECT_FOLDER_ENTRY]: jsonText({ schema: 'dc-lab/project@1', name: 'Old' }),
@@ -370,6 +383,26 @@ describe('loadProjectFolder deduplication, problem reporting, and legacy migrati
     expect(v1Res.problems).toHaveLength(1);
     expect(v1Res.problems[0].kind).toBe('schema-mismatch');
     expect(v1Res.problems[0].file).toBe(PROJECT_FOLDER_ENTRY);
+    expect(hasManifestProblem(v1Res.problems)).toBe(true);
+
+    const badMetaDir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY]: jsonText({
+        schema: PROJECT_FOLDER_SCHEMA,
+        name: 42,
+        propertyDefs: [null, { id: '', name: 'Bad' }],
+        builtinProperties: { 'switch-64x800g-osfp--generic': null },
+        builtinProfiles: { 'switch-64x800g-osfp': { breakoutProfiles: 'not-an-array' } },
+      }),
+    });
+    const badMetaRes = await loadProjectFolder(badMetaDir);
+    expect(hasManifestProblem(badMetaRes.problems)).toBe(true);
+    expect(badMetaRes.problems.map((p) => p.kind)).toEqual([
+      'invalid-manifest',
+      'invalid-manifest',
+      'invalid-manifest',
+      'invalid-manifest',
+      'invalid-manifest',
+    ]);
   });
 
   it('accepts and migrates legacy design@1 and layout@1 item schemas in data files', async () => {
