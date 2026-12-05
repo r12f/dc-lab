@@ -3,7 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState, type PointerEvent, type Ref
 import type { Library } from '../../domain/library/library';
 import type { CableEndpoint, CableRoute, CableRun, Placement, RackDesign } from '../../domain/design/types';
 import type { DeviceDefinition, PortFace, PortGroup } from '../../domain/device/types';
-import { applicableCables, deviceFaceSeenFrom, endpointKey, endpointLeg, pickDefaultCable, planCable, splitSelection, usedConnectors } from '../../domain/design/cable-assign';
+import { applicableCables, endpointKey, endpointLeg, pickDefaultCable, placementGroupFacesOnRackFace, planCable, splitSelection, usedConnectors } from '../../domain/design/cable-assign';
 import { cableRunEndOrientation, compatibleCableAssemblies, estimateLengthM, type ResolvedCableAssembly } from '../../domain/design/cabling';
 import { endpointLabel } from '../../domain/design/connectors';
 import { designIssues } from '../../domain/design/issues';
@@ -23,7 +23,7 @@ import { ROLE_TRAITS } from '../../domain/device/roles';
 import { Button } from '../../ui/button';
 import { SelectField } from '../../ui/fields';
 import type { DesignEditor } from './use-design-editor';
-import { sideMountSpan, slotTop, type SideName } from '../../domain/rack/side-elements';
+import { onFace, sideMountSpan, slotTop, type SideName } from '../../domain/rack/side-elements';
 import { memoByDesign } from '../../domain/design/memo';
 import { deviceShown, isUnfiltered, runShown, type ViewFilter } from '../../domain/design/device-filter';
 import { canonicalEndpoint, crossRackKeys, toggleCrossRack } from '../../domain/design/cross-rack';
@@ -119,11 +119,13 @@ function sideMountOf(lib: Library, design: RackDesign, p: Placement) {
   return el && slot ? { rack, el, slot } : undefined;
 }
 
-/** Vertical PDUs (0U side devices) on one side of the rack, top slot first — as in the elevation; unmounted placements are excluded. */
-function sideOrder(lib: Library, design: RackDesign, side: SideName) {
+/** Vertical 0U side devices on one side and rack face, element order then top slot first — as in the elevation; unmounted placements are excluded. */
+function sideOrder(lib: Library, design: RackDesign, side: SideName, face: PortFace) {
   const strips = design.placements.flatMap((p) => {
     const m = sideMountOf(lib, design, p);
-    return m && m.el.side === side && placedUnits(lib, design, p) === 0 ? [{ p, ...m }] : [];
+    return m && m.el.side === side && onFace(m.el, face) && placedUnits(lib, design, p) === 0 && hasCablePorts(lib, design, p)
+      ? [{ p, ...m }]
+      : [];
   });
   return strips
     .sort((a, b) => a.rack.sideElements.indexOf(a.el) - b.rack.sideElements.indexOf(b.el) || slotTop(b.slot) - slotTop(a.slot))
@@ -132,27 +134,35 @@ function sideOrder(lib: Library, design: RackDesign, side: SideName) {
 
 /** Column of a cabling-view row: left side devices | rack devices | right side devices (FRONT and REAR alike). */
 type RowColumn = 'left' | 'middle' | 'right';
-interface RowItem { p: Placement; column: RowColumn; top: number; bottom: number }
+interface RowItem { p: Placement; column: RowColumn; top: number; bottom: number; elementOrder: number }
 
 /**
  * The cabling view's rows, top first. Every rack device starts its own row (top unit first, as before); an RU-high
- * side device (e.g. a sidepod patch panel) joins the row of the devices whose units it overlaps — rows it bridges
- * merge — in the row's left or right column by its element's side, or gets its own row in top-unit order. Its units
- * are where the elevation draws it (`sideMountSpan`: the top of its slot). Vertical PDUs (0U) are not in rows.
+ * side device (e.g. a sidepod patch panel) visible on at least one of `faces` joins the row of the devices whose units
+ * it overlaps — rows it bridges merge — in the row's left or right column by its element's side, or gets its own row
+ * in top-unit order. Its units are where the elevation draws it (`sideMountSpan`: the top of its slot). Vertical PDUs
+ * (0U) are not in rows.
  */
-function cablingRows(lib: Library, design: RackDesign, shown: (p: Placement) => boolean): RowItem[][] {
+function cablingRows(
+  lib: Library,
+  design: RackDesign,
+  faces: readonly PortFace[],
+  shown: (p: Placement) => boolean,
+): RowItem[][] {
   const rows = rackOrder(lib, design).filter(shown).map((p): { top: number; bottom: number; items: RowItem[] } => {
     const bottom = p.mount.kind === 'rack' ? p.mount.position : 1;
     const top = bottom + Math.max(1, placedUnits(lib, design, p)) - 1;
-    return { top, bottom, items: [{ p, column: 'middle', top, bottom }] };
+    return { top, bottom, items: [{ p, column: 'middle', top, bottom, elementOrder: 0 }] };
   });
   const sides = design.placements.flatMap((p): RowItem[] => {
     const m = sideMountOf(lib, design, p);
     const units = placedUnits(lib, design, p);
-    if (!m || units === 0 || !hasCablePorts(lib, design, p) || !shown(p)) return [];
+    if (!m || units === 0 || !faces.some((face) => onFace(m.el, face)) || !hasCablePorts(lib, design, p) || !shown(p)) {
+      return [];
+    }
     const span = sideMountSpan(m.slot, units);
-    return [{ p, column: m.el.side, top: slotTop(span), bottom: span.position }];
-  }).sort((a, b) => b.top - a.top);
+    return [{ p, column: m.el.side, top: slotTop(span), bottom: span.position, elementOrder: m.rack.sideElements.indexOf(m.el) }];
+  }).sort((a, b) => b.top - a.top || a.elementOrder - b.elementOrder);
   for (const s of sides) {
     const hit = rows.flatMap((r, i) => (r.bottom <= s.top && s.bottom <= r.top ? [i] : []));
     if (!hit.length) {
@@ -173,19 +183,21 @@ function cablingRows(lib: Library, design: RackDesign, shown: (p: Placement) => 
 
 /**
  * One device's face laid out like its faceplate: groups left to right, each filling column-major over its
- * rows; every port is split into its connector legs ("4x100G DR4 / MPO-12"). A vertical device (side-mounted
- * PDU) stacks its groups top to bottom, `SIDE_COLS` ports wide, under its label. Coordinates start at (x0, y0);
- * `w` / `h` are the device box's own size (it shrinks to its ports).
+ * rows; every port is split into its connector legs ("4x100G DR4 / MPO-12"). A device in a single-face side element
+ * exposes all of its port groups (`front` + `rear`) on that element's configured face and returns `undefined` on the
+ * opposite face. A vertical device (0U side strip) stacks its groups top to bottom, `SIDE_COLS` ports wide, under its
+ * label. Coordinates start at (x0, y0); `w` / `h` are the device box's own size (it shrinks to its ports).
  */
-function layoutDevice(lib: Library, design: RackDesign, p: Placement, face: PortFace | 'all', x0: number, y0: number, vertical = false): DeviceLayout | undefined {
+function layoutDevice(lib: Library, design: RackDesign, p: Placement, face: PortFace, x0: number, y0: number, vertical = false): DeviceLayout | undefined {
   const device = placedDevice(lib, design, p);
   if (!device) return undefined;
+  const groupFaces = placementGroupFacesOnRackFace(lib, design, p, face);
+  if (groupFaces.length === 0) return undefined;
   const ports: PortBox[] = [];
   const legs: LegBox[] = [];
   const titles: DeviceLayout['titles'] = [];
-  const groups = face === 'all'
-    ? [...faceRows(drawOrder(cableGroupsOnFace(device, 'front'))).flat(), ...faceRows(drawOrder(cableGroupsOnFace(device, 'rear'))).flat()]
-    : faceRows(drawOrder(cableGroupsOnFace(device, deviceFaceSeenFrom(p, face)))).flat();
+  const groups = groupFaces.flatMap((df) => faceRows(drawOrder(cableGroupsOnFace(device, df))).flat());
+  if (vertical && groups.length === 0) return undefined;
   let x = x0 + (vertical ? PAD : LABEL_W);
   let gy = y0 + (vertical ? 34 : 0);
   let bottom = y0 + 34;
@@ -233,7 +245,7 @@ function layoutDevice(lib: Library, design: RackDesign, p: Placement, face: Port
     if (vertical) gy = bottom + 2;
     else x += groupW + GROUP_GAP;
   }
-  return { p, device, face: face === 'all' ? 'front' : face, x: x0, y: y0, h: Math.max(bottom - y0 + PAD, 40), w: right - x0 + PAD, ports, legs, titles };
+  return { p, device, face, x: x0, y: y0, h: Math.max(bottom - y0 + PAD, 40), w: right - x0 + PAD, ports, legs, titles };
 }
 
 interface CablingLayout {
@@ -241,6 +253,10 @@ interface CablingLayout {
   cross: Set<string>;
   runColor: Map<string, string>;
   devices: DeviceLayout[];
+  frontLeftSide: DeviceLayout[];
+  frontRightSide: DeviceLayout[];
+  rearLeftSide: DeviceLayout[];
+  rearRightSide: DeviceLayout[];
   leftSide: DeviceLayout[];
   rightSide: DeviceLayout[];
   legOrder: Map<string, number>;
@@ -249,7 +265,9 @@ interface CablingLayout {
   assemblyEnds: Map<string, { from: readonly CableEndpoint[]; to: readonly CableEndpoint[] }>;
   lines: CablingLine[];
   faces: readonly PortFace[];
-  leftX: number; frontX: number; rearX: number; rightX: number;
+  frontLeftX: number; frontX: number; frontRightX: number;
+  dividerX: number;
+  leftX: number; rearX: number; rightX: number;
   topY: number; width: number; height: number;
   channels: Record<CablingFace, FaceChannels>;
 }
@@ -288,45 +306,74 @@ export function computeCablingLayout(
     d.legs.forEach((l) => { l.x += dx; });
     d.titles.forEach((t) => { t.x += dx; });
   };
-  const stackSide = (side: SideName) => {
+  const stackSide = (side: SideName, face: PortFace) => {
     const out: DeviceLayout[] = [];
     let sy = SECTION_H;
-    for (const p of sideOrder(lib, design, side)) {
+    for (const p of sideOrder(lib, design, side, face)) {
       if (!unfiltered && !deviceShown(p.id, filter)) continue;
-      const l = layoutDevice(lib, design, p, 'all', 0, sy, true);
+      const l = layoutDevice(lib, design, p, face, 0, sy, true);
       if (!l) continue;
       out.push(l);
       sy += l.h + ROW_GAP;
     }
     return out;
   };
-  // Side PDUs are on the rear: drawn only with the rear block.
-  const leftSide = showRear ? stackSide('left') : [];
-  const rightSide = showRear ? stackSide('right') : [];
+  // 0U side strips flank the block(s) of their side element's configured face(s) (`front`, `rear`, or `both`).
+  const frontLeftSide = showFront ? stackSide('left', 'front') : [];
+  const frontRightSide = showFront ? stackSide('right', 'front') : [];
+  const rearLeftSide = showRear ? stackSide('left', 'rear') : [];
+  const rearRightSide = showRear ? stackSide('right', 'rear') : [];
+  const leftSide = [...frontLeftSide, ...rearLeftSide];
+  const rightSide = [...frontRightSide, ...rearRightSide];
   const sideW = (xs: DeviceLayout[]) => (xs.length ? Math.max(...xs.map((d) => d.w)) + 8 : 0);
-  const leftW = sideW(leftSide);
-  // Columns: ch | FRONT | ch || left PDUs | ch | REAR | ch | right PDUs. Inside FRONT and REAR, each row is
-  // [left side devices | rack devices | right side devices] (RU-high side devices such as sidepod patch panels sit
-  // beside the rack devices they overlap); rows line up across both blocks.
-  const frontX = CHANNEL_W;
+  const frontLeftW = sideW(frontLeftSide);
+  const frontRightW = sideW(frontRightSide);
+  const rearLeftW = sideW(rearLeftSide);
+  const rearRightW = sideW(rearRightSide);
+  // Columns: [left front 0U strips |] ch | FRONT | ch [| right front 0U strips] || [left rear 0U strips |] ch | REAR | ch [| right rear 0U strips].
+  // Inside FRONT and REAR, each row is [left side devices | rack devices | right side devices]; rows line up across both blocks.
+  const frontLeftX = 0;
+  frontLeftSide.forEach((d) => shift(d, frontLeftX));
+  const frontX = frontLeftX + frontLeftW + CHANNEL_W;
   interface Cell { d: DeviceLayout; column: RowColumn; rowBottom: number }
   const front: Cell[] = [];
   const rear: Cell[] = [];
   let y = SECTION_H;
-  for (const row of cablingRows(lib, design, (p) => unfiltered || deviceShown(p.id, filter))) {
-    const colY: Record<RowColumn, number> = { left: y, middle: y, right: y };
+  for (const row of cablingRows(lib, design, faces, (p) => unfiltered || deviceShown(p.id, filter))) {
+    const frontColY: Record<RowColumn, number> = { left: y, middle: y, right: y };
+    const rearColY: Record<RowColumn, number> = { left: y, middle: y, right: y };
     const placed: Cell[] = [];
     for (const { p, column } of row) {
-      const f = showFront ? layoutDevice(lib, design, p, 'front', 0, colY[column]) : undefined;
-      const r = showRear ? layoutDevice(lib, design, p, 'rear', 0, colY[column]) : undefined;
-      if ((showFront && !f) || (showRear && !r)) continue;
+      const hasFront = showFront && placementGroupFacesOnRackFace(lib, design, p, 'front').length > 0;
+      const hasRear = showRear && placementGroupFacesOnRackFace(lib, design, p, 'rear').length > 0;
+      if (!hasFront && !hasRear) continue;
+      const fy = hasFront && hasRear ? Math.max(frontColY[column], rearColY[column]) : frontColY[column];
+      const ry = hasFront && hasRear ? fy : rearColY[column];
+      const f = hasFront ? layoutDevice(lib, design, p, 'front', 0, fy) : undefined;
+      const r = hasRear ? layoutDevice(lib, design, p, 'rear', 0, ry) : undefined;
+      if (!f && !r) continue;
       if (f) placed.push({ d: f, column, rowBottom: 0 });
       if (r) placed.push({ d: r, column, rowBottom: 0 });
-      // Front and rear of a device share its y, so rows stay aligned across both blocks.
-      colY[column] += Math.max(f?.h ?? 0, r?.h ?? 0) + ROW_GAP;
+      // Dual-face devices share `fy === ry`, so rows stay aligned across both blocks.
+      if (f && r) {
+        const nextY = fy + Math.max(f.h, r.h) + ROW_GAP;
+        frontColY[column] = nextY;
+        rearColY[column] = nextY;
+      } else if (f) {
+        frontColY[column] = fy + f.h + ROW_GAP;
+      } else if (r) {
+        rearColY[column] = ry + r.h + ROW_GAP;
+      }
     }
     if (!placed.length) continue;
-    const bottom = Math.max(colY.left, colY.middle, colY.right) - ROW_GAP;
+    const bottom = Math.max(
+      frontColY.left,
+      frontColY.middle,
+      frontColY.right,
+      rearColY.left,
+      rearColY.middle,
+      rearColY.right,
+    ) - ROW_GAP;
     for (const c of placed) {
       c.rowBottom = bottom;
       (c.d.face === 'rear' ? rear : front).push(c);
@@ -344,18 +391,28 @@ export function computeCablingLayout(
   const frontCols = columnsOf(front);
   const frontW = showFront ? frontCols.blockW : 0;
   front.forEach((c) => shift(c.d, frontX + frontCols.x[c.column]));
-  // PDU bays are on the rear: the side PDUs flank the rear block (which starts at the left edge when alone).
-  const leftX = showFront ? frontX + frontW + CHANNEL_W + BLOCK_GAP : 0;
-  leftSide.forEach((d) => shift(d, leftX));
-  const rearX = leftX + leftW + CHANNEL_W;
+  const frontRightX = frontX + frontW + CHANNEL_W;
+  frontRightSide.forEach((d) => shift(d, frontRightX));
+  const frontHalfW = frontRightX + frontRightW;
+  const dividerX = frontHalfW + BLOCK_GAP / 2;
+  const leftX = showFront ? frontHalfW + BLOCK_GAP : 0;
+  rearLeftSide.forEach((d) => shift(d, leftX));
+  const rearX = leftX + rearLeftW + CHANNEL_W;
   const rearCols = columnsOf(rear);
   rear.forEach((c) => shift(c.d, rearX + rearCols.x[c.column]));
   const rearW = showRear ? rearCols.blockW : 0;
   const rightX = rearX + rearW + CHANNEL_W;
-  rightSide.forEach((d) => shift(d, rightX));
-  const devices = [...leftSide, ...front.map((c) => c.d), ...rear.map((c) => c.d), ...rightSide];
+  rearRightSide.forEach((d) => shift(d, rightX));
+  const devices = [
+    ...frontLeftSide,
+    ...front.map((c) => c.d),
+    ...frontRightSide,
+    ...rearLeftSide,
+    ...rear.map((c) => c.d),
+    ...rearRightSide,
+  ];
   const legOrder = new Map(devices.flatMap((d) => d.legs.map((l, i) => [endpointKey(l.ep), i + (d.face === 'rear' ? 100000 : 0)] as const)));
-  const width = showRear ? rightX + sideW(rightSide) : frontX + frontW + CHANNEL_W;
+  const width = showRear ? rightX + rearRightW : frontHalfW;
   const frontBottom = front.length ? Math.max(...front.map((c) => c.rowBottom)) : undefined;
   const rearBottom = rear.length ? Math.max(...rear.map((c) => c.rowBottom)) : undefined;
   const channels: Record<CablingFace, FaceChannels> = {
@@ -366,8 +423,6 @@ export function computeCablingLayout(
   const epByKey = new Map<string, LegBox>();
   const leftSet = new Set(leftSide);
   const rightSet = new Set(rightSide);
-  // Side PDUs sit in the rear block and use its channels.
-  const blockOf = (d: DeviceLayout): CablingFace => (leftSet.has(d) || rightSet.has(d) ? 'rear' : d.face);
   const outerSideOf = (d: DeviceLayout): CableRoute | undefined =>
     leftSet.has(d) ? 'left' : rightSet.has(d) ? 'right' : undefined;
   /**
@@ -411,7 +466,7 @@ export function computeCablingLayout(
       // Every cable drops just below its own connector, then runs sideways to the channel (never across other ports).
       // Lines end at the connector's bottom edge, so they never cover its label.
       const detour = detours.get(l);
-      anchors.set(k, { x: l.x + l.w / 2, y: l.y + l.h, gapAbove: d.y - ROW_GAP / 2, gapBelow: d.y + d.h + ROW_GAP / 2, face: blockOf(d),
+      anchors.set(k, { x: l.x + l.w / 2, y: l.y + l.h, gapAbove: d.y - ROW_GAP / 2, gapBelow: d.y + d.h + ROW_GAP / 2, face: d.face,
         exitY: l.y + l.h + 2, ...(outerSide ? { outerSide } : {}), ...(detour ? { detour } : {}) });
     }
   }
@@ -491,7 +546,13 @@ export function computeCablingLayout(
   // Tall enough for every device and every routed line (lines below the last device turn in the gap under it, clear of the channel caption).
   const height = Math.max(y + topExtra, topY + 30, ...devices.map((d) => d.y + d.h + ROW_GAP),
     ...lines.flatMap((l) => l.points.map(([, py]) => py + 14)));
-  return { faces, used, cross, runColor, devices, leftSide, rightSide, legOrder, epByKey, assemblyEnds, lines, leftX, frontX, rearX, rightX, topY, width, height, channels };
+  return {
+    faces, used, cross, runColor, devices,
+    frontLeftSide, frontRightSide, rearLeftSide, rearRightSide,
+    leftSide, rightSide, legOrder, epByKey, assemblyEnds, lines,
+    frontLeftX, frontX, frontRightX, dividerX, leftX, rearX, rightX,
+    topY, width, height, channels,
+  };
 }
 
 /** One connector block: fill, outline and its three text lines (lanes / reach / connector). */
@@ -608,7 +669,7 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
     [lib, design, faces, filter],
   );
   const light = useTheme().scheme === 'light';
-  const { used, cross, devices, legOrder, epByKey, leftSide, rightSide, leftX, frontX, rearX, rightX, width, height, channels } = L;
+  const { used, cross, devices, legOrder, epByKey, leftX, frontX, rearX, rightX, width, height, channels } = L;
   const activeSelection = selection.filter((e) => epByKey.has(endpointKey(e)));
   const selected = new Set(activeSelection.map(endpointKey));
   const focus = focusedRuns(design.cables, used, selected, selectedCableId);
@@ -792,10 +853,12 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
       <svg ref={ref} viewBox={`0 0 ${width} ${height}`} width={width} className="drawing" style={{ touchAction: 'none' }}>
         {/* Clicking empty space clears the highlighted run and the connector selection. */}
         <rect width={width} height={height} fill={paint.paper} onPointerDown={() => { drag.current = undefined; onSelectCable(undefined); setSelection([]); }} />
-        {leftSide.length > 0 && <text x={leftX + 4} y={14} fontSize={11} fontWeight={700} fill={paint.ink}>LEFT</text>}
+        {L.frontLeftSide.length > 0 && <text x={L.frontLeftX + 4} y={14} fontSize={11} fontWeight={700} fill={paint.ink}>LEFT</text>}
         {L.faces.includes('front') && <text x={frontX + 4} y={14} fontSize={12} fontWeight={700} fill={paint.ink}>FRONT</text>}
+        {L.frontRightSide.length > 0 && <text x={L.frontRightX + 4} y={14} fontSize={11} fontWeight={700} fill={paint.ink}>RIGHT</text>}
+        {L.rearLeftSide.length > 0 && <text x={leftX + 4} y={14} fontSize={11} fontWeight={700} fill={paint.ink}>LEFT</text>}
         {L.faces.includes('rear') && <text x={rearX + 4} y={14} fontSize={12} fontWeight={700} fill={paint.ink}>REAR</text>}
-        {rightSide.length > 0 && <text x={rightX + 4} y={14} fontSize={11} fontWeight={700} fill={paint.ink}>RIGHT</text>}
+        {L.rearRightSide.length > 0 && <text x={rightX + 4} y={14} fontSize={11} fontWeight={700} fill={paint.ink}>RIGHT</text>}
         {/* Each face block's own left / right cable channels: labelled only, on the same paper as the rest. */}
         {L.faces.flatMap((f) => [channels[f].left, channels[f].right]).map((x) => (
           <g key={`ch${x}`}>
@@ -803,17 +866,19 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
             <text x={x + CHANNEL_W / 2} y={height - 4} fontSize={8} textAnchor="middle" fill={paint.inkMuted}>cable channel</text>
           </g>
         ))}
-        {/* Front block | rear block (with its PDU bays). */}
-        {L.faces.length === 2 && <line x1={leftX - BLOCK_GAP / 2} y1={0} x2={leftX - BLOCK_GAP / 2} y2={height} stroke={paint.inkMuted} strokeDasharray="4 3" />}
+        {/* Front half | rear half (each with its own channels and 0U side strips). */}
+        {L.faces.length === 2 && <line x1={L.dividerX} y1={0} x2={L.dividerX} y2={height} stroke={paint.inkMuted} strokeDasharray="4 3" />}
         {devices.length === 0 && (
           <text x={10} y={SECTION_H + 16} fontSize={12} fill={paint.inkMuted}>
             {!lib.racks.get(design.templateId)
               ? `Unknown rack template "${design.templateId}" — select a Rack template in the inspector.`
-              : filter.hiddenDevices.size > 0 && design.placements.some((p) => !isUnmountedPlacement(lib, design, p) && hasCablePorts(lib, design, p))
-                ? 'All devices hidden by the Devices filter.'
-                : unmounted.length > 0
-                  ? 'No mounted devices placed (remount unmounted devices in Elevation).'
-                  : 'No devices placed.'}
+              : L.faces.length === 1 && design.placements.some((p) => !isUnmountedPlacement(lib, design, p) && hasCablePorts(lib, design, p) && deviceShown(p.id, filter))
+                ? `No devices on the ${L.faces[0]} face.`
+                : filter.hiddenDevices.size > 0 && design.placements.some((p) => !isUnmountedPlacement(lib, design, p) && hasCablePorts(lib, design, p))
+                  ? 'All devices hidden by the Devices filter.'
+                  : unmounted.length > 0
+                    ? 'No mounted devices placed (remount unmounted devices in Elevation).'
+                    : 'No devices placed.'}
           </text>
         )}
         <g onPointerDown={basePointerDown} onPointerOver={basePointerOver} onPointerLeave={() => setHover(undefined)}>
