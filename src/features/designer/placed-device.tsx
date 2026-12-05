@@ -2,6 +2,7 @@ import type { PointerEvent } from 'react';
 import type { DeviceDefinition } from '../../domain/device/types';
 import type { Placement } from '../../domain/design/types';
 import { sideSlotOf, unitSystemProblem } from '../../domain/design/placement';
+import { repeatCount } from '../../domain/design/sizing';
 import { sideAccepts, sideMountSpan, slotTop } from '../../domain/rack/side-elements';
 import type { RackTemplate } from '../../domain/rack/types';
 import { unitsIn } from '../../domain/units';
@@ -63,7 +64,8 @@ export function PlacedDevice({ placement, device, rack, geo, selected, ghost, dr
   const cx = r.x + r.w / 2;
   const cy = r.y + r.h / 2;
   const fontSize = side ? 9 : 10;
-  const full = `${placement.label} · ${device.name}${placement.repeat && placement.repeat > 1 ? ` ×${placement.repeat}` : ''}`;
+  const n = repeatCount(device, placement.repeat, placement.mount);
+  const full = `${placement.label} · ${device.name}${n > 1 ? ` ×${n}` : ''}`;
   // A side box is narrow: the name only when it fits, else just the label.
   const text = vertical || (side && full.length * fontSize * 0.6 > r.w - 6) ? placement.label : full;
   return (

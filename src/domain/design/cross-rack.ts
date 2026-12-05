@@ -1,4 +1,5 @@
 import type { Library } from '../library/library';
+import { isRepeatable } from '../device/categories';
 import { findGroup, parsePortRef } from '../device/ports';
 import { pruneGroupSettingsMap, prunePortSettingsMap, validPortGroupCounts, validPortGroups } from '../device/port-settings';
 import { portLegs, type PortLeg } from '../ports/legs';
@@ -164,8 +165,13 @@ export function reconcileCrossRack(lib: Library, design: RackDesign): CableEndpo
  * Unknown `deviceId` placements are returned unchanged so synthetic unit-test fixtures survive.
  */
 function reconcilePlacement(lib: Library, design: RackDesign, p: Placement): Placement {
+  const raw = lib.devices.get(p.deviceId);
   const d = placedDevice(lib, design, p);
-  if (!d) return p;
+  if (!raw || !d) return p;
+  const nextRepeat =
+    p.repeat !== undefined && p.repeat > 1 && p.mount.kind === 'rack' && isRepeatable(raw)
+      ? p.repeat
+      : undefined;
   const nextProfileId =
     p.breakoutProfileId !== undefined && d.breakoutProfiles.some((bp) => bp.id === p.breakoutProfileId)
       ? p.breakoutProfileId
@@ -174,11 +180,13 @@ function reconcilePlacement(lib: Library, design: RackDesign, p: Placement): Pla
   const groups = validPortGroups(d);
   const gs = pruneGroupSettingsMap(p.groupSettings, counts, groups);
   const ps = prunePortSettingsMap(p.portSettings, counts, groups);
-  if (nextProfileId === p.breakoutProfileId && !gs.changed && !ps.changed) return p;
-  const { breakoutProfileId: _prevProfile, ...rest } = p;
+  if (nextRepeat === p.repeat && nextProfileId === p.breakoutProfileId && !gs.changed && !ps.changed) return p;
+  const { repeat: _prevRepeat, breakoutProfileId: _prevProfile, ...rest } = p;
+  void _prevRepeat;
   void _prevProfile;
   return {
     ...rest,
+    ...(nextRepeat !== undefined ? { repeat: nextRepeat } : {}),
     ...(nextProfileId !== undefined ? { breakoutProfileId: nextProfileId } : {}),
     groupSettings: gs.next,
     portSettings: ps.next,

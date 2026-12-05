@@ -164,7 +164,7 @@ function rackMetrics(lib: Library, design: RackDesign): RackMetrics {
       m.warnings.push(`${p.label}: ${portProb}`);
     }
     if (traitsOf(device.category).filler !== 'reserved') {
-      m.deviceCount += repeatCount(device, p.repeat);
+      m.deviceCount += repeatCount(device, p.repeat, p.mount);
     }
     if (rack && p.mount.kind === 'rack') m.usedUnits += Math.max(1, unitsIn(device.height, rack.unitSystem));
     const busbarConsumer = isBusbarFedDevice(device);

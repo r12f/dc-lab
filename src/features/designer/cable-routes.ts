@@ -336,7 +336,7 @@ function instanceBox(
       }
     }
   }
-  const rect = placementRect(inst, sizedDevice(raw, rack, inst.repeat), rack, geo);
+  const rect = placementRect(inst, sizedDevice(raw, rack, inst.repeat, inst.mount), rack, geo);
   return rect.w === 0 ? undefined : { inst, rect };
 }
 

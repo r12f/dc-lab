@@ -504,7 +504,7 @@ export function compatibleGroupRackDesigns(
       if (deviceType && p.deviceId !== deviceType) continue;
       const dev = lib.devices.get(p.deviceId);
       if (!deviceType && dev && !isTopoGroupDevice(dev)) continue;
-      count += dev && p.mount.kind === 'rack' ? repeatCount(dev, p.repeat) : 1;
+      count += dev ? repeatCount(dev, p.repeat, p.mount) : 1;
     }
     if (count > 0) {
       out.push({ design, count });

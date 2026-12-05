@@ -47,7 +47,7 @@ function computeBuildRackBom(
     if (traitsOf(d.category).filler === 'reserved') continue;
     const v = item(d.id);
     // A repeatable placement is n of the item.
-    const n = repeatCount(d, p.repeat);
+    const n = repeatCount(d, p.repeat, p.mount);
     bom.add({ key: `device:${d.id}`, kind: 'device', item: d.name, category: traitsOf(d.category).label, ...pick(d.id, v),
       vendorModel: variantLabel(v), qty: n, unitW: d.power.typicalW / n, notes: [n > 1 ? `${p.label} x${n}` : p.label], properties: v?.properties });
     const counts = portItemCounts(lib, d, p, design);

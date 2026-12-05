@@ -45,8 +45,8 @@ export function PlacementPanel({ lib, design, placement: p, templateId, editor, 
   const update = (fn: (x: Placement) => Placement) => editor.updatePlacement(p.id, fn);
   const rack = lib.racks.get(templateId);
   const effectiveDevice = withItemSpecs(device, design ? bomItem(lib, design, device.id) : undefined);
-  const placed = sizedDevice(effectiveDevice, rack, p.repeat);
-  const n = repeatCount(device, p.repeat);
+  const placed = sizedDevice(effectiveDevice, rack, p.repeat, p.mount);
+  const n = repeatCount(device, p.repeat, p.mount);
   const mount = p.mount;
   const problem = design ? placementProblem(lib, design, device, mount, p.id) : undefined;
   const portProblems = placementPortCableProblems(lib, device, p);

@@ -1,4 +1,4 @@
-import { traitsOf } from '../../domain/device/categories';
+import { isRepeatable, traitsOf } from '../../domain/device/categories';
 import type { Library } from '../../domain/library/library';
 import type { CableRun, Mount, Placement, RackDesign, CableEndpoint } from '../../domain/design/types';
 import { basePlacementId, defaultMount, duplicatePlacement, needsSideSlot, nextLabel, newPlacement, placementInstanceId, placementProblem, sameMount } from '../../domain/design/placement';
@@ -45,7 +45,17 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
     if (!design || !p || !device) return 'Unknown placement';
     if (sameMount(p.mount, mount)) return undefined;
     const problem = placementProblem(lib, design, device, mount, placementId);
-    if (!problem) updatePlacement(placementId, (x) => (sameMount(x.mount, mount) ? x : { ...x, mount }));
+    if (!problem) {
+      updatePlacement(placementId, (x) => {
+        if (sameMount(x.mount, mount)) return x;
+        if (mount.kind === 'side' && x.repeat !== undefined) {
+          const { repeat: _repeat, ...rest } = x;
+          void _repeat;
+          return { ...rest, mount };
+        }
+        return { ...x, mount };
+      });
+    }
     return problem;
   };
 
@@ -54,12 +64,13 @@ export function useDesignEditor(lib: Library, design: RackDesign | undefined) {
     const p = design?.placements.find((x) => x.id === placementId);
     const device = p && lib.devices.get(p.deviceId);
     if (!design || !p || !device) return 'Unknown placement';
+    if (p.mount.kind !== 'rack' || !isRepeatable(device)) return undefined;
     const nextRepeat = repeat > 1 ? repeat : undefined;
     if (p.repeat === nextRepeat) return undefined;
     const problem = placementProblem(lib, design, device, p.mount, placementId, repeat);
     if (!problem) {
-      const prevN = repeatCount(device, p.repeat);
-      const nextN = repeatCount(device, repeat);
+      const prevN = repeatCount(device, p.repeat, p.mount);
+      const nextN = repeatCount(device, repeat, p.mount);
       mutate((d) => {
         const placements = d.placements.map((x) =>
           x.id === placementId ? { ...x, repeat: nextRepeat } : x,
