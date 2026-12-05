@@ -7,6 +7,7 @@ import type { BreakoutProfile } from '../device/types';
 import type { Topology } from '../topo/virtual';
 
 export const PROJECT_SCHEMA = 'dc-lab/project@1';
+export const PROJECT_FOLDER_SCHEMA = 'dc-lab/project@2';
 
 export interface Project extends CatalogSet {
   variants: ItemVariant[];
