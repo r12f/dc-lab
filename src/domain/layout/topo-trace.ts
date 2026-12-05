@@ -1,8 +1,9 @@
 import type { Library } from '../library/library';
 import type { CableEndpoint, CableRun, Mount, Placement, RackDesign } from '../design/types';
+import { placementGroupFacesOnRackFace } from '../design/cable-assign';
 import { compatibleCableAssemblies } from '../design/cabling';
 import { resolvedPortLegs } from '../design/cross-rack';
-import { cableGroupsOnFace, drawOrder, formatPortRef } from '../device/ports';
+import { cableGroupsOnFace, drawOrder, faceRows, formatPortRef } from '../device/ports';
 import type { DeviceCategory, DeviceDefinition, PortGroup, PortSetting } from '../device/types';
 import type { CrossRackCable, DcLayout, RackAssignment, Row } from './types';
 import { displayRackLabel } from './assign';
@@ -1060,7 +1061,10 @@ export interface RackPortDevice {
 
 /**
  * Every cable port of a rack's devices, laid out like its cabling view: rack devices top to bottom, then side
- * devices; each face's groups in drawing order. Devices without cable ports (fillers) are left out.
+ * devices; each placement's port groups grouped under the physical rack face (`front` or `rear`) where they sit
+ * (rear-mounted rail devices flip `front` / `rear`, single-face side elements expose all of their port groups on
+ * their configured face and none on the absent face), in drawing order. Devices without cable ports (fillers) are
+ * left out.
  */
 export function rackPortLayout(lib: Library, design: RackDesign): RackPortDevice[] {
   const dInfo = getDesignTraceInfo(lib, design);
@@ -1076,7 +1080,12 @@ export function rackPortLayout(lib: Library, design: RackDesign): RackPortDevice
     const device = placedDevice(lib, design, p);
     if (!device) continue;
     const faces = (['front', 'rear'] as const)
-      .map((face) => ({ face, groups: drawOrder(cableGroupsOnFace(device, face)) }))
+      .map((face) => ({
+        face,
+        groups: placementGroupFacesOnRackFace(lib, design, p, face).flatMap((df) =>
+          faceRows(drawOrder(cableGroupsOnFace(device, df))).flat(),
+        ),
+      }))
       .filter((f) => f.groups.length);
     if (faces.length) out.push({ placement: p, faces });
   }

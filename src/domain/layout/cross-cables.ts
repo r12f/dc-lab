@@ -10,12 +10,12 @@ import { cablePowerWPerEnd } from '../items/variants';
 import { bomItem } from '../design/bom-items';
 import { isBusbarFedDevice } from '../design/metrics';
 import { addPortCableSideEnd, designPortCableUsage, emptyPortCableSidePlugs, resolvePlacedPort, unwiredPortCableLegs, type PortCableSidePlugs } from '../design/optics';
-import { endFits, endpointKey, endpointLeg, usedConnectors } from '../design/cable-assign';
+import { endFits, endpointKey, endpointLeg, placementGroupFacesOnRackFace, usedConnectors } from '../design/cable-assign';
 import { canonicalEndpoint, crossRackKeys, reconcileCrossRack } from '../design/cross-rack';
 import { basePlacementId, expandPlacements, isUnmountedPlacement, isUnmountedPlacementInstance, placementInstanceLabel, resolveBasePlacement } from '../design/placement';
 import { placedDevice } from '../design/sizing';
 import { unitsIn } from '../units';
-import { cableGroupsOnFace, drawOrder, formatPortRef, parsePortRef } from '../device/ports';
+import { cableGroupsOnFace, drawOrder, faceRows, formatPortRef, parsePortRef } from '../device/ports';
 import type { PortGroup } from '../device/types';
 import {
   buildRowMaps,
@@ -65,8 +65,10 @@ export interface CrossDevice {
 
 /**
  * Cross-rack connectors of a design, laid out like its cabling view: rack devices top to bottom, then side
- * devices; each device's port groups in drawing order (mirrored faces right to left). Devices without a
- * cross-rack connector are left out.
+ * devices; each placement's port groups grouped under the physical rack face (`front` or `rear`) where they sit
+ * (rear-mounted rail devices flip `front` / `rear`, single-face side elements expose all of their port groups on
+ * their configured face and none on the absent face), in drawing order (mirrored faces right to left). Devices
+ * without a cross-rack connector are left out.
  */
 export function crossRackLayout(lib: Library, design: RackDesign): CrossDevice[] {
   const marks = reconcileCrossRack(lib, design);
@@ -86,19 +88,21 @@ export function crossRackLayout(lib: Library, design: RackDesign): CrossDevice[]
     const faces: CrossFace[] = [];
     for (const face of ['front', 'rear'] as const) {
       const groups: CrossPortGroup[] = [];
-      for (const g of drawOrder(cableGroupsOnFace(device, face))) {
-        const ports = new Map<number, (number | undefined)[]>();
-        for (const m of mine) {
-          const r = parsePortRef(m.portRef);
-          if (r?.groupId !== g.id) continue;
-          const list = ports.get(r.index) ?? [];
-          list.push(m.connector);
-          ports.set(r.index, list.sort((a, b) => (a ?? 0) - (b ?? 0)));
+      for (const df of placementGroupFacesOnRackFace(lib, design, p, face)) {
+        for (const g of faceRows(drawOrder(cableGroupsOnFace(device, df))).flat()) {
+          const ports = new Map<number, (number | undefined)[]>();
+          for (const m of mine) {
+            const r = parsePortRef(m.portRef);
+            if (r?.groupId !== g.id) continue;
+            const list = ports.get(r.index) ?? [];
+            list.push(m.connector);
+            ports.set(r.index, list.sort((a, b) => (a ?? 0) - (b ?? 0)));
+          }
+          const resolvedLegs = Array.from({ length: g.count }, (_, i) =>
+            portLegs(g, resolvePlacedPort(lib, device, p, formatPortRef({ groupId: g.id, index: i + 1 }))).map((l) => l.index),
+          );
+          groups.push({ group: g, ports, portLegs: resolvedLegs });
         }
-        const resolvedLegs = Array.from({ length: g.count }, (_, i) =>
-          portLegs(g, resolvePlacedPort(lib, device, p, formatPortRef({ groupId: g.id, index: i + 1 }))).map((l) => l.index),
-        );
-        groups.push({ group: g, ports, portLegs: resolvedLegs });
       }
       if (groups.some((g) => g.ports.size)) faces.push({ face, groups });
     }

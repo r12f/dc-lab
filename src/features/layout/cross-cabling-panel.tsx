@@ -257,7 +257,7 @@ function SideColumn({ lib, designs, layout, rowById, coloByRowId, side, rackId, 
           <div className="cross-device-name">{d.placement.label}</div>
           {d.faces.map(({ face, groups }) => (
           <div key={face} className="cross-face">
-          {d.faces.length > 1 && <div className="muted cross-face-name">{face}</div>}
+          <div className="muted cross-face-name">{face}</div>
           {faceRows(groups.map((x) => x.group)).map((line) => groups.filter((x) => line.includes(x.group))).map((line) => (
           <div key={line[0].group.id} className="cross-face-groups">
           {line.map(({ group, ports, portLegs: groupPortLegs }) => {

@@ -174,7 +174,7 @@ function SideColumn({ lib, designs, layout, assignmentById, rowById, coloByRowId
               onClick={() => mark(all, !allOn)}>{`${allOn ? '☑' : '☐'} ${d.placement.label}`}</button>
             {d.faces.map(({ face, groups }) => (
               <div key={face} className="cross-face">
-                {d.faces.length > 1 && <div className="muted cross-face-name">{face}</div>}
+                <div className="muted cross-face-name">{face}</div>
                 {faceRows(groups).map((line) => (
                   <div key={line[0].id} className="cross-face-groups">
                     {line.map((group) => {
