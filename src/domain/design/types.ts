@@ -2,6 +2,7 @@ import type { PortFace, PortSetting } from '../device/types';
 export type { SideName } from '../rack/side-elements';
 
 export const DESIGN_SCHEMA = 'dc-lab/rack-design@1';
+export const LEGACY_DESIGN_SCHEMA = 'dc-lab/design@1';
 
 
 export type Mount =

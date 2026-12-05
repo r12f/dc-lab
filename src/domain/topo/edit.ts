@@ -2,9 +2,9 @@ import { uniqueId } from '../ids';
 import { mappingColon, parseInlineYaml, parseYaml, withoutComment, type YamlValue } from './yaml';
 import { flowYaml, renameYamlKey, setYamlIn, type EditOptions, type YamlPath } from './yaml-edit';
 import { scanTopLevelEntries } from './source';
-import { DC_KEYS, GROUP_KEYS, LINK_KEYS, PARTITION_KEYS, POOL_KEYS, TOP_KEYS } from './virtual';
+import { DC_KEYS, END_KEYS, GROUP_KEYS, LINK_KEYS, PARTITION_KEYS, POOL_KEYS, TOP_KEYS } from './virtual';
 
-export { GROUP_KEYS, LINK_KEYS, TOP_KEYS };
+export { END_KEYS, GROUP_KEYS, LINK_KEYS, TOP_KEYS };
 
 /**
  * Edits of a topology file the Topo Builder makes for its panels: each rewrites only the lines it changes (see
@@ -401,9 +401,6 @@ export function setGroupField(src: string, group: string, path: YamlPath, value:
   }
   return setYamlIn(src, ['device_set_groups', group, ...path], nextVal, { order: editOrder, ...opts });
 }
-
-/** Keys of a link spec's `from` / `to` end, in the order the file writes them. */
-export const END_KEYS = ['group', 'key', 'ports', 'filters'];
 
 const LINK_EDIT_ORDER = [...LINK_KEYS, ...END_KEYS];
 
