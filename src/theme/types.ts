@@ -3,7 +3,7 @@ export interface FgBg {
   bg: string;
 }
 
-/** Every UI and canvas color of the app. See spec/07-themes.md for the area mapping. */
+/** Every UI and canvas color of the app. See spec/app/themes.md for the area mapping. */
 export interface Theme {
   id: string;
   name: string;
