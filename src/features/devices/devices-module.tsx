@@ -123,6 +123,8 @@ export function DevicesModule() {
                   onSelect={(id) => select(toItemKey(id))} />}
             itemCount={lib.variants.of(device.id).length}
             itemSelected={!!variant}
+            selectedItemId={variant?.id}
+            selectedItemBuiltin={!!variant && typeReadOnly && lib.variants.isSynthesized(variant.id)}
             onLeaveItem={() => variant && select(device.id)}
             readOnly={typeReadOnly}
             onChange={saveDevice}

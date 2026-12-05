@@ -32,6 +32,7 @@ import type { TopoLinkEditHint } from '../../domain/topo/bom';
 import type { VirtualTopo } from '../../domain/topo/virtual';
 import { Button } from '../../ui/button';
 import { Field, Section } from '../../ui/fields';
+import { ItemSource } from '../../ui/item-source';
 import { groupPartitionKeys, LinkEndFiltersEditor, LinkEndKeyField, LinkMapEditor } from './link-panel-editors';
 
 /** What the panel edits: a device set group (by name) or a link spec (by its index in the file's `topo` list). */
@@ -517,6 +518,8 @@ interface Props {
   lib: Library;
   /** Optional Rack Designer designs for per-group `rack_design` selection. */
   rackDesigns?: readonly RackDesign[];
+  /** Optional topology id for resolving its folder source file. */
+  topoId?: string;
   /** Optional topology display name (fallback placeholder for `DC id` when `virtual.name` is empty). */
   topoName?: string;
   /** The file as it is now (edits apply to it). */
@@ -575,14 +578,23 @@ export const TopoInspector = memo(function TopoInspector(props: Props) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selection, onSelect]);
 
-  if (!doc) return <div className="topo-insp"><p className="muted">Fix the YAML problems to edit here.</p></div>;
-  if (selection?.kind === 'group' && isObj(selectedGroupObj)) {
-    return <GroupPanel key={selection.name} {...props} doc={doc} name={selection.name} g={selectedGroupObj} />;
+  const topoId = props.topoId ?? '';
+  let body;
+  if (!doc) {
+    body = <p className="muted">Fix the YAML problems to edit here.</p>;
+  } else if (selection?.kind === 'group' && isObj(selectedGroupObj)) {
+    body = <GroupPanel key={selection.name} {...props} doc={doc} name={selection.name} g={selectedGroupObj} />;
+  } else if (selection?.kind === 'link' && isObj(selectedLinkObj)) {
+    body = <LinkPanel {...props} doc={doc} index={selection.index} t={selectedLinkObj} />;
+  } else {
+    body = <DcSpecPanel {...props} doc={doc} />;
   }
-  if (selection?.kind === 'link' && isObj(selectedLinkObj)) {
-    return <LinkPanel {...props} doc={doc} index={selection.index} t={selectedLinkObj} />;
-  }
-  return <DcSpecPanel {...props} doc={doc} />;
+  return (
+    <div className="topo-insp">
+      <ItemSource section="topologies" itemId={topoId} />
+      {body}
+    </div>
+  );
 });
 
 function DcSpecPanel({ topoName, source, virtual, onSource, doc }: Props & { doc: Obj }) {
@@ -612,7 +624,7 @@ function DcSpecPanel({ topoName, source, virtual, onSource, doc }: Props & { doc
   };
 
   return (
-    <div className="topo-insp">
+    <>
       <div className="topo-insp-head">
         <h3>DC spec</h3>
       </div>
@@ -716,7 +728,7 @@ function DcSpecPanel({ topoName, source, virtual, onSource, doc }: Props & { doc
           {summary}
         </p>
       )}
-    </div>
+    </>
   );
 }
 
@@ -865,7 +877,7 @@ function GroupPanel({
       ? `Preview: ${idPreview.first}`
       : `Preview: ${idPreview.first} … ${idPreview.last}`;
   return (
-    <div className="topo-insp">
+    <>
       <Head title="Device set group" what={`group ${name}`} onClose={() => onSelect(undefined)} onDelete={remove} />
       <Field label="Name">
         <Draft value={name} label="Group name" accept={free}
@@ -1112,7 +1124,7 @@ function GroupPanel({
           </div>
         )}
       </Section>
-    </div>
+    </>
   );
 }
 
@@ -1180,7 +1192,7 @@ function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, in
     );
   };
   return (
-    <div className="topo-insp">
+    <>
       <Head title="Link" what={`link ${name}`} onClose={() => onSelect(undefined)} onDelete={remove} />
       <Field label="Name">
         <Draft
@@ -1230,6 +1242,6 @@ function LinkPanel({ lib, source, virtual, hardware, onSource, onSelect, doc, in
           </select>
         </Field>
       </Section>
-    </div>
+    </>
   );
 }

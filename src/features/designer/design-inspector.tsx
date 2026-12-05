@@ -3,6 +3,7 @@ import type { RackDesign } from '../../domain/design/types';
 import { Button } from '../../ui/button';
 import { Tabs } from '../../ui/tabs';
 import { Section, SelectField, TextField } from '../../ui/fields';
+import { ItemSource } from '../../ui/item-source';
 import { ABBR_MAX, abbrProblem } from '../../domain/design/abbr';
 import { isUnmountedPlacement } from '../../domain/design/placement';
 import type { DesignEditor } from './use-design-editor';
@@ -39,6 +40,7 @@ export function DesignInspector({ lib, design, editor, placementId, onSelectPlac
   ];
   return (
     <div className="inspector-inner">
+      <ItemSource section="racks" itemId={design.id} />
       <div className="row2">
         <TextField label="Design name" value={design.name} onChange={editor.rename} />
         <TextField label={`Abbreviation (≤ ${ABBR_MAX})`} value={design.abbr} onChange={editor.setAbbr} />

@@ -10,6 +10,7 @@ import { downloadText } from '../../io/download';
 import { useAppStore } from '../../state/store';
 import { Button } from '../../ui/button';
 import { NumberField, Section, SelectField, TextField } from '../../ui/fields';
+import { ItemSource } from '../../ui/item-source';
 import { ReadOnlyNotice } from '../../ui/read-only-notice';
 import type { ItemVariantCommands } from '../items/use-item-variants';
 import { CustomPropertiesSection } from '../properties/custom-properties-section';
@@ -54,6 +55,7 @@ export function RackInspector({ lib, variants, rack: r, readOnly, onChange, onDu
 
   return (
     <>
+      <ItemSource section="rack_frames" itemId={r.id} builtin={readOnly} />
       {readOnly && <ReadOnlyNotice onDuplicate={onDuplicate} />}
       <fieldset disabled={readOnly} className="plain">
         <Section title="General">

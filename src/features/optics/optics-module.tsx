@@ -105,7 +105,10 @@ export function OpticsModule() {
       inspector={
         ref && (optic || cable) ? (
           <ItemTabs key={`${ref.catalog}:${ref.id}`} items={header} itemCount={lib.variants.of(ref.id).length}
-            itemSelected={!!variant} onLeaveItem={() => variant && cat.choose(ref)}>
+            itemSelected={!!variant}
+            selectedItemId={variant?.id}
+            selectedItemBuiltin={!!variant && typeReadOnly && lib.variants.isSynthesized(variant.id)}
+            onLeaveItem={() => variant && cat.choose(ref)}>
             {optic ? (
               <OpticInspector optic={optic} readOnly={typeReadOnly} onChange={(o) => cat.save('optic', o)}
                 onDuplicate={() => cat.duplicate({ catalog: 'optic', id: optic.id })} />

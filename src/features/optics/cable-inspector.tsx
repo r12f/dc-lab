@@ -2,6 +2,7 @@ import type { CableMedia, CableType, FiberMapping, Polarity } from '../../domain
 import { CABLE_SCHEMA } from '../../domain/optics/types';
 import { CABLE_TYPE_DESCRIPTIONS, CABLE_TYPES, isActiveCable, isDirectAttach, isFiber, normalizeCableForType } from '../../domain/optics/cable-types';
 import { Field, NumberField, Section, SelectField, TextField } from '../../ui/fields';
+import { ItemSource } from '../../ui/item-source';
 import { ReadOnlyNotice } from '../../ui/read-only-notice';
 import { ExportJsonButton } from './export-json-button';
 import { CableEndFields } from './cable-end-fields';
@@ -30,6 +31,7 @@ export function CableInspector({ cable: c, readOnly, onChange, onDuplicate }: Pr
   const multi = fiber && (isMultiFiber(c.ends.a.connector) || isMultiFiber(c.ends.b.connector));
   return (
     <>
+      <ItemSource section="cables" itemId={c.id} builtin={readOnly} />
       {readOnly && <ReadOnlyNotice onDuplicate={onDuplicate} />}
       <fieldset disabled={readOnly} className="plain">
         <Section title="General">
