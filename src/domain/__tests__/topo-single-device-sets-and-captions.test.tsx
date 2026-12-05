@@ -584,11 +584,11 @@ topo:
     expect(matrixCap('sibling_per_uneven', 'rack>plane')).toBe('rack 2 x 32 › plane 8 x 8');
   });
 
-  it('documents the set-box rule and caption format in spec/10-topology-compiler.md with no leftover collapse text', async () => {
+  it('documents the set-box rule and caption format in spec/l12/topology-compiler.md with no leftover collapse text', async () => {
     const fsMod = (await import(/* @vite-ignore */ `${'node:'}fs/promises`)) as {
       readFile(path: URL, encoding: 'utf8'): Promise<string>;
     };
-    const spec = await fsMod.readFile(new URL('../../../spec/10-topology-compiler.md', import.meta.url), 'utf8');
+    const spec = await fsMod.readFile(new URL('../../../spec/l12/topology-compiler.md', import.meta.url), 'utf8');
     expect(spec).not.toContain('labelled by the value');
     expect(spec).toContain('<key> <drawn sets> x <devices per drawn set>');
     expect(spec).toContain('su 4 x 32 › plane 32 x 1');
