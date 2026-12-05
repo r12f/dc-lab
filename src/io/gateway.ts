@@ -31,7 +31,7 @@ export const projectFiles: FileGateway = {
   lastModified(ref, path) {
     return folderGateway().lastModified(ref, path);
   },
-  writeFolder(ref, writes) {
-    return folderGateway().writeFolder(ref, writes);
+  writeFolder(ref, writes, options) {
+    return folderGateway().writeFolder(ref, writes, options);
   },
 };

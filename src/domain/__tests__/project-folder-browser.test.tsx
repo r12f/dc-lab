@@ -4,18 +4,27 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import RAIL_EXAMPLE_RAW from './fixtures/legacy-project.dclab.json?raw';
 import { TopBar } from '../../app/top-bar';
+import { DevicesModule } from '../../features/devices/devices-module';
 import { SAVE_FOLDER_UNSUPPORTED_TOOLTIP } from '../../io/fallback-gateway';
 import { adaptDirectoryHandle } from '../../io/fs-access-gateway';
 import { setCanWriteBackOverride } from '../../io/gateway';
 import { useAppStore } from '../../state/store';
 import { newDevice } from '../device/factory';
+import { DEVICE_TEMPLATES } from '../device/templates';
 import { DEVICE_SCHEMA } from '../device/types';
+import { genericVariantId, type ItemVariant } from '../items/types';
+import { effectiveCatalogProperties } from '../items/variants';
+import { Library } from '../library/library';
 import {
   loadProjectFolder,
   newProjectFolder,
   PROJECT_FOLDER_ENTRY,
   PROJECT_FOLDER_SCHEMA,
 } from '../project/folder';
+import { serializeDevice } from '../project/serializer';
+import { emptyProject } from '../project/types';
+import { newPropertyDef } from '../properties/properties';
+import { SHIPPED_CATALOG } from './catalog-fixture';
 
 function jsonText(v: unknown): string {
   return `${JSON.stringify(v, null, 2)}\n`;
@@ -195,6 +204,15 @@ export class FakeFsDirectoryHandle {
     return out;
   }
 
+  hasDirectory(relPath: string): boolean {
+    const parts = relPath.split('/').filter(Boolean);
+    let cur: FakeFsDirectoryHandle | undefined = this;
+    for (const seg of parts) {
+      cur = cur?.dirs.get(seg);
+    }
+    return cur !== undefined;
+  }
+
   asHandle(): FileSystemDirectoryHandle {
     return this as unknown as FileSystemDirectoryHandle;
   }
@@ -253,6 +271,24 @@ export class FakeFsDirectoryHandle {
       this.files.set(name, fh);
     }
     return fh as unknown as FileSystemFileHandle;
+  }
+
+  async removeEntry(name: string, options?: FileSystemRemoveOptions): Promise<void> {
+    if (this.files.has(name)) {
+      this.files.delete(name);
+      return;
+    }
+    const childDir = this.dirs.get(name);
+    if (childDir) {
+      if (!options?.recursive && (childDir.files.size > 0 || childDir.dirs.size > 0)) {
+        const err = new Error(`Directory is not empty: ${name}`);
+        err.name = 'InvalidModificationError';
+        throw err;
+      }
+      this.dirs.delete(name);
+      return;
+    }
+    throw notFoundError(`Entry not found: ${name}`);
   }
 }
 
@@ -1248,6 +1284,181 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     expect(useAppStore.getState().file?.name).toBe('existing-target');
   });
 
+  it('removes prior project data files on Save As overwrite so later Save has no false conflict and Reload does not resurrect old items', async () => {
+    const env = installEnv({ chromium: true });
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    // 1. Create `Cluster V1` with custom switch `Acme Spine Switch` (`new-switch`) and Save into `cluster-draft`.
+    act(() => {
+      clickButton(env.container, 'New');
+      useAppStore.getState().renameProject('Cluster V1');
+      useAppStore.getState().upsert('devices', {
+        ...newDevice('new-switch'),
+        name: 'Acme Spine Switch',
+      });
+    });
+
+    const clusterDraft = new FakeFsDirectoryHandle('cluster-draft', {
+      '.git/HEAD': 'ref: refs/heads/main\n',
+      'README.md': '# Draft Repo\n',
+      'custom-hw/notes.txt': 'keep non-project file\n',
+    });
+    env.setNextDirectory(clusterDraft);
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+
+    expect(Object.keys(clusterDraft.snapshotFiles()).sort()).toEqual([
+      '.git/HEAD',
+      'README.md',
+      'custom-hw/notes.txt',
+      'devices/default.json',
+      PROJECT_FOLDER_ENTRY,
+    ]);
+
+    // Also seed a custom-glob file declared on the old manifest to verify custom multi-file globs are cleaned too.
+    const oldManifest = JSON.parse(clusterDraft.readTextSync(PROJECT_FOLDER_ENTRY)!) as Record<
+      string,
+      unknown
+    >;
+    clusterDraft.seedFile(
+      PROJECT_FOLDER_ENTRY,
+      jsonText({
+        ...oldManifest,
+        devices: [
+          { schema: DEVICE_SCHEMA, path: 'devices/default.json' },
+          { schema: DEVICE_SCHEMA, path: 'devices/*.json' },
+          { schema: DEVICE_SCHEMA, path: 'custom-hw/switches/*.json' },
+        ],
+      }),
+    );
+    clusterDraft.seedFile(
+      'custom-hw/switches/extra.json',
+      jsonText([{ ...newDevice('extra-switch'), schema: DEVICE_SCHEMA, name: 'Extra Switch' }]),
+    );
+
+    // 2. Start fresh `Cluster V2` (with empty `Devices`), decline overwrite once (leaving old files intact), then confirm Save As onto `cluster-draft`.
+    act(() => {
+      clickButton(env.container, 'New');
+      useAppStore.getState().renameProject('Cluster V2');
+    });
+    expect(useAppStore.getState().project.devices).toEqual([]);
+
+    env.setNextDirectory(clusterDraft);
+    env.setConfirmResult(false);
+    await act(async () => {
+      clickButton(env.container, 'Save As');
+    });
+    expect(clusterDraft.readTextSync('devices/default.json')).toBeDefined();
+    expect(clusterDraft.readTextSync('custom-hw/switches/extra.json')).toBeDefined();
+
+    env.setConfirmResult(true);
+    await act(async () => {
+      clickButton(env.container, 'Save As');
+    });
+
+    // Old `devices/default.json` and `custom-hw/switches/extra.json` (plus emptied dirs) are removed; `.git/HEAD`, `README.md`, and `custom-hw/notes.txt` stay untouched.
+    expect(Object.keys(clusterDraft.snapshotFiles()).sort()).toEqual([
+      '.git/HEAD',
+      'README.md',
+      'custom-hw/notes.txt',
+      PROJECT_FOLDER_ENTRY,
+    ]);
+    expect(clusterDraft.hasDirectory('devices')).toBe(false);
+    expect(clusterDraft.hasDirectory('custom-hw/switches')).toBe(false);
+    expect(clusterDraft.hasDirectory('custom-hw')).toBe(true);
+
+    // 3. Add a new server in `Cluster V2` and click `Save`: saves cleanly with NO false `Files changed on disk` dialog.
+    clusterDraft.writeEvents.length = 0;
+    act(() => {
+      useAppStore.getState().upsert('devices', {
+        ...newDevice('new-server'),
+        category: 'server',
+        name: 'Compute Server V2',
+      });
+    });
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
+    expect(clusterDraft.writeEvents.map((w) => w.path)).toEqual(['devices/default.json']);
+    expect(
+      (JSON.parse(clusterDraft.readTextSync('devices/default.json')!) as { id: string; name: string }[]).map(
+        (d) => ({ id: d.id, name: d.name }),
+      ),
+    ).toEqual([{ id: 'new-server', name: 'Compute Server V2' }]);
+
+    // 4. Reload (`⟳`) and re-Open `cluster-draft`: loads only `Cluster V2`'s server with 0 problems and never resurrects `Acme Spine Switch`.
+    const reloadBtn = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]!;
+    await act(async () => {
+      reloadBtn.dispatch('click');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')).toHaveLength(0);
+    expect(useAppStore.getState().project.name).toBe('Cluster V2');
+    expect(useAppStore.getState().project.devices.map((d) => ({ id: d.id, name: d.name }))).toEqual([
+      { id: 'new-server', name: 'Compute Server V2' },
+    ]);
+
+    env.setNextDirectory(clusterDraft);
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')).toHaveLength(0);
+    expect(useAppStore.getState().project.devices.map((d) => d.id)).toEqual(['new-server']);
+  });
+
+  it('cleans prior project data files when saving an unbound project@1 file over an existing folder (and confirms on pre-existing data files without main.dclab.json)', async () => {
+    const env = installEnv({ chromium: true });
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    // Open a standalone device JSON (`folder` becomes `undefined` -> `!hasManifestSections` branch on Save / Save As).
+    const standaloneSwitch = { ...newDevice('standalone-sw'), schema: DEVICE_SCHEMA, name: 'Standalone Switch' };
+    env.setNextOpenFile('standalone-sw.json', jsonText(standaloneSwitch));
+
+    act(() => {
+      const caret = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Open menu')[0]!;
+      caret.dispatch('click');
+    });
+    await act(async () => {
+      const openFileItem = env.container.queryAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent.includes('Open file…'),
+      )[0]!;
+      openFileItem.dispatch('click');
+    });
+    expect(useAppStore.getState().folder).toBeUndefined();
+
+    // Pick a folder without `main.dclab.json` that nevertheless has a leftover `racks/default.json`:
+    // prompts before overwriting, removes `racks/default.json`, and writes `main.dclab.json` + `devices/default.json`.
+    const leftoverDir = new FakeFsDirectoryHandle('leftover-dir', {
+      'racks/default.json': '[{"schema":"dc-lab/rack-design@1","id":"stale-rack"}]\n',
+    });
+    env.setNextDirectory(leftoverDir);
+    env.setConfirmResult(false);
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(env.confirms).toHaveLength(1);
+    expect(leftoverDir.readTextSync('racks/default.json')).toBeDefined();
+
+    env.setConfirmResult(true);
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(env.confirms).toHaveLength(2);
+    expect(Object.keys(leftoverDir.snapshotFiles()).sort()).toEqual([
+      'devices/default.json',
+      PROJECT_FOLDER_ENTRY,
+    ]);
+    expect(leftoverDir.hasDirectory('racks')).toBe(false);
+  });
+
   it('opens legacy dc-lab/project@1 via Open file…, converts on Save into nested subdirectories, loads back deep-equal, and remembers both folders and files in Recent', async () => {
     const env = installEnv({ chromium: true });
     env.setNextOpenFile('rail-32plane-512su-8x100g.dclab.json', RAIL_EXAMPLE_RAW);
@@ -1442,5 +1653,161 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     expect(env.container.queryAll((el) => el.classList.contains('file-name'))[0]?.textContent).toBe('ff-folder');
     expect(env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]?.disabled).toBe(true);
     expect(saveBtn.disabled).toBe(true);
+  });
+
+  it('reloads a bound project@2 folder after placing an exported standalone device JSON in devices/, restores vendor Items and custom properties in DevicesModule, and saves clean files on rename', async () => {
+    const env = installEnv({ chromium: true });
+
+    // Build exported standalone `dc-lab/device@1` JSON for `Acme Leaf Switch` with vendor SKU `Acme SW-800` and `Lead time`:
+    const sw = {
+      ...DEVICE_TEMPLATES.find((t) => t.id === 'switch')!.build('new-switch'),
+      name: 'Acme Leaf Switch',
+    };
+    const leadTimeDef = {
+      ...newPropertyDef('property-1', 'Lead time', ['device', 'rack', 'optic', 'cable']),
+      showInBom: true,
+    };
+    const sourceVariants: ItemVariant[] = [
+      {
+        id: genericVariantId('new-switch'),
+        name: 'Generic Acme Leaf Switch',
+        target: 'device',
+        itemId: 'new-switch',
+        vendor: 'Generic',
+        model: 'Acme Leaf Switch',
+        properties: { 'property-1': '6 weeks' },
+      },
+      {
+        id: 'new-switch-item',
+        name: 'Acme SW-800',
+        target: 'device',
+        itemId: 'new-switch',
+        vendor: 'Acme',
+        model: 'SW-800',
+        specs: { typicalW: 950, maxW: 1100 },
+        properties: { 'property-1': '4 weeks' },
+      },
+    ];
+    const sourceProject = {
+      ...emptyProject('Source Catalog'),
+      devices: [sw],
+      propertyDefs: [leadTimeDef],
+      variants: sourceVariants,
+    };
+    const sourceLib = new Library(SHIPPED_CATALOG, sourceProject);
+    const exportedDeviceJson = `${serializeDevice(
+      sw,
+      effectiveCatalogProperties(sourceLib.variants, sw.id),
+      sourceProject.propertyDefs,
+      sourceLib.variants.of(sw.id),
+    )}\n`;
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(
+        <>
+          <TopBar />
+          <DevicesModule />
+        </>,
+      );
+    });
+
+    // Create and save `Target Cluster` to folder `target-cluster/`:
+    act(() => {
+      clickButton(env.container, 'New');
+      useAppStore.getState().renameProject('Target Cluster');
+    });
+    const targetDir = new FakeFsDirectoryHandle('target-cluster');
+    env.setNextDirectory(targetDir);
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(useAppStore.getState().file?.name).toBe('target-cluster');
+
+    // Place exported standalone JSON at `target-cluster/devices/new-switch.json` and click `⟳` (`aria-label="Reload"`):
+    targetDir.seedFile('devices/new-switch.json', exportedDeviceJson, 25_000);
+    const reloadBtn = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]!;
+    expect(reloadBtn.disabled).toBe(false);
+    await act(async () => {
+      reloadBtn.dispatch('click');
+    });
+
+    // Zero load problems dialog:
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')).toHaveLength(0);
+
+    // Select `Acme Leaf Switch` in `Devices` and verify `Items (2)` + `Lead time` in the rendered UI:
+    act(() => {
+      useAppStore.getState().select('devices', 'new-switch');
+    });
+    expect(env.container.textContent).toContain('Items (2)');
+
+    act(() => {
+      useAppStore.getState().select('devices', 'item:new-switch-item');
+    });
+    expect(env.container.textContent).toContain('Lead time');
+    expect(env.container.textContent).not.toContain('No custom properties.');
+
+    // Rename `Acme Leaf Switch` to `Acme Leaf Switch Rev B` and click `Save`:
+    act(() => {
+      useAppStore.getState().upsert('devices', {
+        ...useAppStore.getState().project.devices[0]!,
+        name: 'Acme Leaf Switch Rev B',
+      });
+    });
+    targetDir.writeEvents.length = 0;
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+
+    expect(targetDir.writeEvents.map((w) => w.path)).toEqual([
+      PROJECT_FOLDER_ENTRY,
+      'devices/new-switch.json',
+      'items/default.json',
+    ]);
+
+    const savedDevice = JSON.parse(targetDir.readTextSync('devices/new-switch.json')!) as Record<string, unknown>;
+    expect(savedDevice.name).toBe('Acme Leaf Switch Rev B');
+    expect(savedDevice).not.toHaveProperty('variants');
+    expect(savedDevice).not.toHaveProperty('propertyDefs');
+    expect(savedDevice).not.toHaveProperty('properties');
+
+    const savedManifest = JSON.parse(targetDir.readTextSync(PROJECT_FOLDER_ENTRY)!) as {
+      propertyDefs: { id: string; name: string }[];
+    };
+    expect(savedManifest.propertyDefs).toEqual([
+      expect.objectContaining({ id: 'property-1', name: 'Lead time' }),
+    ]);
+
+    const savedItems = JSON.parse(targetDir.readTextSync('items/default.json')!) as ItemVariant[];
+    expect(savedItems).toHaveLength(2);
+    const savedById = Object.fromEntries(savedItems.map((v) => [v.id, v]));
+    expect(savedById['new-switch--generic']).toEqual(
+      expect.objectContaining({
+        schema: 'dc-lab/item@1',
+        id: 'new-switch--generic',
+        name: 'Generic Acme Leaf Switch Rev B',
+        model: 'Acme Leaf Switch Rev B',
+        properties: { 'property-1': '6 weeks' },
+      }),
+    );
+    expect(savedById['new-switch-item']).toEqual(
+      expect.objectContaining({
+        schema: 'dc-lab/item@1',
+        id: 'new-switch-item',
+        vendor: 'Acme',
+        model: 'SW-800',
+        specs: { typicalW: 950, maxW: 1100 },
+        properties: { 'property-1': '4 weeks' },
+      }),
+    );
+
+    // Clicking `⟳ Reload` again preserves both items and custom properties cleanly:
+    await act(async () => {
+      reloadBtn.dispatch('click');
+    });
+    const libAfterReload = new Library(SHIPPED_CATALOG, useAppStore.getState().project);
+    expect(libAfterReload.variants.of('new-switch')).toHaveLength(2);
+    expect(libAfterReload.variants.get('new-switch-item')?.properties).toEqual({ 'property-1': '4 weeks' });
+    expect(libAfterReload.variants.defaultOf('new-switch')?.properties).toEqual({ 'property-1': '6 weeks' });
   });
 });

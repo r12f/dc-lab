@@ -85,6 +85,10 @@ New project folders (`newProjectFolder`) and converted projects (`projectToFolde
   (`form: "array"`).
 - Every item is checked against its entry's schema (accepting legacy schemas that the section migrates) and
   normalized with the same migrations, topology view reconciliation, and property cleanup as `normalizeProject`.
+  Standalone catalog exports (`dc-lab/device@1`, `dc-lab/rack@1`, `dc-lab/optic@1`, `dc-lab/cable@1`) placed into a
+  section folder may include bundled `variants`, `properties`, and `propertyDefs`; loading extracts their child items
+  into `variants` and merges their `propertyDefs` into the project, and saving writes clean catalog records alongside
+  `items/` and `main.dclab.json`.
 - Load problems name the offending file: invalid JSON, unknown manifest section keys, invalid globs, item schema
   not matching its entry, and duplicate item IDs within a file or across files (naming both files).
 - Loading (`loadProjectFolder`) returns `{ project, folder, problems }`, where `folder` records the manifest, every
@@ -153,8 +157,9 @@ plus `<section>/default.json` for every non-empty section).
   about to be written whose on-disk `lastModified` differs from the loaded one is listed in the conflict dialog
   (**Reload** to re-open the folder, **Overwrite**, **Cancel**). With no bound folder yet, **Save** behaves like
   **Save As**.
-- **Save As** (`Ctrl+Shift+S`) picks a folder; if it already contains `main.dclab.json`, DC Lab asks for confirmation
-  before overwriting, writes the whole project (`projectToFolder` or the current manifest), and binds to the new folder.
+- **Save As** (`Ctrl+Shift+S`) picks a folder; if it already contains `main.dclab.json` (or matched project data files),
+  DC Lab asks for confirmation before overwriting, removes any prior matched project data files not part of the newly
+  saved project, writes the whole project (`projectToFolder` or the current manifest), and binds to the new folder.
 - **⟳ Reload** (next to `Open ▾`, `Ctrl+R`, while `Ctrl+Shift+R` still reloads the page): re-reads the bound project
   folder from disk (re-evaluating all globs so files added, edited, or removed outside the app appear) and replaces the
   project with it (no prompt) when `main.dclab.json` is valid, or surfaces the error without replacing the open project

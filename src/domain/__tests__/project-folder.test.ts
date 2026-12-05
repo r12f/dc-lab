@@ -5,11 +5,15 @@ import { newDevice } from '../device/factory';
 import { withPassThrough } from '../device/ports';
 import { DEVICE_TEMPLATES } from '../device/templates';
 import { DEVICE_SCHEMA } from '../device/types';
-import { ITEM_SCHEMA, type ItemVariant } from '../items/types';
+import { genericVariantId, ITEM_SCHEMA, type ItemVariant } from '../items/types';
+import { effectiveCatalogProperties } from '../items/variants';
 import { newLayout } from '../layout/factory';
 import { LAYOUT_SCHEMA, LEGACY_LAYOUT_SCHEMA } from '../layout/types';
+import { Library } from '../library/library';
+import { isActiveCable } from '../optics/cable-types';
 import { newCable, newOptic } from '../optics/factory';
-import { OPTIC_SCHEMA } from '../optics/types';
+import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
+import { newPropertyDef } from '../properties/properties';
 import {
   applyFolderWrites,
   compareFolderPaths,
@@ -20,6 +24,7 @@ import {
   matchFolderGlob,
   matchGlobPaths,
   newProjectFolder,
+  planFolderOverwrite,
   planFolderSave,
   PROJECT_FOLDER_ENTRY,
   PROJECT_FOLDER_SCHEMA,
@@ -30,10 +35,18 @@ import {
   type FolderWrite,
   type ProjectDirectory,
 } from '../project/folder';
-import { normalizeProject, parseOpenedFile, serializeProject } from '../project/serializer';
+import {
+  normalizeProject,
+  parseOpenedFile,
+  serializeCatalogItem,
+  serializeDevice,
+  serializeProject,
+  serializeRack,
+} from '../project/serializer';
 import { emptyProject, PROJECT_SCHEMA } from '../project/types';
-import { newRack } from '../rack/types';
+import { newRack, RACK_SCHEMA } from '../rack/types';
 import { TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
+import { SHIPPED_CATALOG } from './catalog-fixture';
 
 class MemoryDirectory implements ProjectDirectory {
   private readonly store = new Map<string, FolderFileRead>();
@@ -939,5 +952,475 @@ describe('newProjectFolder and projectToFolder conversion (including rail-32plan
         expect(Object.getOwnPropertySymbols(item)).toEqual([]);
       }
     }
+  });
+});
+
+describe('standalone exported catalog JSON files placed inside dc-lab/project@2 folders', () => {
+  it('restores vendor Items, spec overrides, and custom property definitions across device/rack/optic/cable standalone files and writes clean folder files on Save', async () => {
+    const sw = {
+      ...DEVICE_TEMPLATES.find((t) => t.id === 'switch')!.build('new-switch'),
+      name: 'Acme Leaf Switch',
+    };
+    const customRack = { ...newRack('new-rack'), name: 'Acme Open Rack' };
+    const customOptic = { ...newOptic('new-optic', 'module'), name: 'Acme 800G Optic' };
+    const activeBase =
+      SHIPPED_CATALOG.cableMedia.find((c) => isActiveCable(c.type)) ?? SHIPPED_CATALOG.cableMedia[0]!;
+    const customCable = { ...structuredClone(activeBase), id: 'new-aec', name: 'Acme 800G AEC' };
+
+    const leadTimeDef = {
+      ...newPropertyDef('property-1', 'Lead time', ['device', 'rack', 'optic', 'cable']),
+      showInBom: true,
+    };
+    const qualificationDef = {
+      ...newPropertyDef('property-2', 'Qualification', ['device']),
+      showInBom: true,
+    };
+
+    const sourceVariants: ItemVariant[] = [
+      {
+        id: genericVariantId('new-switch'),
+        name: 'Generic Acme Leaf Switch',
+        target: 'device',
+        itemId: 'new-switch',
+        vendor: 'Generic',
+        model: 'Acme Leaf Switch',
+        specs: { typicalW: 750 },
+        properties: { 'property-1': '6 weeks' },
+      },
+      {
+        id: 'new-switch-item',
+        name: 'Acme SW-800',
+        target: 'device',
+        itemId: 'new-switch',
+        vendor: 'Acme',
+        model: 'SW-800',
+        specs: { typicalW: 950, maxW: 1100 },
+        properties: { 'property-1': '4 weeks', 'property-2': 'Approved' },
+      },
+      {
+        id: genericVariantId('new-rack'),
+        name: 'Generic Acme Open Rack',
+        target: 'rack',
+        itemId: 'new-rack',
+        vendor: 'Generic',
+        model: 'Acme Open Rack',
+        properties: { 'property-1': '8 weeks' },
+      },
+      {
+        id: 'new-rack-item',
+        name: 'Acme RACK-48',
+        target: 'rack',
+        itemId: 'new-rack',
+        vendor: 'Acme',
+        model: 'RACK-48',
+        properties: { 'property-1': '5 weeks' },
+      },
+      {
+        id: genericVariantId('new-optic'),
+        name: 'Generic Acme 800G Optic',
+        target: 'optic',
+        itemId: 'new-optic',
+        vendor: 'Generic',
+        model: 'Acme 800G Optic',
+        properties: { 'property-1': '3 weeks' },
+      },
+      {
+        id: 'new-optic-item',
+        name: 'Acme OPT-800',
+        target: 'optic',
+        itemId: 'new-optic',
+        vendor: 'Acme',
+        model: 'OPT-800',
+        specs: { typicalW: 13.5 },
+        properties: { 'property-1': '2 weeks' },
+      },
+      {
+        id: genericVariantId('new-aec'),
+        name: 'Generic Acme 800G AEC',
+        target: 'cable',
+        itemId: 'new-aec',
+        vendor: 'Generic',
+        model: 'Acme 800G AEC',
+        properties: { 'property-1': '2 weeks' },
+      },
+      {
+        id: 'new-aec-item',
+        name: 'Acme AEC-800',
+        target: 'cable',
+        itemId: 'new-aec',
+        vendor: 'Acme',
+        model: 'AEC-800',
+        specs: { typicalW: 4.2 },
+        properties: { 'property-1': '1 week' },
+      },
+    ];
+
+    const sourceProject = {
+      ...emptyProject('Source Catalog'),
+      devices: [sw],
+      racks: [customRack],
+      optics: [customOptic],
+      cableMedia: [customCable],
+      propertyDefs: [leadTimeDef, qualificationDef],
+      variants: sourceVariants,
+    };
+    const sourceLib = new Library(SHIPPED_CATALOG, sourceProject);
+
+    const exportedDeviceJson = `${serializeDevice(
+      sw,
+      effectiveCatalogProperties(sourceLib.variants, sw.id),
+      sourceProject.propertyDefs,
+      sourceLib.variants.of(sw.id),
+    )}\n`;
+    const exportedRackJson = `${serializeRack(
+      customRack,
+      effectiveCatalogProperties(sourceLib.variants, customRack.id, customRack.properties),
+      sourceProject.propertyDefs,
+      sourceLib.variants.of(customRack.id),
+    )}\n`;
+    const exportedOpticJson = `${serializeCatalogItem(
+      OPTIC_SCHEMA,
+      customOptic,
+      effectiveCatalogProperties(sourceLib.variants, customOptic.id),
+      sourceProject.propertyDefs,
+      sourceLib.variants.of(customOptic.id),
+    )}\n`;
+    const exportedCableJson = `${serializeCatalogItem(
+      CABLE_SCHEMA,
+      customCable,
+      effectiveCatalogProperties(sourceLib.variants, customCable.id),
+      sourceProject.propertyDefs,
+      sourceLib.variants.of(customCable.id),
+    )}\n`;
+
+    // Place all 4 standalone exports into a fresh dc-lab/project@2 folder (`target-cluster/`):
+    const { writes: initWrites } = newProjectFolder('Target Cluster');
+    const dir = MemoryDirectory.fromWrites(initWrites);
+    dir.applyWrites([
+      { path: 'devices/new-switch.json', text: exportedDeviceJson },
+      { path: 'rack_frames/new-rack.json', text: exportedRackJson },
+      { path: 'optics/new-optic.json', text: exportedOpticJson },
+      { path: 'cables/new-aec.json', text: exportedCableJson },
+    ]);
+
+    const loaded = await loadProjectFolder(dir);
+    expect(loaded.problems).toEqual([]);
+
+    // Catalog item records in memory have zero raw standalone keys (`variants`, `propertyDefs`, `properties`):
+    for (const record of [
+      loaded.project.devices[0],
+      loaded.project.racks[0],
+      loaded.project.optics[0],
+      loaded.project.cableMedia[0],
+    ]) {
+      expect(record).toBeDefined();
+      expect(record).not.toHaveProperty('variants');
+      expect(record).not.toHaveProperty('propertyDefs');
+      expect(record).not.toHaveProperty('properties');
+    }
+
+    // Both `Lead time` and vendor-only `Qualification` definitions are restored:
+    expect(loaded.project.propertyDefs.map((d) => [d.id, d.name, d.appliesTo])).toEqual([
+      ['property-1', 'Lead time', ['device', 'rack', 'optic', 'cable']],
+      ['property-2', 'Qualification', ['device']],
+    ]);
+
+    const loadedLib = new Library(SHIPPED_CATALOG, loaded.project);
+    expect(loadedLib.variants.of('new-switch')).toEqual([
+      expect.objectContaining({
+        id: 'new-switch--generic',
+        vendor: 'Generic',
+        model: 'Acme Leaf Switch',
+        specs: { typicalW: 750 },
+        properties: { 'property-1': '6 weeks' },
+      }),
+      expect.objectContaining({
+        id: 'new-switch-item',
+        vendor: 'Acme',
+        model: 'SW-800',
+        specs: { typicalW: 950, maxW: 1100 },
+        properties: { 'property-1': '4 weeks', 'property-2': 'Approved' },
+      }),
+    ]);
+    expect(loadedLib.variants.of('new-rack').map((v) => [v.vendor, v.model, v.properties?.['property-1']])).toEqual([
+      ['Generic', 'Acme Open Rack', '8 weeks'],
+      ['Acme', 'RACK-48', '5 weeks'],
+    ]);
+    expect(loadedLib.variants.of('new-optic').map((v) => [v.vendor, v.model, v.specs?.typicalW, v.properties?.['property-1']])).toEqual([
+      ['Generic', 'Acme 800G Optic', undefined, '3 weeks'],
+      ['Acme', 'OPT-800', 13.5, '2 weeks'],
+    ]);
+    expect(loadedLib.variants.of('new-aec').map((v) => [v.vendor, v.model, v.specs?.typicalW, v.properties?.['property-1']])).toEqual([
+      ['Generic', 'Acme 800G AEC', undefined, '2 weeks'],
+      ['Acme', 'AEC-800', 4.2, '1 week'],
+    ]);
+
+    // Rename `Acme Leaf Switch` to `Acme Leaf Switch Rev B` and plan save:
+    const renamedProject = {
+      ...loaded.project,
+      devices: [{ ...loaded.project.devices[0]!, name: 'Acme Leaf Switch Rev B' }],
+      variants: loaded.project.variants.map((v) =>
+        v.id === 'new-switch--generic'
+          ? { ...v, name: 'Generic Acme Leaf Switch Rev B', model: 'Acme Leaf Switch Rev B' }
+          : v,
+      ),
+    };
+    const saveWrites = planFolderSave(loaded.folder, renamedProject);
+    expect(saveWrites.map((w) => w.path)).toEqual([
+      PROJECT_FOLDER_ENTRY,
+      'devices/new-switch.json',
+      'optics/new-optic.json',
+      'cables/new-aec.json',
+      'rack_frames/new-rack.json',
+      'items/default.json',
+    ]);
+
+    // Single-object catalog files remain single JSON objects without `variants`, `propertyDefs`, or `properties`:
+    for (const catPath of [
+      'devices/new-switch.json',
+      'rack_frames/new-rack.json',
+      'optics/new-optic.json',
+      'cables/new-aec.json',
+    ]) {
+      const parsed = JSON.parse(saveWrites.find((w) => w.path === catPath)!.text) as Record<string, unknown>;
+      expect(Array.isArray(parsed)).toBe(false);
+      expect(parsed).not.toHaveProperty('variants');
+      expect(parsed).not.toHaveProperty('propertyDefs');
+      expect(parsed).not.toHaveProperty('properties');
+    }
+
+    const savedManifest = JSON.parse(
+      saveWrites.find((w) => w.path === PROJECT_FOLDER_ENTRY)!.text,
+    ) as { propertyDefs: { id: string; name: string }[] };
+    expect(savedManifest.propertyDefs.map((d) => [d.id, d.name])).toEqual([
+      ['property-1', 'Lead time'],
+      ['property-2', 'Qualification'],
+    ]);
+
+    const savedItems = JSON.parse(
+      saveWrites.find((w) => w.path === 'items/default.json')!.text,
+    ) as ItemVariant[];
+    expect(savedItems.every((v) => v.schema === ITEM_SCHEMA)).toBe(true);
+    expect(savedItems.map((v) => v.id)).toContain('new-switch-item');
+    expect(savedItems.map((v) => v.id)).toContain('new-switch--generic');
+
+    // Flushing writes and reloading from disk yields a deep-equal Project with 0 problems and 0 further writes:
+    dir.applyWrites(saveWrites);
+    const reloaded = await loadProjectFolder(dir);
+    expect(reloaded.problems).toEqual([]);
+    expect(reloaded.project).toEqual(renamedProject);
+    expect(planFolderSave(reloaded.folder, reloaded.project)).toEqual([]);
+  });
+
+  it('reconciles colliding property-1 IDs across independent standalone files, merges same-name definitions across targets, synthesizes legacy defs without re-enabling excluded targets, and keeps items/*.json authoritative', async () => {
+    const existingSw = { ...newDevice('core-sw'), name: 'Core Switch' };
+    const existingVariant: ItemVariant = {
+      schema: ITEM_SCHEMA,
+      id: 'core-sw--generic',
+      name: 'Generic Core Switch',
+      target: 'device',
+      itemId: 'core-sw',
+      vendor: 'Generic',
+      model: 'Core Switch',
+      properties: { 'property-1': 'AT-100' },
+    };
+    // Explicit override in `items/default.json` for `new-switch-item` takes precedence over stale embedded copy:
+    const explicitOverrideSku: ItemVariant = {
+      schema: ITEM_SCHEMA,
+      id: 'new-switch-item',
+      name: 'Acme SW-800-Override',
+      target: 'device',
+      itemId: 'new-switch',
+      vendor: 'Acme',
+      model: 'SW-800-Override',
+      properties: { 'property-1': 'AT-200' },
+    };
+
+    const importedSw = {
+      ...newDevice('new-switch'),
+      name: 'Acme Leaf Switch',
+      properties: { 'property-1': '6 weeks', 'rack-only-excluded': 'ShouldDrop' },
+      variants: [
+        {
+          id: 'new-switch-item',
+          name: 'Acme SW-800',
+          target: 'device',
+          itemId: 'new-switch',
+          vendor: 'Acme',
+          model: 'SW-800',
+          properties: { 'property-1': '4 weeks' },
+        },
+        {
+          id: 'new-switch-item-2',
+          name: 'Acme SW-800B',
+          target: 'device',
+          itemId: 'new-switch',
+          vendor: 'Acme',
+          model: 'SW-800B',
+          properties: { 'property-1': '3 weeks', 'shared-zone-alt': 'Pod-West' },
+        },
+      ],
+      propertyDefs: [
+        // Collides on ID `property-1` with manifest's `Asset Tag`, so must rekey to `lead-time`:
+        { id: 'property-1', name: 'Lead time', appliesTo: ['device'], type: 'text', showInBom: true },
+        // Same name + compatible type as manifest's `Zone` (`appliesTo: ['rack']`), so merges into manifest's `zone` ID and expands `appliesTo`:
+        { id: 'shared-zone-alt', name: 'Zone', appliesTo: ['device'], type: 'text', showInBom: true },
+        // Explicitly excludes `'device'`, so `'ShouldDrop'` must be pruned and `'device'` must NOT be re-added:
+        { id: 'rack-only-excluded', name: 'Rack Only', appliesTo: ['rack'], type: 'text', showInBom: true },
+      ],
+    };
+
+    // Legacy standalone rack JSON carrying `properties` without `propertyDefs`:
+    const legacyStandaloneRack = {
+      ...newRack('legacy-rack'),
+      schema: RACK_SCHEMA,
+      name: 'Legacy Rack',
+      properties: { 'aisle-code': 'C04' },
+    };
+
+    const dir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY]: jsonText({
+        schema: PROJECT_FOLDER_SCHEMA,
+        name: 'Collision Cluster',
+        propertyDefs: [
+          { id: 'property-1', name: 'Asset Tag', appliesTo: ['device'], type: 'text', showInBom: true },
+          { id: 'zone', name: 'Zone', appliesTo: ['rack'], type: 'text', showInBom: false },
+        ],
+        devices: [
+          { schema: DEVICE_SCHEMA, path: 'devices/default.json' },
+          { schema: DEVICE_SCHEMA, path: 'devices/*.json' },
+        ],
+        rack_frames: [{ schema: RACK_SCHEMA, path: 'rack_frames/*.json' }],
+        items: [{ schema: ITEM_SCHEMA, path: 'items/*.json' }],
+      }),
+      'devices/default.json': jsonText([existingSw]),
+      'devices/new-switch.json': jsonText(importedSw),
+      'rack_frames/legacy-rack.json': jsonText(legacyStandaloneRack),
+      'items/default.json': jsonText([existingVariant, explicitOverrideSku]),
+    });
+
+    const { project, folder, problems } = await loadProjectFolder(dir);
+    expect(problems).toEqual([]);
+
+    expect(project.propertyDefs).toEqual([
+      { id: 'property-1', name: 'Asset Tag', appliesTo: ['device'], type: 'text', showInBom: true },
+      { id: 'zone', name: 'Zone', appliesTo: ['rack', 'device'], type: 'text', showInBom: false },
+      { id: 'lead-time', name: 'Lead time', appliesTo: ['device'], type: 'text', showInBom: true },
+      { id: 'rack-only-excluded', name: 'Rack Only', appliesTo: ['rack'], type: 'text', showInBom: true },
+      { id: 'aisle-code', name: 'Aisle code', appliesTo: ['rack'], type: 'text', showInBom: true },
+    ]);
+
+    // Existing `Asset Tag` (`property-1`) on `core-sw--generic` is untouched:
+    expect(project.variants.find((v) => v.id === 'core-sw--generic')?.properties).toEqual({
+      'property-1': 'AT-100',
+    });
+
+    // Imported `new-switch--generic` remapped `Lead time` to `lead-time` and pruned excluded `rack-only-excluded`:
+    expect(project.variants.find((v) => v.id === 'new-switch--generic')?.properties).toEqual({
+      'lead-time': '6 weeks',
+    });
+
+    // Explicit `items/default.json` entry `new-switch-item` took precedence over embedded copy:
+    expect(project.variants.find((v) => v.id === 'new-switch-item')?.model).toBe('SW-800-Override');
+
+    // Second embedded SKU `new-switch-item-2` remapped both `Lead time` -> `lead-time` and `shared-zone-alt` -> `zone`:
+    expect(project.variants.find((v) => v.id === 'new-switch-item-2')?.properties).toEqual({
+      'lead-time': '3 weeks',
+      zone: 'Pod-West',
+    });
+
+    // Legacy standalone rack synthesized `aisle-code`:
+    expect(project.variants.find((v) => v.id === 'legacy-rack--generic')?.properties).toEqual({
+      'aisle-code': 'C04',
+    });
+
+    // Untouched `devices/default.json` is NOT rewritten on Save:
+    const writes = planFolderSave(folder, project);
+    expect(writes.map((w) => w.path)).toEqual([
+      PROJECT_FOLDER_ENTRY,
+      'devices/new-switch.json',
+      'rack_frames/legacy-rack.json',
+      'items/default.json',
+    ]);
+  });
+});
+
+describe('planFolderOverwrite stale project data-file cleanup', () => {
+  it('identifies prior project data files across empty sections and custom globs while preserving rewritten and non-project files', async () => {
+    const oldSwitch = { ...newDevice('new-switch'), schema: DEVICE_SCHEMA, name: 'Acme Spine Switch' };
+    const oldRackDesign = newDesign('old-rack', 'Old Rack', 'rack-42u-600x1200', 'OR');
+    const dir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY]: jsonText({
+        schema: PROJECT_FOLDER_SCHEMA,
+        name: 'Cluster V1',
+        devices: [
+          { schema: DEVICE_SCHEMA, path: 'devices/*.json' },
+          { schema: DEVICE_SCHEMA, path: 'custom-hw/**/*.json' },
+        ],
+        racks: [{ schema: 'dc-lab/rack-design@1', path: 'racks/*.json' }],
+      }),
+      'devices/default.json': jsonText([oldSwitch]),
+      'custom-hw/switches/spine.json': jsonText([oldSwitch]),
+      'racks/default.json': jsonText([oldRackDesign]),
+      'README.md': '# Cluster Notes\n',
+      'docs/diagram.svg': '<svg/>\n',
+      '.git/HEAD': 'ref: refs/heads/main\n',
+    });
+
+    // Overwriting with an empty Cluster V2 removes all old matched data files and keeps README.md, docs/diagram.svg, and .git/*
+    const { folder: v2Folder, writes: v2Writes } = newProjectFolder('Cluster V2');
+    const planEmpty = await planFolderOverwrite(dir, v2Folder.manifest, v2Writes);
+    expect(planEmpty.matchedPaths).toEqual([
+      'custom-hw/switches/spine.json',
+      'devices/default.json',
+      'racks/default.json',
+    ]);
+    expect(planEmpty.removePaths).toEqual([
+      'custom-hw/switches/spine.json',
+      'devices/default.json',
+      'racks/default.json',
+    ]);
+
+    // When the new project writes `racks/default.json`, `racks/default.json` is excluded from `removePaths`
+    const v2WithRack = {
+      ...emptyProject('Cluster V2'),
+      rackDesigns: [newDesign('v2-rack', 'V2 Rack', 'rack-42u-600x1200', 'V2')],
+    };
+    const convertedWithRack = projectToFolder(v2WithRack);
+    const planWithRack = await planFolderOverwrite(
+      dir,
+      convertedWithRack.folder.manifest,
+      convertedWithRack.writes,
+    );
+    expect(planWithRack.removePaths).toEqual([
+      'custom-hw/switches/spine.json',
+      'devices/default.json',
+    ]);
+  });
+
+  it('falls back to effective next-manifest globs when the existing main.dclab.json is malformed or missing', async () => {
+    const dir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY]: '{ invalid json',
+      'devices/default.json': '[]\n',
+      'optics/extra.json': '[]\n',
+      'notes.txt': 'keep me\n',
+    });
+
+    // Even if `nextManifest` has empty section arrays, default section globs still catch `<section>/*.json`
+    const sparseManifest = {
+      devices: [],
+      optics: [],
+      cables: [],
+      rack_frames: [],
+      racks: [],
+      items: [],
+      layouts: [],
+      topologies: [],
+    };
+    const plan = await planFolderOverwrite(dir, sparseManifest, [
+      { path: PROJECT_FOLDER_ENTRY, text: '{}\n' },
+    ]);
+    expect(plan.matchedPaths).toEqual(['devices/default.json', 'optics/extra.json']);
+    expect(plan.removePaths).toEqual(['devices/default.json', 'optics/extra.json']);
   });
 });
