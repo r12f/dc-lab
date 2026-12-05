@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { emptyProject, type Project } from '../project/types';
 import { addGroup, newGroupName } from '../topo/edit';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
-import { TOPOLOGY_SCHEMA } from '../topo/virtual';
+import { setTopologyView, topologyView } from '../topo/virtual';
 
 interface FakeDomEvent {
   type: string;
@@ -696,9 +696,7 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
         ...emptyProject(),
         topologies: [
           {
-            schema: TOPOLOGY_SCHEMA,
             id: 'topology',
-            name: 'New topology',
             source: SAMPLE_TOPOLOGY,
           },
         ],
@@ -747,7 +745,7 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
       });
       // Post-release: `t2` renders at `translate(820,4)` and stores clamped `dy = -20` (not `-196`), unselected.
       expect(findGroupBoxG('t2').getAttribute('transform')).toBe('translate(820,4)');
-      expect(useAppStore.getState().project.topologies[0]!.view).toEqual({
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toEqual({
         offsets: { t2: { dx: 0, dy: -20 } },
       });
 
@@ -787,7 +785,7 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
       });
       // `t2` stays where released (`translate(820,147)`, `dy = 123`) instead of snapping back to `translate(820,4)`.
       expect(findGroupBoxG('t2').getAttribute('transform')).toBe('translate(820,147)');
-      expect(useAppStore.getState().project.topologies[0]!.view).toEqual({
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toEqual({
         offsets: { t2: { dx: 0, dy: 123 } },
       });
 
@@ -806,7 +804,7 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
         findGroupBoxG('t0').click();
       });
       expect(findGroupBoxG('t0').getAttribute('transform')).toBe(`translate(4,${t0InitialY})`);
-      expect(useAppStore.getState().project.topologies[0]!.view?.offsets?.t0).toEqual({ dx: -20, dy: 0 });
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)?.offsets?.t0).toEqual({ dx: -20, dy: 0 });
 
       // Subsequent rightward drag (+40px -> +142.86 SVG units) places `t0` at `x = 147`, not snapped back to `x = 4`.
       act(() => {
@@ -815,7 +813,7 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
         doc.defaultView.dispatch('pointerup', { button: 0, clientX: 185, clientY: 500 });
       });
       expect(findGroupBoxG('t0').getAttribute('transform')).toBe(`translate(147,${t0InitialY})`);
-      expect(useAppStore.getState().project.topologies[0]!.view?.offsets?.t0).toEqual({ dx: 123, dy: 0 });
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)?.offsets?.t0).toEqual({ dx: 123, dy: 0 });
 
       // Dragging `t0` back by -123 SVG units (-34.44px at 0.28 zoom) omits zero offsets cleanly.
       act(() => {
@@ -824,7 +822,7 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
         doc.defaultView.dispatch('pointerup', { button: 0, clientX: 200 - 123 * 0.28, clientY: 500 });
       });
       expect(findGroupBoxG('t0').getAttribute('transform')).toBe(`translate(24,${t0InitialY})`);
-      expect(useAppStore.getState().project.topologies[0]!.view).toEqual({
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)).toEqual({
         offsets: { t2: { dx: 0, dy: 123 } },
       });
     } finally {
@@ -869,13 +867,10 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
         ...emptyProject(),
         topologies: [
           {
-            schema: TOPOLOGY_SCHEMA,
             id: 'topology',
-            name: 'Legacy offsets',
-            source: withHalfIntGroup,
-            view: {
+            source: setTopologyView(withHalfIntGroup, {
               offsets: { t2: { dx: 0, dy: -196 } },
-            },
+            }),
           },
         ],
       };
@@ -920,7 +915,7 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
         doc.defaultView.dispatch('pointerup', { button: 0, clientX: 100, clientY: 150 });
       });
       expect(findGroupBoxG('t2').getAttribute('transform')).toBe('translate(820,54)');
-      expect(useAppStore.getState().project.topologies[0]!.view?.offsets?.t2).toEqual({ dx: 0, dy: 30 });
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)?.offsets?.t2).toEqual({ dx: 0, dy: 30 });
 
       // 2. Half-integer `baseX` (`group` at `translate(1131.5,933)`) clamps cleanly to `translate(4,4)` without jump.
       expect(findGroupBoxG('group').getAttribute('transform')).toBe('translate(1131.5,933)');
@@ -933,7 +928,7 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
         doc.defaultView.dispatch('pointerup', { button: 0, clientX: -1500, clientY: -1500 });
       });
       expect(findGroupBoxG('group').getAttribute('transform')).toBe('translate(4,4)');
-      expect(useAppStore.getState().project.topologies[0]!.view?.offsets?.group).toEqual({ dx: -1128, dy: -929 });
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)?.offsets?.group).toEqual({ dx: -1128, dy: -929 });
 
       act(() => {
         findDragRect(findGroupBoxG('group')).dispatch('pointerdown', { button: 0, clientX: 50, clientY: 50 });
@@ -1005,7 +1000,7 @@ describe('Topo Builder group box top/left boundary clamping and subsequent drags
         paperRect.click();
       });
       expect(findGroupBoxG('group').getAttribute('transform')).toBe('translate(4,4)');
-      expect(useAppStore.getState().project.topologies[0]!.view?.offsets?.group).toEqual({ dx: -1128, dy: -929 });
+      expect(topologyView(useAppStore.getState().project.topologies[0]!.source)?.offsets?.group).toEqual({ dx: -1128, dy: -929 });
       expect(container.queryAll((el) => el.tagName === 'BUTTON' && el.getAttribute('title') === 'Delete group group')).toHaveLength(1);
     } finally {
       if (unmountActiveRoot) {

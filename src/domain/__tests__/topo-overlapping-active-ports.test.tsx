@@ -27,7 +27,8 @@ describe('Topo Builder overlapping and duplicate active port validation', () => 
   const lib = new Library(SHIPPED_CATALOG, emptyProject());
 
   it('flags cross-pool overlapping active ports in Problems, preserves first-pool ownership in Port grids, and prevents double-wiring in Link BOM and Connections CSV', () => {
-    const overlapYaml = `topology: Leaf-Spine Pool Overlap
+    const overlapYaml = `schema: dc-lab/topology@1
+name: Leaf-Spine Pool Overlap
 device_set_groups:
   server:
     role: server

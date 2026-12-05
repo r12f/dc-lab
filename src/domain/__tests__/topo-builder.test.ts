@@ -12,6 +12,7 @@ import {
   estimateTopoBom,
   linkPickKey,
   topoBomColumns,
+  topologyBom,
   unifiedTopoBomToCsv,
   withTopoBomPick,
 } from '../topo/bom';
@@ -320,7 +321,8 @@ topo:
     expect([s.poolNames.nic, s.poolOptics, t.poolOptics, v.links.map((l) => l.cable)])
       .toEqual([['fe1a', 'fe1b', 'fe2a', 'fe2b'], { nic: Q }, { down: O, up: O }, ['mpo8-2x2-shuffle-smf', 'mpo8-2x2-shuffle-smf']]);
 
-    const withDc = parseVirtual(`topology: cluster-a
+    const withDc = parseVirtual(`schema: dc-lab/topology@1
+name: cluster-a
 dc: { id: us-east-1 }
 device_set_groups:
   a: { role: compute, count: 2, id_format: "{dc.id}-{group.role}-{device.index:2}", ports: { p: e1 } }
@@ -1488,14 +1490,39 @@ topo:
 describe('topologies in the project file', () => {
   it('round-trips and defaults to an empty list', () => {
     expect(emptyProject().topologies).toEqual([]);
-    const p = { ...emptyProject(), topologies: [{ id: 't', name: 'T', source: 'topology: x', view: { offsets: { a: { dx: 10, dy: -5 } }, collapsed: ['b'] },
-      bom: { items: { dev: 'item' } } }] };
+    const p = {
+      ...emptyProject(),
+      topologies: [
+        {
+          id: 't',
+          source: [
+            'schema: dc-lab/topology@1',
+            'name: T',
+            'device_set_groups:',
+            '  a: { role: leaf, count: 1, ports: { p: p1 } }',
+            '  b: { role: spine, count: 1, ports: { p: p1 } }',
+            'view:',
+            '  offsets:',
+            '    a:',
+            '      dx: 10',
+            '      dy: -5',
+            '  collapsed:',
+            '    - b',
+            'bom:',
+            '  items:',
+            '    dev: item',
+            '',
+          ].join('\n'),
+        },
+      ],
+    };
     expect(normalizeProject(JSON.parse(serializeProject(p))).topologies).toEqual(p.topologies);
     expect(normalizeProject({}).topologies).toEqual([]);
   });
   it('drops device types and optics older files picked in the BOM pane (they are in the YAML now)', () => {
     const t = (bom: object) => normalizeProject({ topologies: [{ id: 't', name: 'T', source: '', bom }] }).topologies[0];
-    expect(t({ devices: { a: 'd' }, optics: { 'a.p': 'o' }, items: { d: 'i' } }).bom).toEqual({ items: { d: 'i' } });
-    expect('bom' in t({ devices: { a: 'd' } })).toBe(false);
+    expect(topologyBom(t({ devices: { a: 'd' }, optics: { 'a.p': 'o' }, items: { d: 'i' } }).source)).toEqual({ items: { d: 'i' } });
+    expect(topologyBom(t({ devices: { a: 'd' } }).source)).toBeUndefined();
+    expect('bom' in t({ devices: { a: 'd' }, items: { d: 'i' } })).toBe(false);
   });
 });

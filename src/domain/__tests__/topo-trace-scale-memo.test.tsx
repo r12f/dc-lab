@@ -474,14 +474,14 @@ describe('DC Layout Topo tracing scaling & memoization on multi-thousand-rack la
   it('traces, reconciles, expands/collapses, and moves blocks on the 20,992-rack rail-32plane-512su hall without quadratic scans', async () => {
     const { project, lib, designs } = await loadRailProject();
     const topo = project.topologies[0];
-    const virtual = parseVirtual(topo.source);
+    const virtual = parseVirtual(topo.source, topo.id);
     const commit = buildGeneratedLayoutCommit({
       topo,
       virtual,
       lib,
       rackDesigns: project.rackDesigns,
       existingLayouts: [],
-      layoutName: topo.name,
+      layoutName: virtual.name || topo.id,
     });
     const fullLayout = commit.layout;
     expect(fullLayout.assignments).toHaveLength(20_992);

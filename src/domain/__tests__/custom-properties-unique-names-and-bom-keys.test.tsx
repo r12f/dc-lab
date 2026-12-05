@@ -834,7 +834,8 @@ describe('Custom properties non-colliding Property N names and unique BOM column
     const layout = assignTiles(lib, designs, rowAdded.layout, [{ rowId, tile: 0 }], design.id).layout;
     project.layouts = [layout];
 
-    const topoSrc = `topology: t1
+    const topoSrc = `schema: dc-lab/topology@1
+name: t1
 device_set_groups:
   leaf:
     role: tor

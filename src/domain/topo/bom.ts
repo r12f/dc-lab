@@ -21,22 +21,11 @@ import {
   type GroupHardware,
 } from './hardware';
 import { portUse } from './ports';
+import { pruneTopoBom, setTopologyBom, topoBomsEqual, topologyBom, type TopoBomSettings } from './source';
 import { linkPoolDemands, maxPoolNeed, portNumber, type VGroup, type VLink, type VirtualTopo } from './virtual';
 import { parseYaml, type YamlValue } from './yaml';
 
-/**
- * Procurement picks of a topology's estimated BOM, saved with the topology (`Topology.bom`). The hardware itself
- * (device types, pool optics and link cables) is in the YAML.
- */
-export interface TopoBomSettings {
-  /**
-   * Procurement SKU picks:
-   * - `<itemTypeId>` -> `ItemVariant.id` for devices and optics in `Device BOM` (and legacy fallback for cables);
-   * - `link:<linkName>` -> `ItemVariant.id` for per-link cable picks in `Link BOM`.
-   * Absent = Generic item.
-   */
-  items?: Record<string, string>;
-}
+export { pruneTopoBom, setTopologyBom, topoBomsEqual, topologyBom, type TopoBomSettings };
 
 /** Key in `TopoBomSettings.items` for a per-link cable SKU pick (`link:<linkName>`, or `link:<linkName>#<n>` for duplicate link names). */
 export function linkPickKey(linkName: string, occurrence = 0): string {

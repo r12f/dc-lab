@@ -46,7 +46,7 @@ import { isAllowedPropertyValueForTarget, normalizePropertyDef, withValue } from
 import { footprintTiles } from '../domain/rack/side-elements';
 import { normalizeRack, type RackTemplate } from '../domain/rack/types';
 import { normalizeTopology } from '../domain/topo/diagram';
-import type { Topology } from '../domain/topo/virtual';
+import { setTopologyBom, topologyBom, type Topology } from '../domain/topo/virtual';
 import type { FileSlice } from './file-slice';
 import { useTraces } from './traces';
 import { useTopoExport } from './topo-export';
@@ -187,13 +187,14 @@ function pruneVariantRefs(
 
   let toposChanged = false;
   const topologies = project.topologies.map((t) => {
-    if (!t.bom?.items) return t;
-    const items = cleanBomPicks(t.bom.items, deletedTypeId, shouldDropVariant);
-    if (items === t.bom.items) return t;
+    const curBom = topologyBom(t.source);
+    if (!curBom?.items) return t;
+    const items = cleanBomPicks(curBom.items, deletedTypeId, shouldDropVariant);
+    if (items === curBom.items) return t;
+    const nextSource = setTopologyBom(t.source, items ? { ...curBom, items } : undefined);
+    if (nextSource === t.source) return t;
     toposChanged = true;
-    const nextBom = { ...t.bom, items };
-    if (!items) delete nextBom.items;
-    return { ...t, bom: Object.keys(nextBom).length ? nextBom : undefined };
+    return { ...t, source: nextSource };
   });
 
   if (!designsChanged && !layoutsChanged && !toposChanged) return project;
@@ -934,11 +935,14 @@ function cascadeItemRename(
     });
     let toposChanged = false;
     const topologies = next.topologies.map((t) => {
-      if (!t.bom?.items) return t;
-      const items = renameBomPickMap(t.bom.items, undefined, undefined, from, to);
-      if (items === t.bom.items) return t;
+      const curBom = topologyBom(t.source);
+      if (!curBom?.items) return t;
+      const items = renameBomPickMap(curBom.items, undefined, undefined, from, to);
+      if (items === curBom.items) return t;
+      const nextSource = setTopologyBom(t.source, items ? { ...curBom, items } : undefined);
+      if (nextSource === t.source) return t;
       toposChanged = true;
-      return { ...t, bom: { ...t.bom, items } };
+      return { ...t, source: nextSource };
     });
     if (designsChanged || layoutsChanged || toposChanged) {
       next = {
@@ -1092,13 +1096,32 @@ function cascadeItemRename(
     return cur;
   });
 
-  if (variantsChanged || devicesChanged || designsChanged || layoutsChanged) {
+  let toposChanged = false;
+  const topologies = next.topologies.map((t) => {
+    const curBom = topologyBom(t.source);
+    if (!curBom?.items) return t;
+    const items = renameBomPickMap(
+      curBom.items,
+      from,
+      to,
+      renamedGenericVariant ? oldGid : undefined,
+      renamedGenericVariant ? newGid : undefined,
+    );
+    if (items === curBom.items) return t;
+    const nextSource = setTopologyBom(t.source, items ? { ...curBom, items } : undefined);
+    if (nextSource === t.source) return t;
+    toposChanged = true;
+    return { ...t, source: nextSource };
+  });
+
+  if (variantsChanged || devicesChanged || designsChanged || layoutsChanged || toposChanged) {
     next = {
       ...next,
       ...(variantsChanged ? { variants } : {}),
       ...(devicesChanged ? { devices } : {}),
       ...(designsChanged ? { rackDesigns } : {}),
       ...(layoutsChanged ? { layouts } : {}),
+      ...(toposChanged ? { topologies } : {}),
     };
   }
   return { project: next, extraRenames };

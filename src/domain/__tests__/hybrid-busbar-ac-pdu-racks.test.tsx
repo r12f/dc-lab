@@ -27,7 +27,7 @@ import type { DesignLookup } from '../layout/tiles';
 import type { DcLayout } from '../layout/types';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { parseVirtual, TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
+import { parseVirtual, type Topology } from '../topo/virtual';
 import { formatPower } from '../units';
 import { SHIPPED_CATALOG } from './catalog-fixture';
 
@@ -208,8 +208,8 @@ describe('hybrid DC busbar + AC PDU racks across Rack Designer, Generate DC Layo
 
     // 2. Generate DC Layout (topo.canvas.toolbar): 24 GPU trays -> 3 hybrid racks (3 × 59.20 = 177.60 kW busbar <= 219.60 kW) -> 1 Power Sidecar.
     const source = [
-      'topology: acme-mgx-hybrid-cluster',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-mgx-hybrid-cluster',
       '',
       'dc:',
       '  row_blocks: 1',
@@ -245,12 +245,10 @@ describe('hybrid DC busbar + AC PDU racks across Rack Designer, Generate DC Layo
     ].join('\n');
 
     const topo: Topology = {
-      schema: TOPOLOGY_SCHEMA,
       id: 'acme-mgx-hybrid-cluster',
-      name: 'acme-mgx-hybrid-cluster',
       source,
     };
-    const virtual = parseVirtual(source);
+    const virtual = parseVirtual(source, topo.id);
     expect(virtual.problems).toEqual([]);
 
     // 3 AMGX + 1 TRK + 3 CDU + 1 PWR = 8 total racks (not 9 with 2 PWR sidecars).
@@ -273,7 +271,7 @@ describe('hybrid DC busbar + AC PDU racks across Rack Designer, Generate DC Layo
       lib,
       rackDesigns,
       existingLayouts: [],
-      layoutName: topo.name,
+      layoutName: 'acme-mgx-hybrid-cluster',
     });
 
     expect(floorWarnings(layout)).toEqual([]);
@@ -428,8 +426,8 @@ describe('hybrid DC busbar + AC PDU racks across Rack Designer, Generate DC Layo
     const subLookup: DesignLookup = (id) => subDesigns.find((d) => d.id === id);
     const subTopo = parseVirtual(
       [
-        'topology: partial-shelf-hybrid',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: partial-shelf-hybrid',
         'dc:',
         '  row_blocks: 1',
         '  rows_per_block: 1',

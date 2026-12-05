@@ -4,8 +4,8 @@ import { renameYamlKey, setYamlIn } from '../topo/yaml-edit';
 import { addGroup, addLink, deleteGroup, deleteLink, linksOfGroup, newGroupName, newLinkName, renameGroup, renamePool, setDcId, setGroupField, setLinkField } from '../topo/edit';
 import { parseVirtual } from '../topo/virtual';
 
-const SRC = `topology: demo
-version: 1
+const SRC = `schema: dc-lab/topology@1
+name: demo
 
 # groups
 device_set_groups:
@@ -139,8 +139,11 @@ describe('topology edits', () => {
     expect(l.source).toContain('per_pair: 1 } }\n\n  - name: link\n    from: { group: server, ports: nic }\n    to: { group: flat, ports: p }\n    pattern: { type: mesh, per_pair: 1 }\n\n# 3. MAPPING');
     expect((parseYaml(l.source) as { topo: unknown[] }).topo[2]).toEqual(link);
     // An empty file gets both sections.
-    const fresh = addLink(addGroup('topology: t\n', 'a', { role: 'r', count: 1, ports: { p: 'p1' } }), { ...link, from: { group: 'a', ports: 'p' }, to: { group: 'a', ports: 'p' } }).source;
-    expect(fresh).toBe('topology: t\ndevice_set_groups:\n  a:\n    role: r\n    count: 1\n    ports:\n      p: p1\ntopo:\n  - name: link\n    from: { group: a, ports: p }\n    to: { group: a, ports: p }\n    pattern: { type: mesh, per_pair: 1 }\n');
+    const fresh = addLink(
+      addGroup('schema: dc-lab/topology@1\nname: t\n', 'a', { role: 'r', count: 1, ports: { p: 'p1' } }),
+      { ...link, from: { group: 'a', ports: 'p' }, to: { group: 'a', ports: 'p' } },
+    ).source;
+    expect(fresh).toBe('schema: dc-lab/topology@1\nname: t\ndevice_set_groups:\n  a:\n    role: r\n    count: 1\n    ports:\n      p: p1\ntopo:\n  - name: link\n    from: { group: a, ports: p }\n    to: { group: a, ports: p }\n    pattern: { type: mesh, per_pair: 1 }\n');
   });
   it('sets link fields, dc.id, id_format, and collapses pools back to plain ports when optic is cleared', () => {
     expect(changed(SRC, setLinkField(SRC, 0, ['pattern', 'type'], 'round-robin'))).toEqual(['    pattern: { type: round-robin, per_pair: 1 }']);
@@ -155,10 +158,10 @@ describe('topology edits', () => {
       '  - { name: tor-flat, from: { group: tor, ports: up }, to: { group: flat, ports: p }, pattern: { type: mesh, per_pair: 1 }, cable: dac-800g }',
     ]);
 
-    // Top-level `dc.id` inserts between `version` and `device_set_groups`, updates in place, and removes `dc` when cleared.
+    // Top-level `dc.id` inserts between `name` and `device_set_groups`, updates in place, and removes `dc` when cleared.
     const withDc = setDcId(SRC, 'us-west-2');
     expect(parseVirtual(withDc).dc).toEqual({ id: 'us-west-2' });
-    expect(withDc.indexOf('dc:')).toBeGreaterThan(withDc.indexOf('version: 1'));
+    expect(withDc.indexOf('dc:')).toBeGreaterThan(withDc.indexOf('name: pod'));
     expect(withDc.indexOf('dc:')).toBeLessThan(withDc.indexOf('device_set_groups:'));
     expect(parseVirtual(setDcId(withDc, 'eu-central-1')).dc).toEqual({ id: 'eu-central-1' });
     expect(setDcId(withDc, '')).toBe(SRC);

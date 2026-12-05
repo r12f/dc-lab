@@ -6,6 +6,16 @@ import { abbrFromName, cleanAbbr } from '../design/abbr';
 import { LAYOUT_SCHEMA } from '../layout/types';
 import type { PortRole } from '../device/types';
 import { LINK_KEYS } from '../topo/virtual';
+import {
+  migrateLegacyTopologyHeaderAndFields,
+  pruneDiagramView,
+  pruneTopoBom,
+  setTopologyBom,
+  topoBomsEqual,
+  topologyBom,
+  type DiagramView,
+  type TopoBomSettings,
+} from '../topo/source';
 import { parseYaml, withoutComment, type YamlValue } from '../topo/yaml';
 import { setYamlIn } from '../topo/yaml-edit';
 
@@ -726,18 +736,44 @@ function migrateTopologySource(source: string): string {
 }
 
 /**
- * Topologies: the estimated BOM's device type per group and optic per pool moved into the YAML (`device_type`, a
- * pool's `optic`); only the item picks stay in `bom`.
+ * Topologies: migrates legacy YAML headers (`topology: X` -> `name: X`, `version: 1` -> `schema: dc-lab/topology@1`),
+ * pool-level `cable` definitions, and legacy `Topology` object fields (`name`, `view`, `bom`) into `source`,
+ * returning `{ id, source }`.
  */
 function migrateTopology(t: Json): Json {
-  const withSource = typeof t.source === 'string' ? { ...t, source: migrateTopologySource(t.source) } : t;
-  const bom = withSource.bom as Json | undefined;
-  if (!bom) return withSource;
-  const rest = Object.fromEntries(Object.entries(withSource).filter(([k]) => k !== 'bom'));
-  if ('devices' in bom || 'optics' in bom) {
-    return bom.items ? { ...rest, bom: { items: renameBomItemsMap(bom.items) } } : rest;
+  const rawSource = typeof t.source === 'string' ? migrateTopologySource(t.source) : '';
+  const hasLegacyEnvelope =
+    Object.hasOwn(t, 'schema') ||
+    Object.hasOwn(t, 'name') ||
+    Object.hasOwn(t, 'view') ||
+    Object.hasOwn(t, 'bom');
+  const legacyName = typeof t.name === 'string' ? t.name : undefined;
+  const legacyView = isPlainObj(t.view) ? pruneDiagramView(t.view as DiagramView) : undefined;
+  let legacyBom: TopoBomSettings | undefined;
+  if (isPlainObj(t.bom)) {
+    const rawItems = isPlainObj(t.bom.items) ? renameBomItemsMap(t.bom.items) : undefined;
+    legacyBom = rawItems ? pruneTopoBom({ items: rawItems }) : undefined;
   }
-  return bom.items ? { ...rest, bom: { ...bom, items: renameBomItemsMap(bom.items) } } : withSource;
+  let nextSource = migrateLegacyTopologyHeaderAndFields(rawSource, {
+    hasLegacyEnvelope,
+    name: legacyName,
+    view: legacyView,
+    bom: legacyBom,
+  });
+  if (!isPlainObj(t.bom)) {
+    const existingBom = topologyBom(nextSource);
+    if (existingBom?.items) {
+      const nextBom = pruneTopoBom({ items: renameBomItemsMap(existingBom.items) });
+      if (!topoBomsEqual(existingBom, nextBom)) {
+        nextSource = setTopologyBom(nextSource, nextBom);
+      }
+    }
+  }
+  const out: Json = { id: String(t.id ?? ''), source: nextSource };
+  for (const sym of Object.getOwnPropertySymbols(t)) {
+    (out as Record<symbol, unknown>)[sym] = (t as Record<symbol, unknown>)[sym];
+  }
+  return out;
 }
 
 export function migrateProjectJson(raw: Json): Json {

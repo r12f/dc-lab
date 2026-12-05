@@ -80,8 +80,8 @@ describe('Topo Builder partition key rename', () => {
   });
 
   it('updates composite keys, hyphenated keys, padded id_format tokens, sibling per lists, and mapping set_keys without touching physical labels', () => {
-    const complexYaml = `topology: fabric
-version: 1
+    const complexYaml = `schema: dc-lab/topology@1
+name: fabric
 device_set_groups:
   leaf:
     role: leaf
@@ -230,8 +230,8 @@ mapping:
 
   it('populates missing or empty partition keys and rewrites numeric or boolean scalar partition keys', () => {
     for (const partLine of ['- { count: 4 }', '- { key: "", count: 4 }', '- key:\n        count: 4']) {
-      const missingKeyYaml = `topology: missing-key
-version: 1
+      const missingKeyYaml = `schema: dc-lab/topology@1
+name: missing-key
 device_set_groups:
   t0:
     role: tor
@@ -252,8 +252,8 @@ topo: []
       expect(parsed.groups[0].idFormat).toBe('{group.id}-{device.index}');
     }
 
-    const numericKeyYaml = `topology: scalar-keys
-version: 1
+    const numericKeyYaml = `schema: dc-lab/topology@1
+name: scalar-keys
 device_set_groups:
   leaf:
     role: leaf

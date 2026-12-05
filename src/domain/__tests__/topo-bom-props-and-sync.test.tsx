@@ -457,7 +457,8 @@ describe('Topo Builder Device BOM & Link BOM custom properties, CSV columns, and
   });
 
   it('exports Device BOM CSV via BomTable Export CSV button with Device BOM columns and no SI may adjust, while keeping Rack BOM Export CSV unchanged', () => {
-    const src = `topology: dev-csv-test
+    const src = `schema: dc-lab/topology@1
+name: dev-csv-test
 device_set_groups:
   leaf:
     role: tor
@@ -585,7 +586,8 @@ device_set_groups:
     });
 
     // 3. Reordering existing links in YAML keeps each link's own SKU pick
-    const srcTwoLinks = `topology: two
+    const srcTwoLinks = `schema: dc-lab/topology@1
+name: two
 device_set_groups:
   a: { role: server, count: 2, ports: { p: p{1-2} } }
   b: { role: tor, count: 2, ports: { p: p{1-2} } }
@@ -601,7 +603,8 @@ topo:
     pattern: { type: mesh, per_pair: 1 }
     cable: aec-800g
 `;
-    const srcSwappedOrder = `topology: two
+    const srcSwappedOrder = `schema: dc-lab/topology@1
+name: two
 device_set_groups:
   a: { role: server, count: 2, ports: { p: p{1-2} } }
   b: { role: tor, count: 2, ports: { p: p{1-2} } }

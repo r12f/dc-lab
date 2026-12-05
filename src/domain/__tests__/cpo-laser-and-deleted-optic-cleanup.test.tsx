@@ -184,8 +184,8 @@ describe('CPO ELSFP laser module resolution, cage heat-sink filtering, and delet
     expect(computeDcMetrics(lib, dcLookup, layout).typicalW).toBe(5392);
 
     // 7. Topo Builder BOM bills 2 switches x 8 ELSFP = 16 modules at 12 W:
-    const yaml = `topology: cpo-test
-version: 1
+    const yaml = `schema: dc-lab/topology@1
+name: cpo-test
 device_set_groups:
   t0:
     role: tor

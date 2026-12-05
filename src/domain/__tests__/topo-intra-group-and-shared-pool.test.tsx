@@ -16,8 +16,8 @@ describe('Topo Builder intra-group mesh/round-robin and cumulative shared-pool v
   const lib = new Library(SHIPPED_CATALOG, emptyProject());
 
   it('counts (n - 1) * per_pair ports per device for intra-group mesh without duplicate errors or optic overcount', () => {
-    const exactSrc = `topology: peer-mesh
-version: 1
+    const exactSrc = `schema: dc-lab/topology@1
+name: peer-mesh
 device_set_groups:
   t0:
     role: tor
@@ -64,8 +64,8 @@ topo:
   });
 
   it('renders intra-group links and rule labels on layoutDiagram and TopoDiagramView (expanded and collapsed)', () => {
-    const v = parseVirtual(`topology: peer-mesh
-version: 1
+    const v = parseVirtual(`schema: dc-lab/topology@1
+name: peer-mesh
 device_set_groups:
   t0:
     role: tor
@@ -115,8 +115,8 @@ topo:
   });
 
   it('wires intra-group round-robin as a peer ring (t0-1 -> t0-2 -> t0-3 -> t0-4 -> t0-1) instead of self-loops', () => {
-    const ring = parseVirtual(`topology: tor-ring
-version: 1
+    const ring = parseVirtual(`schema: dc-lab/topology@1
+name: tor-ring
 device_set_groups:
   t0:
     role: tor
@@ -182,8 +182,8 @@ topo:
   });
 
   it('flags cumulative port-pool overflow across multiple links while allowing disjoint filtered subsets', () => {
-    const overflow = parseVirtual(`topology: shared-pool
-version: 1
+    const overflow = parseVirtual(`schema: dc-lab/topology@1
+name: shared-pool
 device_set_groups:
   t0:
     role: tor
@@ -211,8 +211,8 @@ topo:
     expect(overflow.problems[0].message).toMatch(/t0.*up.*12 ports.*8/);
 
     // Sizing up pool to 12 ports resolves the overflow and fills every CSV port cell
-    const sized = parseVirtual(`topology: shared-pool
-version: 1
+    const sized = parseVirtual(`schema: dc-lab/topology@1
+name: shared-pool
 device_set_groups:
   t0:
     role: tor

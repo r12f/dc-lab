@@ -76,8 +76,8 @@ function assertInducedSubgraphLines(v: VirtualTopo, options: DiagramOptions): nu
 }
 
 const FOUR_SU_TOPOLOGY = [
-  'topology: four-su-fabric',
-  'version: 1',
+  'schema: dc-lab/topology@1',
+  'name: four-su-fabric',
   '',
   'device_set_groups:',
   '  server:',
@@ -309,8 +309,8 @@ describe('Topo Builder diagram: one-device partition set boxes and group caption
     const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
     // 1. Repro 1 (`pod` `48 / 16 / 16` + `plane: 8 per pod`, previously rendered `by pod › plane 8 x 3.3`):
-    const unevenPodPlanesSrc = `topology: uneven-pod-planes
-version: 1
+    const unevenPodPlanesSrc = `schema: dc-lab/topology@1
+name: uneven-pod-planes
 device_set_groups:
   t0:
     role: tor
@@ -498,7 +498,7 @@ topo:
     };
     const allMatrixTopos: VirtualTopo[] = [
       vMatrix,
-      { name: 'synthetic', groups: [syntheticZeroGroup], links: [], problems: [] },
+      { id: 'synthetic', name: 'synthetic', groups: [syntheticZeroGroup], links: [], problems: [] },
     ];
 
     const assertMatchesBruteForceCaptionOracle = (topo: VirtualTopo, g: VGroup) => {

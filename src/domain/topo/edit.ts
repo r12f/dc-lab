@@ -1,9 +1,10 @@
 import { uniqueId } from '../ids';
 import { mappingColon, parseInlineYaml, parseYaml, withoutComment, type YamlValue } from './yaml';
 import { flowYaml, renameYamlKey, setYamlIn, type EditOptions, type YamlPath } from './yaml-edit';
-import { DC_KEYS, GROUP_KEYS, LINK_KEYS, PARTITION_KEYS, POOL_KEYS } from './virtual';
+import { scanTopLevelEntries } from './source';
+import { DC_KEYS, GROUP_KEYS, LINK_KEYS, PARTITION_KEYS, POOL_KEYS, TOP_KEYS } from './virtual';
 
-export { GROUP_KEYS, LINK_KEYS };
+export { GROUP_KEYS, LINK_KEYS, TOP_KEYS };
 
 /**
  * Edits of a topology file the Topo Builder makes for its panels: each rewrites only the lines it changes (see
@@ -14,9 +15,6 @@ type Obj = { [k: string]: YamlValue };
 const isObj = (v: YamlValue | undefined): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
 const scalarStr = (v: YamlValue | undefined): string =>
   v === undefined || v === null || typeof v === 'object' ? '' : String(v);
-
-/** Top-level keys of a topology file, in the order it writes them. */
-export const TOP_KEYS = ['topology', 'version', 'dc', 'device_set_groups', 'topo', 'device_labels', 'mapping'];
 
 export type DcField =
   | 'id'
@@ -567,15 +565,21 @@ function formatMappingBlock(mapping: readonly GeneratedGroupMapping[]): string[]
 }
 
 /**
- * Writes or replaces top-level `device_labels:` and `mapping:` at the end of a topology YAML document in clean,
- * idiomatic YAML while preserving all existing comments, blank lines, and formatting above them.
+ * Writes or replaces top-level `device_labels:` and `mapping:` in a topology YAML document in clean,
+ * idiomatic YAML while preserving all existing comments, blank lines, formatting above them, and any
+ * trailing `view:` / `bom:` blocks at the end of the file.
  * Passing `undefined` for `deviceLabels` or `mapping` removes that section if present.
  */
 export function setPhysicalTopoSections(src: string, sections: PhysicalTopoSections): string {
   const eol = src.includes('\r\n') ? '\r\n' : '\n';
   const hadTrailingNewline = src.length === 0 || src.endsWith('\n');
 
-  let base = src;
+  // Preserve any trailing `view:` and `bom:` blocks verbatim at the end of the source.
+  const trailingScan = scanTopLevelEntries(src);
+  const firstTailEntry = trailingScan.entries.find((e) => e.key === 'view' || e.key === 'bom');
+  const tailSuffix = firstTailEntry ? src.slice(firstTailEntry.blockStart) : '';
+  let base = firstTailEntry ? src.slice(0, firstTailEntry.blockStart) : src;
+
   const cur = topoDoc(base);
   if (Object.hasOwn(cur, 'mapping')) {
     base = setYamlIn(base, ['mapping'], undefined, { order: TOP_KEYS });
@@ -600,6 +604,11 @@ export function setPhysicalTopoSections(src: string, sections: PhysicalTopoSecti
   for (const blk of blocks) {
     if (lines.length > 0) lines.push('');
     lines.push(...blk);
+  }
+
+  if (tailSuffix) {
+    const head = lines.length > 0 ? `${lines.join(eol)}${eol}` : '';
+    return `${head}${tailSuffix}`;
   }
 
   if (hadTrailingNewline && lines.length > 0) {

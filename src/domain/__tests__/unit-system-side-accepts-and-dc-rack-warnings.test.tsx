@@ -280,8 +280,8 @@ describe('RU/OU unit-system & SideElement Accepts invalidation across Rack Desig
     const rackDesigns = [leafOuRack];
 
     const autoTopoYaml = [
-      'topology: ou-mismatch-pod',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: ou-mismatch-pod',
       'device_set_groups:',
       '  leaf:',
       '    role: leaf',
@@ -327,7 +327,7 @@ describe('RU/OU unit-system & SideElement Accepts invalidation across Rack Desig
 
     const dialogHtml = renderToStaticMarkup(
       <GenerateLayoutDialog
-        topo={{ id: 'ou-mismatch-pod', name: 'ou-mismatch-pod', source: autoTopoYaml }}
+        topo={{ id: 'ou-mismatch-pod', source: autoTopoYaml }}
         virtual={virtualAuto}
         lib={lib}
         rackDesigns={rackDesigns}

@@ -24,7 +24,8 @@ describe('single-parent partition forest, flat splits, and range-keyed sizes', (
   const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   it('splits flat partitions independently over member order at 129,024-device scale and pairs 18 servers per rack', () => {
-    const yaml = `topology: flat-129k
+    const yaml = `schema: dc-lab/topology@1
+name: flat-129k
 dc:
   id: dc1
 device_set_groups:
@@ -130,7 +131,8 @@ topo:
   });
 
   it('draws flat finer partitions nested inside coarser ones with zero 0.0 dev sets and lines for every link', () => {
-    const yaml = `topology: flat-diagram
+    const yaml = `schema: dc-lab/topology@1
+name: flat-diagram
 device_set_groups:
   server:
     role: server

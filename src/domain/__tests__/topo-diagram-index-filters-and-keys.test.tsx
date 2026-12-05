@@ -75,8 +75,8 @@ function expectMeshDiagramMatchesExpandedSubgraph(v: VirtualTopo, options: Diagr
 
 describe('Topo Builder diagram (topo.canvas.viewport): <key>.index filters and ${<key>.index} key variables', () => {
   it('draws lines only to matching outer-partition <key>.index subsets on flat-nested multi-partition groups (su.index: 5-8 vs 1-4)', () => {
-    const makeSuIndexFilterYaml = (suIndexRange: string) => `topology: acme-su-index-filter
-version: 1
+    const makeSuIndexFilterYaml = (suIndexRange: string) => `schema: dc-lab/topology@1
+name: acme-su-index-filter
 
 device_set_groups:
   server:
@@ -166,8 +166,8 @@ topo:
   });
 
   it('filters 1-device-per-set groups accurately on <key>.index across all partition splits in topo.canvas.slice-bar', () => {
-    const v = parseVirtual(`topology: single-dev-set-filter
-version: 1
+    const v = parseVirtual(`schema: dc-lab/topology@1
+name: single-dev-set-filter
 
 device_set_groups:
   t0:
@@ -239,8 +239,8 @@ topo:
   });
 
   it('pairs ${<key>.index} link keys 1-to-1 with peer partition keys instead of drawing an all-to-all mesh', () => {
-    const v = parseVirtual(`topology: acme-su-index-key
-version: 1
+    const v = parseVirtual(`schema: dc-lab/topology@1
+name: acme-su-index-key
 
 device_set_groups:
   t0:

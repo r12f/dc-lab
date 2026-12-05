@@ -27,7 +27,7 @@ import type { Project } from '../project/types';
 import { newRack } from '../rack/types';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
 import { topoHardware } from '../topo/hardware';
-import { parseVirtual, TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
+import { parseVirtual, type Topology } from '../topo/virtual';
 import type { FileRef, FolderRef } from '../../io/file-gateway';
 import { selectItemSource } from '../../state/file-slice';
 import { useAppStore } from '../../state/store';
@@ -164,15 +164,11 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
     const layoutLoaded = newLayout('lay-loaded', 'Loaded Campus');
     const layoutNew = newLayout('lay-new', 'Unsaved Hall');
     const topoLoaded: Topology = {
-      schema: TOPOLOGY_SCHEMA,
       id: 'topo-loaded',
-      name: 'Loaded Fabric',
       source: SAMPLE_TOPOLOGY,
     };
     const topoNew: Topology = {
-      schema: TOPOLOGY_SCHEMA,
       id: 'topo-new',
-      name: 'Unsaved Pod',
       source: SAMPLE_TOPOLOGY,
     };
     const skuLoaded: ItemVariant = {
@@ -401,7 +397,6 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
             <TopoInspector
               lib={lib}
               topoId={topoLoaded.id}
-              topoName={topoLoaded.name}
               source={topoLoaded.source}
               virtual={virtual}
               hardware={hw}
@@ -547,7 +542,6 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
           <TopoInspector
             lib={lib}
             topoId={topoNew.id}
-            topoName={topoNew.name}
             source={topoNew.source}
             virtual={virtual}
             hardware={hw}
@@ -741,7 +735,6 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
             <TopoInspector
               lib={lib}
               topoId={topoLoaded.id}
-              topoName={topoLoaded.name}
               source={topoLoaded.source}
               virtual={virtual}
               hardware={hw}

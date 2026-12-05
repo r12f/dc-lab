@@ -1,6 +1,16 @@
 import { analyzeGroupPartitions, type GroupPartitionModel } from './partitions';
-import { hasMappedEndKeys, isSelfInstanceLink, keyVars, type Topology, type VGroup, type VirtualTopo, type VLink } from './virtual';
+import {
+  diagramViewsEqual,
+  pruneDiagramView,
+  setTopologyView,
+  topLevelBlockText,
+  topologyView,
+  type DiagramView,
+} from './source';
+import { hasMappedEndKeys, isSelfInstanceLink, keyVars, TOP_KEYS, type Topology, type VGroup, type VirtualTopo, type VLink } from './virtual';
 import { parseYaml, type YamlValue } from './yaml';
+
+export { diagramViewsEqual, pruneDiagramView, setTopologyView, topologyView, type DiagramView };
 import {
   drawnValues,
   matchKeyTemplate,
@@ -28,14 +38,6 @@ export interface DiagramOptions {
   partition: Record<string, string>;
   /** Show each group's port grids. */
   ports: boolean;
-}
-
-/** Per-topology view state, saved with the topology: moved and collapsed group boxes. */
-export interface DiagramView {
-  /** Group name -> offset from its laid-out position. */
-  offsets?: Record<string, { dx: number; dy: number }>;
-  /** Groups drawn as their header only. */
-  collapsed?: string[];
 }
 
 export const DEFAULT_OPTIONS: DiagramOptions = { partition: {}, ports: true };
@@ -150,30 +152,10 @@ export function renamePartitionInOptions(o: DiagramOptions, group: string, from:
   return next === cur ? o : { ...o, partition: { ...o.partition, [group]: next } };
 }
 
-const TOP_LEVEL_TOPO_KEYS = new Set([
-  'topology',
-  'version',
-  'dc',
-  'device_set_groups',
-  'topo',
-  'device_labels',
-  'mapping',
-]);
+const TOP_LEVEL_TOPO_KEYS = new Set(TOP_KEYS);
 
 function isYamlRecord(v: YamlValue | undefined): v is { [k: string]: YamlValue } {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-}
-
-function isValidOffset(v: unknown): v is { dx: number; dy: number } {
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
-  const { dx, dy } = v as { dx?: unknown; dy?: unknown };
-  return (
-    typeof dx === 'number' &&
-    typeof dy === 'number' &&
-    Number.isFinite(dx) &&
-    Number.isFinite(dy) &&
-    (dx !== 0 || dy !== 0)
-  );
 }
 
 /**
@@ -211,65 +193,6 @@ export function parseTopoGroupNames(src: string, treatMissingAsEmpty = false): s
     return undefined;
   }
   return groupNamesFromYamlValue(doc, treatMissingAsEmpty);
-}
-
-/**
- * Normalizes a `DiagramView` (filtering to `allowedGroups` when provided, dropping zero offsets and duplicate
- * `collapsed` entries, and returning `undefined` when nothing remains moved or collapsed).
- * Preserves the input `view` reference when effective contents are unchanged.
- */
-export function pruneDiagramView(
-  view: DiagramView | undefined,
-  allowedGroups?: ReadonlySet<string>,
-): DiagramView | undefined {
-  if (!view) return undefined;
-
-  const rawOffsets =
-    view.offsets && typeof view.offsets === 'object' && !Array.isArray(view.offsets) ? view.offsets : undefined;
-  let offsetsChanged = view.offsets !== undefined && rawOffsets === undefined;
-  const nextOffsets: Record<string, { dx: number; dy: number }> = {};
-  let offsetCount = 0;
-  if (rawOffsets) {
-    for (const [k, off] of Object.entries(rawOffsets)) {
-      if ((allowedGroups && !allowedGroups.has(k)) || !isValidOffset(off)) {
-        offsetsChanged = true;
-        continue;
-      }
-      nextOffsets[k] = off;
-      offsetCount += 1;
-    }
-    if (offsetCount === 0) offsetsChanged = true;
-  }
-
-  const rawCollapsed = Array.isArray(view.collapsed) ? view.collapsed : undefined;
-  let collapsedChanged = view.collapsed !== undefined && rawCollapsed === undefined;
-  const nextCollapsed: string[] = [];
-  if (rawCollapsed) {
-    const seen = new Set<string>();
-    for (const k of rawCollapsed) {
-      if (typeof k !== 'string' || seen.has(k) || (allowedGroups && !allowedGroups.has(k))) {
-        collapsedChanged = true;
-        continue;
-      }
-      seen.add(k);
-      nextCollapsed.push(k);
-    }
-    if (nextCollapsed.length === 0) collapsedChanged = true;
-  }
-
-  if (offsetCount === 0 && nextCollapsed.length === 0) {
-    return undefined;
-  }
-
-  const extraViewKeys = Object.keys(view).some((k) => k !== 'offsets' && k !== 'collapsed');
-  if (!offsetsChanged && !collapsedChanged && !extraViewKeys) {
-    return view;
-  }
-
-  return {
-    ...(offsetCount > 0 ? { offsets: offsetsChanged ? nextOffsets : rawOffsets! } : {}),
-    ...(nextCollapsed.length > 0 ? { collapsed: collapsedChanged ? nextCollapsed : rawCollapsed! } : {}),
-  };
 }
 
 function renameGroupInView(view: DiagramView | undefined, from: string, to: string): DiagramView | undefined {
@@ -313,46 +236,43 @@ export function reconcileDiagramView(
   return pruneDiagramView(afterRename, liveGroups ? new Set(liveGroups) : undefined);
 }
 
-/** Structural equality for normalized `DiagramView` values. */
-export function diagramViewsEqual(a: DiagramView | undefined, b: DiagramView | undefined): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  const aCol = a.collapsed ?? [];
-  const bCol = b.collapsed ?? [];
-  if (aCol.length !== bCol.length) return false;
-  for (let i = 0; i < aCol.length; i++) {
-    if (aCol[i] !== bCol[i]) return false;
+function cleanTopologyShape(t: Topology, nextSource: string): Topology {
+  if (
+    nextSource === t.source &&
+    Object.keys(t).length === 2 &&
+    Object.hasOwn(t, 'id') &&
+    Object.hasOwn(t, 'source')
+  ) {
+    return t;
   }
-  const aOff = a.offsets;
-  const bOff = b.offsets;
-  if (aOff === bOff) return true;
-  const aKeys = aOff ? Object.keys(aOff) : [];
-  const bKeys = bOff ? Object.keys(bOff) : [];
-  if (aKeys.length !== bKeys.length) return false;
-  for (const k of aKeys) {
-    if (!bOff || !Object.hasOwn(bOff, k)) return false;
-    const va = aOff![k];
-    const vb = bOff[k];
-    if (va.dx !== vb.dx || va.dy !== vb.dy) return false;
+  const clean: Topology = { id: t.id, source: nextSource };
+  for (const sym of Object.getOwnPropertySymbols(t)) {
+    (clean as unknown as Record<symbol, unknown>)[sym] = (t as unknown as Record<symbol, unknown>)[sym];
   }
-  return true;
+  return clean;
 }
 
-/** Normalizes a `Topology`'s `view` against its YAML `device_set_groups`, omitting `view` when empty. */
+/** Normalizes a `Topology`'s `view:` block in `source` against its YAML `device_set_groups`, removing `view:` when empty. */
 export function normalizeTopology(t: Topology, prevSource?: string): Topology {
+  const curView = topologyView(t.source);
+  if (!curView) {
+    return cleanTopologyShape(t, t.source);
+  }
+  if (
+    typeof prevSource === 'string' &&
+    topLevelBlockText(t.source, 'view') !== topLevelBlockText(prevSource, 'view')
+  ) {
+    // Either `view:` was already written via `setTopologyView` or is being edited directly in the YAML editor.
+    return cleanTopologyShape(t, t.source);
+  }
   const nextView = reconcileDiagramView(
-    t.view,
+    curView,
     t.source,
     undefined,
     typeof prevSource === 'string' ? prevSource : undefined,
   );
-  if (nextView === undefined) {
-    if (!Object.hasOwn(t, 'view')) return t;
-    const { view: _prevView, ...rest } = t;
-    void _prevView;
-    return rest;
-  }
-  return nextView === t.view ? t : { ...t, view: nextView };
+  const nextSource = diagramViewsEqual(curView, nextView) ? t.source : setTopologyView(t.source, nextView);
+  return cleanTopologyShape(t, nextSource);
 }
 
 /**

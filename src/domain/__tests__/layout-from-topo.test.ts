@@ -193,8 +193,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
 
     const yaml = [
-      'topology: hundred-servers',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: hundred-servers',
       'dc:',
       '  id: hall1',
       'device_set_groups:',
@@ -267,8 +267,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const lookupA: DesignLookup = (id) => designsA.find((d) => d.id === id);
 
     const yamlA = [
-      'topology: colocated-pod',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: colocated-pod',
       'device_set_groups:',
       '  server:',
       '    role: server',
@@ -353,8 +353,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const lookupB: DesignLookup = (id) => designsB.find((d) => d.id === id);
 
     const yamlB = [
-      'topology: shared-switch-rack',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: shared-switch-rack',
       'device_set_groups:',
       '  t0:',
       '    role: switch',
@@ -409,8 +409,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
     // 1. Multi-SU 3-tier Pod + Spine (`8` SUs × (`4` server racks + `1` T0 rack) + `4` T1 spine racks = `44` racks)
     const pod3TierYaml = [
-      'topology: pod-8su-3tier',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: pod-8su-3tier',
       'dc:',
       '  id: dc-pod',
       '  row_blocks: 2',
@@ -485,8 +485,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
     // 2. Multi-SU 2-tier Pod (`8` SUs × (`4` server racks + `1` T0 rack), single row block `rowBlocks: 1`)
     const pod2TierYaml = [
-      'topology: pod-8su-2tier',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: pod-8su-2tier',
       'dc:',
       '  row_blocks: 1',
       '  rows_per_block: 8',
@@ -549,8 +549,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const slLookup: DesignLookup = (id) => slDesigns.find((d) => d.id === id);
 
     const spineLeafYaml = [
-      'topology: pure-spine-leaf',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: pure-spine-leaf',
       'dc:',
       '  row_blocks: 1',
       '  rows_per_block: 5',
@@ -606,8 +606,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const designs = [srvRack];
 
     const yaml = [
-      'topology: edge-warnings',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: edge-warnings',
       'device_set_groups:',
       '  server:',
       '    role: server',
@@ -639,8 +639,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const swRack = makeSwitchRackDesign('sw-pwr-rack', 'Switch Power Rack', 'SWP', 4);
     const powerTopo = parseVirtual(
       [
-        'topology: power-overflow-check',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: power-overflow-check',
         'device_set_groups:',
         '  t0: { role: tor, count: 8, device_type: switch-64x800g-osfp, ports: { up: osfp{1-4} } }',
         'topo: []',
@@ -865,8 +865,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const closLookup: DesignLookup = (id) => closDesigns.find((d) => d.id === id);
 
     const clos4Yaml = [
-      'topology: clos-4tier',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: clos-4tier',
       'device_set_groups:',
       '  server:',
       '    role: server',
@@ -986,8 +986,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const pwrLookup: DesignLookup = (id) => pwrDesigns.find((d) => d.id === id);
 
     const busbarTopo = parseVirtual([
-      'topology: busbar-test',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: busbar-test',
       'device_set_groups:',
       '  server:',
       '    role: server',
@@ -1016,8 +1016,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const rackDesigns = [srvRack, torRack, spineRack];
 
     const canonicalSource = [
-      'topology: canonical-pod',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: canonical-pod',
       'device_set_groups:',
       '  server:',
       '    role: server',
@@ -1060,7 +1060,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     ].join('\n');
 
     const arbitrarySource = canonicalSource
-      .replace('topology: canonical-pod', 'topology: arbitrary-names')
+      .replace('name: canonical-pod', 'name: arbitrary-names')
       .replace('  server:', '  alpha:')
       .replace('  t0:', '  beta:')
       .replace('  t1:', '  gamma:')
@@ -1117,8 +1117,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
       (_, idx) => `      - { from: "${idx + 1}", to: "${32 - idx}" }`,
     );
     const source320 = [
-      'topology: scale-320-racks',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: scale-320-racks',
       'device_set_groups:',
       '  server:',
       '    role: server',
@@ -1247,8 +1247,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     // all connect heavily to 1 x 2-tile air switch rack (`tileWidth = 2`, `needsCdu = false`).
     // Placing the 2-tile switch rack in the interior of the row strictly minimizes `estimateRackPairLengthM` over placing it at either end.
     const heteroRowSource = [
-      'topology: hetero-inrow',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: hetero-inrow',
       'dc:',
       '  row_blocks: 1',
       '  rows_per_block: 1',
@@ -1340,8 +1340,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const spineFull = makeSwitchRackDesign('sp-1t', 'Spine 1T', 'SP', 4, 'network-48ru-600');
     const partialDesigns = [liquidCompute, spineFull, cduSidecar];
     const partialSource = [
-      'topology: partial-row-offset',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: partial-row-offset',
       'dc:',
       '  row_blocks: 1',
       '  rows_per_block: 2',
@@ -1652,8 +1652,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const lookup1: DesignLookup = (id) => designs1.find((d) => d.id === id);
     const topo1Unit = parseVirtual(
       [
-        'topology: row-scale-1unit',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: row-scale-1unit',
         'dc:',
         '  row_blocks: 1',
         '  rows_per_block: 1',
@@ -1722,8 +1722,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const lookup2: DesignLookup = (id) => designs2.find((d) => d.id === id);
     const topo2Unit = parseVirtual(
       [
-        'topology: row-scale-2unit',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: row-scale-2unit',
         'dc:',
         '  row_blocks: 1',
         '  rows_per_block: 1',
@@ -1781,8 +1781,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const lookupLocal: DesignLookup = (id) => designsLocal.find((d) => d.id === id);
     const topoLocal = parseVirtual(
       [
-        'topology: local-cdu-3unit',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: local-cdu-3unit',
         'dc:',
         '  row_blocks: 1',
         '  rows_per_block: 1',
@@ -1836,8 +1836,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     // 1. Multi-row stamps (`4` pods, each `8` SRV racks + `2` TOR racks = `10` tiles; `tiles_per_row: 5` -> `S = 2` rows/pod)
     //    plus `1` Core row (`4` core racks) = `9` rows total (`R05` is Core; Pods 0..1 in `R01..R04`, Pods 2..3 in `R06..R09`).
     const multiRowPodYaml = [
-      'topology: multi-row-stamp',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: multi-row-stamp',
       'dc:',
       '  row_blocks: 1',
       '  rows_per_block: 9',
@@ -1948,8 +1948,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
     // 3. Multi-block 2-tier topology (no core tier, `4` blocks × `2` rows/block = `8` pods): all 8 pod rows across blocks are identical!
     const twoTierMultiBlockYaml = [
-      'topology: two-tier-multiblock',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: two-tier-multiblock',
       'dc:',
       '  row_blocks: 4',
       '  rows_per_block: 2',
@@ -1993,8 +1993,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
     // 4. Uneven `sizes` pods (`xl_1: 64, sm_1: 32, xl_2: 64, sm_2: 32`): isomorphic pods group by signature and repeat identical templates.
     const unevenYaml = [
-      'topology: uneven-pods',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: uneven-pods',
       'dc:',
       '  row_blocks: 1',
       '  rows_per_block: 4',
@@ -2061,8 +2061,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
 
     const wideEndsSource = [
-      'topology: acme-wide-row',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-wide-row',
       'dc:',
       '  tiles_per_row: 20',
       '  row_power_kw: 400',
@@ -2219,8 +2219,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
     const bb3PodTopo = parseVirtual(
       [
-        'topology: acme-3pod-busbar',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: acme-3pod-busbar',
         'dc:',
         '  row_blocks: 1',
         '  rows_per_block: 1',
@@ -2267,8 +2267,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     // with `row_position: ends` provisions 2 CDUs + 2 Power sidecars per row (4 + 4 total, not 8 + 8) and pins ToRs to [0, 1] and [10, 11].
     const bb8PodAutoTopo = parseVirtual(
       [
-        'topology: acme-8pod-busbar-auto',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: acme-8pod-busbar-auto',
         'device_set_groups:',
         '  server:',
         '    role: server',
@@ -2374,8 +2374,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     // 1. Intra-group ring (`acme-torus-ring`): 8 switches in 8 separate racks, `per_pair: 2` with `2xDR4+` (`2` MPO-12 cables/link = 32 cables).
     //    Partial row `R02` (`2/6 tiles`) centers at `R02-03, R02-04` because cross-rack ring edges exist.
     const ringSource = [
-      'topology: acme-torus-ring',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-torus-ring',
       'dc:',
       '  tiles_per_row: 6',
       'device_set_groups:',
@@ -2433,8 +2433,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     // 2. Partitioned 2D torus (`4 × 4 = 16` switches packed `2` per `Dual Switch Rack` = `8` racks) + intra-group
     //    non-self-instance `round-robin` (keyed `from` over unkeyed same-group `to` skipping `peer === from`):
     const torus2dSource = [
-      'topology: acme-2d-torus',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-2d-torus',
       'device_set_groups:',
       '  grid:',
       '    role: switch',
@@ -2487,8 +2487,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     // Degenerate 1-member intra-group ring emits 0 cables (`inRackCables = 0`, `crossRackCables = 0`).
     const singletonRingTopo = parseVirtual(
       [
-        'topology: singleton-ring',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: singleton-ring',
         'device_set_groups:',
         '  solo:',
         '    role: switch',
@@ -2513,8 +2513,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     //    `plane 1` (`t1-1, t1-2`) pairs with `t2-1, t2-2`, and `plane 2` (`t1-3, t1-4`) advances cursor to `t2-3, t2-4`
     //    inside the same co-located racks -> `crossRackCables = 0`, `inRackCables = 4`, `averageCableLengthM = 0`.
     const planeRrSource = [
-      'topology: acme-plane-rr',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-plane-rr',
       'device_set_groups:',
       '  t1:',
       '    role: leaf',
@@ -2565,8 +2565,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     //    Pods 1..2 (`4` switches) pair with `spine[0..3]` (spine chunk 0) and Pods 3..4 (`4` switches) advance `rrCursor`
     //    to `spine[4..7]` (spine chunk 1), giving both spine row chunks exact incident link weight and cable-length parity.
     const zoneRrSource = [
-      'topology: zone-rr-placement',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: zone-rr-placement',
       'dc:',
       '  row_blocks: 4',
       '  rows_per_block: 2',
@@ -2635,8 +2635,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
         : `{ key: rack, count: ${opts.suCount * 14} }`;
       const rackKey = opts.chained ? '"${su}-${rack}"' : '"${rack}"';
       return [
-        `topology: ${opts.name}`,
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        `name: ${opts.name}`,
         opts.dcHeader,
         'device_set_groups:',
         '  server:',
@@ -2834,7 +2834,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
       // Warm up V8 JIT on a fresh VirtualTopo before collecting 5 cold WeakMap-miss samples.
       synthesizeDcLayoutFromTopo({
-        topo: parseVirtual(base512.replace('topology: repro-512su', 'topology: repro-512su-warmup')),
+        topo: parseVirtual(base512.replace('name: repro-512su', 'name: repro-512su-warmup')),
         rackDesigns: railProject.rackDesigns,
         lib: railLib,
       });
@@ -2846,7 +2846,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       let res512!: ReturnType<typeof synthesizeDcLayoutFromTopo>;
 
       for (let s = 0; s < 5; s++) {
-        topo512 = parseVirtual(base512.replace('topology: repro-512su', `topology: repro-512su-sample-${s}`));
+        topo512 = parseVirtual(base512.replace('name: repro-512su', `name: repro-512su-sample-${s}`));
         const refBefore = measureRefCpuMs();
         const timed = cpuNowMs(() => {
           res512 = synthesizeDcLayoutFromTopo({
@@ -2972,8 +2972,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     //    - Unpartitioned co-located `mgmt` (`partitions: []`) sharing podded compute racks;
     //    - Range-keyed uneven `sizes` flat split (`"1-3": 36, "4": 18` + `rack: 7`) + 3-level `per` chain (`region -> su -> plane`).
     const reversedFlatYaml = [
-      'topology: reversed-flat-order',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: reversed-flat-order',
       'dc: { id: dc1, tiles_per_row: 40, row_power_kw: 1800 }',
       'device_set_groups:',
       '  mgmt:',
@@ -3034,8 +3034,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
     // Unpartitioned co-located `mgmt` (`count: 56`, no partitions) in podded `nvl72-800g-compute-rack`.
     const unpartMgmtYaml = [
-      'topology: unpartitioned-colocated-mgmt',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: unpartitioned-colocated-mgmt',
       'dc: { id: dc1, tiles_per_row: 40, row_power_kw: 1800 }',
       'device_set_groups:',
       '  server:',
@@ -3087,8 +3087,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
     // Range-keyed uneven `sizes` flat split + 3-level `per` chain (`region -> su -> plane`).
     const rangeAnd3ChainYaml = [
-      'topology: range-sizes-and-3chain',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: range-sizes-and-3chain',
       'dc: { id: dc1, tiles_per_row: 20, row_power_kw: 1800 }',
       'device_set_groups:',
       '  server:',
@@ -3567,8 +3567,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     // Part B: 1-row-stamp `129,024`-server `31`-colo variant on `4 × 8` (31 populated colos + 1 empty corner colo room)
     // and `4 × 6` (`needs 31 colos, the DC has 24 (4 × 6)`).
     const refYaml = [
-      'topology: rail-32plane-512su-8x100g',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: rail-32plane-512su-8x100g',
       'dc:',
       '  id: dc1',
       '  colo_rows: 4',
@@ -3787,8 +3787,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
 
     const baseYaml = [
-      'topology: compat-check',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: compat-check',
       'dc:',
       '  id: dc1',
       '  row_blocks: 1',
@@ -3880,8 +3880,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const multiTierLookup: DesignLookup = (id) => multiTierDesigns.find((d) => d.id === id);
     const threeTierGridTopo = parseVirtual(
       [
-        'topology: three-tier-grid',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: three-tier-grid',
         'dc:',
         '  colo_rows: 1',
         '  colo_columns: 3',
@@ -3947,8 +3947,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const lookup: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
 
     const closYaml = [
-      'topology: acme-clos',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-clos',
       'dc:',
       '  colo_rows: 1',
       '  colo_columns: 2',
@@ -4083,8 +4083,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     // Explicit `rack_design` (or `groupRackDesignOverrides`) on `t0` — even when `t1` is declared BEFORE `t0` and rackDesigns are reversed —
     // still maps `t1` to unclaimed `acme-spine-rack`.
     const reversedYamlPinned = [
-      'topology: acme-clos-reversed',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-clos-reversed',
       'dc:',
       '  colo_rows: 1',
       '  colo_columns: 2',
@@ -4176,8 +4176,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const leafSwRack = makeSwitchRackDesign('leaf-sw', 'Leaf Switch Rack', 'LSW', 4, 'network-42ru-600');
     const specTopo = parseVirtual(
       [
-        'topology: role-specificity',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: role-specificity',
         'device_set_groups:',
         '  t0: { role: switch, count: 8, device_type: switch-64x800g-osfp, ports: { up: osfp{1-2} } }',
         '  t1: { role: core, count: 2, device_type: switch-64x800g-osfp, ports: { down: osfp{1-8} } }',
@@ -4207,8 +4207,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const upperRack = makeSwitchRackDesign('upper-rack', 'Fabric Rack', 'FAB', 2, 'network-42ru-600');
     const convTopo = parseVirtual(
       [
-        'topology: converged-pod',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: converged-pod',
         'device_set_groups:',
         '  t0: { role: tor, count: 4, device_type: switch-64x800g-osfp, ports: { down: osfp{1-8}, up: osfp{9-10} } }',
         '  t1: { role: leaf, count: 2, device_type: switch-64x800g-osfp, ports: { down: osfp{1-4} } }',
@@ -4235,8 +4235,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const spineRack8 = makeSwitchRackDesign('spn-8', 'Acme Spine Rack', 'SPN', 8, 'network-48ru-600');
     const threeTierTopo = parseVirtual(
       [
-        'topology: three-tier-two-racks',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: three-tier-two-racks',
         'device_set_groups:',
         '  t0: { role: tor, count: 8, device_type: switch-64x800g-osfp, ports: { up: osfp{1-4} } }',
         '  t1: { role: leaf, count: 4, device_type: switch-64x800g-osfp, ports: { down: osfp{1-8}, up: osfp{9-12} } }',
@@ -4319,8 +4319,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
     // 1. 2-tier structured-cabling topology (`(t0, fh0)` and `(t1, fh1)` sharing `Acme Switch Rack`):
     const structuredYaml = [
-      'topology: acme-structured-fabric',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-structured-fabric',
       'device_set_groups:',
       '  t0:',
       '    role: tor',
@@ -4470,8 +4470,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     // 2. Cross-`device_type` inter-tier bridge (`t0 -> fh0 -> t1 -> fh1 -> t2` where `fh0 -> t1` and `fh1 -> t2` are mesh trunks):
     //    keeps `(t0, fh0)` and `(t1, fh1)` paired in 2-rack bundles while placing excess `t2` in dedicated racks.
     const bridgedYaml = [
-      'topology: acme-bridged-tiers',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-bridged-tiers',
       'device_set_groups:',
       '  t0:  { role: tor,         count: 2, device_type: switch-32x400g-qsfpdd,       ports: { up:    { ports: "p{1-4}", optic: qsfpdd-400g-dr4 } } }',
       '  fh0: { role: patch-panel, count: 2, device_type: fiber-housing-2ru-96xmpo8,   ports: { front: "fc1/{1-4}", rear: "rc1/{1-4}" } }',
@@ -4516,8 +4516,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const quadDesigns = [quadSwitchRack];
     const quadLookup: DesignLookup = (id) => quadDesigns.find((d) => d.id === id);
     const quadYaml = [
-      'topology: acme-quad-structured',
-      'version: 1',
+      'schema: dc-lab/topology@1',
+      'name: acme-quad-structured',
       'device_set_groups:',
       '  t0:',
       '    role: tor',

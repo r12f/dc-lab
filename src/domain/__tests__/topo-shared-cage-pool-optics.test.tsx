@@ -85,8 +85,8 @@ describe('Topo Builder shared-cage breakout pools', () => {
   const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), variants: [dr4Sku, fr4Sku] });
 
   it('counts inherited shared-cage transceivers on an earlier pool and preserves them on a later pool when an earlier pool is incompatible or partially un-opted', () => {
-    const stripedPodUnsetDown = `topology: acme-pod
-version: 1
+    const stripedPodUnsetDown = `schema: dc-lab/topology@1
+name: acme-pod
 device_set_groups:
   server:
     role: server
@@ -283,8 +283,8 @@ topo:
   });
 
   it('flags conflicting transceivers on shared physical cages and excludes conflicting optics and cables from BOM and CSV exports', () => {
-    const conflictingYaml = `topology: acme-pod
-version: 1
+    const conflictingYaml = `schema: dc-lab/topology@1
+name: acme-pod
 device_set_groups:
   server:
     role: server
@@ -507,8 +507,8 @@ topo:
   });
 
   it('inherits valid shared-cage transceivers on optic-less sibling breakout pools for links, Link BOM, and CSV exports, and filters Pool optic choices by breakout mode and any sibling cage owner', () => {
-    const stripedPodYaml = `topology: acme-striped-pod
-version: 1
+    const stripedPodYaml = `schema: dc-lab/topology@1
+name: acme-striped-pod
 
 device_set_groups:
   server:
@@ -778,8 +778,8 @@ topo:
   });
 
   it('bills all occupied shared-cage transceivers and displays inherited pool optics when an un-opted sibling breakout pool uses more cages than the opted pool', () => {
-    const oversubPodYaml = `topology: acme-oversub-pod
-version: 1
+    const oversubPodYaml = `schema: dc-lab/topology@1
+name: acme-oversub-pod
 
 device_set_groups:
   server:

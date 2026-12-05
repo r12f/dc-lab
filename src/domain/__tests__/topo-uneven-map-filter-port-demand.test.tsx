@@ -29,8 +29,8 @@ describe('Topo Builder per-device link port demand on uneven sizes, map, and fil
   const lib = new Library(SHIPPED_CATALOG, emptyProject());
 
   it('Repro A: round-robin onto uneven sizes flags undersized tail spine pool and counts <= 4 ports/cages/optics when sized', () => {
-    const makeUnevenRrYaml = (spinePool: string) => `topology: acme-uneven-rr
-version: 1
+    const makeUnevenRrYaml = (spinePool: string) => `schema: dc-lab/topology@1
+name: acme-uneven-rr
 
 device_set_groups:
   leaf:
@@ -156,8 +156,8 @@ topo:
   });
 
   it('Repro B: map consolidating uneven tail sets validates exact 8-port pool and bills 32 optics (never 2x 48)', () => {
-    const makeUnevenMapYaml = (t1Pool: string) => `topology: acme-uneven-map
-version: 1
+    const makeUnevenMapYaml = (t1Pool: string) => `schema: dc-lab/topology@1
+name: acme-uneven-map
 
 device_set_groups:
   t0:
@@ -262,7 +262,8 @@ topo:
     const scenarios: { label: string; yaml: string }[] = [
       {
         label: 'to filter excludes larger unpaired uneven from set on mesh',
-        yaml: `topology: filter-excludes-large-from
+        yaml: `schema: dc-lab/topology@1
+name: filter-excludes-large-from
 device_set_groups:
   t0:
     role: tor
@@ -290,7 +291,8 @@ topo:
       },
       {
         label: 'from filter excludes larger unpaired uneven to set on mesh',
-        yaml: `topology: filter-excludes-large-to
+        yaml: `schema: dc-lab/topology@1
+name: filter-excludes-large-to
 device_set_groups:
   t0:
     role: tor
@@ -315,7 +317,8 @@ topo:
       },
       {
         label: 'mapped round-robin consolidating uneven from sets onto uneven to sets + mapped fan-out',
-        yaml: `topology: mapped-rr-and-fanout
+        yaml: `schema: dc-lab/topology@1
+name: mapped-rr-and-fanout
 device_set_groups:
   src:
     role: tor
@@ -352,7 +355,8 @@ topo:
       },
       {
         label: 'unkeyed from -> keyed uneven to round-robin uses min destination set size',
-        yaml: `topology: unkeyed-to-uneven-rr
+        yaml: `schema: dc-lab/topology@1
+name: unkeyed-to-uneven-rr
 device_set_groups:
   spine:
     role: spine
@@ -375,7 +379,8 @@ topo:
       },
       {
         label: 'complementary uneven multi-link shared pool and disjoint mapped multi-link shared pool',
-        yaml: `topology: complementary-shared-pools
+        yaml: `schema: dc-lab/topology@1
+name: complementary-shared-pools
 device_set_groups:
   a:
     role: leaf
@@ -439,7 +444,8 @@ topo:
       },
       {
         label: 'intra-group uneven mesh and mapped cross-plane shared pool',
-        yaml: `topology: intra-uneven-and-mapped
+        yaml: `schema: dc-lab/topology@1
+name: intra-uneven-and-mapped
 device_set_groups:
   peer_grp:
     role: tor

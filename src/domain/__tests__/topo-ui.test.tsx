@@ -5,7 +5,7 @@ import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject, type Project } from '../project/types';
 import type { ItemVariant } from '../items/types';
-import { TOPOLOGY_SCHEMA, parseVirtual } from '../topo/virtual';
+import { parseVirtual, setTopologyName } from '../topo/virtual';
 import { topoHardware } from '../topo/hardware';
 import { setDcId, setGroupField, setLinkField } from '../topo/edit';
 import { estimateTopoBom, linkPickKey, withTopoBomPick, type TopoBomSettings } from '../topo/bom';
@@ -124,7 +124,8 @@ describe('Topo Builder UI: DC/device ID hints, link cable picker, and unified De
     const prevProject = initial.project;
     const prevSelected = initial.selected;
     try {
-      const badIdSource = `topology: pod-alpha
+      const badIdSource = `schema: dc-lab/topology@1
+name: pod-alpha
 dc:
   id: dc-east
 device_set_groups:
@@ -145,10 +146,8 @@ device_set_groups:
         ...emptyProject(),
         topologies: [
           {
-            schema: TOPOLOGY_SCHEMA,
             id: 'topo-test',
-            name: 'Pod Alpha',
-            source: badIdSource,
+            source: setTopologyName(badIdSource, 'Pod Alpha'),
           },
         ],
       };
@@ -163,7 +162,7 @@ device_set_groups:
       expect(metaMatch![1]).not.toContain('aria-label="DC id"');
       expect(html).toContain('<h3>DC spec</h3>');
       expect(html).toContain('aria-label="DC id"');
-      expect(html).toContain('placeholder="pod-alpha"');
+      expect(html).toContain('placeholder="topo-test"');
       expect(html).toContain('value="dc-east"');
       // Both deviceIdProblems surface immediately in TopoEditor's problem list.
       expect(html).toContain('group g1: duplicate device id &quot;fixed-id&quot;');
@@ -289,7 +288,7 @@ device_set_groups:
       const unmatchedSrc = setGroupField(unclosedSrc, 't1', ['id_format'], 'leaf-device.index}');
       const nextProject: Project = {
         ...emptyProject(),
-        topologies: [{ schema: TOPOLOGY_SCHEMA, id: 'topo-malformed', name: 'Malformed', source: unmatchedSrc }],
+        topologies: [{ id: 'topo-malformed', source: setTopologyName(unmatchedSrc, 'Malformed') }],
       };
       const nextSelected = { ...prevSelected, topo: 'topo-malformed' };
       Object.assign(initial, { project: nextProject, selected: nextSelected });
@@ -305,7 +304,8 @@ device_set_groups:
   });
 
   it('renders LinkPanel Cable picker with compatible cables, incompatible/unknown fallbacks, and rewrites YAML in place', () => {
-    const baseSrc = `topology: link-cable-ui
+    const baseSrc = `schema: dc-lab/topology@1
+name: link-cable-ui
 device_set_groups:
   leaf:
     role: leaf
@@ -397,7 +397,8 @@ topo:
     // 608 total links across 4 link specs:
     // - srv-be & srv-fe share `mpo12-smf` with independent per-link PNs
     // - be-spine & east-west share `aec-800g` initially with `east-west` unset (`no cable`), then set via inline `<select>`
-    const initialSrc = `topology: cluster-su
+    const initialSrc = `schema: dc-lab/topology@1
+name: cluster-su
 dc:
   id: dc9
 device_set_groups:
@@ -698,7 +699,7 @@ topo:
           lib={lib}
           topo={vBadCable}
           hardware={topoHardware(lib, vBadCable)}
-          source={'topology: broken\ntopo: [ { unclosed\n'}
+          source={'schema: dc-lab/topology@1\nname: broken\ntopo: [ { unclosed\n'}
           settings={{}}
           filename="broken"
           height={260}
@@ -710,7 +711,7 @@ topo:
       expect(brokenHtml).toContain('ghost-cable (unknown)');
 
       // 8. Empty `topo:` renders `"No links defined."` and disables `Export Connections CSV`.
-      const emptyTopo = parseVirtual('topology: empty\ndevice_set_groups:\n  a: { role: compute, count: 2, ports: { p: e1 } }\n');
+      const emptyTopo = parseVirtual('schema: dc-lab/topology@1\nname: empty\ndevice_set_groups:\n  a: { role: compute, count: 2, ports: { p: e1 } }\n');
       const emptyHtml = renderToStaticMarkup(
         <TopoBomPane
           lib={lib}
@@ -726,7 +727,8 @@ topo:
 
       // 9. `server-t0` 4x4 cross-fanout UI check across `LinkPanel` + `Link BOM` + `Export Connections CSV`:
       //    offers only `mpo8-4x4-shuffle-smf`, marks `mpo8-smf` `(incompatible)` with `Qty = 0`, and exports blank `Cable` / `Cable PN`.
-      const fanout4x4Src = `topology: shuffle-pod
+      const fanout4x4Src = `schema: dc-lab/topology@1
+name: shuffle-pod
 device_set_groups:
   server:
     role: server

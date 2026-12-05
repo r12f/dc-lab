@@ -18,7 +18,7 @@ import {
   type GeneratedGroupMapping,
 } from '../topo/edit';
 import { hardwareProblems, rackDesignProblems, topoHardware } from '../topo/hardware';
-import { DC_KEYS, GROUP_KEYS, TOPOLOGY_SCHEMA, parseVirtual, type DcSpec } from '../topo/virtual';
+import { DC_KEYS, GROUP_KEYS, parseVirtual, type DcSpec } from '../topo/virtual';
 import {
   TopoInspector,
   compatibleGroupRackDesigns,
@@ -31,8 +31,8 @@ import { useAppStore } from '../../state/store';
 const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
 const COMMENTED_TOPO = `# Cluster header comment
-topology: pod-east
-version: 1
+schema: dc-lab/topology@1
+name: pod-east
 
 # Group definitions
 device_set_groups:
@@ -94,7 +94,8 @@ describe('Topo Builder dc floorplan spec, group rack_design, physical YAML write
     expect(noDc.problems).toEqual([]);
     expect(noDc.dc).toBeUndefined();
 
-    const legacyDcYaml = `topology: hall-1
+    const legacyDcYaml = `schema: dc-lab/topology@1
+name: hall-1
 dc:
   id: dc-west-1
   row_blocks: 2
@@ -117,7 +118,8 @@ device_set_groups:
     expect(Object.hasOwn(legacyParsed.dc!, 'coloColumns')).toBe(false);
     expect(Object.hasOwn(legacyParsed.dc!, 'coloPowerKw')).toBe(false);
 
-    const fullDcYaml = `topology: dc-campus
+    const fullDcYaml = `schema: dc-lab/topology@1
+name: dc-campus
 dc:
   id: dc-west-1
   colo_rows: 4
@@ -496,7 +498,7 @@ device_set_groups:
     expect(s).toBe(COMMENTED_TOPO);
 
     // Flow `dc: { ... }` maps also insert and clear `colo_rows` / `colo_columns` / `colo_power_kw` in `DC_KEYS` order:
-    const flowBase = `topology: pod-flow\ndc: { id: dc1, row_blocks: 4, tiles_per_row: 40 }\ndevice_set_groups:\n  a: { role: tor, count: 1, ports: { p: e1 } }\n`;
+    const flowBase = `schema: dc-lab/topology@1\nname: pod-flow\ndc: { id: dc1, row_blocks: 4, tiles_per_row: 40 }\ndevice_set_groups:\n  a: { role: tor, count: 1, ports: { p: e1 } }\n`;
     let flowEdited = setDcField(flowBase, 'colo_power_kw', 30000);
     flowEdited = setDcField(flowEdited, 'colo_columns', 8);
     flowEdited = setDcField(flowEdited, 'colo_rows', 4);
@@ -665,9 +667,7 @@ device_set_groups:
         rackDesigns: allDesigns,
         topologies: [
           {
-            schema: TOPOLOGY_SCHEMA,
             id: 'pod-east',
-            name: 'Pod East',
             source: topoSrc,
           },
         ],
@@ -1119,16 +1119,16 @@ device_set_groups:
     doc.body.appendChild(container);
     const root = createRoot(container as unknown as Element);
 
-    let liveSource = COMMENTED_TOPO.replace(/^topology: pod-east$/m, '');
+    let liveSource = COMMENTED_TOPO;
     let liveSel: TopoSelection | undefined = undefined;
 
     const renderNow = () => {
-      const v = parseVirtual(liveSource);
+      const v = parseVirtual(liveSource, 'fallback-topo-id');
       const hw = topoHardware(lib, v);
       root.render(
         <TopoInspector
           lib={lib}
-          topoName="Fallback Topo Name"
+          topoId="fallback-topo-id"
           source={liveSource}
           virtual={v}
           hardware={hw}
@@ -1148,10 +1148,10 @@ device_set_groups:
     try {
       act(() => renderNow());
 
-      // 1. Idle state (`selection === undefined`) shows `DC spec`, placeholder falls back to `topoName` when `virtual.name` is empty:
+      // 1. Idle state (`selection === undefined`) shows `DC spec`, placeholder falls back to topology `id`:
       const dcIdInput = () => container.queryAll((el) => el.getAttribute('aria-label') === 'DC id')[0]!;
       expect(container.textContent).toContain('DC spec');
-      expect(dcIdInput().getAttribute('placeholder')).toBe('Fallback Topo Name');
+      expect(dcIdInput().getAttribute('placeholder')).toBe('fallback-topo-id');
 
       const nativeValueSetter = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!;
       const commitDraft = (ariaLabel: string, nextVal: string) => {

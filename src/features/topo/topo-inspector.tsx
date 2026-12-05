@@ -520,10 +520,8 @@ interface Props {
   lib: Library;
   /** Optional Rack Designer designs for per-group `rack_design` selection. */
   rackDesigns?: readonly RackDesign[];
-  /** Optional topology id for resolving its folder source file. */
+  /** Optional topology id for resolving its folder source file and default `dc.id`. */
   topoId?: string;
-  /** Optional topology display name (fallback placeholder for `DC id` when `virtual.name` is empty). */
-  topoName?: string;
   /** The file as it is now (edits apply to it). */
   source: string;
   virtual: VirtualTopo;
@@ -597,7 +595,7 @@ export const TopoInspector = memo(function TopoInspector(props: Props) {
   );
 });
 
-function DcSpecPanel({ topoName, source, virtual, onSource, doc }: Props & { doc: Obj }) {
+function DcSpecPanel({ topoId, source, virtual, onSource, doc }: Props & { doc: Obj }) {
   const liveDcText = (key: DcField): string => {
     const raw = isObj(doc.dc) && Object.hasOwn(doc.dc, key) ? doc.dc[key] : undefined;
     return raw === undefined || raw === null || typeof raw === 'object' ? '' : String(raw);
@@ -635,7 +633,7 @@ function DcSpecPanel({ topoName, source, virtual, onSource, doc }: Props & { doc
         <Draft
           label="DC id"
           title="DC id (dc.id in YAML)"
-          placeholder={virtual.name || topoName || undefined}
+          placeholder={virtual.id || topoId || undefined}
           value={liveDcText('id')}
           onCommit={(v) => onSource(setDcId(source, v))}
         />
@@ -753,6 +751,7 @@ const EMPTY_RACK_DESIGNS: readonly RackDesign[] = [];
 function GroupPanel({
   lib,
   rackDesigns = EMPTY_RACK_DESIGNS,
+  topoId,
   source,
   virtual,
   hardware,
@@ -868,8 +867,12 @@ function GroupPanel({
       });
     }
   };
-  const idHints = useMemo(() => (vg ? supportedIdVariables(vg, virtual) : []), [vg, virtual]);
-  const previewFor = useMemo(() => (vg ? createGroupIdPreviewer(vg, virtual) : undefined), [vg, virtual]);
+  const topoCtx = useMemo(
+    () => (virtual.id || !topoId ? virtual : { ...virtual, id: topoId }),
+    [virtual, topoId],
+  );
+  const idHints = useMemo(() => (vg ? supportedIdVariables(vg, topoCtx) : []), [vg, topoCtx]);
+  const previewFor = useMemo(() => (vg ? createGroupIdPreviewer(vg, topoCtx) : undefined), [vg, topoCtx]);
   const idPreview = previewFor ? previewFor(idFormatDraft.trim() || undefined) : { count: 0 };
   const previewText = idPreview.count === 0
     ? 'No devices generated'

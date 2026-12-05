@@ -47,8 +47,8 @@ describe('Topo Builder keyed <-> unkeyed group pairing, port demand, BOM, and ro
   });
 
   it('flags port exhaustion and counts exact spine ports/cages/optics on keyed from -> unkeyed to mesh', () => {
-    const makePodToGlobalSpine = (spinePool: string) => `topology: pod-clos
-version: 1
+    const makePodToGlobalSpine = (spinePool: string) => `schema: dc-lab/topology@1
+name: pod-clos
 device_set_groups:
   leaf:
     role: leaf
@@ -122,8 +122,8 @@ topo:
   });
 
   it('counts 64 links, 128 cables, and 128 optics on symmetric unkeyed from -> keyed to mesh (and flags undersized from pool)', () => {
-    const makeGlobalSpineToPod = (spinePool: string) => `topology: global-spine-to-pod
-version: 1
+    const makeGlobalSpineToPod = (spinePool: string) => `schema: dc-lab/topology@1
+name: global-spine-to-pod
 device_set_groups:
   leaf:
     role: leaf

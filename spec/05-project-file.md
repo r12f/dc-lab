@@ -106,7 +106,8 @@ New project folders (`newProjectFolder`) and converted projects (`projectToFolde
 
 `planFolderSave(folder, project)` plans minimal `{ path, text }[]` writes formatted as
 `JSON.stringify(value, null, 2) + "\n"` with the same per-item save transforms as `serializeProject` (stripping
-derived `passThroughOf` port twins on devices and normalizing `Topology.view`):
+derived `passThroughOf` port twins on devices and normalizing `Topology` objects to `{ id, source }` with `schema`,
+`name`, `view`, and `bom` inside the YAML `source`):
 
 - **Existing items** stay in their file; item order within each file is preserved and new items landing in that file
   are appended.

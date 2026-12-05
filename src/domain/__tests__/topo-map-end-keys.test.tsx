@@ -13,7 +13,7 @@ import { topoHardware } from '../topo/hardware';
 import { portUse } from '../topo/ports';
 import { ruleText } from '../topo/rule';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
-import { parseVirtual, TOPOLOGY_SCHEMA } from '../topo/virtual';
+import { parseVirtual } from '../topo/virtual';
 import { linkMapKeyGuidance } from '../../features/topo/link-panel-editors';
 import { TopoBomPane } from '../../features/topo/topo-bom';
 import { TopoDiagramView } from '../../features/topo/topo-diagram';
@@ -434,7 +434,7 @@ describe('Topo Builder link map endpoint key validation, sizing, Link BOM, diagr
       useAppStore.setState({
         project: {
           ...emptyProject(),
-          topologies: [{ schema: TOPOLOGY_SCHEMA, id: 'repro', name: 'Repro', source: withNewLink }],
+          topologies: [{ id: 'repro', source: withNewLink }],
         },
         selected: { ...prevSelected, topo: 'repro' },
       });

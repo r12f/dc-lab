@@ -10,7 +10,7 @@ import {
   setPartitionSplit,
 } from '../topo/edit';
 import { topoHardware } from '../topo/hardware';
-import { TOPOLOGY_SCHEMA, parseVirtual } from '../topo/virtual';
+import { parseVirtual } from '../topo/virtual';
 import {
   TopoInspector,
   formatPartitionSizes,
@@ -355,8 +355,8 @@ describe('Topo Builder Partitions controls (topo.left-bottom.partitions): parent
   const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   it('adds su then rack, sets rack parent to su (scalar per: su), updates derived Size, renames su -> pod in sync, and clears parent', async () => {
-    const initialYaml = `topology: partition-tree-ui
-version: 1
+    const initialYaml = `schema: dc-lab/topology@1
+name: partition-tree-ui
 
 # Compute & switch tiers
 device_set_groups:
@@ -501,8 +501,8 @@ device_set_groups:
   });
 
   it('toggles Equal (count) <-> Uneven (sizes) with prefilled range, round-trips 1-511: 252, 512: 126 losslessly, rejects invalid sizes drafts, and keeps problems visible', async () => {
-    const scaleYaml = `topology: scale-129k
-version: 1
+    const scaleYaml = `schema: dc-lab/topology@1
+name: scale-129k
 device_set_groups:
   server:
     role: server
@@ -621,7 +621,7 @@ device_set_groups:
     try {
       const nextProject: Project = {
         ...emptyProject(),
-        topologies: [{ schema: TOPOLOGY_SCHEMA, id: 'scale-129k', name: 'Scale 129k', source: currentSrc }],
+        topologies: [{ id: 'scale-129k', source: currentSrc }],
       };
       const nextSelected = { ...prevSelected, topo: 'scale-129k' };
       Object.assign(initialStore, { project: nextProject, selected: nextSelected });
@@ -650,7 +650,8 @@ device_set_groups:
   });
 
   it('shows invalid per values as (invalid — …) options in SSR & DOM while surfacing parse problems in topo.right.problems', () => {
-    const invalidPerYaml = `topology: invalid-per-cases
+    const invalidPerYaml = `schema: dc-lab/topology@1
+name: invalid-per-cases
 device_set_groups:
   g_bad:
     role: tor
@@ -694,7 +695,7 @@ device_set_groups:
     try {
       const nextProject: Project = {
         ...emptyProject(),
-        topologies: [{ schema: TOPOLOGY_SCHEMA, id: 'bad-per', name: 'Bad Per', source: invalidPerYaml }],
+        topologies: [{ id: 'bad-per', source: invalidPerYaml }],
       };
       const nextSelected = { ...prevSelected, topo: 'bad-per' };
       Object.assign(initialStore, { project: nextProject, selected: nextSelected });

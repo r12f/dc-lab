@@ -400,7 +400,8 @@ describe('Topo Builder GroupPanel Device ID format O(1) preview & keystroke resp
   });
 
   it('matches buildGroupDevices endpoints across equal, uneven sizes, nested per, singleton, and blank templates', () => {
-    const topo = parseVirtual(`topology: preview-parity
+    const topo = parseVirtual(`schema: dc-lab/topology@1
+name: preview-parity
 dc:
   id: dc9
 device_set_groups:

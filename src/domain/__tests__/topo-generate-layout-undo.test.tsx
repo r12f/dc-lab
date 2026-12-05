@@ -7,7 +7,7 @@ import { newPlacement } from '../design/placement';
 import { newColo, newLayout, newRow } from '../layout/factory';
 import { assignTiles } from '../layout/assign';
 import { Library } from '../library/library';
-import { TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
+import { type Topology } from '../topo/virtual';
 import { SHIPPED_CATALOG } from './catalog-fixture';
 import { useTraces } from '../../state/traces';
 
@@ -445,8 +445,8 @@ afterEach(async () => {
 });
 
 const FABRIC_YAML = [
-  'topology: acme-fabric',
-  'version: 1',
+  'schema: dc-lab/topology@1',
+  'name: New topology',
   '',
   'dc:',
   '  colo_rows: 1',
@@ -496,9 +496,7 @@ describe('DC Layout Undo / Redo after Topo Builder Generate Layout and Replace L
         placements: [newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 1, face: 'front' })],
       };
       const topo: Topology = {
-        schema: TOPOLOGY_SCHEMA,
         id: 'topology',
-        name: 'New topology',
         source: FABRIC_YAML,
       };
       const savedBaseline = {
@@ -642,9 +640,7 @@ describe('DC Layout Undo / Redo after Topo Builder Generate Layout and Replace L
     ).layout;
 
     const topo: Topology = {
-      schema: TOPOLOGY_SCHEMA,
       id: 'topology',
-      name: 'New topology',
       source: FABRIC_YAML,
     };
 

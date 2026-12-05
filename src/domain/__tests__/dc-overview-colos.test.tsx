@@ -1341,13 +1341,13 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
       project.builtinProfiles,
     );
     const topo = project.topologies.find((t) => t.id === 'rail-32plane-512su-8x100g') ?? project.topologies[0]!;
-    const virtual = parseVirtual(topo.source);
+    const virtual = parseVirtual(topo.source, topo.id);
     const synth = synthesizeDcLayoutFromTopo({
       topo: virtual,
       rackDesigns: project.rackDesigns,
       lib,
       layoutId: 'rail-32',
-      layoutName: topo.name,
+      layoutName: virtual.name || topo.id,
       dcSpec: { ...virtual.dc, coloRows: 4, coloColumns: 8, coloPowerKw: 30_000 },
     });
     const c1Racks = synth.coloSummaries[0]!.rackCount;

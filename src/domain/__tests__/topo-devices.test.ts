@@ -317,26 +317,32 @@ describe('topology device ID generator — template formatting & dc.id fallback'
           partitionIndices: {},
         },
         '{topology.id}:{device.index:3}',
-        { name: 'fabric-a' },
+        { id: 'fabric-a' },
       ),
     ).toBe('fabric-a:12345');
   });
 
-  it('resolves {dc.id} from topo.dc.id when non-empty, falling back to topo.name or empty string', () => {
+  it('resolves {dc.id} from topo.dc.id when non-empty, falling back to topo.id (not display name) or empty string', () => {
     const g = makeGroup({ name: 'leaf', role: 'leaf', count: 1, idFormat: '{dc.id}|{topology.id}|{group.id}' });
 
-    expect(buildGroupDevices(g, { name: 'backend-v1', dc: { id: 'sjc2' } })[0].id).toBe('sjc2|backend-v1|leaf');
-    expect(buildGroupDevices(g, { name: 'backend-v1', dc: { id: '' } })[0].id).toBe('backend-v1|backend-v1|leaf');
-    expect(buildGroupDevices(g, { name: 'backend-v1' })[0].id).toBe('backend-v1|backend-v1|leaf');
-    expect(buildGroupDevices(g, { name: '', dc: { id: '' } })[0].id).toBe('||leaf');
+    expect(buildGroupDevices(g, { id: 'backend-v1', name: 'Display Name', dc: { id: 'sjc2' } })[0].id).toBe(
+      'sjc2|backend-v1|leaf',
+    );
+    expect(buildGroupDevices(g, { id: 'backend-v1', name: 'Display Name', dc: { id: '' } })[0].id).toBe(
+      'backend-v1|backend-v1|leaf',
+    );
+    expect(buildGroupDevices(g, { id: 'backend-v1', name: 'Display Name' })[0].id).toBe(
+      'backend-v1|backend-v1|leaf',
+    );
+    expect(buildGroupDevices(g, { id: '', name: 'Display Name', dc: { id: '' } })[0].id).toBe('||leaf');
   });
 });
 
 describe('topology device ID generator — variable hints & preview', () => {
   it('returns ordered built-in and dynamic partition variable hints with accurate examples', () => {
-    const v = parseVirtual(SAMPLE_TOPOLOGY);
+    const v = parseVirtual(SAMPLE_TOPOLOGY, 'example-backend');
     const t0 = v.groups.find((g) => g.name === 't0')!;
-    const vars = supportedIdVariables(t0, { name: v.name, dc: { id: 'dc1' } });
+    const vars = supportedIdVariables(t0, { id: v.id, name: v.name, dc: { id: 'dc1' } });
 
     expect(vars.map((x) => x.token)).toEqual([
       '{dc.id}',

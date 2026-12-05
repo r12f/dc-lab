@@ -20,7 +20,7 @@ import { Library } from '../library/library';
 import { loadProjectFolder, PROJECT_FOLDER_SCHEMA } from '../project/folder';
 import { renameProjectItem } from '../project/rename';
 import { setGroupField, topoDoc } from '../topo/edit';
-import { parseVirtual, TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
+import { parseVirtual, TOPOLOGY_SCHEMA, topologyName, type Topology } from '../topo/virtual';
 import { parseYaml } from '../topo/yaml';
 import { DesignInspector } from '../../features/designer/design-inspector';
 import { DesignerModule } from '../../features/designer/designer-module';
@@ -83,13 +83,11 @@ describe('Project item Id and Name editing, reference cascading, validation, und
 
     // Second topology exercising inline `mapping.members[].select.rack_design` and `device_labels[].values[].match.rack_design`.
     const secondaryTopo: Topology = {
-      schema: TOPOLOGY_SCHEMA,
       id: 'aux-topo',
-      name: 'Aux Fabric',
       source: [
         '# Header comment kept verbatim',
-        'topology: aux-fabric',
-        'version: 1',
+        'schema: dc-lab/topology@1',
+        'name: Aux Fabric',
         'device_set_groups:',
         '  compute: { role: server, count: 18, device_type: gb200-compute-tray-1u, rack_design: nvl72-800g-compute-rack, ports: { nic: "nic{1-8}" } }',
         'device_labels:',
@@ -205,7 +203,7 @@ describe('Project item Id and Name editing, reference cascading, validation, und
     const { project } = await loadExampleFolder();
     const l1 = newLayout('dc-west', 'West DC');
     const l2 = newLayout('dc-east', 'East DC');
-    const t2: Topology = { schema: TOPOLOGY_SCHEMA, id: 'mesh-topo', name: 'Mesh', source: 'topology: mesh\nversion: 1\n' };
+    const t2: Topology = { id: 'mesh-topo', source: 'schema: dc-lab/topology@1\nname: Mesh\n' };
     const seeded = {
       ...project,
       layouts: [l1, l2],
@@ -288,12 +286,10 @@ describe('Project item Id and Name editing, reference cascading, validation, und
       };
       const layoutB = newLayout('dc-beta', 'Beta DC');
       const topoA: Topology = {
-        schema: TOPOLOGY_SCHEMA,
         id: 'pod-fabric',
-        name: 'Pod Fabric',
         source: [
-          'topology: pod-fabric',
-          'version: 1',
+          'schema: dc-lab/topology@1',
+          'name: Pod Fabric',
           'device_set_groups:',
           '  server:',
           '    role: tor',
@@ -318,7 +314,7 @@ describe('Project item Id and Name editing, reference cascading, validation, und
           'racks/srv.json': JSON.stringify([srvDesign, leafDesign]),
           'layouts/alpha.json': JSON.stringify(layoutA),
           'layouts/beta.json': JSON.stringify(layoutB),
-          'topologies/pod.json': JSON.stringify(topoA),
+          'topologies/pod.json': JSON.stringify({ schema: TOPOLOGY_SCHEMA, ...topoA }),
         }),
       );
       expect(loaded.problems).toEqual([]);
@@ -443,16 +439,12 @@ describe('Project item Id and Name editing, reference cascading, validation, und
       const layoutNamed = newLayout('layout-named-id', 'Named West Campus');
       const layoutUnnamed = newLayout('layout-fallback-id', '   ');
       const topoNamed: Topology = {
-        schema: TOPOLOGY_SCHEMA,
         id: 'topo-named-id',
-        name: 'Named Clos Fabric',
-        source: 'topology: clos\nversion: 1\n',
+        source: 'schema: dc-lab/topology@1\nname: Named Clos Fabric\n',
       };
       const topoUnnamed: Topology = {
-        schema: TOPOLOGY_SCHEMA,
         id: 'topo-fallback-id',
-        name: '',
-        source: 'topology: fallback\nversion: 1\n',
+        source: 'schema: dc-lab/topology@1\nname: ""\n',
       };
 
       const project = {
@@ -539,9 +531,8 @@ describe('Project item Id and Name editing, reference cascading, validation, und
           <TopoInspector
             lib={lib}
             topoId={topoNamed.id}
-            topoName={topoNamed.name}
             source={topoNamed.source}
-            virtual={parseVirtual(topoNamed.source)}
+            virtual={parseVirtual(topoNamed.source, topoNamed.id)}
             hardware={new Map()}
             onSelect={() => {}}
             onSource={() => {}}
@@ -560,7 +551,7 @@ describe('Project item Id and Name editing, reference cascading, validation, und
       for (const items of [
         project.rackDesigns.map((d) => ({ id: d.id, name: d.name.trim() || d.id, path: [] })),
         project.layouts.map((l) => ({ id: l.id, name: l.name.trim() || l.id, path: [] })),
-        project.topologies.map((t) => ({ id: t.id, name: t.name.trim() || t.id, path: [] })),
+        project.topologies.map((t) => ({ id: t.id, name: topologyName(t.source).trim() || t.id, path: [] })),
       ]) {
         expect(filterSidebarItems(items, 'named').items).toHaveLength(1);
         expect(filterSidebarItems(items, items[0]!.id).items.map((x) => x.id)).toEqual([items[0]!.id]);
@@ -602,12 +593,10 @@ describe('Project item Id and Name editing, reference cascading, validation, und
         assignments: [{ id: 'a1', rowId: 'r1', startTile: 0, designId: 'tor-rack-a', label: 'C01-R01-01' }],
       };
       const t1: Topology = {
-        schema: TOPOLOGY_SCHEMA,
         id: 'fabric-one',
-        name: 'Fabric One',
         source: [
-          'topology: fabric-one',
-          'version: 1',
+          'schema: dc-lab/topology@1',
+          'name: Fabric One',
           'device_set_groups:',
           '  t0:',
           '    role: tor',

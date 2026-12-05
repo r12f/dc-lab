@@ -348,7 +348,8 @@ afterEach(() => {
   savedGlobals.clear();
 });
 
-const SCALE_131K_2M_YAML = `topology: cluster-131k-2m
+const SCALE_131K_2M_YAML = `schema: dc-lab/topology@1
+name: cluster-131k-2m
 dc:
   id: dc1
 device_set_groups:
@@ -422,7 +423,8 @@ describe('Topo scale equivalence & 131k-NIC / 2M-link <100ms performance suite',
     const scenarios: { label: string; yaml: string }[] = [
       {
         label: '2xDR4+ mesh + round-robin + shared pool cursor advancement',
-        yaml: `topology: shared-pool-2xdr4
+        yaml: `schema: dc-lab/topology@1
+name: shared-pool-2xdr4
 device_set_groups:
   server:
     role: nic
@@ -467,7 +469,8 @@ topo:
       },
       {
         label: '4x4 / 2x2 / 4x2 shuffles + breakout DAC + sFrom < sTo round-robin',
-        yaml: `topology: shuffles-and-breakout
+        yaml: `schema: dc-lab/topology@1
+name: shuffles-and-breakout
 device_set_groups:
   a:
     role: tor
@@ -512,7 +515,8 @@ topo:
       },
       {
         label: 'intra-group mesh and round-robin ring on shared and distinct pools',
-        yaml: `topology: intra-group-topologies
+        yaml: `schema: dc-lab/topology@1
+name: intra-group-topologies
 device_set_groups:
   ring_nodes:
     role: nic
@@ -539,7 +543,8 @@ topo:
       },
       {
         label: 'mapped, filtered, uneven sizes, and 1x800G dual-receptacle (lpr < 1) links',
-        yaml: `topology: map-filters-uneven
+        yaml: `schema: dc-lab/topology@1
+name: map-filters-uneven
 device_set_groups:
   srv:
     role: nic
@@ -627,7 +632,8 @@ topo:
   it('matches brute-force deviceIdProblems, supportedIdVariables, and previewGroupIds across valid, ambiguous, uneven, and duplicate id_format edge cases', () => {
     const idCases: DeviceTopoInput[] = [
       // 1. Valid multi-partition & scoped `.index` templates
-      parseVirtual(`topology: id-valid
+      parseVirtual(`schema: dc-lab/topology@1
+name: id-valid
 dc: { id: dc1 }
 device_set_groups:
   a:
@@ -759,7 +765,8 @@ device_set_groups:
   });
 
   it('computes O(1) numeric range slices identically to explicit 1..n arrays and memoizes unchanged <Group>/<Grid> subtrees in TopoDiagramView', () => {
-    const vSmall = parseVirtual(`topology: slice-eq
+    const vSmall = parseVirtual(`schema: dc-lab/topology@1
+name: slice-eq
 device_set_groups:
   a:
     role: nic

@@ -11,7 +11,7 @@ import { buildRackBom } from '../bom/rack-bom';
 import { cableRunItem } from '../design/bom-items';
 import { newFacility, newLayout, withColo } from '../layout/factory';
 import { buildDcBom, computeDcMetrics } from '../layout/metrics';
-import { parseVirtual, TOPOLOGY_SCHEMA } from '../topo/virtual';
+import { parseVirtual, setTopologyBom, setTopologyName, topologyBom } from '../topo/virtual';
 import { setGroupField, setLinkField } from '../topo/edit';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
 import { estimateTopoBom, linkPickKey } from '../topo/bom';
@@ -105,16 +105,13 @@ describe('Deleting a vendor Item scrubs itemId and bomItems references across Ra
     useStore.getState().upsert('layouts', layout);
 
     useStore.getState().upsert('topologies', {
-      schema: TOPOLOGY_SCHEMA,
       id: 't1',
-      name: 'Cluster 1',
-      source: TOPO_YAML,
-      bom: {
+      source: setTopologyBom(setTopologyName(TOPO_YAML, 'Cluster 1'), {
         items: {
           'switch-64x800g-osfp': swItemId,
           [linkPickKey('server-t0')]: dacItemId,
         },
-      },
+      }),
     });
 
     // Verify Acme items are active (2500 W per switch -> 5000 W across 2 switches)
@@ -131,7 +128,7 @@ describe('Deleting a vendor Item scrubs itemId and bomItems references across Ra
     expect('itemId' in afterDelete.rackDesigns[0].cables[0]).toBe(false);
     expect(afterDelete.rackDesigns[0].bomSiAdjustable).toBeUndefined();
     expect(afterDelete.layouts[0].bomItems).toBeUndefined();
-    expect(afterDelete.topologies[0].bom).toBeUndefined();
+    expect(topologyBom(afterDelete.topologies[0].source)).toBeUndefined();
 
     // Generic fallback: 2 x 1600 W = 3200 W
     expect(computeRackMetrics(makeLib(), afterDelete.rackDesigns[0]).typicalW).toBe(3200);
@@ -189,7 +186,11 @@ describe('Deleting a vendor Item scrubs itemId and bomItems references across Ra
     expect(dcPduBom.vendorModel).toContain('Generic');
     expect(computeDcMetrics(finalLib, () => undefined, finalProj.layouts[0]).typicalW).toBe(0);
 
-    const topoBom = estimateTopoBom(finalLib, parseVirtual(finalProj.topologies[0].source), finalProj.topologies[0].bom ?? {});
+    const topoBom = estimateTopoBom(
+      finalLib,
+      parseVirtual(finalProj.topologies[0].source, finalProj.topologies[0].id),
+      topologyBom(finalProj.topologies[0].source) ?? {},
+    );
     const topoSwLine = topoBom.lines.find((l) => l.itemTypeId === 'switch-64x800g-osfp')!;
     expect(topoSwLine.vendorModel).toContain('Generic');
     expect(topoSwLine.unitW).toBe(1600);
@@ -209,17 +210,16 @@ describe('Deleting a vendor Item scrubs itemId and bomItems references across Ra
       ],
       topologies: [
         {
-          schema: TOPOLOGY_SCHEMA,
           id: 't1',
-          name: 'Topo 1',
-          source: TOPO_YAML,
-          bom: { items: { 'switch-64x800g-osfp': 'switch-64x800g-osfp-item' } },
+          source: setTopologyBom(setTopologyName(TOPO_YAML, 'Topo 1'), {
+            items: { 'switch-64x800g-osfp': 'switch-64x800g-osfp-item' },
+          }),
         },
       ],
     };
 
     useStore.getState().setProject(dirtyProject);
     expect(useStore.getState().project.rackDesigns[0].bomItems).toBeUndefined();
-    expect(useStore.getState().project.topologies[0].bom).toBeUndefined();
+    expect(topologyBom(useStore.getState().project.topologies[0].source)).toBeUndefined();
   });
 });
