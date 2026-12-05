@@ -11,6 +11,7 @@ import {
 } from '../../domain/optics/factory';
 import { FORM_FACTORS, HEAT_SINKS, heatSinkOf, type HeatSink } from '../../domain/ports/form-factors';
 import { NumberField, Section, SelectField, TextField } from '../../ui/fields';
+import { ItemSource } from '../../ui/item-source';
 import { ReadOnlyNotice } from '../../ui/read-only-notice';
 import { ExportJsonButton } from './export-json-button';
 import { directAttachType } from '../../domain/ports/optic-match';
@@ -92,6 +93,7 @@ export function OpticInspector({ optic: o, readOnly, onChange, onDuplicate }: Pr
   const fiberErr = pigtailFiberMismatch(o);
   return (
     <>
+      <ItemSource section="optics" itemId={o.id} builtin={readOnly} />
       {readOnly && <ReadOnlyNotice onDuplicate={onDuplicate} />}
       <fieldset disabled={readOnly} className="plain">
         <Section title="General">

@@ -134,6 +134,7 @@ Human chat inputs follow the forgiving `.`-separated pattern:
 | `顶栏.冲突弹窗` / `topbar.conflict-dialog` | `shell.topbar.conflict-dialog` | Save conflict (`Reload` / `Overwrite` / `Cancel`) & folder load-problems dialogs |
 | `顶栏.主题` / `topbar.theme` | `shell.topbar.theme` | Light / Dark / System & style theme `<select>` |
 | `devices.左栏` / `设备.左栏` | `devices.left.tree` | Devices category & item tree |
+| `devices.右栏.source` / `设备.右栏.来源` | `devices.right.source` | Shared inspector `Source:` file line (`devices/1.json`, `(new)`, `Built-in`, `Not saved yet`) |
 | `devices.右栏.general` / `设备.右栏.通用` | `devices.right.general` | Device `General` form (`Repeatable`, dimensions, power) |
 | `devices.右栏.port groups` | `devices.right.port-groups` | Device `Port groups` editor |
 | `devices.右栏.breakout profiles` | `devices.right.breakout-profiles` | Device `Breakout profiles` editor |
@@ -179,6 +180,7 @@ Every row below is machine-checked by `src/domain/__tests__/ui-map-sync.test.ts`
 | `devices.canvas.viewport` | `devices.画布`, `设备.画布` | `src/features/devices/drawing/device-drawing.tsx` (`src/features/devices/devices-module.tsx`) | `DeviceDrawing` + `Select or create a device.` | Interactive front/rear device faceplate SVG / 设备前后视图主画布 |
 | `devices.right.rail` | `devices.右栏.折叠条`, `设备.右栏.折叠条` | `src/features/devices/devices-module.tsx` (`src/ui/module-layout.tsx`) | `DevicesModule` + `aria-label="Expand inspector"` | Devices right inspector collapse toggle & rail / 设备右栏折叠条 |
 | `devices.right.tabs` | `devices.右栏.标签`, `设备.右栏.tabs` | `src/features/devices/device-inspector.tsx` (`src/features/items/item-tabs.tsx`) | `DeviceInspector` + `label: 'Item type'` | `Item type` / `Items (n)` inspector tabs / 设备类型与厂商条目切换栏 |
+| `devices.right.source` | `devices.右栏.source`, `设备.右栏.来源` | `src/ui/item-source.tsx` (`src/features/devices/device-inspector.tsx`, `src/features/racks/rack-inspector.tsx`, `src/features/optics/optic-inspector.tsx`, `src/features/optics/cable-inspector.tsx`, `src/features/designer/design-inspector.tsx`, `src/features/layout/layout-inspector.tsx`, `src/features/topo/topo-inspector.tsx`, `src/features/items/item-tabs.tsx`) | `className="muted item-source"` + `Source: ` | Read-only item source file line (`Source: <path>`, `(new)`, `Built-in`, `Not saved yet`, shared by all inspectors) / 条目所属项目文件只读来源行（全检查器共用） |
 | `devices.right.items` | `devices.右栏.items`, `设备.右栏.厂商型号` | `src/features/devices/devices-module.tsx` (`src/features/items/items-section.tsx`, `src/features/items/item-variant-editor.tsx`) | `target="device"` + `Section title="Item"` | Device vendor items list & SKU power/weight overrides / 设备厂商PN与规格覆盖面板 |
 | `devices.right.general` | `devices.右栏.general`, `设备.右栏.通用` | `src/features/devices/device-general-form.tsx` | `<Section title="General">` | Device `General` form (category, RU/OU, power, `Repeatable`) / 设备基础属性表单 |
 | `devices.right.power-input` | `devices.右栏.power input`, `设备.右栏.电源输入` | `src/features/devices/power-input-form.tsx` | `<Section title="Power input">` | Device `Power input` form (PSUs & PDU feed) / 设备电源模块与输入表单 |

@@ -713,6 +713,7 @@ export function TopoModule() {
               <TopoInspector
                 lib={lib}
                 rackDesigns={rackDesigns}
+                topoId={topo.id}
                 topoName={topo.name}
                 source={topo.source}
                 virtual={virtual}

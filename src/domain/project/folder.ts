@@ -767,6 +767,41 @@ function resolveFirstMatchedOrDefaultPath(
   return `${section}/default.json`;
 }
 
+export interface ResolvedFolderItemFile {
+  readonly path: string;
+  readonly isNew: boolean;
+}
+
+/** Resolves the target file path for a new item in `section` using `planFolderSave`'s new-item rule. */
+export function resolveNewFolderItemPath(folder: ProjectFolder, section: FolderSection): string {
+  const rawEntries = folder.manifest[section];
+  const entries = rawEntries.every((e) => validateFolderGlob(e.path) !== undefined)
+    ? defaultSectionEntries(section)
+    : rawEntries;
+  const secFiles = folder.files.filter((f) => f.section === section);
+  return resolveFirstMatchedOrDefaultPath(section, entries, secFiles);
+}
+
+/**
+ * Resolves which file in `folder` holds `(section, itemId)`:
+ * - `{ path, isNew: false }` when `itemId` is indexed in an existing matched file of `section`;
+ * - `{ path, isNew: true }` with `planFolderSave`'s target path when `itemId` is not saved on disk yet.
+ */
+export function resolveFolderItemFile(
+  folder: ProjectFolder,
+  section: FolderSection,
+  itemId: string,
+): ResolvedFolderItemFile {
+  const secMap = folder.itemFiles[section];
+  if (Object.hasOwn(secMap, itemId)) {
+    const existingPath = secMap[itemId];
+    if (folder.files.some((f) => f.section === section && f.path === existingPath)) {
+      return { path: existingPath, isNew: false };
+    }
+  }
+  return { path: resolveNewFolderItemPath(folder, section), isNew: true };
+}
+
 function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { ItemSource } from '../../ui/item-source';
 import { Tabs } from '../../ui/tabs';
 
 interface Props {
@@ -7,6 +8,10 @@ interface Props {
   itemCount: number;
   /** An item (not the item type) is selected: the Items tab is shown. */
   itemSelected: boolean;
+  /** Selected item id (`dc-lab/item@1`) when `itemSelected` is true. */
+  selectedItemId?: string;
+  /** True when the selected item is a library-synthesized generic item of a built-in type. */
+  selectedItemBuiltin?: boolean;
   /** Back to the item type (deselects the item). */
   onLeaveItem(): void;
   /** The item type editor. */
@@ -14,7 +19,7 @@ interface Props {
 }
 
 /** Inspector with an "Item type" tab and a separate "Items (n)" tab (Devices, Optics & Cables, Racks). */
-export function ItemTabs({ items, itemCount, itemSelected, onLeaveItem, children }: Props) {
+export function ItemTabs({ items, itemCount, itemSelected, selectedItemId, selectedItemBuiltin, onLeaveItem, children }: Props) {
   const [tab, setTab] = useState<'type' | 'items'>(itemSelected ? 'items' : 'type');
   if (itemSelected && tab !== 'items') {
     setTab('items');
@@ -25,6 +30,9 @@ export function ItemTabs({ items, itemCount, itemSelected, onLeaveItem, children
     <div className="inspector-inner">
       <Tabs<'type' | 'items'> tabs={[{ id: 'type', label: 'Item type' }, { id: 'items', label: `Items (${itemCount})` }]}
         value={showItems ? 'items' : 'type'} onChange={(t) => { setTab(t); if (t === 'type') onLeaveItem(); }} />
+      {showItems && itemSelected && selectedItemId !== undefined && (
+        <ItemSource section="items" itemId={selectedItemId} builtin={selectedItemBuiltin} />
+      )}
       {showItems ? items : children}
     </div>
   );

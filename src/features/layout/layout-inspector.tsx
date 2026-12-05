@@ -8,6 +8,7 @@ import { findColo, type Colo, type DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { Button } from '../../ui/button';
 import { Section, TextField } from '../../ui/fields';
+import { ItemSource } from '../../ui/item-source';
 import type { LayoutEditor } from './use-layout-editor';
 import { isElementSelection, type LayoutSelection } from './selection';
 import { RectFields } from './area-forms';
@@ -100,6 +101,7 @@ export function DcInspector({
 
   return (
     <div className="inspector-inner">
+      <ItemSource section="layouts" itemId={layout.id} />
       <Section title="Layout">
         <TextField label="Name" value={layout.name} onChange={editor.rename} />
       </Section>
@@ -240,6 +242,7 @@ export function LayoutInspector(props: Props) {
   const warnings = useMemo(() => floorWarnings(colo), [colo]);
   return (
     <div className="inspector-inner">
+      <ItemSource section="layouts" itemId={layout.id} />
       <Section title="Layout">
         <TextField label="Name" value={layout.name} onChange={editor.rename} />
       </Section>

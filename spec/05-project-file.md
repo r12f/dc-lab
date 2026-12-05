@@ -91,6 +91,10 @@ New project folders (`newProjectFolder`) and converted projects (`projectToFolde
   matched file (`text`, `lastModified`, `form`, and item ID order), and a per-section `itemId → filePath` index.
 - Renaming an item ID (`renameItemInFolder(folder, section, oldId, newId)`) updates the section index and the file's
   recorded item order so the renamed item stays in place in its original file.
+- Every item inspector (`devices.right.source`) shows a read-only `Source:` line backed by this index and the new-item
+  rule: `Source: <path>` for an item loaded from or saved to the bound folder, `Source: <target> (new)` for an unsaved
+  item in a bound folder, `Source: Built-in` for built-in catalog items, and `Source: Not saved yet` when the project
+  is not bound to a folder (new project before first save or opened legacy / standalone JSON file).
 
 ### New-item placement and save rules
 
