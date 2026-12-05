@@ -7,6 +7,7 @@ import { DEVICE_TEMPLATES } from '../device/templates';
 import { withPassThrough } from '../device/ports';
 import { emptyProject, type Project } from '../project/types';
 import { parseOpenedFile, serializeDevice, serializeProject } from '../project/serializer';
+import { parseYamlData } from '../yaml';
 import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
 import { RACK_SCHEMA } from '../rack/types';
 import * as downloadMod from '../../io/download';
@@ -522,7 +523,7 @@ describe('Export device JSON passThroughOf stripping and Topbar Open/Save single
     expect(folderWrites).toHaveLength(1);
     expect(folderWrites[0].folderName).toBe('saved-folder-1');
     expect(
-      (JSON.parse(folderWrites[0].writes.find((w) => w.path === 'main.dclab.json')!.text) as { schema: string }).schema,
+      (parseYamlData(folderWrites[0].writes.find((w) => w.path === 'main.dclab.yaml')!.text) as { schema: string }).schema,
     ).toBe('dc-lab/project@2');
     expect(fileStatusText()).toBe('saved-folder-1');
 
@@ -558,7 +559,7 @@ describe('Export device JSON passThroughOf stripping and Topbar Open/Save single
 
       expect(folderWrites).toHaveLength(1);
       expect(
-        (JSON.parse(folderWrites[0].writes.find((w) => w.path === 'main.dclab.json')!.text) as { schema: string })
+        (parseYamlData(folderWrites[0].writes.find((w) => w.path === 'main.dclab.yaml')!.text) as { schema: string })
           .schema,
       ).toBe('dc-lab/project@2');
       expect(fileStatusText()).toMatch(/^saved-folder-/);

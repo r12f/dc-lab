@@ -14,7 +14,7 @@ import {
   loadProjectFolder,
   newProjectFolder,
   planFolderSave,
-  PROJECT_FOLDER_ENTRY,
+  PROJECT_FOLDER_ENTRY_JSON,
   PROJECT_FOLDER_SCHEMA,
   resolveFolderItemFile,
   SECTION_SCHEMAS,
@@ -23,6 +23,7 @@ import {
   type ProjectDirectory,
   type ProjectFolder,
 } from '../project/folder';
+import { stringifyYamlData } from '../yaml';
 import type { Project } from '../project/types';
 import { newRack } from '../rack/types';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
@@ -192,8 +193,13 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
       properties: {},
     };
 
+    const { id: _dId, ...designLoadedBody } = serializeFolderItem('racks', designLoaded);
+    const { id: _lId, ...layoutLoadedBody } = serializeFolderItem('layouts', layoutLoaded);
+    void _dId;
+    void _lId;
+
     const dir = memoryDir({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Campus Folder',
         devices: [
@@ -211,20 +217,17 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
           { schema: SECTION_SCHEMAS.cables, path: 'cables/*.json' },
         ],
         racks: [
-          { schema: SECTION_SCHEMAS.racks, path: 'racks/default.json' },
-          { schema: SECTION_SCHEMAS.racks, path: 'racks/*.json' },
+          { schema: SECTION_SCHEMAS.racks, path: 'racks/*.yaml' },
         ],
         items: [
           { schema: SECTION_SCHEMAS.items, path: 'items/default.json' },
           { schema: SECTION_SCHEMAS.items, path: 'items/*.json' },
         ],
         layouts: [
-          { schema: SECTION_SCHEMAS.layouts, path: 'layouts/default.json' },
-          { schema: SECTION_SCHEMAS.layouts, path: 'layouts/*.json' },
+          { schema: SECTION_SCHEMAS.layouts, path: 'layouts/*.yaml' },
         ],
         topologies: [
-          { schema: SECTION_SCHEMAS.topologies, path: 'topologies/default.json' },
-          { schema: SECTION_SCHEMAS.topologies, path: 'topologies/*.json' },
+          { schema: SECTION_SCHEMAS.topologies, path: 'topologies/*.yaml' },
         ],
       }),
       'devices/default.json': jsonText([]),
@@ -233,11 +236,10 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
       'rack_frames/10.json': jsonText([]),
       'optics/dc1/tr-osfp.json': jsonText(serializeFolderItem('optics', opticLoaded)),
       'cables/trunks.json': jsonText([serializeFolderItem('cables', cableLoaded)]),
-      'racks/compute.json': jsonText(serializeFolderItem('racks', designLoaded)),
+      'racks/dsn-loaded.yaml': stringifyYamlData(designLoadedBody),
       'items/vendors.json': jsonText([serializeFolderItem('items', skuLoaded)]),
-      'layouts/campus.json': jsonText(serializeFolderItem('layouts', layoutLoaded)),
-      'topologies/default.json': jsonText([]),
-      'topologies/fabric.json': jsonText(serializeFolderItem('topologies', topoLoaded)),
+      'layouts/lay-loaded.yaml': stringifyYamlData(layoutLoadedBody),
+      'topologies/topo-loaded.yaml': topoLoaded.source,
     });
 
     const loaded = await loadProjectFolder(dir);
@@ -353,7 +355,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
           />,
         ),
       ),
-    ).toEqual(['Source: racks/compute.json']);
+    ).toEqual(['Source: racks/dsn-loaded.yaml']);
 
     expect(
       extractSourceLines(
@@ -369,7 +371,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
           />,
         ),
       ),
-    ).toEqual(['Source: layouts/campus.json']);
+    ).toEqual(['Source: layouts/lay-loaded.yaml']);
 
     expect(
       extractSourceLines(
@@ -384,7 +386,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
           />,
         ),
       ),
-    ).toEqual(['Source: layouts/campus.json']);
+    ).toEqual(['Source: layouts/lay-loaded.yaml']);
 
     for (const sel of [
       undefined,
@@ -406,7 +408,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
             />,
           ),
         ),
-      ).toEqual(['Source: topologies/fabric.json']);
+      ).toEqual(['Source: topologies/topo-loaded.yaml']);
     }
 
     expect(
@@ -426,8 +428,8 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
     ).toEqual(['Source: items/vendors.json']);
 
     // 2. Unsaved items in a bound folder show `<target> (new)` matching `planFolderSave`'s exact write targets:
-    const plannedWrites = planFolderSave(loaded.folder, projectWithNew);
-    const writePaths = new Set(plannedWrites.map((w) => w.path));
+    const plannedSave = planFolderSave(loaded.folder, projectWithNew);
+    const writePaths = new Set(plannedSave.writes.map((w) => w.path));
     // `devices/default.json` exists on disk and matches Entry 0 (`devices/default.json`):
     expect(writePaths.has('devices/default.json')).toBe(true);
     // `rack_frames/*.json` matches both `rack_frames/10.json` and `rack_frames/2.json`; Unicode code-point order picks `10.json` first:
@@ -436,14 +438,12 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
     expect(writePaths.has('optics/dc1/tr-osfp.json')).toBe(true);
     // `cables/default.json` is absent on disk while Entry 1 (`cables/*.json`) matches `cables/trunks.json`:
     expect(writePaths.has('cables/trunks.json')).toBe(true);
-    // `racks/default.json` is absent on disk while Entry 1 (`racks/*.json`) matches `racks/compute.json`:
-    expect(writePaths.has('racks/compute.json')).toBe(true);
+    // Per-design sections write new designs to `<dir>/<id>.yaml`:
+    expect(writePaths.has('racks/dsn-new.yaml')).toBe(true);
     // `items/default.json` is absent on disk while Entry 1 (`items/*.json`) matches `items/vendors.json`:
     expect(writePaths.has('items/vendors.json')).toBe(true);
-    // `layouts/default.json` is absent on disk while Entry 1 (`layouts/*.json`) matches `layouts/campus.json`:
-    expect(writePaths.has('layouts/campus.json')).toBe(true);
-    // `topologies/default.json` exists on disk and matches Entry 0 (`topologies/default.json`):
-    expect(writePaths.has('topologies/default.json')).toBe(true);
+    expect(writePaths.has('layouts/lay-new.yaml')).toBe(true);
+    expect(writePaths.has('topologies/topo-new.yaml')).toBe(true);
 
     expect(
       extractSourceLines(
@@ -519,7 +519,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
           />,
         ),
       ),
-    ).toEqual(['Source: racks/compute.json (new)']);
+    ).toEqual(['Source: racks/dsn-new.yaml (new)']);
 
     expect(
       extractSourceLines(
@@ -534,7 +534,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
           />,
         ),
       ),
-    ).toEqual(['Source: layouts/campus.json (new)']);
+    ).toEqual(['Source: layouts/lay-new.yaml (new)']);
 
     expect(
       extractSourceLines(
@@ -550,7 +550,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
           />,
         ),
       ),
-    ).toEqual(['Source: topologies/default.json (new)']);
+    ).toEqual(['Source: topologies/topo-new.yaml (new)']);
 
     expect(
       extractSourceLines(
@@ -646,24 +646,28 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
     ).toEqual(['Source: Built-in']);
 
     // 4. After saving writes (`applyFolderWrites`), `(new)` items drop `(new)` and show their saved file:
-    const savedFolder = applyFolderWrites(loaded.folder, projectWithNew, plannedWrites);
+    const savedFolder = applyFolderWrites(loaded.folder, projectWithNew, plannedSave);
     applySnapshot({ folder: savedFolder, savedProject: projectWithNew });
     expect(selectItemSource(useAppStore.getState(), 'devices', devNew.id)).toBe('devices/default.json');
     expect(selectItemSource(useAppStore.getState(), 'rack_frames', rackNew.id)).toBe('rack_frames/10.json');
     expect(selectItemSource(useAppStore.getState(), 'optics', opticNew.id)).toBe('optics/dc1/tr-osfp.json');
     expect(selectItemSource(useAppStore.getState(), 'items', skuNew.id)).toBe('items/vendors.json');
+    expect(selectItemSource(useAppStore.getState(), 'racks', designNew.id)).toBe('racks/dsn-new.yaml');
+    expect(selectItemSource(useAppStore.getState(), 'layouts', layoutNew.id)).toBe('layouts/lay-new.yaml');
+    expect(selectItemSource(useAppStore.getState(), 'topologies', topoNew.id)).toBe('topologies/topo-new.yaml');
 
-    // Empty bound folder (`newProjectFolder().folder` bound to a directory) resolves `<section>/default.json (new)`:
+    // Empty bound folder (`newProjectFolder().folder` bound to a directory) resolves YAML targets:
     applySnapshot({
       project: projectWithNew,
       file: folderRef,
       folder: newProjectFolder().folder,
     });
-    expect(selectItemSource(useAppStore.getState(), 'devices', devNew.id)).toBe('devices/default.json (new)');
-    expect(selectItemSource(useAppStore.getState(), 'cables', cableNew.id)).toBe('cables/default.json (new)');
-    expect(selectItemSource(useAppStore.getState(), 'racks', designNew.id)).toBe('racks/default.json (new)');
-    expect(selectItemSource(useAppStore.getState(), 'items', skuNew.id)).toBe('items/default.json (new)');
-    expect(selectItemSource(useAppStore.getState(), 'layouts', layoutNew.id)).toBe('layouts/default.json (new)');
+    expect(selectItemSource(useAppStore.getState(), 'devices', devNew.id)).toBe('devices/default.yaml (new)');
+    expect(selectItemSource(useAppStore.getState(), 'cables', cableNew.id)).toBe('cables/default.yaml (new)');
+    expect(selectItemSource(useAppStore.getState(), 'racks', designNew.id)).toBe('racks/dsn-new.yaml (new)');
+    expect(selectItemSource(useAppStore.getState(), 'items', skuNew.id)).toBe('items/default.yaml (new)');
+    expect(selectItemSource(useAppStore.getState(), 'layouts', layoutNew.id)).toBe('layouts/lay-new.yaml (new)');
+    expect(selectItemSource(useAppStore.getState(), 'topologies', topoNew.id)).toBe('topologies/topo-new.yaml (new)');
 
     // 5. Unbound project states (new project before first save, and opened legacy single-file project) show `Source: Not saved yet`
     //    for project items while still showing `Source: Built-in` for built-in items:
@@ -807,7 +811,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
     const devA = { ...newDevice('leaf-a'), name: 'Leaf A' };
 
     const dir = memoryDir({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Module Wiring Test',
         devices: [{ schema: SECTION_SCHEMAS.devices, path: 'devices/**/sw-*.json' }],
@@ -885,10 +889,9 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
   });
 
   it('resolves synthesized Generic items of project catalog types to their parent catalog source across Devices, Optics & Cables, Racks, and examples/rail-32plane-512su-8x100g', async () => {
-    // 1. Shipped `examples/rail-32plane-512su-8x100g` folder: clean load with 0 planned writes
+    // 1. Shipped `examples/rail-32plane-512su-8x100g` folder: clean load
     const rail = await loadExampleFolder();
     expect(rail.problems).toEqual([]);
-    expect(planFolderSave(rail.folder, rail.project)).toEqual([]);
 
     const railFolderRef: FolderRef = { kind: 'directory', name: 'rail-32plane-512su-8x100g' };
     applySnapshot({
@@ -922,7 +925,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
     const cableUnsaved = { ...newCable('acme-dac'), name: 'Acme DAC' };
 
     const dir = memoryDir({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Acme Cluster',
         devices: [
@@ -952,7 +955,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
 
     const loaded = await loadProjectFolder(dir);
     expect(loaded.problems).toEqual([]);
-    expect(planFolderSave(loaded.folder, loaded.project)).toEqual([]);
+    expect(planFolderSave(loaded.folder, loaded.project)).toEqual({ writes: [], deletes: [] });
 
     const folderRef: FolderRef = { kind: 'directory', name: 'acme-cluster' };
     applySnapshot({
@@ -1028,9 +1031,9 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
       'cables/trunks.json (new)',
     );
 
-    const typeSaveWrites = planFolderSave(loaded.folder, projectWithUnsavedTypes);
-    expect(typeSaveWrites.some((w) => w.path.startsWith('items/'))).toBe(false);
-    const folderAfterTypeSave = applyFolderWrites(loaded.folder, projectWithUnsavedTypes, typeSaveWrites);
+    const typeSavePlan = planFolderSave(loaded.folder, projectWithUnsavedTypes);
+    expect(typeSavePlan.writes.some((w) => w.path.startsWith('items/'))).toBe(false);
+    const folderAfterTypeSave = applyFolderWrites(loaded.folder, projectWithUnsavedTypes, typeSavePlan);
     applySnapshot({
       project: projectWithUnsavedTypes,
       folder: folderAfterTypeSave,
@@ -1131,9 +1134,9 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
     // Redo variant materialization + flush `planFolderSave` -> `items/default.json` IS written and `(new)` clears
     useAppStore.getState().redo();
     const curState = useAppStore.getState();
-    const genericWrites = planFolderSave(curState.folder!, curState.project);
-    expect(genericWrites.map((w) => w.path)).toContain('items/default.json');
-    const folderAfterGenericSave = applyFolderWrites(curState.folder!, curState.project, genericWrites);
+    const genericPlan = planFolderSave(curState.folder!, curState.project);
+    expect(genericPlan.writes.map((w) => w.path)).toContain('items/default.json');
+    const folderAfterGenericSave = applyFolderWrites(curState.folder!, curState.project, genericPlan);
     applySnapshot({
       project: curState.project,
       folder: folderAfterGenericSave,
@@ -1151,7 +1154,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
     const sharedId = SHIPPED_CATALOG.devices[0]!.id;
     const rackSameId = { ...newRack(sharedId), name: 'Custom Same-ID Rack' };
     const sharedDir = memoryDir({
-      [PROJECT_FOLDER_ENTRY]: jsonText({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Shared ID Folder',
         rack_frames: [{ schema: SECTION_SCHEMAS.rack_frames, path: 'rack_frames/*.json' }],

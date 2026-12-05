@@ -17,7 +17,8 @@ import {
 import type { DesignLookup } from '../layout/tiles';
 import { traceTopology, type TopoTrace } from '../layout/topo-trace';
 import { Library } from '../library/library';
-import { loadProjectFolder, PROJECT_FOLDER_SCHEMA } from '../project/folder';
+import { loadProjectFolder, planFolderSave, PROJECT_FOLDER_SCHEMA } from '../project/folder';
+import { stringifyYamlData } from '../yaml';
 import { renameProjectItem } from '../project/rename';
 import { setGroupField, topoDoc } from '../topo/edit';
 import { parseVirtual, TOPOLOGY_SCHEMA, topologyName, type Topology } from '../topo/virtual';
@@ -302,19 +303,28 @@ describe('Project item Id and Name editing, reference cascading, validation, und
         ].join('\n'),
       };
 
+      const { id: _srvId, ...srvDesignBody } = srvDesign;
+      const { id: _leafId, ...leafDesignBody } = leafDesign;
+      const { id: _layAId, ...layoutABody } = layoutA;
+      const { id: _layBId, ...layoutBBody } = layoutB;
+      void _srvId;
+      void _leafId;
+      void _layAId;
+      void _layBId;
       const loaded = await loadProjectFolder(
         createRawDirectory({
-          'main.dclab.json': JSON.stringify({
+          'main.dclab.yaml': stringifyYamlData({
             schema: PROJECT_FOLDER_SCHEMA,
             name: 'Rename Folder Test',
-            racks: [{ schema: 'dc-lab/rack-design@1', path: 'racks/*.json' }],
-            layouts: [{ schema: 'dc-lab/layout@2', path: 'layouts/*.json' }],
-            topologies: [{ schema: 'dc-lab/topology@1', path: 'topologies/*.json' }],
+            racks: [{ schema: 'dc-lab/rack-design@1', path: 'racks/*.yaml' }],
+            layouts: [{ schema: 'dc-lab/layout@2', path: 'layouts/*.yaml' }],
+            topologies: [{ schema: TOPOLOGY_SCHEMA, path: 'topologies/*.yaml' }],
           }),
-          'racks/srv.json': JSON.stringify([srvDesign, leafDesign]),
-          'layouts/alpha.json': JSON.stringify(layoutA),
-          'layouts/beta.json': JSON.stringify(layoutB),
-          'topologies/pod.json': JSON.stringify({ schema: TOPOLOGY_SCHEMA, ...topoA }),
+          'racks/srv-rack.yaml': stringifyYamlData(srvDesignBody),
+          'racks/leaf-rack.yaml': stringifyYamlData(leafDesignBody),
+          'layouts/dc-alpha.yaml': stringifyYamlData(layoutABody),
+          'layouts/dc-beta.yaml': stringifyYamlData(layoutBBody),
+          'topologies/pod-fabric.yaml': topoA.source,
         }),
       );
       expect(loaded.problems).toEqual([]);
@@ -368,9 +378,7 @@ describe('Project item Id and Name editing, reference cascading, validation, und
       expect(useAppStore.getState().renameItem('rackDesigns', 'srv-rack', 'compute-rack')).toBeUndefined();
       expect(useAppStore.getState().past).toHaveLength(1);
       expect(useAppStore.getState().selected.designer).toBe('compute-rack');
-      expect(useAppStore.getState().folder?.itemFiles.racks['compute-rack']).toBe('racks/srv.json');
-      expect(useAppStore.getState().folder?.itemFiles.racks['srv-rack']).toBeUndefined();
-      expect(selectItemSource(useAppStore.getState(), 'racks', 'compute-rack')).toBe('racks/srv.json');
+      expect(selectItemSource(useAppStore.getState(), 'racks', 'compute-rack')).toBe('racks/compute-rack.yaml (new)');
       expect(useAppStore.getState().project.layouts[0]!.assignments[0]!.designId).toBe('compute-rack');
       expect(useAppStore.getState().project.topologies[0]!.source).toContain('rack_design: compute-rack');
 
@@ -378,8 +386,7 @@ describe('Project item Id and Name editing, reference cascading, validation, und
       expect(useAppStore.getState().renameItem('layouts', 'dc-alpha', 'dc-prime')).toBeUndefined();
       expect(useAppStore.getState().past).toHaveLength(2);
       expect(useAppStore.getState().selected.layout).toBe('dc-prime');
-      expect(useAppStore.getState().folder?.itemFiles.layouts['dc-prime']).toBe('layouts/alpha.json');
-      expect(selectItemSource(useAppStore.getState(), 'layouts', 'dc-prime')).toBe('layouts/alpha.json');
+      expect(selectItemSource(useAppStore.getState(), 'layouts', 'dc-prime')).toBe('layouts/dc-prime.yaml (new)');
       expect(useAppStore.getState().layoutEpochs).toEqual({ 'dc-prime': 2, 'dc-beta': 1 });
       expect(useTraces.getState().traces.map((t) => ({ id: t.id, layoutId: t.layoutId }))).toEqual([
         { id: sampleTrace.id, layoutId: 'dc-prime' },
@@ -391,17 +398,33 @@ describe('Project item Id and Name editing, reference cascading, validation, und
       expect(useAppStore.getState().renameItem('topologies', 'pod-fabric', 'spine-leaf-v2')).toBeUndefined();
       expect(useAppStore.getState().past).toHaveLength(3);
       expect(useAppStore.getState().selected.topo).toBe('spine-leaf-v2');
-      expect(useAppStore.getState().folder?.itemFiles.topologies['spine-leaf-v2']).toBe('topologies/pod.json');
-      expect(selectItemSource(useAppStore.getState(), 'topologies', 'spine-leaf-v2')).toBe('topologies/pod.json');
+      expect(selectItemSource(useAppStore.getState(), 'topologies', 'spine-leaf-v2')).toBe(
+        'topologies/spine-leaf-v2.yaml (new)',
+      );
+
+      // Save plan writes the 3 renamed per-design files and deletes the 3 old files.
+      const renamePlan = planFolderSave(useAppStore.getState().folder!, useAppStore.getState().project);
+      expect(renamePlan.writes.map((w) => w.path)).toEqual(
+        expect.arrayContaining([
+          'racks/compute-rack.yaml',
+          'layouts/dc-prime.yaml',
+          'topologies/spine-leaf-v2.yaml',
+        ]),
+      );
+      expect(renamePlan.deletes).toEqual([
+        'layouts/dc-alpha.yaml',
+        'racks/srv-rack.yaml',
+        'topologies/pod-fabric.yaml',
+      ]);
 
       // 5. Undo all 3 steps one by one and verify everything is restored at each boundary.
       useAppStore.getState().undo();
       expect(useAppStore.getState().selected.topo).toBe('pod-fabric');
-      expect(useAppStore.getState().folder?.itemFiles.topologies['pod-fabric']).toBe('topologies/pod.json');
+      expect(selectItemSource(useAppStore.getState(), 'topologies', 'pod-fabric')).toBe('topologies/pod-fabric.yaml');
 
       useAppStore.getState().undo();
       expect(useAppStore.getState().selected.layout).toBe('dc-alpha');
-      expect(useAppStore.getState().folder?.itemFiles.layouts['dc-alpha']).toBe('layouts/alpha.json');
+      expect(selectItemSource(useAppStore.getState(), 'layouts', 'dc-alpha')).toBe('layouts/dc-alpha.yaml');
       expect(useAppStore.getState().layoutEpochs).toEqual({ 'dc-alpha': 2, 'dc-beta': 1 });
       expect(useTraces.getState().traces[0]!.layoutId).toBe('dc-alpha');
       expect(useTraces.getState().openId).toBe(sampleTrace.id);
@@ -409,7 +432,11 @@ describe('Project item Id and Name editing, reference cascading, validation, und
       useAppStore.getState().undo();
       expect(useAppStore.getState().project).toBe(project0);
       expect(useAppStore.getState().selected.designer).toBe('srv-rack');
-      expect(useAppStore.getState().folder?.itemFiles.racks['srv-rack']).toBe('racks/srv.json');
+      expect(selectItemSource(useAppStore.getState(), 'racks', 'srv-rack')).toBe('racks/srv-rack.yaml');
+      expect(planFolderSave(useAppStore.getState().folder!, useAppStore.getState().project)).toEqual({
+        writes: [],
+        deletes: [],
+      });
 
       // 6. Redo all 3 steps restores renamed IDs, references, folder bindings, selection, traces, and epochs.
       useAppStore.getState().redo();

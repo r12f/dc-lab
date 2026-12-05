@@ -3,11 +3,14 @@ import {
   applyFolderWrites,
   FOLDER_SECTIONS,
   hasManifestProblem,
+  isProjectFolderEntry,
   loadProjectFolder,
   newProjectFolder,
   planFolderOverwrite,
   planFolderSave,
   PROJECT_FOLDER_ENTRY,
+  PROJECT_FOLDER_ENTRY_JSON,
+  PROJECT_FOLDER_ENTRY_YAML,
   PROJECT_FOLDER_SCHEMA,
   projectToFolder,
   SECTION_TO_LIST_KEY,
@@ -17,6 +20,7 @@ import {
   type ProjectDirectory,
   type ProjectFolder,
 } from '../domain/project/folder';
+import { parseYamlData } from '../domain/yaml';
 import { parseOpenedFile, type ParsedOpenedFile } from '../domain/project/serializer';
 import type { Project } from '../domain/project/types';
 import { isAbort, isNotFoundError, type FileRef, type FolderRef } from '../io/file-gateway';
@@ -71,6 +75,7 @@ function stripFolderDiskBaseline(folder: ProjectFolder, project: Project): Proje
     activePathsBySection.set(section, paths);
   }
   return {
+    entryPath: folder.entryPath,
     manifest: folder.manifest,
     files: folder.files
       .filter((f) => activePathsBySection.get(f.section)?.has(f.path))
@@ -80,7 +85,13 @@ function stripFolderDiskBaseline(folder: ProjectFolder, project: Project): Proje
 }
 
 function parseSingleOpenedFile(fileName: string, text: string): ParsedOpenedFile {
-  const raw: unknown = JSON.parse(text);
+  const lower = fileName.toLowerCase();
+  let raw: unknown;
+  if (lower.endsWith('.yaml') || lower.endsWith('.yml')) {
+    raw = parseYamlData(text);
+  } else {
+    raw = JSON.parse(text);
+  }
   if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw as { schema?: unknown }).schema === PROJECT_FOLDER_SCHEMA) {
     throw new Error(`${fileName} is a project folder entry file — use Open to open its folder.`);
   }
@@ -139,12 +150,12 @@ export function useProjectFile() {
     const trackedDir: ProjectDirectory = {
       async list() {
         const paths = await dir.list();
-        listedManifest = paths.includes(PROJECT_FOLDER_ENTRY);
+        listedManifest = paths.some(isProjectFolderEntry);
         return paths;
       },
       async read(path: string) {
         const res = await dir.read(path);
-        if (path === PROJECT_FOLDER_ENTRY) manifestMtime = res.lastModified;
+        if (isProjectFolderEntry(path)) manifestMtime = res.lastModified;
         return res;
       },
     };
@@ -154,7 +165,7 @@ export function useProjectFile() {
       throw new Error(
         listedManifest
           ? missingManifest.message
-          : `No ${PROJECT_FOLDER_ENTRY} found in "${ref.name}".`,
+          : `No ${PROJECT_FOLDER_ENTRY} or ${PROJECT_FOLDER_ENTRY_JSON} found in "${ref.name}".`,
       );
     }
     if (hasManifestProblem(result.problems)) {
@@ -271,8 +282,9 @@ export function useProjectFile() {
       removePaths && removePaths.length > 0 ? { removePaths } : undefined,
     );
     const savedFolder = applyFolderWrites(baseFolder, targetProject, writes, lastModifiedByPath);
-    const nextManifestMtime = Object.hasOwn(lastModifiedByPath, PROJECT_FOLDER_ENTRY)
-      ? lastModifiedByPath[PROJECT_FOLDER_ENTRY]
+    const entryPath = savedFolder.entryPath;
+    const nextManifestMtime = Object.hasOwn(lastModifiedByPath, entryPath)
+      ? lastModifiedByPath[entryPath]
       : prevManifestMtime;
     bindFile(targetRef, targetProject, savedFolder, nextManifestMtime);
     if (targetRef.handle) {
@@ -292,7 +304,7 @@ export function useProjectFile() {
       const { baseFolder, writes, nextManifest } = hasManifestSections
         ? (() => {
             const freshBase = stripFolderDiskBaseline(curFolder, p);
-            const plannedWrites = planFolderSave(freshBase, p);
+            const { writes: plannedWrites } = planFolderSave(freshBase, p);
             const previewFolder = applyFolderWrites(freshBase, p, plannedWrites);
             return {
               baseFolder: freshBase,
@@ -309,10 +321,17 @@ export function useProjectFile() {
             };
           })();
 
-      const existingManifestMtime = await projectFiles.lastModified(picked, PROJECT_FOLDER_ENTRY);
+      const existingYamlMtime = await projectFiles.lastModified(picked, PROJECT_FOLDER_ENTRY_YAML);
+      const existingJsonMtime = await projectFiles.lastModified(picked, PROJECT_FOLDER_ENTRY_JSON);
+      const existingEntryPath =
+        existingYamlMtime !== undefined
+          ? PROJECT_FOLDER_ENTRY_YAML
+          : existingJsonMtime !== undefined
+            ? PROJECT_FOLDER_ENTRY_JSON
+            : undefined;
       if (
-        existingManifestMtime !== undefined &&
-        !confirm(`"${picked.name}" already contains ${PROJECT_FOLDER_ENTRY}. Overwrite existing project files?`)
+        existingEntryPath !== undefined &&
+        !confirm(`"${picked.name}" already contains ${existingEntryPath}. Overwrite existing project files?`)
       ) {
         return;
       }
@@ -322,7 +341,7 @@ export function useProjectFile() {
         ? await planFolderOverwrite(targetDir, nextManifest, writes)
         : { matchedPaths: [], removePaths: [] };
       if (
-        existingManifestMtime === undefined &&
+        existingEntryPath === undefined &&
         overwrite.matchedPaths.length > 0 &&
         !confirm(`"${picked.name}" already contains project data files. Overwrite existing project files?`)
       ) {
@@ -349,7 +368,7 @@ export function useProjectFile() {
       return saveAs(curProject);
     }
     try {
-      const writes = planFolderSave(curFolder, curProject);
+      const { writes } = planFolderSave(curFolder, curProject);
       if (writes.length === 0) {
         bindFile(curFolderRef, curProject, curFolder, curManifestMtime);
         return;
@@ -360,7 +379,7 @@ export function useProjectFile() {
       const changedFiles: string[] = [];
       for (const w of writes) {
         const expectedMtime =
-          w.path === PROJECT_FOLDER_ENTRY ? curManifestMtime : loadedMtimeByPath.get(w.path);
+          w.path === curFolder.entryPath ? curManifestMtime : loadedMtimeByPath.get(w.path);
         const diskMtime = await projectFiles.lastModified(curFolderRef, w.path);
         if (diskMtime !== expectedMtime) {
           changedFiles.push(w.path);

@@ -20,8 +20,10 @@ import {
   loadProjectFolder,
   newProjectFolder,
   PROJECT_FOLDER_ENTRY,
+  PROJECT_FOLDER_ENTRY_JSON,
   PROJECT_FOLDER_SCHEMA,
 } from '../project/folder';
+import { parseYamlData, stringifyYamlData } from '../yaml';
 import { serializeDevice } from '../project/serializer';
 import { emptyProject } from '../project/types';
 import { newPropertyDef } from '../properties/properties';
@@ -824,15 +826,20 @@ afterEach(() => {
 });
 
 function buildMultiFileFolder(name = 'campus-pod'): FakeFsDirectoryHandle {
-  const sw1 = { ...newDevice('spine-sw-1'), schema: DEVICE_SCHEMA, name: 'Spine Switch 1' };
-  const sw2 = { ...newDevice('leaf-sw-1'), schema: DEVICE_SCHEMA, name: 'Leaf Switch 1' };
-  const srv1 = { ...newDevice('gpu-node-1'), schema: DEVICE_SCHEMA, name: 'GPU Node 1' };
+  const sw1 = { ...newDevice('spine-sw-1'), name: 'Spine Switch 1' };
+  const sw2 = { ...newDevice('leaf-sw-1'), name: 'Leaf Switch 1' };
+  const srv1 = { ...newDevice('gpu-node-1'), name: 'GPU Node 1' };
   const { folder: base } = newProjectFolder('Campus Pod');
+  const stripSchema = (o: Record<string, unknown>) => {
+    const { schema: _s, ...rest } = o;
+    void _s;
+    return rest;
+  };
   return new FakeFsDirectoryHandle(name, {
-    [PROJECT_FOLDER_ENTRY]: jsonText(base.manifest),
-    'devices/default.json': jsonText([sw1]),
-    'devices/leaf-switches.json': jsonText([sw2]),
-    'devices/servers.json': jsonText([srv1]),
+    [PROJECT_FOLDER_ENTRY]: stringifyYamlData(base.manifest),
+    'devices/default.yaml': stringifyYamlData({ schema: DEVICE_SCHEMA, items: [stripSchema(sw1 as unknown as Record<string, unknown>)] }),
+    'devices/leaf-switches.yaml': stringifyYamlData({ schema: DEVICE_SCHEMA, items: [stripSchema(sw2 as unknown as Record<string, unknown>)] }),
+    'devices/servers.yaml': stringifyYamlData({ schema: DEVICE_SCHEMA, items: [stripSchema(srv1 as unknown as Record<string, unknown>)] }),
     '.git/HEAD': 'ref: refs/heads/main\n',
     '.git/config': '[core]\n\trepositoryformatversion = 0\n',
   });
@@ -885,10 +892,10 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       clickButton(env.container, 'Save');
     });
 
-    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.json']);
-    expect(JSON.parse(dir.readTextSync('devices/leaf-switches.json')!)).toEqual([
-      expect.objectContaining({ id: 'leaf-sw-1', name: 'Leaf Switch 1 (Updated)' }),
-    ]);
+    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.yaml']);
+    expect(
+      (parseYamlData(dir.readTextSync('devices/leaf-switches.yaml')!) as { schema: string; items: unknown[] }).items,
+    ).toEqual([expect.objectContaining({ id: 'leaf-sw-1', name: 'Leaf Switch 1 (Updated)' })]);
     expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(0);
 
     // 3. Saving again immediately writes nothing (folder metadata reflects new text & lastModified).
@@ -913,22 +920,30 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       clickButton(env.container, 'Open');
     });
 
-    // Edit `leaf-sw-1` in memory AND modify `devices/leaf-switches.json` externally on disk.
+    // Edit `leaf-sw-1` in memory AND modify `devices/leaf-switches.yaml` externally on disk.
     act(() => {
       useAppStore.getState().update('devices', 'leaf-sw-1', (d) => ({ ...d, name: 'In-App Leaf Edit' }));
     });
-    const externalLeaf = { ...newDevice('leaf-sw-1'), schema: DEVICE_SCHEMA, name: 'External Disk Leaf Edit' };
-    dir.seedFile('devices/leaf-switches.json', jsonText([externalLeaf]), 99_000);
+    const { schema: _extS, ...externalLeafNoSchema } = {
+      ...newDevice('leaf-sw-1'),
+      name: 'External Disk Leaf Edit',
+    };
+    void _extS;
+    dir.seedFile(
+      'devices/leaf-switches.yaml',
+      stringifyYamlData({ schema: DEVICE_SCHEMA, items: [externalLeafNoSchema] }),
+      99_000,
+    );
 
-    // 1. Save opens `shell.topbar.conflict-dialog` listing `devices/leaf-switches.json` and writes NOTHING.
+    // 1. Save opens `shell.topbar.conflict-dialog` listing `devices/leaf-switches.yaml` and writes NOTHING.
     await act(async () => {
       clickButton(env.container, 'Save');
     });
     expect(dir.writeEvents).toEqual([]);
     const dialogTitle = env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')[0];
     expect(dialogTitle?.textContent).toBe('Files changed on disk');
-    expect(env.container.textContent).toContain('devices/leaf-switches.json');
-    expect(env.container.textContent).not.toContain('devices/servers.json');
+    expect(env.container.textContent).toContain('devices/leaf-switches.yaml');
+    expect(env.container.textContent).not.toContain('devices/servers.yaml');
 
     // 2. Cancel closes the dialog without writing or discarding in-app state.
     act(() => {
@@ -949,8 +964,10 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       clickButton(env.container, 'Overwrite');
     });
     expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
-    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.json']);
-    expect(JSON.parse(dir.readTextSync('devices/leaf-switches.json')!)[0].name).toBe('In-App Leaf Edit');
+    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.yaml']);
+    expect(
+      (parseYamlData(dir.readTextSync('devices/leaf-switches.yaml')!) as { items: { name: string }[] }).items[0]!.name,
+    ).toBe('In-App Leaf Edit');
 
     // Follow-up edit + Save now succeeds cleanly with zero conflict dialog because `lastModified` was updated.
     dir.writeEvents.length = 0;
@@ -961,16 +978,28 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       clickButton(env.container, 'Save');
     });
     expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
-    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.json']);
+    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.yaml']);
 
     // 4. External edit + in-app edit -> Save -> Reload re-opens the folder from disk (including newly added files).
     dir.writeEvents.length = 0;
     act(() => {
       useAppStore.getState().update('devices', 'leaf-sw-1', (d) => ({ ...d, name: 'Unsaved Local' }));
     });
-    const addedExternal = { ...newDevice('added-outside'), schema: DEVICE_SCHEMA, name: 'Added Outside App' };
-    dir.seedFile('devices/leaf-switches.json', jsonText([externalLeaf]), 120_000);
-    dir.seedFile('devices/added.json', jsonText([addedExternal]), 120_010);
+    const { schema: _addS, ...addedExternalNoSchema } = {
+      ...newDevice('added-outside'),
+      name: 'Added Outside App',
+    };
+    void _addS;
+    dir.seedFile(
+      'devices/leaf-switches.yaml',
+      stringifyYamlData({ schema: DEVICE_SCHEMA, items: [externalLeafNoSchema] }),
+      120_000,
+    );
+    dir.seedFile(
+      'devices/added.yaml',
+      stringifyYamlData({ schema: DEVICE_SCHEMA, items: [addedExternalNoSchema] }),
+      120_010,
+    );
 
     await act(async () => {
       clickButton(env.container, 'Save');
@@ -1016,14 +1045,15 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     expect(useAppStore.getState().project.name).toBe('Campus Pod');
     expect(useAppStore.getState().file?.name).toBe('valid-pod');
 
-    // 2. Folder with `main.dclab.json` + broken/duplicate files opens valid items and shows one problems dialog (file + message).
+    // 2. Folder with `main.dclab.yaml` + broken/duplicate files opens valid items and shows one problems dialog (file + message).
     const { folder: base } = newProjectFolder('Partial Cluster');
-    const goodDev = { ...newDevice('good-sw'), schema: DEVICE_SCHEMA, name: 'Good Switch' };
+    const { schema: _gS, ...goodDevNoSchema } = { ...newDevice('good-sw'), name: 'Good Switch' };
+    void _gS;
     const partialDir = new FakeFsDirectoryHandle('partial-cluster', {
-      [PROJECT_FOLDER_ENTRY]: jsonText(base.manifest),
-      'devices/good.json': jsonText([goodDev]),
-      'devices/broken.json': '{ invalid json',
-      'devices/dup.json': jsonText([goodDev]),
+      [PROJECT_FOLDER_ENTRY]: stringifyYamlData(base.manifest),
+      'devices/good.yaml': stringifyYamlData({ schema: DEVICE_SCHEMA, items: [goodDevNoSchema] }),
+      'devices/broken.yaml': 'schema: [unclosed',
+      'devices/dup.yaml': stringifyYamlData({ schema: DEVICE_SCHEMA, items: [goodDevNoSchema] }),
     });
     env.setNextDirectory(partialDir);
 
@@ -1035,8 +1065,8 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     expect(useAppStore.getState().project.devices.map((d) => d.id)).toEqual(['good-sw']);
     const problemsHeading = env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')[0];
     expect(problemsHeading?.textContent).toBe('Project load problems');
-    expect(env.container.textContent).toContain('devices/broken.json');
-    expect(env.container.textContent).toContain('devices/dup.json');
+    expect(env.container.textContent).toContain('devices/broken.yaml');
+    expect(env.container.textContent).toContain('devices/dup.yaml');
     expect(env.container.textContent).toContain('Duplicate id "good-sw"');
 
     act(() => {
@@ -1057,14 +1087,23 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     // 1. Fresh unbound session (`unsaved`): attempting to Open a folder with invalid `main.dclab.json`
     //    surfaces the manifest problem without binding the folder, replacing the project, or enabling Reload.
     const acmeSwitch = { ...newDevice('acme-leaf-sw'), schema: DEVICE_SCHEMA, name: 'Acme Leaf Switch' };
-    const { folder: validAcmeFolder } = newProjectFolder('Acme Cluster');
-    const validManifestText = jsonText(validAcmeFolder.manifest);
+    const validManifestText = jsonText({
+      schema: PROJECT_FOLDER_SCHEMA,
+      name: 'Acme Cluster',
+      propertyDefs: [],
+      builtinProperties: {},
+      builtinProfiles: {},
+      devices: [
+        { schema: DEVICE_SCHEMA, path: 'devices/default.json' },
+        { schema: DEVICE_SCHEMA, path: 'devices/*.json' },
+      ],
+    });
     const brokenTrailingCommaManifest = validManifestText.replace(
       '"name": "Acme Cluster",',
       '"name": "Acme Cluster",,',
     );
     const acmeDir = new FakeFsDirectoryHandle('acme-cluster', {
-      [PROJECT_FOLDER_ENTRY]: brokenTrailingCommaManifest,
+      [PROJECT_FOLDER_ENTRY_JSON]: brokenTrailingCommaManifest,
       'devices/default.json': jsonText([acmeSwitch]),
     });
     env.setNextDirectory(acmeDir);
@@ -1089,7 +1128,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     expect(acmeDir.writeEvents).toEqual([]);
 
     // 2. Fix `main.dclab.json` on disk and Open `acme-cluster` cleanly -> loads `Acme Cluster` + `Acme Leaf Switch` and binds `acme-cluster`.
-    acmeDir.seedFile(PROJECT_FOLDER_ENTRY, validManifestText, 2000);
+    acmeDir.seedFile(PROJECT_FOLDER_ENTRY_JSON, validManifestText, 2000);
     env.setNextDirectory(acmeDir);
     await act(async () => {
       clickButton(env.container, 'Open');
@@ -1103,7 +1142,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     //    and click `⟳ Reload`: `Acme Cluster`, `Acme Leaf Switch`, and the bound valid manifest baseline stay intact!
     const brokenManifestCases = [
       { label: 'trailing comma JSON error', text: brokenTrailingCommaManifest, match: 'invalid JSON' },
-      { label: 'non-object root', text: '[]\n', match: 'expected a JSON object' },
+      { label: 'non-object root', text: '[]\n', match: 'expected an object' },
       {
         label: 'wrong root schema',
         text: jsonText({ schema: 'dc-lab/project@1', name: 'Acme Cluster' }),
@@ -1137,7 +1176,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     let externalClock = 10_000;
     for (const c of brokenManifestCases) {
       externalClock += 100;
-      acmeDir.seedFile(PROJECT_FOLDER_ENTRY, c.text, externalClock);
+      acmeDir.seedFile(PROJECT_FOLDER_ENTRY_JSON, c.text, externalClock);
 
       const reloadBtn = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]!;
       expect(reloadBtn.disabled).toBe(false);
@@ -1161,11 +1200,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
 
     // 4. Put the trailing-comma JSON typo back on disk, click `⟳ Reload`, dismiss the problems dialog,
     //    and verify `Save` does NOT silently overwrite `main.dclab.json` with empty `[]` sections:
-    //    - Unedited `Save` writes nothing (leaving the user's hand-edited `main.dclab.json` untouched on disk).
-    //    - Renaming the project and clicking `Save` triggers `Files changed on disk` (`SaveConflictDialog`)
-    //      because `manifestLastModified` still reflects the last valid load rather than the broken file on disk,
-    //      and even if `Overwrite` is confirmed, all 8 section glob arrays and `devices/default.json` stay intact.
-    acmeDir.seedFile(PROJECT_FOLDER_ENTRY, brokenTrailingCommaManifest, 50_000);
+    acmeDir.seedFile(PROJECT_FOLDER_ENTRY_JSON, brokenTrailingCommaManifest, 50_000);
     acmeDir.writeEvents.length = 0;
 
     await act(async () => {
@@ -1179,7 +1214,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       clickButton(env.container, 'Save');
     });
     expect(acmeDir.writeEvents).toEqual([]);
-    expect(acmeDir.readTextSync(PROJECT_FOLDER_ENTRY)).toBe(brokenTrailingCommaManifest);
+    expect(acmeDir.readTextSync(PROJECT_FOLDER_ENTRY_JSON)).toBe(brokenTrailingCommaManifest);
 
     act(() => {
       useAppStore.getState().renameProject('Acme Cluster Restored');
@@ -1190,15 +1225,15 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
 
     // Must NOT silently overwrite `main.dclab.json` without a conflict dialog!
     expect(acmeDir.writeEvents).toEqual([]);
-    expect(acmeDir.readTextSync(PROJECT_FOLDER_ENTRY)).toBe(brokenTrailingCommaManifest);
+    expect(acmeDir.readTextSync(PROJECT_FOLDER_ENTRY_JSON)).toBe(brokenTrailingCommaManifest);
     const conflictHeading = env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')[0];
     expect(conflictHeading?.textContent).toBe('Files changed on disk');
-    expect(env.container.textContent).toContain(PROJECT_FOLDER_ENTRY);
+    expect(env.container.textContent).toContain(PROJECT_FOLDER_ENTRY_JSON);
 
     act(() => {
       clickButton(env.container, 'Cancel');
     });
-    expect(acmeDir.readTextSync(PROJECT_FOLDER_ENTRY)).toBe(brokenTrailingCommaManifest);
+    expect(acmeDir.readTextSync(PROJECT_FOLDER_ENTRY_JSON)).toBe(brokenTrailingCommaManifest);
     expect(JSON.parse(acmeDir.readTextSync('devices/default.json')!)).toEqual([
       expect.objectContaining({ id: 'acme-leaf-sw', name: 'Acme Leaf Switch' }),
     ]);
@@ -1206,7 +1241,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     // 5. Opening another broken folder via `Open` while `acme-cluster` is open also preserves `Acme Cluster` & `acme-cluster`
     //    and does NOT remember `other-broken` in the Recent menu.
     const otherBroken = new FakeFsDirectoryHandle('other-broken', {
-      [PROJECT_FOLDER_ENTRY]: '{ broken',
+      [PROJECT_FOLDER_ENTRY_JSON]: '{ broken',
     });
     env.setNextDirectory(otherBroken);
     await act(async () => {
@@ -1260,7 +1295,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
 
     const existingTarget = new FakeFsDirectoryHandle('existing-target', {
-      [PROJECT_FOLDER_ENTRY]: jsonText({ schema: PROJECT_FOLDER_SCHEMA, name: 'Old Target' }),
+      [PROJECT_FOLDER_ENTRY]: stringifyYamlData({ schema: PROJECT_FOLDER_SCHEMA, name: 'Old Target' }),
     });
     existingTarget.writeEvents.length = 0;
     env.setNextDirectory(existingTarget);
@@ -1283,9 +1318,9 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     expect(env.confirms).toHaveLength(2);
     expect(existingTarget.writeEvents.map((w) => w.path)).toEqual([
       PROJECT_FOLDER_ENTRY,
-      'devices/default.json',
-      'devices/leaf-switches.json',
-      'devices/servers.json',
+      'devices/default.yaml',
+      'devices/leaf-switches.yaml',
+      'devices/servers.yaml',
     ]);
     expect(useAppStore.getState().file?.name).toBe('existing-target');
   });
@@ -1321,29 +1356,32 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       '.git/HEAD',
       'README.md',
       'custom-hw/notes.txt',
-      'devices/default.json',
+      'devices/default.yaml',
       PROJECT_FOLDER_ENTRY,
     ]);
 
     // Also seed a custom-glob file declared on the old manifest to verify custom multi-file globs are cleaned too.
-    const oldManifest = JSON.parse(clusterDraft.readTextSync(PROJECT_FOLDER_ENTRY)!) as Record<
+    const oldManifest = parseYamlData(clusterDraft.readTextSync(PROJECT_FOLDER_ENTRY)!) as Record<
       string,
       unknown
     >;
     clusterDraft.seedFile(
       PROJECT_FOLDER_ENTRY,
-      jsonText({
+      stringifyYamlData({
         ...oldManifest,
         devices: [
-          { schema: DEVICE_SCHEMA, path: 'devices/default.json' },
-          { schema: DEVICE_SCHEMA, path: 'devices/*.json' },
-          { schema: DEVICE_SCHEMA, path: 'custom-hw/switches/*.json' },
+          { schema: DEVICE_SCHEMA, path: 'devices/default.yaml' },
+          { schema: DEVICE_SCHEMA, path: 'devices/*.yaml' },
+          { schema: DEVICE_SCHEMA, path: 'custom-hw/switches/*.yaml' },
         ],
       }),
     );
     clusterDraft.seedFile(
-      'custom-hw/switches/extra.json',
-      jsonText([{ ...newDevice('extra-switch'), schema: DEVICE_SCHEMA, name: 'Extra Switch' }]),
+      'custom-hw/switches/extra.yaml',
+      stringifyYamlData({
+        schema: DEVICE_SCHEMA,
+        items: [{ ...newDevice('extra-switch'), name: 'Extra Switch' }],
+      }),
     );
 
     // 2. Start fresh `Cluster V2` (with empty `Devices`), decline overwrite once (leaving old files intact), then confirm Save As onto `cluster-draft`.
@@ -1358,15 +1396,15 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     await act(async () => {
       clickButton(env.container, 'Save As');
     });
-    expect(clusterDraft.readTextSync('devices/default.json')).toBeDefined();
-    expect(clusterDraft.readTextSync('custom-hw/switches/extra.json')).toBeDefined();
+    expect(clusterDraft.readTextSync('devices/default.yaml')).toBeDefined();
+    expect(clusterDraft.readTextSync('custom-hw/switches/extra.yaml')).toBeDefined();
 
     env.setConfirmResult(true);
     await act(async () => {
       clickButton(env.container, 'Save As');
     });
 
-    // Old `devices/default.json` and `custom-hw/switches/extra.json` (plus emptied dirs) are removed; `.git/HEAD`, `README.md`, and `custom-hw/notes.txt` stay untouched.
+    // Old `devices/default.yaml` and `custom-hw/switches/extra.yaml` (plus emptied dirs) are removed; `.git/HEAD`, `README.md`, and `custom-hw/notes.txt` stay untouched.
     expect(Object.keys(clusterDraft.snapshotFiles()).sort()).toEqual([
       '.git/HEAD',
       'README.md',
@@ -1391,11 +1429,13 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
 
     expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
-    expect(clusterDraft.writeEvents.map((w) => w.path)).toEqual(['devices/default.json']);
+    expect(clusterDraft.writeEvents.map((w) => w.path)).toEqual(['devices/default.yaml']);
     expect(
-      (JSON.parse(clusterDraft.readTextSync('devices/default.json')!) as { id: string; name: string }[]).map(
-        (d) => ({ id: d.id, name: d.name }),
-      ),
+      (
+        parseYamlData(clusterDraft.readTextSync('devices/default.yaml')!) as {
+          items: { id: string; name: string }[];
+        }
+      ).items.map((d) => ({ id: d.id, name: d.name })),
     ).toEqual([{ id: 'new-server', name: 'Compute Server V2' }]);
 
     // 4. Reload (`⟳`) and re-Open `cluster-draft`: loads only `Cluster V2`'s server with 0 problems and never resurrects `Acme Spine Switch`.
@@ -1459,7 +1499,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
     expect(env.confirms).toHaveLength(2);
     expect(Object.keys(leftoverDir.snapshotFiles()).sort()).toEqual([
-      'devices/default.json',
+      'devices/default.yaml',
       PROJECT_FOLDER_ENTRY,
     ]);
     expect(leftoverDir.hasDirectory('racks')).toBe(false);
@@ -1501,13 +1541,20 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
 
     expect(useAppStore.getState().file?.name).toBe('rail-converted');
     expect(convertedFolder.writeEvents.some((w) => w.path === PROJECT_FOLDER_ENTRY)).toBe(true);
-    expect(convertedFolder.writeEvents.some((w) => w.path === 'devices/default.json')).toBe(true);
-    expect(convertedFolder.writeEvents.some((w) => w.path === 'topologies/default.json')).toBe(true);
+    expect(convertedFolder.writeEvents.some((w) => w.path === 'devices/default.yaml')).toBe(true);
+    expect(convertedFolder.writeEvents.some((w) => w.path === 'topologies/rail-32plane-512su-8x100g.yaml')).toBe(true);
 
-    // Loading the written folder back via `loadProjectFolder` produces a deep-equal `Project` with 0 problems.
+    // Loading the written folder back via `loadProjectFolder` produces a deep-equal `Project` (with per-design files sorted by id) and 0 problems.
     const reloaded = await loadProjectFolder(adaptDirectoryHandle(convertedFolder.asHandle()));
     expect(reloaded.problems).toEqual([]);
-    expect(reloaded.project).toEqual(openedLegacyProject);
+    const byId = <T extends { id: string }>(xs: readonly T[]) => [...xs].sort((a, b) => a.id.localeCompare(b.id));
+    expect({
+      ...reloaded.project,
+      rackDesigns: byId(reloaded.project.rackDesigns),
+    }).toEqual({
+      ...openedLegacyProject,
+      rackDesigns: byId(openedLegacyProject.rackDesigns),
+    });
 
     // Recent menu holds both the converted folder (`rail-converted/`) and the legacy file (`rail-32plane-512su-8x100g.dclab.json`).
     await act(async () => {
@@ -1546,10 +1593,10 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       clickButton(env.container, 'Save');
     });
     expect(env.pickerCalls).toHaveLength(1);
-    expect(newTarget.writeEvents.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY, 'devices/default.json']);
+    expect(newTarget.writeEvents.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY, 'devices/default.yaml']);
     expect(useAppStore.getState().file?.name).toBe('fresh-project');
 
-    // 2. Open a multi-file folder, rename an item ID in `devices/leaf-switches.json`, and Save -> stays in `devices/leaf-switches.json`.
+    // 2. Open a multi-file folder, rename an item ID in `devices/leaf-switches.yaml`, and Save -> stays in `devices/leaf-switches.yaml`.
     const multiDir = buildMultiFileFolder('rename-pod');
     env.setNextDirectory(multiDir);
     await act(async () => {
@@ -1559,32 +1606,39 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     act(() => {
       useAppStore.getState().renameItem('devices', 'leaf-sw-1', 'leaf-sw-renamed');
     });
-    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-renamed']).toBe('devices/leaf-switches.json');
+    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-renamed']).toBe('devices/leaf-switches.yaml');
 
     // Undo / Redo also preserves `itemFiles` mapping.
     act(() => {
       useAppStore.getState().undo();
     });
-    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-1']).toBe('devices/leaf-switches.json');
+    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-1']).toBe('devices/leaf-switches.yaml');
     act(() => {
       useAppStore.getState().redo();
     });
-    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-renamed']).toBe('devices/leaf-switches.json');
+    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-renamed']).toBe('devices/leaf-switches.yaml');
 
     await act(async () => {
       clickButton(env.container, 'Save');
     });
-    expect(multiDir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.json']);
-    expect(JSON.parse(multiDir.readTextSync('devices/leaf-switches.json')!)).toEqual([
-      expect.objectContaining({ id: 'leaf-sw-renamed' }),
-    ]);
-    expect(JSON.parse(multiDir.readTextSync('devices/default.json')!).map((d: { id: string }) => d.id)).toEqual([
-      'spine-sw-1',
-    ]);
+    expect(multiDir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.yaml']);
+    expect(
+      (parseYamlData(multiDir.readTextSync('devices/leaf-switches.yaml')!) as { items: unknown[] }).items,
+    ).toEqual([expect.objectContaining({ id: 'leaf-sw-renamed' })]);
+    expect(
+      (parseYamlData(multiDir.readTextSync('devices/default.yaml')!) as { items: { id: string }[] }).items.map(
+        (d) => d.id,
+      ),
+    ).toEqual(['spine-sw-1']);
 
     // 3. Reload (`⟳`) re-evaluates all globs so files added outside the app appear.
-    const hotAdded = { ...newDevice('hot-added-tor'), schema: DEVICE_SCHEMA, name: 'Hot Added ToR' };
-    multiDir.seedFile('devices/tor-extra.json', jsonText([hotAdded]), 88_000);
+    const { schema: _hS, ...hotAddedNoSchema } = { ...newDevice('hot-added-tor'), name: 'Hot Added ToR' };
+    void _hS;
+    multiDir.seedFile(
+      'devices/tor-extra.yaml',
+      stringifyYamlData({ schema: DEVICE_SCHEMA, items: [hotAddedNoSchema] }),
+      88_000,
+    );
 
     const reloadBtn = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]!;
     expect(reloadBtn.disabled).toBe(false);
@@ -1611,7 +1665,8 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     // 2. Interactive Firefox / Safari fallback: Open uses `<input type="file" webkitdirectory>` read-only.
     const env = installEnv({ chromium: false });
     const { folder: base } = newProjectFolder('Firefox Readonly Cluster');
-    const ffDev = { ...newDevice('ff-switch'), schema: DEVICE_SCHEMA, name: 'Firefox Switch' };
+    const { schema: _ffS, ...ffDevNoSchema } = { ...newDevice('ff-switch'), name: 'Firefox Switch' };
+    void _ffS;
 
     let sawWebkitDirectory = false;
     env.doc.onInputClick = (input) => {
@@ -1622,13 +1677,13 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
             name: PROJECT_FOLDER_ENTRY,
             webkitRelativePath: `ff-folder/${PROJECT_FOLDER_ENTRY}`,
             lastModified: 1000,
-            text: async () => jsonText(base.manifest),
+            text: async () => stringifyYamlData(base.manifest),
           } as unknown as File,
           {
-            name: 'default.json',
-            webkitRelativePath: 'ff-folder/devices/default.json',
+            name: 'default.yaml',
+            webkitRelativePath: 'ff-folder/devices/default.yaml',
             lastModified: 1010,
-            text: async () => jsonText([ffDev]),
+            text: async () => stringifyYamlData({ schema: DEVICE_SCHEMA, items: [ffDevNoSchema] }),
           } as unknown as File,
         ];
         input.onchange?.();
@@ -1718,15 +1773,27 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       );
     });
 
-    // Create and save `Target Cluster` to folder `target-cluster/`:
-    act(() => {
-      clickButton(env.container, 'New');
-      useAppStore.getState().renameProject('Target Cluster');
+    // Open a bound JSON project@2 folder `target-cluster/` with `devices/*.json` + `items/*.json`:
+    const targetDir = new FakeFsDirectoryHandle('target-cluster', {
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
+        schema: PROJECT_FOLDER_SCHEMA,
+        name: 'Target Cluster',
+        propertyDefs: [],
+        builtinProperties: {},
+        builtinProfiles: {},
+        devices: [
+          { schema: DEVICE_SCHEMA, path: 'devices/default.json' },
+          { schema: DEVICE_SCHEMA, path: 'devices/*.json' },
+        ],
+        items: [
+          { schema: 'dc-lab/item@1', path: 'items/default.json' },
+          { schema: 'dc-lab/item@1', path: 'items/*.json' },
+        ],
+      }),
     });
-    const targetDir = new FakeFsDirectoryHandle('target-cluster');
     env.setNextDirectory(targetDir);
     await act(async () => {
-      clickButton(env.container, 'Save');
+      clickButton(env.container, 'Open');
     });
     expect(useAppStore.getState().file?.name).toBe('target-cluster');
 
@@ -1766,39 +1833,50 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
 
     expect(targetDir.writeEvents.map((w) => w.path)).toEqual([
-      PROJECT_FOLDER_ENTRY,
+      PROJECT_FOLDER_ENTRY_JSON,
       'devices/new-switch.json',
       'items/default.json',
     ]);
 
-    const savedDevice = JSON.parse(targetDir.readTextSync('devices/new-switch.json')!) as Record<string, unknown>;
+    const savedDeviceDoc = JSON.parse(targetDir.readTextSync('devices/new-switch.json')!) as {
+      schema: string;
+      items: Record<string, unknown>[];
+    };
+    expect(savedDeviceDoc.schema).toBe(DEVICE_SCHEMA);
+    expect(savedDeviceDoc.items).toHaveLength(1);
+    const savedDevice = savedDeviceDoc.items[0]!;
     expect(savedDevice.name).toBe('Acme Leaf Switch Rev B');
+    expect(savedDevice).not.toHaveProperty('schema');
     expect(savedDevice).not.toHaveProperty('variants');
     expect(savedDevice).not.toHaveProperty('propertyDefs');
     expect(savedDevice).not.toHaveProperty('properties');
 
-    const savedManifest = JSON.parse(targetDir.readTextSync(PROJECT_FOLDER_ENTRY)!) as {
+    const savedManifest = JSON.parse(targetDir.readTextSync(PROJECT_FOLDER_ENTRY_JSON)!) as {
       propertyDefs: { id: string; name: string }[];
     };
     expect(savedManifest.propertyDefs).toEqual([
       expect.objectContaining({ id: 'property-1', name: 'Lead time' }),
     ]);
 
-    const savedItems = JSON.parse(targetDir.readTextSync('items/default.json')!) as ItemVariant[];
+    const savedItemsDoc = JSON.parse(targetDir.readTextSync('items/default.json')!) as {
+      schema: string;
+      items: ItemVariant[];
+    };
+    expect(savedItemsDoc.schema).toBe('dc-lab/item@1');
+    const savedItems = savedItemsDoc.items;
     expect(savedItems).toHaveLength(2);
     const savedById = Object.fromEntries(savedItems.map((v) => [v.id, v]));
     expect(savedById['new-switch--generic']).toEqual(
       expect.objectContaining({
-        schema: 'dc-lab/item@1',
         id: 'new-switch--generic',
         name: 'Generic Acme Leaf Switch Rev B',
         model: 'Acme Leaf Switch Rev B',
         properties: { 'property-1': '6 weeks' },
       }),
     );
+    expect(savedById['new-switch--generic']).not.toHaveProperty('schema');
     expect(savedById['new-switch-item']).toEqual(
       expect.objectContaining({
-        schema: 'dc-lab/item@1',
         id: 'new-switch-item',
         vendor: 'Acme',
         model: 'SW-800',
@@ -1806,6 +1884,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
         properties: { 'property-1': '4 weeks' },
       }),
     );
+    expect(savedById['new-switch-item']).not.toHaveProperty('schema');
 
     // Clicking `⟳ Reload` again preserves both items and custom properties cleanly:
     await act(async () => {
@@ -1859,17 +1938,17 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
 
     expect(Object.keys(acmeDir.snapshotFiles()).sort()).toEqual([
-      'devices/default.json',
+      'devices/default.yaml',
       PROJECT_FOLDER_ENTRY,
-      'rack_frames/default.json',
+      'rack_frames/default.yaml',
     ]);
     expect(useAppStore.getState().project === useAppStore.getState().savedProject).toBe(true);
     expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(0);
 
-    // Both `Generic Acme Leaf Switch` and `Generic Acme 48RU Rack` display their saved catalog source (never `items/default.json (new)`):
+    // Both `Generic Acme Leaf Switch` and `Generic Acme 48RU Rack` display their saved catalog source (never `items/default.yaml (new)`):
     expect(sourceLines()).toEqual([
-      'Source: devices/default.json',
-      'Source: rack_frames/default.json',
+      'Source: devices/default.yaml',
+      'Source: rack_frames/default.yaml',
     ]);
 
     // Clicking `Save` again emits 0 writes and leaves disk + Source lines clean:
@@ -1879,13 +1958,13 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
     expect(acmeDir.writeEvents).toEqual([]);
     expect(Object.keys(acmeDir.snapshotFiles()).sort()).toEqual([
-      'devices/default.json',
+      'devices/default.yaml',
       PROJECT_FOLDER_ENTRY,
-      'rack_frames/default.json',
+      'rack_frames/default.yaml',
     ]);
     expect(sourceLines()).toEqual([
-      'Source: devices/default.json',
-      'Source: rack_frames/default.json',
+      'Source: devices/default.yaml',
+      'Source: rack_frames/default.yaml',
     ]);
   });
 });

@@ -10,13 +10,20 @@ import type { PropertyDef, PropertyTarget, PropertyType, PropertyValue } from '.
 import { RACK_SCHEMA } from '../rack/types';
 import { normalizeTopology } from '../topo/diagram';
 import { TOPOLOGY_SCHEMA, type Topology } from '../topo/virtual';
+import { parseYaml } from '../topo/yaml';
+import { parseYamlData, stringifyYamlData } from '../yaml';
 import {
   compareFolderPaths,
   defaultPathForGlob,
+  directoryForGlob,
+  isProjectFolderEntry,
   isValidFolderDataPath,
   matchFolderGlob,
   matchGlobPaths,
+  PROJECT_FOLDER_ENTRIES,
   PROJECT_FOLDER_ENTRY,
+  PROJECT_FOLDER_ENTRY_JSON,
+  PROJECT_FOLDER_ENTRY_YAML,
   validateFolderGlob,
 } from './glob';
 import { pruneProjectPropertyValues } from './property-cleanup';
@@ -32,10 +39,15 @@ import {
 export {
   compareFolderPaths,
   defaultPathForGlob,
+  directoryForGlob,
+  isProjectFolderEntry,
   isValidFolderDataPath,
   matchFolderGlob,
   matchGlobPaths,
+  PROJECT_FOLDER_ENTRIES,
   PROJECT_FOLDER_ENTRY,
+  PROJECT_FOLDER_ENTRY_JSON,
+  PROJECT_FOLDER_ENTRY_YAML,
   PROJECT_FOLDER_SCHEMA,
   validateFolderGlob,
 };
@@ -52,6 +64,16 @@ export const FOLDER_SECTIONS = [
 ] as const;
 
 export type FolderSection = (typeof FOLDER_SECTIONS)[number];
+
+export const PER_DESIGN_SECTIONS = ['racks', 'layouts', 'topologies'] as const;
+
+export type PerDesignSection = (typeof PER_DESIGN_SECTIONS)[number];
+
+const PER_DESIGN_SECTION_SET: ReadonlySet<FolderSection> = new Set(PER_DESIGN_SECTIONS);
+
+export function isPerDesignSection(section: FolderSection): section is PerDesignSection {
+  return PER_DESIGN_SECTION_SET.has(section);
+}
 
 export type ProjectListKey =
   | 'devices'
@@ -128,6 +150,8 @@ const MANIFEST_META_KEYS = new Set([
 
 const FOLDER_SECTION_SET: ReadonlySet<string> = new Set(FOLDER_SECTIONS);
 
+export type FolderFileFormat = 'yaml' | 'json';
+
 export interface FolderSectionEntry {
   readonly schema: string;
   readonly path: string;
@@ -145,7 +169,15 @@ export interface FolderManifest extends FolderSectionsMap {
   readonly builtinProfiles: Record<string, BuiltinProfiles>;
 }
 
-export type FolderFileForm = 'single' | 'array';
+/**
+ * On-disk form of a matched data file:
+ * - `items`: `{ schema, items: [...] }` multi-item file (items carry no `schema`);
+ * - `design`: single per-design file (`racks`, `layouts`) with `schema` at top and `id` = file stem;
+ * - `topology`: raw topology YAML DSL file (`topologies`) with `id` = file stem;
+ * - `single`: legacy bare-item file (multi-item section) or legacy JSON-wrapped single topology;
+ * - `array`: legacy array-of-items file (multi-item or legacy multi-design section).
+ */
+export type FolderFileForm = 'items' | 'design' | 'topology' | 'single' | 'array';
 
 export interface FolderMatchedFile {
   readonly path: string;
@@ -153,6 +185,7 @@ export interface FolderMatchedFile {
   readonly entryIndex: number;
   readonly text: string;
   readonly lastModified: number;
+  readonly format: FolderFileFormat;
   readonly form: FolderFileForm;
   readonly itemIds: readonly string[];
 }
@@ -167,6 +200,8 @@ interface ManifestBaseline {
 }
 
 export interface ProjectFolder {
+  /** Manifest entry file path (`main.dclab.yaml` or `main.dclab.json`). */
+  readonly entryPath: string;
   readonly manifest: FolderManifest;
   readonly manifestText?: string;
   readonly files: readonly FolderMatchedFile[];
@@ -191,13 +226,16 @@ export interface ProjectDirectory {
 
 export type FolderProblemKind =
   | 'missing-manifest'
+  | 'duplicate-manifest'
   | 'invalid-json'
+  | 'invalid-yaml'
   | 'invalid-manifest'
   | 'unknown-section'
   | 'invalid-glob'
   | 'invalid-data-file'
   | 'schema-mismatch'
   | 'missing-id'
+  | 'id-mismatch'
   | 'duplicate-id';
 
 export interface FolderProblem {
@@ -218,10 +256,15 @@ export interface FolderWrite {
   readonly text: string;
 }
 
+export interface FolderSavePlan {
+  readonly writes: FolderWrite[];
+  readonly deletes: string[];
+}
+
 export interface PlannedFolderOverwrite {
-  /** Existing candidate data files in `dir` matched by the prior `main.dclab.json` or `nextManifest`. */
+  /** Existing candidate data files in `dir` matched by the prior entry manifest or `nextManifest`. */
   readonly matchedPaths: readonly string[];
-  /** Existing matched data files in `dir` not rewritten by `writes` that must be removed on overwrite. */
+  /** Existing matched data files (or superseded entry file) in `dir` not rewritten by `writes` that must be removed on overwrite. */
   readonly removePaths: readonly string[];
 }
 
@@ -240,11 +283,62 @@ function isFolderSection(key: string): key is FolderSection {
   return FOLDER_SECTION_SET.has(key);
 }
 
+function parseFileFormat(path: string): { readonly format: FolderFileFormat; readonly extLen: number } | undefined {
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.yaml')) return { format: 'yaml', extLen: 5 };
+  if (lower.endsWith('.yml')) return { format: 'yaml', extLen: 4 };
+  if (lower.endsWith('.json')) return { format: 'json', extLen: 5 };
+  return undefined;
+}
+
+function formatForPath(path: string): FolderFileFormat {
+  return parseFileFormat(path)?.format ?? 'yaml';
+}
+
+function fileStemOf(path: string, extLen: number): string {
+  const slash = path.lastIndexOf('/');
+  const base = slash >= 0 ? path.slice(slash + 1) : path;
+  return extLen > 0 ? base.slice(0, -extLen) : base;
+}
+
 function formatJson(value: unknown): string {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
+function formatDocument(value: unknown, format: FolderFileFormat): string {
+  return format === 'json' ? formatJson(value) : stringifyYamlData(value);
+}
+
+function parseDocumentByFormat(
+  text: string,
+  format: FolderFileFormat,
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly kind: 'invalid-json' | 'invalid-yaml'; readonly error: string } {
+  try {
+    return {
+      ok: true,
+      value: format === 'json' ? JSON.parse(text) : parseYamlData(text),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      kind: format === 'json' ? 'invalid-json' : 'invalid-yaml',
+      error: errorMessage(err),
+    };
+  }
+}
+
 export function defaultSectionEntries(section: FolderSection): FolderSectionEntry[] {
+  const schema = SECTION_SCHEMAS[section];
+  if (isPerDesignSection(section)) {
+    return [{ schema, path: `${section}/*.yaml` }];
+  }
+  return [
+    { schema, path: `${section}/default.yaml` },
+    { schema, path: `${section}/*.yaml` },
+  ];
+}
+
+function legacyJsonSectionEntries(section: FolderSection): FolderSectionEntry[] {
   const schema = SECTION_SCHEMAS[section];
   return [
     { schema, path: `${section}/default.json` },
@@ -340,11 +434,12 @@ function buildManifestBaseline(
   };
 }
 
-function emptyFolder(manifestText?: string): ProjectFolder {
+function emptyFolder(manifestText?: string, entryPath: string = PROJECT_FOLDER_ENTRY): ProjectFolder {
   const proj = emptyProject();
   const sections = defaultSectionsMap();
   const manifest = buildManifest(proj, sections);
   return {
+    entryPath,
     manifest,
     ...(manifestText !== undefined ? { manifestText } : {}),
     files: [],
@@ -356,9 +451,9 @@ function emptyFolder(manifestText?: string): ProjectFolder {
   };
 }
 
-/** True when `problems` includes any problem on the folder entry manifest (`main.dclab.json`). */
+/** True when `problems` includes any problem on a folder entry manifest (`main.dclab.yaml` or `main.dclab.json`). */
 export function hasManifestProblem(problems: readonly FolderProblem[]): boolean {
-  return problems.some((p) => p.file === PROJECT_FOLDER_ENTRY);
+  return problems.some((p) => isProjectFolderEntry(p.file));
 }
 
 function itemMatchesEntrySchema(
@@ -416,6 +511,54 @@ export function serializeFolderItem(section: FolderSection, item: { id: string }
   const { schema: _prevSchema, ...rest } = obj;
   void _prevSchema;
   return { schema: canonicalSchema, ...rest };
+}
+
+function stripItemSchema(obj: Record<string, unknown>): Record<string, unknown> {
+  if (!('schema' in obj)) return obj;
+  const { schema: _s, ...rest } = obj;
+  void _s;
+  return rest;
+}
+
+function serializeMultiItemDocument(
+  section: FolderSection,
+  items: readonly { id: string }[],
+): Record<string, unknown> {
+  return {
+    schema: SECTION_SCHEMAS[section],
+    items: items.map((item) => stripItemSchema(serializeFolderItem(section, item))),
+  };
+}
+
+function serializePerDesignDocument(
+  section: 'racks' | 'layouts',
+  item: { id: string },
+): Record<string, unknown> {
+  const obj = serializeFolderItem(section, item);
+  const { schema: _s, id: _id, ...rest } = obj;
+  void _s;
+  void _id;
+  return { schema: SECTION_SCHEMAS[section], ...rest };
+}
+
+function serializeTopologySource(item: { id: string }): string {
+  return normalizeTopology(item as Topology).source;
+}
+
+function baselineKeyForItem(section: FolderSection, item: { id: string }): string {
+  if (section === 'topologies') {
+    return serializeTopologySource(item);
+  }
+  if (section === 'racks' || section === 'layouts') {
+    return JSON.stringify(serializePerDesignDocument(section, item));
+  }
+  return JSON.stringify(serializeFolderItem(section, item));
+}
+
+function isNativePerDesignFile(file: FolderMatchedFile): boolean {
+  if (file.section === 'topologies') return file.form === 'topology';
+  if (file.section === 'racks' || file.section === 'layouts') return file.form === 'design';
+  return false;
 }
 
 interface EmbeddedCatalogBundle {
@@ -645,21 +788,26 @@ function reconcileEmbeddedCatalogBundles(
   return mergedDefs;
 }
 
-function formatDataFileValue(
-  items: readonly Record<string, unknown>[],
-  form: FolderFileForm,
-): unknown {
-  if (items.length === 0) return [];
-  if (form === 'single' && items.length === 1) return items[0];
-  return items;
-}
-
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+function parseTopologyYamlDocument(
+  text: string,
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: string } {
+  try {
+    return { ok: true, value: parseYamlData(text) };
+  } catch (dataErr) {
+    try {
+      return { ok: true, value: parseYaml(text) };
+    } catch {
+      return { ok: false, error: errorMessage(dataErr) };
+    }
+  }
+}
+
 /**
- * Loads a project folder (`main.dclab.json` + glob-matched data files) over `dir`.
+ * Loads a project folder (`main.dclab.yaml` or `main.dclab.json` + glob-matched data files) over `dir`.
  * Returns `{ project, folder, problems }` with the same normalization as `normalizeProject`.
  */
 export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedProjectFolder> {
@@ -667,7 +815,20 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
   const listedPaths = await dir.list();
   const uniquePaths = [...new Set(listedPaths)];
 
-  if (!uniquePaths.includes(PROJECT_FOLDER_ENTRY)) {
+  const hasYamlEntry = uniquePaths.includes(PROJECT_FOLDER_ENTRY_YAML);
+  const hasJsonEntry = uniquePaths.includes(PROJECT_FOLDER_ENTRY_JSON);
+
+  if (hasYamlEntry && hasJsonEntry) {
+    problems.push({
+      kind: 'duplicate-manifest',
+      file: PROJECT_FOLDER_ENTRY_YAML,
+      firstFile: PROJECT_FOLDER_ENTRY_JSON,
+      message: `Both ${PROJECT_FOLDER_ENTRY_YAML} and ${PROJECT_FOLDER_ENTRY_JSON} are present; keep only one entry file`,
+    });
+    return { project: emptyProject(), folder: emptyFolder(), problems };
+  }
+
+  if (!hasYamlEntry && !hasJsonEntry) {
     problems.push({
       kind: 'missing-manifest',
       file: PROJECT_FOLDER_ENTRY,
@@ -676,53 +837,55 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     return { project: emptyProject(), folder: emptyFolder(), problems };
   }
 
+  const entryPath = hasYamlEntry ? PROJECT_FOLDER_ENTRY_YAML : PROJECT_FOLDER_ENTRY_JSON;
+  const entryFormat: FolderFileFormat = hasYamlEntry ? 'yaml' : 'json';
+
   let manifestRead: FolderFileRead;
   try {
-    manifestRead = await dir.read(PROJECT_FOLDER_ENTRY);
+    manifestRead = await dir.read(entryPath);
   } catch (err) {
     problems.push({
       kind: 'missing-manifest',
-      file: PROJECT_FOLDER_ENTRY,
-      message: `${PROJECT_FOLDER_ENTRY}: failed to read entry file (${errorMessage(err)})`,
+      file: entryPath,
+      message: `${entryPath}: failed to read entry file (${errorMessage(err)})`,
     });
-    return { project: emptyProject(), folder: emptyFolder(), problems };
+    return { project: emptyProject(), folder: emptyFolder(undefined, entryPath), problems };
   }
 
-  let parsedManifestRaw: unknown;
-  try {
-    parsedManifestRaw = JSON.parse(manifestRead.text);
-  } catch (err) {
+  const parsedManifest = parseDocumentByFormat(manifestRead.text, entryFormat);
+  if (!parsedManifest.ok) {
     problems.push({
-      kind: 'invalid-json',
-      file: PROJECT_FOLDER_ENTRY,
-      message: `${PROJECT_FOLDER_ENTRY}: invalid JSON (${errorMessage(err)})`,
+      kind: parsedManifest.kind,
+      file: entryPath,
+      message: `${entryPath}: invalid ${entryFormat.toUpperCase()} (${parsedManifest.error})`,
     });
-    return { project: emptyProject(), folder: emptyFolder(manifestRead.text), problems };
+    return { project: emptyProject(), folder: emptyFolder(manifestRead.text, entryPath), problems };
   }
 
+  const parsedManifestRaw = parsedManifest.value;
   if (!isPlainObject(parsedManifestRaw)) {
     problems.push({
       kind: 'invalid-manifest',
-      file: PROJECT_FOLDER_ENTRY,
-      message: `${PROJECT_FOLDER_ENTRY}: expected a JSON object`,
+      file: entryPath,
+      message: `${entryPath}: expected an object`,
     });
-    return { project: emptyProject(), folder: emptyFolder(manifestRead.text), problems };
+    return { project: emptyProject(), folder: emptyFolder(manifestRead.text, entryPath), problems };
   }
 
   if (parsedManifestRaw.schema !== PROJECT_FOLDER_SCHEMA) {
     problems.push({
       kind: 'schema-mismatch',
-      file: PROJECT_FOLDER_ENTRY,
-      message: `${PROJECT_FOLDER_ENTRY}: expected schema "${PROJECT_FOLDER_SCHEMA}", got "${String(parsedManifestRaw.schema)}"`,
+      file: entryPath,
+      message: `${entryPath}: expected schema "${PROJECT_FOLDER_SCHEMA}", got "${String(parsedManifestRaw.schema)}"`,
     });
-    return { project: emptyProject(), folder: emptyFolder(manifestRead.text), problems };
+    return { project: emptyProject(), folder: emptyFolder(manifestRead.text, entryPath), problems };
   }
 
   if (parsedManifestRaw.name !== undefined && typeof parsedManifestRaw.name !== 'string') {
     problems.push({
       kind: 'invalid-manifest',
-      file: PROJECT_FOLDER_ENTRY,
-      message: `${PROJECT_FOLDER_ENTRY}: "name" must be a string`,
+      file: entryPath,
+      message: `${entryPath}: "name" must be a string`,
     });
   }
 
@@ -731,8 +894,8 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     if (!Array.isArray(parsedManifestRaw.propertyDefs)) {
       problems.push({
         kind: 'invalid-manifest',
-        file: PROJECT_FOLDER_ENTRY,
-        message: `${PROJECT_FOLDER_ENTRY}: "propertyDefs" must be an array`,
+        file: entryPath,
+        message: `${entryPath}: "propertyDefs" must be an array`,
       });
     } else {
       validPropertyDefs = [];
@@ -745,8 +908,8 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
         ) {
           problems.push({
             kind: 'invalid-manifest',
-            file: PROJECT_FOLDER_ENTRY,
-            message: `${PROJECT_FOLDER_ENTRY}: invalid entry in "propertyDefs"`,
+            file: entryPath,
+            message: `${entryPath}: invalid entry in "propertyDefs"`,
           });
           continue;
         }
@@ -760,8 +923,8 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     if (!isPlainObject(parsedManifestRaw.builtinProperties)) {
       problems.push({
         kind: 'invalid-manifest',
-        file: PROJECT_FOLDER_ENTRY,
-        message: `${PROJECT_FOLDER_ENTRY}: "builtinProperties" must be a JSON object`,
+        file: entryPath,
+        message: `${entryPath}: "builtinProperties" must be an object`,
       });
     } else {
       validBuiltinProperties = {};
@@ -769,8 +932,8 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
         if (!isPlainObject(rawProps)) {
           problems.push({
             kind: 'invalid-manifest',
-            file: PROJECT_FOLDER_ENTRY,
-            message: `${PROJECT_FOLDER_ENTRY}: "builtinProperties.${itemId}" must be a JSON object`,
+            file: entryPath,
+            message: `${entryPath}: "builtinProperties.${itemId}" must be an object`,
           });
           continue;
         }
@@ -784,8 +947,8 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     if (!isPlainObject(parsedManifestRaw.builtinProfiles)) {
       problems.push({
         kind: 'invalid-manifest',
-        file: PROJECT_FOLDER_ENTRY,
-        message: `${PROJECT_FOLDER_ENTRY}: "builtinProfiles" must be a JSON object`,
+        file: entryPath,
+        message: `${entryPath}: "builtinProfiles" must be an object`,
       });
     } else {
       validBuiltinProfiles = {};
@@ -798,8 +961,8 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
         ) {
           problems.push({
             kind: 'invalid-manifest',
-            file: PROJECT_FOLDER_ENTRY,
-            message: `${PROJECT_FOLDER_ENTRY}: "builtinProfiles.${itemId}" must be a valid profile object`,
+            file: entryPath,
+            message: `${entryPath}: "builtinProfiles.${itemId}" must be a valid profile object`,
           });
           continue;
         }
@@ -817,8 +980,8 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     if (!isFolderSection(key)) {
       problems.push({
         kind: 'unknown-section',
-        file: PROJECT_FOLDER_ENTRY,
-        message: `${PROJECT_FOLDER_ENTRY}: unknown section "${key}"`,
+        file: entryPath,
+        message: `${entryPath}: unknown section "${key}"`,
       });
       continue;
     }
@@ -829,8 +992,8 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     if (!Array.isArray(rawEntries)) {
       problems.push({
         kind: 'invalid-manifest',
-        file: PROJECT_FOLDER_ENTRY,
-        message: `${PROJECT_FOLDER_ENTRY}: section "${key}" must be an array of { schema, path } entries`,
+        file: entryPath,
+        message: `${entryPath}: section "${key}" must be an array of { schema, path } entries`,
       });
       continue;
     }
@@ -843,16 +1006,16 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
       ) {
         problems.push({
           kind: 'invalid-manifest',
-          file: PROJECT_FOLDER_ENTRY,
-          message: `${PROJECT_FOLDER_ENTRY}: invalid entry in section "${key}" (expected { schema, path })`,
+          file: entryPath,
+          message: `${entryPath}: invalid entry in section "${key}" (expected { schema, path })`,
         });
         continue;
       }
       if (!SECTION_ALLOWED_SCHEMAS[key].includes(rawEntry.schema)) {
         problems.push({
           kind: 'schema-mismatch',
-          file: PROJECT_FOLDER_ENTRY,
-          message: `${PROJECT_FOLDER_ENTRY}: entry schema "${rawEntry.schema}" does not match section "${key}"`,
+          file: entryPath,
+          message: `${entryPath}: entry schema "${rawEntry.schema}" does not match section "${key}"`,
         });
         continue;
       }
@@ -860,8 +1023,8 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
       if (globProblem !== undefined) {
         problems.push({
           kind: 'invalid-glob',
-          file: PROJECT_FOLDER_ENTRY,
-          message: `${PROJECT_FOLDER_ENTRY}: invalid glob "${rawEntry.path}" in section "${key}" (${globProblem})`,
+          file: entryPath,
+          message: `${entryPath}: invalid glob "${rawEntry.path}" in section "${key}" (${globProblem})`,
         });
         continue;
       }
@@ -874,7 +1037,7 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
   }
 
   const candidatePaths = uniquePaths.filter(isValidFolderDataPath);
-  const claimedPaths = new Set<string>([PROJECT_FOLDER_ENTRY]);
+  const claimedPaths = new Set<string>(PROJECT_FOLDER_ENTRIES);
   const rawLists: Record<ProjectListKey, Record<string, unknown>[]> = {
     devices: [],
     optics: [],
@@ -892,6 +1055,7 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     entryIndex: number;
     text: string;
     lastModified: number;
+    format: FolderFileFormat;
     form: FolderFileForm;
     itemIds: string[];
     hasEmbeddedFields: boolean;
@@ -903,6 +1067,164 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
   const seenIdBySection = new Map<FolderSection, Map<string, string>>(
     FOLDER_SECTIONS.map((s) => [s, new Map<string, string>()]),
   );
+
+  const registerLoadedItem = (
+    section: FolderSection,
+    listKey: ProjectListKey,
+    filePath: string,
+    pending: PendingFile,
+    seenIds: Map<string, string>,
+    rawItem: Record<string, unknown>,
+    itemId: string,
+    effectiveSchema: string,
+  ): void => {
+    const firstFile = seenIds.get(itemId);
+    if (firstFile !== undefined) {
+      problems.push({
+        kind: 'duplicate-id',
+        file: filePath,
+        firstFile,
+        message:
+          firstFile === filePath
+            ? `Duplicate id "${itemId}" within ${filePath}`
+            : `Duplicate id "${itemId}" in ${filePath} (already defined in ${firstFile})`,
+      });
+      return;
+    }
+    seenIds.set(itemId, filePath);
+
+    const catalogTarget = CATALOG_SECTION_TARGET[section];
+    const hasEmbeddedFields =
+      catalogTarget !== undefined &&
+      ('variants' in rawItem ||
+        'propertyDefs' in rawItem ||
+        'properties' in rawItem ||
+        'vendor' in rawItem ||
+        'model' in rawItem);
+    if (hasEmbeddedFields) {
+      pending.hasEmbeddedFields = true;
+    }
+
+    let migratedSchemaItem: Record<string, unknown>;
+    if (catalogTarget !== undefined && ('variants' in rawItem || 'propertyDefs' in rawItem)) {
+      const { variants: _ev, propertyDefs: _epd, schema: _prevS, ...restRawItem } = rawItem;
+      void _ev;
+      void _epd;
+      void _prevS;
+      migratedSchemaItem = { schema: effectiveSchema, ...restRawItem, id: itemId };
+    } else if (section === 'racks') {
+      const { schema: _prevS, id: _prevId, ...restRawItem } = rawItem;
+      void _prevS;
+      void _prevId;
+      migratedSchemaItem = {
+        schema: effectiveSchema === LEGACY_DESIGN_SCHEMA ? DESIGN_SCHEMA : effectiveSchema,
+        id: itemId,
+        ...restRawItem,
+      };
+    } else if (section === 'layouts') {
+      const { schema: _prevS, id: _prevId, ...restRawItem } = rawItem;
+      void _prevS;
+      void _prevId;
+      migratedSchemaItem = { schema: effectiveSchema, id: itemId, ...restRawItem };
+    } else if (section === 'topologies') {
+      migratedSchemaItem = { ...rawItem, id: itemId };
+    } else {
+      const { schema: _prevS, ...restRawItem } = rawItem;
+      void _prevS;
+      migratedSchemaItem = { schema: effectiveSchema, ...restRawItem, id: itemId };
+    }
+
+    if (hasEmbeddedFields && catalogTarget !== undefined) {
+      embeddedBundles.push({
+        target: catalogTarget,
+        itemId,
+        itemObj: migratedSchemaItem,
+        rawVariants: Array.isArray(rawItem.variants) ? rawItem.variants : [],
+        rawPropertyDefs: Array.isArray(rawItem.propertyDefs) ? rawItem.propertyDefs : [],
+      });
+    }
+
+    (migratedSchemaItem as Record<symbol, SourceTag>)[SOURCE_TAG] = {
+      section,
+      filePath,
+    };
+    rawLists[listKey].push(migratedSchemaItem);
+  };
+
+  const addPendingFile = (
+    filePath: string,
+    section: FolderSection,
+    entryIndex: number,
+    fileRead: FolderFileRead,
+    format: FolderFileFormat,
+    form: FolderFileForm,
+  ): PendingFile => {
+    const pending: PendingFile = {
+      path: filePath,
+      section,
+      entryIndex,
+      text: fileRead.text,
+      lastModified: fileRead.lastModified,
+      format,
+      form,
+      itemIds: [],
+      hasEmbeddedFields: false,
+    };
+    pendingFiles.push(pending);
+    pendingFileByPath.set(filePath, pending);
+    return pending;
+  };
+
+  const loadItemArray = (
+    section: FolderSection,
+    listKey: ProjectListKey,
+    entrySchema: string,
+    filePath: string,
+    pending: PendingFile,
+    seenIds: Map<string, string>,
+    rawItems: readonly unknown[],
+    inheritedFileSchema?: string,
+  ): void => {
+    for (const rawItem of rawItems) {
+      if (!isPlainObject(rawItem)) {
+        problems.push({
+          kind: 'invalid-data-file',
+          file: filePath,
+          message: `${filePath}: item must be an object`,
+        });
+        continue;
+      }
+      if (inheritedFileSchema !== undefined) {
+        if (rawItem.schema !== undefined && !itemMatchesEntrySchema(section, entrySchema, rawItem.schema)) {
+          problems.push({
+            kind: 'schema-mismatch',
+            file: filePath,
+            message: `${filePath}: item schema "${String(rawItem.schema)}" does not match entry schema "${entrySchema}"`,
+          });
+          continue;
+        }
+      } else if (!itemMatchesEntrySchema(section, entrySchema, rawItem.schema)) {
+        problems.push({
+          kind: 'schema-mismatch',
+          file: filePath,
+          message: `${filePath}: item schema "${String(rawItem.schema)}" does not match entry schema "${entrySchema}"`,
+        });
+        continue;
+      }
+      const rawId = rawItem.id;
+      if (typeof rawId !== 'string' || rawId.length === 0) {
+        problems.push({
+          kind: 'missing-id',
+          file: filePath,
+          message: `${filePath}: item is missing a non-empty string "id"`,
+        });
+        continue;
+      }
+      const effectiveSchema =
+        typeof rawItem.schema === 'string' ? rawItem.schema : (inheritedFileSchema as string);
+      registerLoadedItem(section, listKey, filePath, pending, seenIds, rawItem, rawId, effectiveSchema);
+    }
+  };
 
   for (const section of sectionOrder) {
     const entries = sections[section];
@@ -916,6 +1238,16 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
       for (const p of matched) claimedPaths.add(p);
 
       for (const filePath of matched) {
+        const fmt = parseFileFormat(filePath);
+        if (!fmt) {
+          problems.push({
+            kind: 'invalid-data-file',
+            file: filePath,
+            message: `${filePath}: unsupported file format (expected .yaml, .yml, or .json)`,
+          });
+          continue;
+        }
+
         let fileRead: FolderFileRead;
         try {
           fileRead = await dir.read(filePath);
@@ -928,15 +1260,271 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
           continue;
         }
 
-        let parsedData: unknown;
-        try {
-          parsedData = JSON.parse(fileRead.text);
-        } catch (err) {
+        const stem = fileStemOf(filePath, fmt.extLen);
+
+        if (section === 'topologies') {
+          if (fmt.format === 'yaml') {
+            const parsed = parseTopologyYamlDocument(fileRead.text);
+            if (!parsed.ok) {
+              problems.push({
+                kind: 'invalid-yaml',
+                file: filePath,
+                message: `${filePath}: invalid YAML (${parsed.error})`,
+              });
+              continue;
+            }
+            const doc = parsed.value;
+            if (Array.isArray(doc)) {
+              const pending = addPendingFile(filePath, section, entryIndex, fileRead, fmt.format, 'array');
+              loadItemArray(section, listKey, entry.schema, filePath, pending, seenIds, doc);
+              continue;
+            }
+
+            if (!isPlainObject(doc)) {
+              problems.push({
+                kind: 'invalid-data-file',
+                file: filePath,
+                message: `${filePath}: expected a topology YAML document`,
+              });
+              continue;
+            }
+
+            // Rare legacy YAML-wrapped topology object `{ schema, id, source }`
+            if (
+              typeof doc.source === 'string' &&
+              !('device_set_groups' in doc) &&
+              !('topo' in doc)
+            ) {
+              if (!itemMatchesEntrySchema(section, entry.schema, doc.schema)) {
+                problems.push({
+                  kind: 'schema-mismatch',
+                  file: filePath,
+                  message: `${filePath}: file schema "${String(doc.schema)}" does not match entry schema "${entry.schema}"`,
+                });
+                continue;
+              }
+              const itemId = typeof doc.id === 'string' && doc.id.length > 0 ? doc.id : doc.id === undefined ? stem : '';
+              if (itemId.length === 0) {
+                problems.push({
+                  kind: 'missing-id',
+                  file: filePath,
+                  message: `${filePath}: item is missing a non-empty string "id"`,
+                });
+                continue;
+              }
+              const pending = addPendingFile(filePath, section, entryIndex, fileRead, fmt.format, 'single');
+              registerLoadedItem(section, listKey, filePath, pending, seenIds, doc, itemId, doc.schema as string);
+              continue;
+            }
+
+            // Native topology DSL file: id = file stem, source = file text
+            if (!itemMatchesEntrySchema(section, entry.schema, doc.schema)) {
+              problems.push({
+                kind: 'schema-mismatch',
+                file: filePath,
+                message: `${filePath}: file schema "${String(doc.schema)}" does not match entry schema "${entry.schema}"`,
+              });
+              continue;
+            }
+            if (stem.length === 0) {
+              problems.push({
+                kind: 'missing-id',
+                file: filePath,
+                message: `${filePath}: file name stem is empty`,
+              });
+              continue;
+            }
+            if (doc.id !== undefined && (typeof doc.id !== 'string' || doc.id !== stem)) {
+              problems.push({
+                kind: 'id-mismatch',
+                file: filePath,
+                message: `${filePath}: item id "${String(doc.id)}" does not match file name "${stem}"`,
+              });
+              continue;
+            }
+            const firstFile = seenIds.get(stem);
+            if (firstFile !== undefined) {
+              problems.push({
+                kind: 'duplicate-id',
+                file: filePath,
+                firstFile,
+                message: `Duplicate id "${stem}" in ${filePath} (already defined in ${firstFile})`,
+              });
+              continue;
+            }
+            seenIds.set(stem, filePath);
+            addPendingFile(filePath, section, entryIndex, fileRead, fmt.format, 'topology');
+            const topoItem: Record<string, unknown> = { id: stem, source: fileRead.text };
+            (topoItem as Record<symbol, SourceTag>)[SOURCE_TAG] = { section, filePath };
+            rawLists.topologies.push(topoItem);
+            continue;
+          }
+
+          // Legacy JSON-wrapped topology file (`.json`)
+          const parsed = parseDocumentByFormat(fileRead.text, 'json');
+          if (!parsed.ok) {
+            problems.push({
+              kind: parsed.kind,
+              file: filePath,
+              message: `${filePath}: invalid JSON (${parsed.error})`,
+            });
+            continue;
+          }
+          const parsedData = parsed.value;
+          if (Array.isArray(parsedData)) {
+            const pending = addPendingFile(filePath, section, entryIndex, fileRead, 'json', 'array');
+            loadItemArray(section, listKey, entry.schema, filePath, pending, seenIds, parsedData);
+            continue;
+          }
+          if (isPlainObject(parsedData) && Array.isArray(parsedData.items)) {
+            if (!itemMatchesEntrySchema(section, entry.schema, parsedData.schema)) {
+              problems.push({
+                kind: 'schema-mismatch',
+                file: filePath,
+                message: `${filePath}: file schema "${String(parsedData.schema)}" does not match entry schema "${entry.schema}"`,
+              });
+              continue;
+            }
+            const pending = addPendingFile(filePath, section, entryIndex, fileRead, 'json', 'array');
+            loadItemArray(section, listKey, entry.schema, filePath, pending, seenIds, parsedData.items, parsedData.schema as string);
+            continue;
+          }
+          if (isPlainObject(parsedData)) {
+            if (!itemMatchesEntrySchema(section, entry.schema, parsedData.schema)) {
+              problems.push({
+                kind: 'schema-mismatch',
+                file: filePath,
+                message: `${filePath}: file schema "${String(parsedData.schema)}" does not match entry schema "${entry.schema}"`,
+              });
+              continue;
+            }
+            const itemId =
+              typeof parsedData.id === 'string' && parsedData.id.length > 0
+                ? parsedData.id
+                : parsedData.id === undefined
+                  ? stem
+                  : '';
+            if (itemId.length === 0) {
+              problems.push({
+                kind: 'missing-id',
+                file: filePath,
+                message: `${filePath}: item is missing a non-empty string "id"`,
+              });
+              continue;
+            }
+            const pending = addPendingFile(filePath, section, entryIndex, fileRead, 'json', 'single');
+            registerLoadedItem(section, listKey, filePath, pending, seenIds, parsedData, itemId, parsedData.schema as string);
+            continue;
+          }
+
           problems.push({
-            kind: 'invalid-json',
+            kind: 'invalid-data-file',
             file: filePath,
-            message: `${filePath}: invalid JSON (${errorMessage(err)})`,
+            message: `${filePath}: expected a topology object or array of topologies`,
           });
+          continue;
+        }
+
+        // Non-topology sections: parse by format (`.json` vs `.yaml`/`.yml`)
+        const parsed = parseDocumentByFormat(fileRead.text, fmt.format);
+        if (!parsed.ok) {
+          problems.push({
+            kind: parsed.kind,
+            file: filePath,
+            message: `${filePath}: invalid ${fmt.format.toUpperCase()} (${parsed.error})`,
+          });
+          continue;
+        }
+        const parsedData = parsed.value;
+
+        if (isPerDesignSection(section)) {
+          // `racks` and `layouts`
+          if (Array.isArray(parsedData)) {
+            const pending = addPendingFile(filePath, section, entryIndex, fileRead, fmt.format, 'array');
+            loadItemArray(section, listKey, entry.schema, filePath, pending, seenIds, parsedData);
+            continue;
+          }
+          if (isPlainObject(parsedData) && Array.isArray(parsedData.items)) {
+            if (!itemMatchesEntrySchema(section, entry.schema, parsedData.schema)) {
+              problems.push({
+                kind: 'schema-mismatch',
+                file: filePath,
+                message: `${filePath}: file schema "${String(parsedData.schema)}" does not match entry schema "${entry.schema}"`,
+              });
+              continue;
+            }
+            const pending = addPendingFile(filePath, section, entryIndex, fileRead, fmt.format, 'array');
+            loadItemArray(section, listKey, entry.schema, filePath, pending, seenIds, parsedData.items, parsedData.schema as string);
+            continue;
+          }
+          if (isPlainObject(parsedData)) {
+            if (!itemMatchesEntrySchema(section, entry.schema, parsedData.schema)) {
+              problems.push({
+                kind: 'schema-mismatch',
+                file: filePath,
+                message: `${filePath}: file schema "${String(parsedData.schema)}" does not match entry schema "${entry.schema}"`,
+              });
+              continue;
+            }
+            if (stem.length === 0) {
+              problems.push({
+                kind: 'missing-id',
+                file: filePath,
+                message: `${filePath}: file name stem is empty`,
+              });
+              continue;
+            }
+            if (parsedData.id !== undefined && (typeof parsedData.id !== 'string' || parsedData.id !== stem)) {
+              problems.push({
+                kind: 'id-mismatch',
+                file: filePath,
+                message: `${filePath}: item id "${String(parsedData.id)}" does not match file name "${stem}"`,
+              });
+              continue;
+            }
+            const firstFile = seenIds.get(stem);
+            if (firstFile !== undefined) {
+              problems.push({
+                kind: 'duplicate-id',
+                file: filePath,
+                firstFile,
+                message: `Duplicate id "${stem}" in ${filePath} (already defined in ${firstFile})`,
+              });
+              continue;
+            }
+            const pending = addPendingFile(filePath, section, entryIndex, fileRead, fmt.format, 'design');
+            registerLoadedItem(section, listKey, filePath, pending, seenIds, parsedData, stem, parsedData.schema as string);
+            continue;
+          }
+
+          problems.push({
+            kind: 'invalid-data-file',
+            file: filePath,
+            message: `${filePath}: expected a design object or array of designs`,
+          });
+          continue;
+        }
+
+        // Multi-item sections (`devices`, `optics`, `cables`, `rack_frames`, `items`)
+        if (isPlainObject(parsedData) && 'items' in parsedData && !('id' in parsedData)) {
+          if (!Array.isArray(parsedData.items)) {
+            problems.push({
+              kind: 'invalid-data-file',
+              file: filePath,
+              message: `${filePath}: "items" must be an array`,
+            });
+            continue;
+          }
+          if (!itemMatchesEntrySchema(section, entry.schema, parsedData.schema)) {
+            problems.push({
+              kind: 'schema-mismatch',
+              file: filePath,
+              message: `${filePath}: file schema "${String(parsedData.schema)}" does not match entry schema "${entry.schema}"`,
+            });
+            continue;
+          }
+          const pending = addPendingFile(filePath, section, entryIndex, fileRead, fmt.format, 'items');
+          loadItemArray(section, listKey, entry.schema, filePath, pending, seenIds, parsedData.items, parsedData.schema as string);
           continue;
         }
 
@@ -952,105 +1540,13 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
           problems.push({
             kind: 'invalid-data-file',
             file: filePath,
-            message: `${filePath}: expected an item object or array of items`,
+            message: `${filePath}: expected { schema, items }, an item object, or an array of items`,
           });
           continue;
         }
-        const pending: PendingFile = {
-          path: filePath,
-          section,
-          entryIndex,
-          text: fileRead.text,
-          lastModified: fileRead.lastModified,
-          form,
-          itemIds: [],
-          hasEmbeddedFields: false,
-        };
-        pendingFiles.push(pending);
-        pendingFileByPath.set(filePath, pending);
 
-        for (const rawItem of rawItems) {
-          if (!isPlainObject(rawItem)) {
-            problems.push({
-              kind: 'invalid-data-file',
-              file: filePath,
-              message: `${filePath}: item must be a JSON object`,
-            });
-            continue;
-          }
-          if (!itemMatchesEntrySchema(section, entry.schema, rawItem.schema)) {
-            problems.push({
-              kind: 'schema-mismatch',
-              file: filePath,
-              message: `${filePath}: item schema "${String(rawItem.schema)}" does not match entry schema "${entry.schema}"`,
-            });
-            continue;
-          }
-          const rawId = rawItem.id;
-          if (typeof rawId !== 'string' || rawId.length === 0) {
-            problems.push({
-              kind: 'missing-id',
-              file: filePath,
-              message: `${filePath}: item is missing a non-empty string "id"`,
-            });
-            continue;
-          }
-
-          const firstFile = seenIds.get(rawId);
-          if (firstFile !== undefined) {
-            problems.push({
-              kind: 'duplicate-id',
-              file: filePath,
-              firstFile,
-              message:
-                firstFile === filePath
-                  ? `Duplicate id "${rawId}" within ${filePath}`
-                  : `Duplicate id "${rawId}" in ${filePath} (already defined in ${firstFile})`,
-            });
-            continue;
-          }
-          seenIds.set(rawId, filePath);
-
-          const catalogTarget = CATALOG_SECTION_TARGET[section];
-          const hasEmbeddedFields =
-            catalogTarget !== undefined &&
-            ('variants' in rawItem ||
-              'propertyDefs' in rawItem ||
-              'properties' in rawItem ||
-              'vendor' in rawItem ||
-              'model' in rawItem);
-          if (hasEmbeddedFields) {
-            pending.hasEmbeddedFields = true;
-          }
-
-          let migratedSchemaItem: Record<string, unknown>;
-          if (catalogTarget !== undefined && ('variants' in rawItem || 'propertyDefs' in rawItem)) {
-            const { variants: _ev, propertyDefs: _epd, ...restRawItem } = rawItem;
-            void _ev;
-            void _epd;
-            migratedSchemaItem = { ...restRawItem };
-          } else if (section === 'racks' && rawItem.schema === LEGACY_DESIGN_SCHEMA) {
-            migratedSchemaItem = { ...rawItem, schema: DESIGN_SCHEMA };
-          } else {
-            migratedSchemaItem = { ...rawItem };
-          }
-
-          if (hasEmbeddedFields && catalogTarget !== undefined) {
-            embeddedBundles.push({
-              target: catalogTarget,
-              itemId: rawId,
-              itemObj: migratedSchemaItem,
-              rawVariants: Array.isArray(rawItem.variants) ? rawItem.variants : [],
-              rawPropertyDefs: Array.isArray(rawItem.propertyDefs) ? rawItem.propertyDefs : [],
-            });
-          }
-
-          (migratedSchemaItem as Record<symbol, SourceTag>)[SOURCE_TAG] = {
-            section,
-            filePath,
-          };
-          rawLists[listKey].push(migratedSchemaItem);
-        }
+        const pending = addPendingFile(filePath, section, entryIndex, fileRead, fmt.format, form);
+        loadItemArray(section, listKey, entry.schema, filePath, pending, seenIds, rawItems);
       }
     }
   }
@@ -1130,9 +1626,7 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
           cleanItem = { schema: ITEM_SCHEMA, ...restItem };
         }
       } else {
-        unindexedItemsJson[section].push(
-          JSON.stringify(serializeFolderItem(section, cleanItem as { id: string })),
-        );
+        unindexedItemsJson[section].push(baselineKeyForItem(section, cleanItem as { id: string }));
       }
       byId.set(id, cleanItem as { id: string });
       cleanList.push(cleanItem);
@@ -1144,20 +1638,23 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
   const fileItemsJson: Record<string, readonly string[]> = {};
   const files: FolderMatchedFile[] = pendingFiles.map((pf) => {
     const byId = normalizedItemBySecAndId.get(pf.section)!;
-    if (!pf.hasEmbeddedFields) {
-      fileItemsJson[pf.path] = pf.itemIds.map((id) =>
-        JSON.stringify(serializeFolderItem(pf.section, byId.get(id)!)),
-      );
-    }
-    return {
+    const matchedFile: FolderMatchedFile = {
       path: pf.path,
       section: pf.section,
       entryIndex: pf.entryIndex,
       text: pf.text,
       lastModified: pf.lastModified,
+      format: pf.format,
       form: pf.form,
       itemIds: pf.itemIds,
     };
+    const isLegacyPerDesign = isPerDesignSection(pf.section) && !isNativePerDesignFile(matchedFile);
+    if (!pf.hasEmbeddedFields && !isLegacyPerDesign) {
+      fileItemsJson[pf.path] = pf.itemIds.map((id) =>
+        baselineKeyForItem(pf.section, byId.get(id)!),
+      );
+    }
+    return matchedFile;
   });
 
   const manifestBaselineDefs =
@@ -1167,6 +1664,7 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
 
   const manifest = buildManifest(normalized, sections);
   const folder: ProjectFolder = {
+    entryPath,
     manifest,
     manifestText: manifestRead.text,
     files,
@@ -1200,7 +1698,27 @@ function resolveFirstMatchedOrDefaultPath(
     if (validateFolderGlob(entry.path) !== undefined) continue;
     return defaultPathForGlob(entry.path);
   }
-  return `${section}/default.json`;
+  return `${section}/default.yaml`;
+}
+
+function resolvePerDesignDir(
+  section: PerDesignSection,
+  entries: readonly FolderSectionEntry[],
+): string {
+  for (const entry of entries) {
+    if (validateFolderGlob(entry.path) !== undefined) continue;
+    return directoryForGlob(entry.path);
+  }
+  return section;
+}
+
+function resolvePerDesignNewPath(
+  section: PerDesignSection,
+  entries: readonly FolderSectionEntry[],
+  itemId: string,
+): string {
+  const dir = resolvePerDesignDir(section, entries);
+  return dir ? `${dir}/${itemId}.yaml` : `${itemId}.yaml`;
 }
 
 export interface ResolvedFolderItemFile {
@@ -1209,11 +1727,19 @@ export interface ResolvedFolderItemFile {
 }
 
 /** Resolves the target file path for a new item in `section` using `planFolderSave`'s new-item rule. */
-export function resolveNewFolderItemPath(folder: ProjectFolder, section: FolderSection): string {
+export function resolveNewFolderItemPath(
+  folder: ProjectFolder,
+  section: FolderSection,
+  itemId?: string,
+): string {
   const rawEntries = folder.manifest[section];
   const entries = rawEntries.every((e) => validateFolderGlob(e.path) !== undefined)
     ? defaultSectionEntries(section)
     : rawEntries;
+  if (isPerDesignSection(section)) {
+    const id = itemId && itemId.length > 0 ? itemId : 'default';
+    return resolvePerDesignNewPath(section, entries, id);
+  }
   const secFiles = folder.files.filter((f) => f.section === section);
   return resolveFirstMatchedOrDefaultPath(section, entries, secFiles);
 }
@@ -1235,7 +1761,7 @@ export function resolveFolderItemFile(
       return { path: existingPath, isNew: false };
     }
   }
-  return { path: resolveNewFolderItemPath(folder, section), isNew: true };
+  return { path: resolveNewFolderItemPath(folder, section, itemId), isNew: true };
 }
 
 function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
@@ -1247,8 +1773,11 @@ function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
- * Updates `folder` so an item renamed from `oldId` to `newId` in `section` stays in its original file
- * and preserves its position in that file's item order.
+ * Updates `folder` after an item is renamed from `oldId` to `newId` in `section`:
+ * - for multi-item sections, keeps the item in its original file and slot;
+ * - for per-design sections (`racks`, `layouts`, `topologies`), the file name IS the id, so `folder`
+ *   is left unchanged — on Save the old file is deleted and `<dir>/<newId>.yaml` is written (and Undo
+ *   restores the original file binding).
  */
 export function renameItemInFolder(
   folder: ProjectFolder,
@@ -1256,7 +1785,7 @@ export function renameItemInFolder(
   oldId: string,
   newId: string,
 ): ProjectFolder {
-  if (oldId === newId) return folder;
+  if (oldId === newId || isPerDesignSection(section)) return folder;
   const secMap = folder.itemFiles[section];
   if (!Object.hasOwn(secMap, oldId)) return folder;
   const filePath = secMap[oldId];
@@ -1290,6 +1819,14 @@ export function renameItemInFolder(
   };
 }
 
+interface PlannedCreatedFile {
+  readonly path: string;
+  readonly entryIndex: number;
+  readonly format: FolderFileFormat;
+  readonly form: FolderFileForm;
+  readonly items: readonly { id: string }[];
+}
+
 interface PlannedSectionBucket {
   readonly section: FolderSection;
   readonly entries: readonly FolderSectionEntry[];
@@ -1297,11 +1834,8 @@ interface PlannedSectionBucket {
     readonly file: FolderMatchedFile;
     readonly orderedItems: readonly { id: string }[];
   }[];
-  readonly createdFile?: {
-    readonly path: string;
-    readonly entryIndex: number;
-    readonly items: readonly { id: string }[];
-  };
+  readonly createdFiles: readonly PlannedCreatedFile[];
+  readonly deletedPaths: readonly string[];
 }
 
 function planSectionBuckets(
@@ -1336,8 +1870,94 @@ function planSectionBuckets(
     const list = project[listKey] as readonly { id: string }[];
     const secFiles = filesBySection.get(section)!;
     const secItemMap = folder.itemFiles[section];
-    const knownFilePaths = new Set(secFiles.map((f) => f.path));
 
+    if (isPerDesignSection(section)) {
+      const nativeFiles = secFiles.filter(isNativePerDesignFile);
+      const legacyFiles = secFiles.filter((f) => !isNativePerDesignFile(f));
+      const nativeFileByPath = new Map<string, FolderMatchedFile>(nativeFiles.map((f) => [f.path, f]));
+
+      const currentById = new Map<string, { id: string }>();
+      const newOrMigratedItems: { id: string }[] = [];
+      const seenIds = new Set<string>();
+
+      for (const item of list) {
+        if (seenIds.has(item.id)) continue;
+        seenIds.add(item.id);
+        currentById.set(item.id, item);
+
+        const assignedPath = Object.hasOwn(secItemMap, item.id) ? secItemMap[item.id] : undefined;
+        if (assignedPath !== undefined && nativeFileByPath.has(assignedPath)) {
+          continue;
+        }
+        newOrMigratedItems.push(item);
+      }
+
+      const existingFiles: { readonly file: FolderMatchedFile; readonly orderedItems: readonly { id: string }[] }[] = [];
+      const deletedPaths: string[] = [];
+
+      for (const f of nativeFiles) {
+        const stemId = f.itemIds[0];
+        const liveItem =
+          stemId !== undefined &&
+          Object.hasOwn(secItemMap, stemId) &&
+          secItemMap[stemId] === f.path
+            ? currentById.get(stemId)
+            : undefined;
+        if (liveItem) {
+          existingFiles.push({ file: f, orderedItems: [liveItem] });
+        } else {
+          deletedPaths.push(f.path);
+        }
+      }
+
+      for (const f of legacyFiles) {
+        deletedPaths.push(f.path);
+      }
+
+      let entries = nextSections[section];
+      if (
+        newOrMigratedItems.length > 0 &&
+        entries.every((e) => validateFolderGlob(e.path) !== undefined)
+      ) {
+        entries = defaultSectionEntries(section);
+        nextSections[section] = entries;
+      }
+
+      const targetDir = resolvePerDesignDir(section, entries);
+      const createdForm: FolderFileForm = section === 'topologies' ? 'topology' : 'design';
+      const createdFiles: PlannedCreatedFile[] = [];
+
+      if (newOrMigratedItems.length > 0) {
+        const firstNewPath = targetDir
+          ? `${targetDir}/${newOrMigratedItems[0]!.id}.yaml`
+          : `${newOrMigratedItems[0]!.id}.yaml`;
+        if (!entries.some((e) => matchFolderGlob(e.path, firstNewPath))) {
+          const yamlGlob = targetDir ? `${targetDir}/*.yaml` : '*.yaml';
+          entries = [...entries, { schema: SECTION_SCHEMAS[section], path: yamlGlob }];
+          nextSections[section] = entries;
+        }
+
+        for (const item of newOrMigratedItems) {
+          const targetPath = targetDir ? `${targetDir}/${item.id}.yaml` : `${item.id}.yaml`;
+          createdFiles.push({
+            path: targetPath,
+            entryIndex: Math.max(
+              0,
+              entries.findIndex((e) => matchFolderGlob(e.path, targetPath)),
+            ),
+            format: 'yaml',
+            form: createdForm,
+            items: [item],
+          });
+        }
+      }
+
+      buckets.push({ section, entries, existingFiles, createdFiles, deletedPaths });
+      continue;
+    }
+
+    // Multi-item section
+    const knownFilePaths = new Set(secFiles.map((f) => f.path));
     const currentById = new Map<string, { id: string }>();
     const assignedExtraByFile = new Map<string, { id: string }[]>();
     const newItems: { id: string }[] = [];
@@ -1368,7 +1988,7 @@ function planSectionBuckets(
       unindexedBaseline.length > 0 &&
       arraysEqual(
         unindexedBaseline,
-        newItems.map((item) => JSON.stringify(serializeFolderItem(section, item))),
+        newItems.map((item) => baselineKeyForItem(section, item)),
       )
     ) {
       effectiveNewItems = [];
@@ -1423,66 +2043,91 @@ function planSectionBuckets(
       return { file: f, orderedItems };
     });
 
-    const createdFile =
+    const createdFiles: PlannedCreatedFile[] =
       newTargetPath !== undefined && !knownFilePaths.has(newTargetPath)
-        ? {
-            path: newTargetPath,
-            entryIndex: Math.max(
-              0,
-              entries.findIndex((e) => matchFolderGlob(e.path, newTargetPath)),
-            ),
-            items: effectiveNewItems,
-          }
-        : undefined;
+        ? [
+            {
+              path: newTargetPath,
+              entryIndex: Math.max(
+                0,
+                entries.findIndex((e) => matchFolderGlob(e.path, newTargetPath)),
+              ),
+              format: formatForPath(newTargetPath),
+              form: 'items',
+              items: effectiveNewItems,
+            },
+          ]
+        : [];
 
-    buckets.push({ section, entries, existingFiles, ...(createdFile ? { createdFile } : {}) });
+    buckets.push({ section, entries, existingFiles, createdFiles, deletedPaths: [] });
   }
 
   return { nextSections, buckets };
 }
 
+function formatPlannedFileText(
+  section: FolderSection,
+  items: readonly { id: string }[],
+  format: FolderFileFormat,
+): string {
+  if (section === 'topologies') {
+    return serializeTopologySource(items[0]!);
+  }
+  if (section === 'racks' || section === 'layouts') {
+    return formatDocument(serializePerDesignDocument(section, items[0]!), format);
+  }
+  return formatDocument(serializeMultiItemDocument(section, items), format);
+}
+
 /**
- * Plans the minimal file writes `{ path, text }[]` needed to save `project` into `folder`:
- * - existing items stay in their file in file order, with new items appended;
- * - new items go to the first file matched by their section's entries in order, or to the first entry's
- *   fallback path (`** /` removed, `*` -> `default`);
- * - emptied files are written as `[]\n` (never deleted);
- * - single-object files stay single with 1 item and become arrays when a 2nd item lands in them;
- * - data files are written only when their items changed and their new text differs from loaded text;
- * - `main.dclab.json` is written only when `name`, inline settings, or sections changed.
+ * Plans the minimal file writes and deletes `{ writes, deletes }` needed to save `project` into `folder`:
+ * - multi-item sections (`devices`, `optics`, `cables`, `rack_frames`, `items`):
+ *   existing items stay in their file in file order, new items go to the first matched file (or fallback),
+ *   saved files use `{ schema, items }` (with no per-item `schema`) in the file's format, and emptied files
+ *   are rewritten with `items: []` (never deleted);
+ * - per-design sections (`racks`, `layouts`, `topologies`):
+ *   one design per file with `id` = file stem (`id` not written, `schema` once at top; topologies written as
+ *   their raw YAML source byte-for-byte), new designs written to `<dir of first entry>/<id>.yaml`, deleted or
+ *   renamed designs delete their old file, and legacy multi-design / JSON-wrapped files migrate to per-design
+ *   `.yaml` files and are deleted;
+ * - untouched files in the current layout produce 0 writes and 0 deletes;
+ * - entry manifest (`main.dclab.yaml` or `main.dclab.json`) is written in its existing format only when changed.
  */
-export function planFolderSave(folder: ProjectFolder, project: Project): FolderWrite[] {
+export function planFolderSave(folder: ProjectFolder, project: Project): FolderSavePlan {
   const { nextSections, buckets } = planSectionBuckets(folder, project);
   const dataWrites: FolderWrite[] = [];
+  const rawDeletes: string[] = [];
 
-  for (const { section, existingFiles, createdFile } of buckets) {
+  for (const { section, existingFiles, createdFiles, deletedPaths } of buckets) {
     for (const { file: f, orderedItems } of existingFiles) {
-      const serializedItems = orderedItems.map((item) => serializeFolderItem(section, item));
       const baselineJson =
         folder._baseline && Object.hasOwn(folder._baseline.fileItemsJson, f.path)
           ? folder._baseline.fileItemsJson[f.path]
           : undefined;
       if (baselineJson !== undefined) {
-        const nextJson = serializedItems.map((item) => JSON.stringify(item));
+        const nextJson = orderedItems.map((item) => baselineKeyForItem(section, item));
         if (arraysEqual(baselineJson, nextJson)) continue;
       }
 
-      const nextText = formatJson(formatDataFileValue(serializedItems, f.form));
+      const nextText = formatPlannedFileText(section, orderedItems, f.format);
       if (nextText !== f.text) {
         dataWrites.push({ path: f.path, text: nextText });
       }
     }
 
-    if (createdFile) {
-      const serializedNew = createdFile.items.map((item) => serializeFolderItem(section, item));
+    for (const created of createdFiles) {
       dataWrites.push({
-        path: createdFile.path,
-        text: formatJson(serializedNew),
+        path: created.path,
+        text: formatPlannedFileText(section, created.items, created.format),
       });
     }
+
+    rawDeletes.push(...deletedPaths);
   }
 
   const writes: FolderWrite[] = [];
+  const entryPath = folder.entryPath || PROJECT_FOLDER_ENTRY;
+  const entryFormat = formatForPath(entryPath);
   const nextManifest = buildManifest(project, nextSections);
   const mb = folder._baseline?.manifest;
   const manifestChanged =
@@ -1496,30 +2141,38 @@ export function planFolderSave(folder: ProjectFolder, project: Project): FolderW
         JSON.stringify(extractSections(nextSections)) !== mb.sectionsJson;
 
   if (manifestChanged) {
-    const nextManifestText = formatJson(nextManifest);
+    const nextManifestText = formatDocument(nextManifest, entryFormat);
     if (nextManifestText !== folder.manifestText) {
-      writes.push({ path: PROJECT_FOLDER_ENTRY, text: nextManifestText });
+      writes.push({ path: entryPath, text: nextManifestText });
     }
   }
 
   writes.push(...dataWrites);
-  return writes;
+
+  const writtenPaths = new Set(writes.map((w) => w.path));
+  const deletes = [...new Set(rawDeletes)]
+    .filter((p) => !writtenPaths.has(p))
+    .sort(compareFolderPaths);
+
+  return { writes, deletes };
 }
 
 /**
- * Converts a `Project` (such as a `dc-lab/project@1` file) into a project folder with
- * `<section>/default.json` and `<section>/*.json` entries per section, writing each non-empty
- * section's items to `<section>/default.json`.
+ * Converts a `Project` (such as a `dc-lab/project@1` file) into a YAML project folder (`main.dclab.yaml`):
+ * - multi-item sections (`devices`, `optics`, `cables`, `rack_frames`, `items`): `<s>/default.yaml` + `<s>/*.yaml`,
+ *   non-empty sections written to `<s>/default.yaml` as `{ schema, items }` without per-item `schema`;
+ * - per-design sections (`racks`, `layouts`, `topologies`): one entry `<s>/*.yaml`, each design written to
+ *   `<s>/<id>.yaml` (topologies written as their raw YAML DSL source byte-for-byte).
  */
 export function projectToFolder(project: Project): {
   folder: ProjectFolder;
   writes: FolderWrite[];
 } {
   const sections: FolderSectionsMap = defaultSectionsMap();
-
+  const entryPath = PROJECT_FOLDER_ENTRY;
   const manifest = buildManifest(project, sections);
-  const manifestText = formatJson(manifest);
-  const writes: FolderWrite[] = [{ path: PROJECT_FOLDER_ENTRY, text: manifestText }];
+  const manifestText = stringifyYamlData(manifest);
+  const writes: FolderWrite[] = [{ path: entryPath, text: manifestText }];
   const files: FolderMatchedFile[] = [];
   const itemFiles = emptyItemFiles();
   const fileItemsJson: Record<string, readonly string[]> = {};
@@ -1529,10 +2182,39 @@ export function projectToFolder(project: Project): {
     const list = project[listKey] as readonly { id: string }[];
     if (list.length === 0) continue;
 
-    const path = `${section}/default.json`;
-    const serializedItems = list.map((item) => serializeFolderItem(section, item));
-    const text = formatJson(serializedItems);
-    const itemIds = list.map((item) => item.id);
+    const deduped: { id: string }[] = [];
+    const seenIds = new Set<string>();
+    for (const item of list) {
+      if (seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      deduped.push(item);
+    }
+
+    if (isPerDesignSection(section)) {
+      const form: FolderFileForm = section === 'topologies' ? 'topology' : 'design';
+      for (const item of deduped) {
+        const path = `${section}/${item.id}.yaml`;
+        const text = formatPlannedFileText(section, [item], 'yaml');
+        writes.push({ path, text });
+        files.push({
+          path,
+          section,
+          entryIndex: 0,
+          text,
+          lastModified: 0,
+          format: 'yaml',
+          form,
+          itemIds: [item.id],
+        });
+        itemFiles[section][item.id] = path;
+        fileItemsJson[path] = [baselineKeyForItem(section, item)];
+      }
+      continue;
+    }
+
+    const path = `${section}/default.yaml`;
+    const text = formatPlannedFileText(section, deduped, 'yaml');
+    const itemIds = deduped.map((item) => item.id);
 
     writes.push({ path, text });
     files.push({
@@ -1541,16 +2223,18 @@ export function projectToFolder(project: Project): {
       entryIndex: 0,
       text,
       lastModified: 0,
-      form: 'array',
+      format: 'yaml',
+      form: 'items',
       itemIds,
     });
     for (const id of itemIds) {
       itemFiles[section][id] = path;
     }
-    fileItemsJson[path] = serializedItems.map((item) => JSON.stringify(item));
+    fileItemsJson[path] = deduped.map((item) => baselineKeyForItem(section, item));
   }
 
   const folder: ProjectFolder = {
+    entryPath,
     manifest,
     manifestText,
     files,
@@ -1565,8 +2249,7 @@ export function projectToFolder(project: Project): {
 }
 
 /**
- * Creates a brand-new empty project folder (`main.dclab.json` with `<section>/default.json` and
- * `<section>/*.json` per section, and no data files until sections become non-empty).
+ * Creates a brand-new empty YAML project folder (`main.dclab.yaml` with no data files until sections become non-empty).
  */
 export function newProjectFolder(name = 'Untitled project'): {
   project: Project;
@@ -1579,15 +2262,18 @@ export function newProjectFolder(name = 'Untitled project'): {
 }
 
 /**
- * Pure helper that advances `folder` after `writes` from `planFolderSave(folder, project)` have been
- * flushed to disk, so subsequent `planFolderSave(updatedFolder, project)` yields 0 writes.
+ * Pure helper that advances `folder` after `writes` (or `{ writes, deletes }`) from `planFolderSave(folder, project)`
+ * have been flushed to disk, so subsequent `planFolderSave(updatedFolder, project)` yields 0 writes and 0 deletes.
  */
 export function applyFolderWrites(
   folder: ProjectFolder,
   project: Project,
-  writes: readonly FolderWrite[],
+  writesOrPlan: readonly FolderWrite[] | FolderSavePlan,
   lastModifiedByPath: Readonly<Record<string, number>> = {},
 ): ProjectFolder {
+  const writes: readonly FolderWrite[] = Array.isArray(writesOrPlan)
+    ? writesOrPlan
+    : (writesOrPlan as FolderSavePlan).writes;
   const writeMap = new Map<string, string>(writes.map((w) => [w.path, w.text]));
   const { nextSections, buckets } = planSectionBuckets(folder, project);
 
@@ -1605,53 +2291,49 @@ export function applyFolderWrites(
     topologies: [],
   };
 
-  for (const { section, existingFiles, createdFile } of buckets) {
+  for (const { section, existingFiles, createdFiles } of buckets) {
     for (const { file: f, orderedItems } of existingFiles) {
       const itemIds = orderedItems.map((i) => i.id);
       for (const id of itemIds) nextItemFiles[section][id] = f.path;
 
       const writtenText = writeMap.get(f.path);
       const nextForm: FolderFileForm =
-        writtenText !== undefined && (f.form === 'array' || orderedItems.length !== 1)
-          ? 'array'
-          : f.form;
+        writtenText !== undefined && !isPerDesignSection(section) ? 'items' : f.form;
       const nextLastModified = Object.hasOwn(lastModifiedByPath, f.path)
         ? lastModifiedByPath[f.path]
         : f.lastModified;
 
-      nextFileItemsJson[f.path] = orderedItems.map((i) =>
-        JSON.stringify(serializeFolderItem(section, i)),
-      );
+      nextFileItemsJson[f.path] = orderedItems.map((i) => baselineKeyForItem(section, i));
       nextFiles.push({
         path: f.path,
         section,
         entryIndex: f.entryIndex,
         text: writtenText ?? f.text,
         lastModified: nextLastModified,
+        format: f.format,
         form: nextForm,
         itemIds,
       });
     }
 
-    if (createdFile) {
-      const itemIds = createdFile.items.map((i) => i.id);
-      for (const id of itemIds) nextItemFiles[section][id] = createdFile.path;
+    for (const created of createdFiles) {
+      const itemIds = created.items.map((i) => i.id);
+      for (const id of itemIds) nextItemFiles[section][id] = created.path;
       const writtenText =
-        writeMap.get(createdFile.path) ??
-        formatJson(createdFile.items.map((i) => serializeFolderItem(section, i)));
-      const nextLastModified = Object.hasOwn(lastModifiedByPath, createdFile.path)
-        ? lastModifiedByPath[createdFile.path]
+        writeMap.get(created.path) ??
+        formatPlannedFileText(section, created.items, created.format);
+      const nextLastModified = Object.hasOwn(lastModifiedByPath, created.path)
+        ? lastModifiedByPath[created.path]
         : 0;
-      nextFileItemsJson[createdFile.path] = createdFile.items.map((i) =>
-        JSON.stringify(serializeFolderItem(section, i)),
-      );
+      nextFileItemsJson[created.path] = created.items.map((i) => baselineKeyForItem(section, i));
       nextFiles.push({
-        path: createdFile.path,
+        path: created.path,
         section,
-        entryIndex: createdFile.entryIndex,
+        entryIndex: created.entryIndex,
         text: writtenText,
         lastModified: nextLastModified,
-        form: 'array',
+        format: created.format,
+        form: created.form,
         itemIds,
       });
     }
@@ -1659,13 +2341,15 @@ export function applyFolderWrites(
     const list = project[SECTION_TO_LIST_KEY[section]] as readonly { id: string }[];
     nextUnindexedItemsJson[section] = list
       .filter((i) => !Object.hasOwn(nextItemFiles[section], i.id))
-      .map((i) => JSON.stringify(serializeFolderItem(section, i)));
+      .map((i) => baselineKeyForItem(section, i));
   }
 
+  const entryPath = folder.entryPath || PROJECT_FOLDER_ENTRY;
   const nextManifest = buildManifest(project, nextSections);
-  const nextManifestText = writeMap.get(PROJECT_FOLDER_ENTRY) ?? folder.manifestText;
+  const nextManifestText = writeMap.get(entryPath) ?? folder.manifestText;
 
   return {
+    entryPath,
     manifest: nextManifest,
     ...(nextManifestText !== undefined ? { manifestText: nextManifestText } : {}),
     files: nextFiles,
@@ -1680,7 +2364,7 @@ export function applyFolderWrites(
 
 /**
  * Plans which existing project data files inside `dir` belong to an overwritten project folder
- * (matching either the existing `main.dclab.json` section globs or `nextManifest`'s effective
+ * (matching either the existing entry manifest's section globs or `nextManifest`'s effective
  * section globs) and which of them must be removed because `writes` does not rewrite them.
  */
 export async function planFolderOverwrite(
@@ -1692,17 +2376,19 @@ export async function planFolderOverwrite(
   const candidatePaths = uniquePaths.filter(
     (p) => isValidFolderDataPath(p) && !p.split('/').includes('.git'),
   );
-  if (candidatePaths.length === 0) {
-    return { matchedPaths: [], removePaths: [] };
-  }
 
   const globs = new Set<string>();
+  let readExistingManifest = false;
 
-  if (uniquePaths.includes(PROJECT_FOLDER_ENTRY)) {
+  for (const existingEntry of PROJECT_FOLDER_ENTRIES) {
+    if (!uniquePaths.includes(existingEntry)) continue;
     try {
-      const existingManifestRead = await dir.read(PROJECT_FOLDER_ENTRY);
-      const parsed = JSON.parse(existingManifestRead.text) as unknown;
+      const existingManifestRead = await dir.read(existingEntry);
+      const parsedRes = parseDocumentByFormat(existingManifestRead.text, formatForPath(existingEntry));
+      if (!parsedRes.ok) continue;
+      const parsed = parsedRes.value;
       if (isPlainObject(parsed) && parsed.schema === PROJECT_FOLDER_SCHEMA) {
+        readExistingManifest = true;
         for (const section of FOLDER_SECTIONS) {
           const rawEntries = parsed[section];
           if (!Array.isArray(rawEntries)) continue;
@@ -1734,6 +2420,11 @@ export async function planFolderOverwrite(
         globs.add(entry.path);
       }
     }
+    if (!readExistingManifest) {
+      for (const legacyEntry of legacyJsonSectionEntries(section)) {
+        globs.add(legacyEntry.path);
+      }
+    }
   }
 
   const patterns = [...globs];
@@ -1742,6 +2433,17 @@ export async function planFolderOverwrite(
     .sort(compareFolderPaths);
   const writtenPaths = new Set(writes.map((w) => w.path));
   const removePaths = matchedPaths.filter((path) => !writtenPaths.has(path));
+
+  // If overwriting switches between `main.dclab.json` and `main.dclab.yaml`, remove the superseded entry file.
+  const writesEntry = writes.some((w) => isProjectFolderEntry(w.path));
+  if (writesEntry) {
+    for (const existingEntry of PROJECT_FOLDER_ENTRIES) {
+      if (uniquePaths.includes(existingEntry) && !writtenPaths.has(existingEntry)) {
+        removePaths.push(existingEntry);
+      }
+    }
+    removePaths.sort(compareFolderPaths);
+  }
 
   return { matchedPaths, removePaths };
 }

@@ -1,7 +1,7 @@
 import {
   compareFolderPaths,
   loadProjectFolder,
-  PROJECT_FOLDER_ENTRY,
+  PROJECT_FOLDER_ENTRIES,
   type FolderFileRead,
   type LoadedProjectFolder,
   type ProjectDirectory,
@@ -49,18 +49,20 @@ export function createRawDirectory(
   };
 }
 
-/** Lists every `examples/<name>` folder that contains `main.dclab.json`, in code-point order. */
+/** Lists every `examples/<name>` folder that contains `main.dclab.yaml` or `main.dclab.json`, in code-point order. */
 export function listExampleFolders(): string[] {
-  const suffix = `/${PROJECT_FOLDER_ENTRY}`;
-  const folders: string[] = [];
+  const folders = new Set<string>();
   for (const relPath of EXAMPLE_FILES_BY_REL_PATH.keys()) {
-    if (!relPath.endsWith(suffix)) continue;
-    const folderName = relPath.slice(0, -suffix.length);
-    if (folderName.length > 0 && !folderName.includes('/')) {
-      folders.push(folderName);
+    for (const entry of PROJECT_FOLDER_ENTRIES) {
+      const suffix = `/${entry}`;
+      if (!relPath.endsWith(suffix)) continue;
+      const folderName = relPath.slice(0, -suffix.length);
+      if (folderName.length > 0 && !folderName.includes('/')) {
+        folders.add(folderName);
+      }
     }
   }
-  return folders.sort(compareFolderPaths);
+  return [...folders].sort(compareFolderPaths);
 }
 
 /** Builds an in-memory `ProjectDirectory` for `examples/<folderName>/` from the raw glob. */
