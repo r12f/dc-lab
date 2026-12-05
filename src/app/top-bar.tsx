@@ -1,5 +1,6 @@
 import { useMaximize } from '../state/maximize';
 import { useAppStore } from '../state/store';
+import { BrandLogo } from './brand-logo';
 import { MODULE_GROUPS } from './modules';
 import { ProjectMenuControls, ProjectMenuDialogs } from './project-menu';
 import { ThemePicker } from './theme-picker';
@@ -14,7 +15,7 @@ export function TopBar({ hidden }: { hidden?: boolean } = {}) {
   return (
     <>
       <header className="topbar" hidden={isHidden}>
-        <div className="brand">DC Lab</div>
+        <BrandLogo />
         <nav className="tabs" aria-label="Modules">
           {MODULE_GROUPS.map((g) => {
             const labelId = `tab-level-${g.level.toLowerCase()}`;

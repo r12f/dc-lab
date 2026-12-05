@@ -33,7 +33,9 @@ Area mapping:
 | `highlightPalette` | User highlight colors. Not used for device categories: category colors are a fixed calm set (blues, teals, purples, greys) and faceplate borders are neutral grey, because red/amber are reserved for warnings. |
 
 Hot/cold aisle fills (blue/red) and device internals (faceplate metal, port cages, breakout fan-out colors, PDU phase colors, PSU
-modules) are physical/data encodings and stay fixed across themes.
+modules) are physical/data encodings and stay fixed across themes. The top bar brand tile (`shell.topbar.brand`) likewise keeps its
+fixed brand blue gradient across themes, while the `dc` wordmark paths use the top bar text color (`currentColor`) and `lab` uses
+the active theme accent (`var(--accent)`).
 
 ## Contrast rules
 
