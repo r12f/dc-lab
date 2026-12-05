@@ -49,6 +49,7 @@ import { paint } from '../../theme/paint';
 import { axisResizeCursor, labelTransform, planTransform, viewSize } from '../../domain/layout/view-rotation';
 import { ViewRotationContext } from './view-context';
 import { MemoCrossTraces } from './cross-traces';
+import { NorthCompass } from './north-compass';
 import type { LayoutViewItem } from './layout-view';
 import type { TileRef } from '../../domain/layout/assign';
 
@@ -531,12 +532,7 @@ export function LayoutCanvas({
           {layout.colos.length > 1 ? `${layout.name} › ${colo.name}` : layout.name}
         </text>
         {/* North arrow points to where north is in the rotated view. */}
-        <g transform={`translate(${view.w - 250} ${-PAD / 2 - 80}) rotate(${-rotation})`}>
-          <path d="M0,-200 L90,60 L0,10 L-90,60 Z" fill={paint.ink} />
-          <text y={230} fontSize={200} textAnchor="middle" fill={paint.inkMuted} transform={rotation ? `rotate(${rotation} 0 160)` : undefined}>
-            N
-          </text>
-        </g>
+        <NorthCompass x={view.w - 250} y={-PAD / 2 - 80} rotation={rotation} />
         <ViewRotationContext.Provider value={rotation}>
           <g data-plan="" transform={planTransform(rotation, widthMm, depthMm) || undefined}>
             <rect
