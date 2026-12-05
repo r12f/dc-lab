@@ -19,15 +19,9 @@ import { removeAssignments } from '../layout/remove';
 import type { DesignLookup } from '../layout/tiles';
 import type { Colo, DcLayout } from '../layout/types';
 import { Library } from '../library/library';
-import { parseProjectFile } from '../project/serializer';
 import { emptyProject, type Project } from '../project/types';
 import { parseVirtual } from '../topo/virtual';
-
-const exampleRawMap = import.meta.glob('../../../examples/rail-32plane-512su-8x100g.dclab.json', {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>;
+import { loadExampleProject } from './example-project';
 
 class FakeIFrameElement {}
 
@@ -505,10 +499,8 @@ describe('Large DC Layout (512-SU C01, 20,992 racks, 567 rows × 43 tiles) floor
   let layout512: DcLayout;
   let c01: Colo;
 
-  beforeAll(() => {
-    const rawJson = Object.values(exampleRawMap)[0];
-    expect(rawJson).toBeDefined();
-    project512 = parseProjectFile(rawJson!);
+  beforeAll(async () => {
+    project512 = await loadExampleProject();
     lib = new Library(BUILTIN_CATALOG, project512);
     const byId = new Map(project512.rackDesigns.map((d) => [d.id, d]));
     designs = (id) => byId.get(id);

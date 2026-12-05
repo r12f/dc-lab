@@ -2,7 +2,6 @@ import { act, createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
 import { Library } from '../library/library';
-import { parseProjectFile } from '../project/serializer';
 import * as devicesMod from '../topo/devices';
 import {
   buildGroupDevices,
@@ -12,12 +11,7 @@ import {
 import { topoHardware } from '../topo/hardware';
 import { parseVirtual } from '../topo/virtual';
 import { TopoInspector } from '../../features/topo/topo-inspector';
-
-const exampleRawMap = import.meta.glob('../../../examples/rail-32plane-512su-8x100g.dclab.json', {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>;
+import { loadExampleProject } from './example-project';
 
 type Listener = (ev: unknown) => void;
 
@@ -301,9 +295,7 @@ afterEach(() => {
 
 describe('Topo Builder GroupPanel Device ID format O(1) preview & keystroke responsiveness', () => {
   it('mounts GroupPanel and types 8 characters into Device ID format on 131,072-device server group with 0 buildGroupDevices calls and < 5 ms/keystroke', async () => {
-    const rawJson = Object.values(exampleRawMap)[0];
-    expect(rawJson).toBeTruthy();
-    const project = parseProjectFile(rawJson);
+    const project = await loadExampleProject();
     const lib = new Library(
       BUILTIN_CATALOG,
       {

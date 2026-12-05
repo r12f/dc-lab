@@ -12,14 +12,8 @@ import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import type { RackDesign } from '../design/types';
 import { Library } from '../library/library';
-import { parseProjectFile } from '../project/serializer';
 import { emptyProject } from '../project/types';
-
-const exampleRawMap = import.meta.glob('../../../examples/rail-32plane-512su-8x100g.dclab.json', {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>;
+import { loadExampleProject } from './example-project';
 
 const noopEditor: DesignEditor = {
   addDevice: () => ({}),
@@ -140,10 +134,9 @@ describe('Rack Designer CablingView port cabled status and run click-select unde
     expect(faultyFiltered.lines).toHaveLength(0);
     expect(faultyFiltered.runColor.get('c-over')).toBe(paint.danger);
 
-    // 5. Shipped `examples/rail-32plane-512su-8x100g.dclab.json` (`T0 Rail-Leaf Rack`):
+    // 5. Shipped `examples/rail-32plane-512su-8x100g/` (`T0 Rail-Leaf Rack`):
     //    unchecking `cat6a` keeps all 42 Cat6A-wired RJ45 connectors shaded `#b0d2fd` instead of `fill="none"`.
-    const rawExample = Object.values(exampleRawMap)[0]!;
-    const exampleProject = parseProjectFile(rawExample);
+    const exampleProject = await loadExampleProject();
     const exampleLib = new Library(BUILTIN_CATALOG, exampleProject);
     const t0Rack = exampleProject.rackDesigns.find((d) => d.abbr === 'T0')!;
     expect(t0Rack).toBeDefined();
@@ -600,9 +593,8 @@ describe('Rack Designer CablingView port cabled status and run click-select unde
       expect(container.queryAll((el) => el.tagName === 'rect' && el.getAttribute('data-k') === 'p-3|qsfp28/1|')).toHaveLength(1);
       expect(container.queryAll((el) => el.tagName === 'rect' && el.getAttribute('fill-opacity') === '0.6')).toHaveLength(0);
 
-      // D. Shipped `T0 Rail-Leaf Rack` (`examples/rail-32plane-512su-8x100g.dclab.json`) hover check on `PDU-A mgmt/1`:
-      const rawExample = Object.values(exampleRawMap)[0]!;
-      const exampleProject = parseProjectFile(rawExample);
+      // D. Shipped `T0 Rail-Leaf Rack` (`examples/rail-32plane-512su-8x100g/`) hover check on `PDU-A mgmt/1`:
+      const exampleProject = await loadExampleProject();
       const exampleLib = new Library(BUILTIN_CATALOG, exampleProject);
       const t0Rack = exampleProject.rackDesigns.find((d) => d.abbr === 'T0')!;
       const pduA = t0Rack.placements.find((p) => p.label === 'PDU-A')!;
