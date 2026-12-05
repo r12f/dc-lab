@@ -1,4 +1,5 @@
 import { uniqueId } from '../ids';
+import { isMultiFiber } from '../optics/connectors';
 import { formFactorSpec } from '../ports/form-factors';
 import { ROLE_TRAITS } from './roles';
 import type { DeviceDefinition, PortGroup, PortFace } from './types';
@@ -182,6 +183,7 @@ export function normalizePortGroup(g: PortGroup): PortGroup {
   const pluggable = ROLE_TRAITS[g.role].pluggable;
   const kind = formFactorSpec(g.formFactor).kind;
   const isFiber = kind === 'fiber';
+  const hasCableGender = isFiber && isMultiFiber(g.formFactor);
   const isCage = kind === 'cage';
   const keepEngine = isFiber ? g.opticalEngine : undefined;
   const keepReaches = isFiber && keepEngine ? g.reaches : undefined;
@@ -189,16 +191,18 @@ export function normalizePortGroup(g: PortGroup): PortGroup {
   const keepBreakout = supportsBreakoutModes({ role: g.role, formFactor: g.formFactor, opticalEngine: keepEngine })
     ? g.breakoutModes
     : [];
-  const keepCableGender = isFiber ? g.cableGender : undefined;
+  const keepCableGender = hasCableGender ? g.cableGender : undefined;
   const keepConnectorsPerPort = isFiber ? g.connectorsPerPort : undefined;
   const keepConnectorLayout = isFiber ? g.connectorLayout : undefined;
   const keepPassThrough = g.passThrough
-    ? isFiber || g.passThrough.rearCableGender === undefined
+    ? hasCableGender && g.passThrough.rearCableGender !== undefined
       ? g.passThrough
-      : {
-          rearId: g.passThrough.rearId,
-          ...(g.passThrough.rearLabel !== undefined ? { rearLabel: g.passThrough.rearLabel } : {}),
-        }
+      : 'rearCableGender' in g.passThrough
+        ? {
+            rearId: g.passThrough.rearId,
+            ...(g.passThrough.rearLabel !== undefined ? { rearLabel: g.passThrough.rearLabel } : {}),
+          }
+        : g.passThrough
     : undefined;
   const isOutlet = g.role === 'outlet';
   const keepBank = isOutlet ? g.bank : undefined;
@@ -210,7 +214,7 @@ export function normalizePortGroup(g: PortGroup): PortGroup {
     keepReaches === g.reaches &&
     keepHeatSink === g.heatSink &&
     (keepBreakout === g.breakoutModes || (keepBreakout.length === 0 && g.breakoutModes.length === 0)) &&
-    keepCableGender === g.cableGender &&
+    (keepCableGender !== undefined ? keepCableGender === g.cableGender : !('cableGender' in g)) &&
     keepConnectorsPerPort === g.connectorsPerPort &&
     keepConnectorLayout === g.connectorLayout &&
     keepPassThrough === g.passThrough &&
@@ -256,13 +260,15 @@ export function normalizePortGroup(g: PortGroup): PortGroup {
 export function passThroughTwin(g: PortGroup, resolvedId?: string): PortGroup | undefined {
   const pt = g.passThrough;
   if (!pt) return undefined;
-  const { passThrough: _p, ...rest } = g;
+  const { passThrough: _p, cableGender: _cg, ...rest } = g;
   void _p;
+  void _cg;
   const twinId = resolvedId ?? (pt.rearId.trim() || `${g.id}-r`);
+  const twinGender = isMultiFiber(g.formFactor) ? (pt.rearCableGender ?? g.cableGender) : undefined;
   return {
     ...rest, id: twinId, label: pt.rearLabel ?? g.label,
     face: g.face === 'front' ? 'rear' : 'front', rightToLeft: g.rightToLeft ? undefined : true,
-    cableGender: pt.rearCableGender ?? g.cableGender, passThroughOf: g.id,
+    ...(twinGender !== undefined ? { cableGender: twinGender } : {}), passThroughOf: g.id,
   };
 }
 

@@ -3,7 +3,7 @@ import type { PortGroup } from '../device/types';
 import { parseMode } from '../device/breakout';
 import { formatGbps } from '../units';
 import { directAttachEndFits, fiberTypeFor, portConnectors } from './optic-match';
-import { connectorsMate, genderedConnector, genderFits } from '../optics/connectors';
+import { connectorsMate, genderedConnector, genderFits, isMultiFiber } from '../optics/connectors';
 import { isDirectAttach } from '../optics/cable-types';
 import type { CableMedia, ConnectorGender } from '../optics/types';
 
@@ -113,8 +113,9 @@ export function portLegs(group: PortGroup, r: ResolvedPort | undefined): PortLeg
   if (!conns) {
     const lm = legMode(mode, 1);
     const reach = r?.reach;
-    return [{ connector: group.formFactor, mode: lm, reach, ...reachMeta, portGbps, cableGender: group.cableGender,
-      label: [lm, reach, genderedConnector(group.formFactor, group.cableGender)].filter(Boolean).join(' ') }];
+    const cableGender = isMultiFiber(group.formFactor) ? group.cableGender : undefined;
+    return [{ connector: group.formFactor, mode: lm, reach, ...reachMeta, portGbps, cableGender,
+      label: [lm, reach, genderedConnector(group.formFactor, cableGender)].filter(Boolean).join(' ') }];
   }
   const lm = legMode(mode, conns.count);
   const reach = legReach(r?.reach, conns.count);

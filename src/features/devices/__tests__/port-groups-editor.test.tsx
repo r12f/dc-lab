@@ -2,13 +2,18 @@ import { act, useState } from 'react';
 import type { Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeDeviceForCategory } from '../../../domain/device/categories';
-import { withPassThrough } from '../../../domain/device/ports';
+import { normalizePortGroup, passThroughTwin, withPassThrough } from '../../../domain/device/ports';
 import { DEVICE_TEMPLATES } from '../../../domain/device/templates';
 import type { DeviceDefinition } from '../../../domain/device/types';
 import { validateDevice } from '../../../domain/device/validate';
 import { Library } from '../../../domain/library/library';
+import { parseOpenedFile, serializeDevice } from '../../../domain/project/serializer';
 import { emptyProject } from '../../../domain/project/types';
+import { FORM_FACTORS } from '../../../domain/ports/form-factors';
+import { isMultiFiber } from '../../../domain/optics/connectors';
+import { portLegs } from '../../../domain/ports/legs';
 import { SHIPPED_CATALOG } from '../../../domain/__tests__/catalog-fixture';
+import { installFakeDom, restoreFakeDomGlobals } from '../../../domain/__tests__/layout-pointer-test-dom';
 import { resolvePlacedPort } from '../../../domain/design/optics';
 import type { DesignEditor } from '../../designer/use-design-editor';
 import { CablingView } from '../../designer/cabling-view';
@@ -543,7 +548,13 @@ describe('PortGroupsEditor comma-separated fields', () => {
       setNativeInputValue(inputByLabelIn(detailsCards()[1], 'Speed G'), '1');
     });
     expect(latest.ports[1].breakoutModes).toEqual([]);
-    changeSelect(selectByLabelIn(detailsCards()[0], 'Takes cable'), 'female');
+    expect(
+      detailsCards()[0].queryAll(
+        (el) =>
+          el.tagName === 'LABEL' &&
+          (el.queryAll((s) => s.className === 'field-label')[0]?.textContent.startsWith('Takes cable') ?? false),
+      ),
+    ).toEqual([]);
     expect(validateDevice(latest)).toEqual([]);
 
     // 4. Enable Pass-through on PORTS and PORTS-2, backspace Other face group id to empty '', and type 'rear':
@@ -624,6 +635,294 @@ describe('PortGroupsEditor comma-separated fields', () => {
       expect(dupKeyErrors).toEqual([]);
     } finally {
       errSpy.mockRestore();
+    }
+  });
+
+  it('validates every DeviceTemplate and shipped catalog device cleanly without requiring or persisting cableGender on genderless fiber connectors', () => {
+    for (const tpl of DEVICE_TEMPLATES) {
+      const built = tpl.build(`tpl-${tpl.id}`);
+      expect(validateDevice(built), `template ${tpl.id}`).toEqual([]);
+      expect(normalizeDeviceForCategory(built), `template ${tpl.id} normalized`).toBe(built);
+    }
+
+    const ocsTpl = DEVICE_TEMPLATES.find((t) => t.id === 'ocs')!;
+    const ocs = ocsTpl.build('new-ocs');
+    expect(ocs.ports[0]?.formFactor).toBe('LC');
+    expect('cableGender' in ocs.ports[0]!).toBe(false);
+    expect(validateDevice(ocs)).toEqual([]);
+
+    for (const dev of SHIPPED_CATALOG.devices) {
+      expect(validateDevice(dev), `shipped ${dev.id}`).toEqual([]);
+      expect(normalizeDeviceForCategory(dev), `shipped ${dev.id} normalized`).toBe(dev);
+      for (const grp of dev.ports) {
+        if (!isMultiFiber(grp.formFactor)) {
+          expect('cableGender' in grp, `${dev.id}:${grp.id} cableGender`).toBe(false);
+          if (grp.passThrough) {
+            expect('rearCableGender' in grp.passThrough, `${dev.id}:${grp.id} rearCableGender`).toBe(false);
+          }
+        }
+      }
+    }
+  });
+
+  it('shows and persists cableGender and rearCableGender only on multi-fiber connectors (MPO/MTP/MMC) and strips them on genderless fiber connectors (LC, LC duplex, MDC, SC, FC, ST, CS, SN)', async () => {
+    const genderlessFiberIds = ['LC', 'LC duplex', 'MDC', 'SC', 'FC', 'ST', 'CS', 'SN'];
+    const multiFiberIds = FORM_FACTORS.filter((f) => f.kind === 'fiber' && isMultiFiber(f.id)).map((f) => f.id);
+    expect(genderlessFiberIds).toEqual(
+      FORM_FACTORS.filter((f) => f.kind === 'fiber' && !isMultiFiber(f.id)).map((f) => f.id),
+    );
+    expect(multiFiberIds).toEqual([
+      'MPO', 'MPO-8', 'MPO-12', 'MPO-16', 'MPO-24',
+      'MTP', 'MTP-8', 'MTP-12', 'MTP-16', 'MTP-24',
+      'MMC', 'MMC-16',
+    ]);
+
+    const doc = new FakeDocument();
+    g.IS_REACT_ACT_ENVIRONMENT = true;
+    g.document = doc;
+    g.window = doc.defaultView;
+    g.HTMLElement = FakeElement;
+    g.HTMLInputElement = FakeElement;
+    g.HTMLIFrameElement = FakeIFrameElement;
+
+    const { createRoot } = await import('react-dom/client');
+    const container = doc.createElement('div');
+    doc.body.appendChild(container);
+    activeRoot = createRoot(container as unknown as Element);
+
+    const ocsInit = DEVICE_TEMPLATES.find((t) => t.id === 'ocs')!.build('new-ocs');
+    let latest: DeviceDefinition = ocsInit;
+
+    function Harness() {
+      const [dev, setDev] = useState<DeviceDefinition>(ocsInit);
+      latest = dev;
+      return (
+        <PortGroupsEditor
+          device={dev}
+          onChange={(next) => {
+            latest = normalizeDeviceForCategory(next);
+            setDev(latest);
+          }}
+        />
+      );
+    }
+
+    act(() => {
+      activeRoot!.render(<Harness />);
+    });
+
+    const card0 = () => container.queryAll((el) => el.tagName === 'DETAILS')[0]!;
+    const hasFieldLabel = (scope: FakeElement, exact: string): boolean =>
+      scope.queryAll(
+        (el) =>
+          el.tagName === 'LABEL' &&
+          el.queryAll((s) => s.className === 'field-label')[0]?.textContent.trim() === exact,
+      ).length > 0;
+    const selectByExactLabel = (scope: FakeElement, exact: string): FakeElement => {
+      const lbl = scope.queryAll(
+        (el) =>
+          el.tagName === 'LABEL' &&
+          el.queryAll((s) => s.className === 'field-label')[0]?.textContent.trim() === exact,
+      )[0];
+      expect(lbl, `expected select label "${exact}"`).toBeDefined();
+      return lbl!.queryAll((el) => el.tagName === 'SELECT')[0]!;
+    };
+    const changeSelect = (sel: FakeElement, val: string) => {
+      act(() => {
+        Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!.call(sel, val);
+        sel.dispatch('change', { bubbles: true });
+      });
+    };
+
+    // Enable Pass-through on the LC port group of New OCS:
+    const passThroughCheckbox = card0().queryAll((el) => el.tagName === 'INPUT' && el.type === 'checkbox')[0]!;
+    act(() => {
+      passThroughCheckbox.checked = true;
+      passThroughCheckbox.dispatch('click', { bubbles: true });
+      passThroughCheckbox.dispatch('change', { bubbles: true });
+    });
+
+    // Check every genderless fiber form factor: no validation error, no gender dropdowns, fiber layout/engine fields remain!
+    for (const ff of genderlessFiberIds) {
+      changeSelect(selectByExactLabel(card0(), 'Form factor'), ff);
+      expect(validateDevice(latest), `validate ${ff}`).toEqual([]);
+      expect(hasFieldLabel(card0(), 'Takes cable connector'), `${ff} Takes cable connector`).toBe(false);
+      expect(hasFieldLabel(card0(), 'Other face takes'), `${ff} Other face takes`).toBe(false);
+      expect(hasFieldLabel(card0(), 'Other face group id'), `${ff} Other face group id`).toBe(true);
+      expect(hasFieldLabel(card0(), 'Connectors per port'), `${ff} Connectors per port`).toBe(true);
+      expect(hasFieldLabel(card0(), 'Optical engine'), `${ff} Optical engine`).toBe(true);
+      expect('cableGender' in latest.ports[0]!, `${ff} cableGender key`).toBe(false);
+      expect('rearCableGender' in latest.ports[0]!.passThrough!, `${ff} rearCableGender key`).toBe(false);
+    }
+
+    // Check every multi-fiber form factor: missing gender warns until set, both dropdowns render, and switching back to genderless strips both keys!
+    for (const ff of multiFiberIds) {
+      changeSelect(selectByExactLabel(card0(), 'Form factor'), ff);
+      expect(hasFieldLabel(card0(), 'Takes cable connector'), `${ff} Takes cable connector`).toBe(true);
+      expect(hasFieldLabel(card0(), 'Other face takes'), `${ff} Other face takes`).toBe(true);
+      expect(validateDevice(latest), `unset gender on ${ff}`).toEqual([
+        `LC: set which ${ff} cable gender it takes (male / female)`,
+      ]);
+
+      changeSelect(selectByExactLabel(card0(), 'Takes cable connector'), 'male');
+      changeSelect(selectByExactLabel(card0(), 'Other face takes'), 'female');
+      expect(validateDevice(latest), `set gender on ${ff}`).toEqual([]);
+      expect(latest.ports[0]!.cableGender).toBe('male');
+      expect(latest.ports[0]!.passThrough?.rearCableGender).toBe('female');
+      const twin = passThroughTwin(latest.ports[0]!)!;
+      expect(twin.cableGender).toBe('female');
+
+      // Switch to a genderless fiber form factor and verify both gender keys are omitted cleanly:
+      const targetGenderless = genderlessFiberIds[multiFiberIds.indexOf(ff) % genderlessFiberIds.length]!;
+      changeSelect(selectByExactLabel(card0(), 'Form factor'), targetGenderless);
+      expect(validateDevice(latest)).toEqual([]);
+      expect('cableGender' in latest.ports[0]!).toBe(false);
+      expect('rearCableGender' in latest.ports[0]!.passThrough!).toBe(false);
+      const genderlessTwin = passThroughTwin(latest.ports[0]!)!;
+      expect('cableGender' in genderlessTwin).toBe(false);
+      const serialized = serializeDevice(latest);
+      expect(serialized).not.toContain('cableGender');
+      expect(serialized).not.toContain('rearCableGender');
+    }
+
+    // Legacy JSON migration & portLegs ignore/strip stale cableGender & rearCableGender on genderless connectors while keeping multi-fiber:
+    const migrated = parseOpenedFile(
+      JSON.stringify({
+        schema: 'dc-lab/device@1',
+        id: 'legacy-ocs',
+        name: 'Legacy OCS',
+        category: 'ocs',
+        height: { units: 2, system: 'RU' },
+        depthMm: 600,
+        weightKg: 10,
+        power: { typicalW: 100, maxW: 150 },
+        ports: [
+          {
+            id: 'lc',
+            label: 'LC',
+            role: 'data',
+            formFactor: 'LC',
+            cableGender: 'male',
+            count: 32,
+            speedGbps: 0,
+            lanes: 2,
+            face: 'front',
+            rows: 2,
+            breakoutModes: [],
+            passThrough: { rearId: 'lc-r', rearLabel: 'LC Rear', rearCableGender: 'female' },
+          },
+          {
+            id: 'mtp',
+            label: 'MTP-12',
+            role: 'data',
+            formFactor: 'MTP-12',
+            cableGender: 'female',
+            count: 12,
+            speedGbps: 0,
+            lanes: 12,
+            face: 'front',
+            rows: 1,
+            breakoutModes: [],
+            passThrough: { rearId: 'mtp-r', rearCableGender: 'male' },
+          },
+        ],
+        breakoutProfiles: [{ id: 'default', name: 'Default', groupDefaults: {}, overrides: {} }],
+        defaultProfileId: 'default',
+      }),
+    );
+    const loadedDev = migrated.project.devices[0]!;
+    expect(validateDevice(loadedDev)).toEqual([]);
+    expect('cableGender' in loadedDev.ports[0]!).toBe(false);
+    expect(loadedDev.ports[0]!.passThrough).toEqual({ rearId: 'lc-r', rearLabel: 'LC Rear' });
+    expect('rearCableGender' in loadedDev.ports[0]!.passThrough!).toBe(false);
+    expect(loadedDev.ports[1]!.cableGender).toBe('female');
+    expect(loadedDev.ports[1]!.passThrough?.rearCableGender).toBe('male');
+
+    const unnormalizedStaleLc = { ...loadedDev.ports[0]!, cableGender: 'male' as const };
+    expect(portLegs(unnormalizedStaleLc, undefined)[0]?.cableGender).toBeUndefined();
+    expect('cableGender' in normalizePortGroup(unnormalizedStaleLc)).toBe(false);
+  });
+
+  it('creates Optical circuit switch from + New in devices.left.header with zero validation warnings and no gender dropdowns', async () => {
+    const { container } = installFakeDom();
+    const [{ createRoot }, { useAppStore }, { DevicesModule }] = await Promise.all([
+      import('react-dom/client'),
+      import('../../../state/store'),
+      import('../devices-module'),
+    ]);
+
+    const prevApp = useAppStore.getState();
+    const root = createRoot(container as unknown as Element);
+
+    try {
+      useAppStore.getState().setProject(emptyProject());
+      useAppStore.getState().setTab('devices');
+
+      act(() => {
+        root.render(<DevicesModule />);
+      });
+      act(() => {
+        const newBtn = container
+          .querySelector('.sidebar-head')!
+          .queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '+ New')[0]!;
+        newBtn.click();
+      });
+      act(() => {
+        const ocsItem = container.queryAll(
+          (el) => el.classList.contains('menu-item') && el.textContent.includes('Optical circuit switch'),
+        )[0]!;
+        expect(ocsItem).toBeDefined();
+        ocsItem.click();
+      });
+
+      const created = useAppStore.getState().project.devices[0]!;
+      expect(created.name).toBe('New OCS');
+      expect(created.ports[0]?.formFactor).toBe('LC');
+      expect('cableGender' in created.ports[0]!).toBe(false);
+      expect(validateDevice(created)).toEqual([]);
+
+      expect(container.textContent).not.toContain('cable gender it takes');
+      expect(container.queryAll((el) => el.classList.contains('warnings'))).toEqual([]);
+      expect(container.textContent).not.toContain('Takes cable connector');
+      expect(container.textContent).not.toContain('Other face takes');
+
+      // Positive DOM check: switching Form factor on the group to MTP-12 renders .warnings until Takes cable connector is set
+      const card0 = () => container.queryAll((el) => el.tagName === 'DETAILS')[0]!;
+      const selectByExactLabel = (exact: string) =>
+        card0()
+          .queryAll(
+            (el) =>
+              el.tagName === 'LABEL' &&
+              el.queryAll((s) => s.className === 'field-label')[0]?.textContent.trim() === exact,
+          )[0]!
+          .queryAll((el) => el.tagName === 'SELECT')[0]!;
+      act(() => {
+        const sel = selectByExactLabel('Form factor');
+        sel.value = 'MTP-12';
+        sel.dispatch('change', { bubbles: true });
+      });
+      expect(container.queryAll((el) => el.classList.contains('warnings')).map((el) => el.textContent)).toEqual([
+        'LC: set which MTP-12 cable gender it takes (male / female)',
+      ]);
+      act(() => {
+        const sel = selectByExactLabel('Takes cable connector');
+        sel.value = 'male';
+        sel.dispatch('change', { bubbles: true });
+      });
+      expect(container.queryAll((el) => el.classList.contains('warnings'))).toEqual([]);
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+      useAppStore.setState({
+        project: prevApp.project,
+        selected: prevApp.selected,
+        file: prevApp.file,
+        savedProject: prevApp.savedProject,
+        past: prevApp.past,
+        future: prevApp.future,
+      });
+      restoreFakeDomGlobals();
     }
   });
 });

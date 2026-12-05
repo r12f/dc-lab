@@ -58,7 +58,6 @@ describe('pass-through port groups', () => {
           face: 'front',
           rows: 1,
           breakoutModes: [],
-          cableGender: 'female',
           passThrough: { rearId: 'rear' },
         },
         {
@@ -72,7 +71,6 @@ describe('pass-through port groups', () => {
           face: 'front',
           rows: 1,
           breakoutModes: [],
-          cableGender: 'female',
           passThrough: { rearId: 'rear' },
         },
       ],

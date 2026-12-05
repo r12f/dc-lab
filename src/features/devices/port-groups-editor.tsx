@@ -8,6 +8,7 @@ import { pruneDeviceProfileSettings } from '../../domain/device/port-settings';
 import { PORT_ROLES, ROLE_TRAITS } from '../../domain/device/roles';
 import { uniqueId } from '../../domain/ids';
 import { groupConnector } from '../../domain/device/port-label';
+import { isMultiFiber } from '../../domain/optics/connectors';
 import type { ConnectorGender } from '../../domain/optics/types';
 import { Button } from '../../ui/button';
 import { Field, NumberField, Section, SelectField, TextField } from '../../ui/fields';
@@ -142,6 +143,8 @@ function PortGroupForm({
 }) {
   const set = (patch: Partial<PortGroup>) => onChange(normalizePortGroup({ ...group, ...patch }));
   const pluggable = ROLE_TRAITS[group.role].pluggable;
+  const isFiber = formFactorSpec(group.formFactor).kind === 'fiber';
+  const hasCableGender = isFiber && isMultiFiber(group.formFactor);
   return (
     <details className="card" open={false}>
       <summary>{`${group.label}${group.passThrough ? ' ⇄' : ''} · ${group.count}x ${groupConnector(group)}${group.heatSink ? ` ${group.heatSink}` : ''}${group.opticalEngine ? ` ${group.opticalEngine.toUpperCase()}` : ''}${group.speedGbps ? ` ${formatGbps(group.speedGbps)}` : ''} · ${group.face}`}</summary>
@@ -182,12 +185,12 @@ function PortGroupForm({
         Pass-through (each port continues to the same port on the other face — patch panel / fiber housing adapters, RJ45 couplers)
       </label>
       {group.passThrough && (
-        <div className="row3">
+        <div className={hasCableGender ? 'row3' : 'row2'}>
           <TextField label="Other face group id" value={group.passThrough.rearId}
             onChange={(rearId) => set({ passThrough: { ...group.passThrough!, rearId } })} />
           <TextField label="Other face label" value={group.passThrough.rearLabel ?? ''}
             onChange={(v) => set({ passThrough: { ...group.passThrough!, rearLabel: v || undefined } })} />
-          {formFactorSpec(group.formFactor).kind === 'fiber' && (
+          {hasCableGender && (
             <SelectField<'' | ConnectorGender> label="Other face takes" value={group.passThrough.rearCableGender ?? ''}
               options={[{ value: '', label: '— same as this face —' }, ...genderOptions.slice(1)]}
               onChange={(g) => set({ passThrough: { ...group.passThrough!, rearCableGender: g || undefined } })} />
@@ -211,11 +214,11 @@ function PortGroupForm({
           parse={parseCommaStrings}
           onChange={(breakoutModes) => set({ breakoutModes })} />
       )}
-      {formFactorSpec(group.formFactor).kind === 'fiber' && (
+      {hasCableGender && (
         <SelectField<'' | ConnectorGender> label="Takes cable connector" value={group.cableGender ?? ''}
           options={genderOptions} onChange={(g) => set({ cableGender: g || undefined })} />
       )}
-      {formFactorSpec(group.formFactor).kind === 'fiber' && (
+      {isFiber && (
         <div className="row2">
           <NumberField label="Connectors per port" value={group.connectorsPerPort ?? 1} min={1}
             onChange={(n) => set({ connectorsPerPort: n > 1 ? n : undefined })} />
@@ -228,7 +231,7 @@ function PortGroupForm({
             onChange={(v) => set({ connectorLayout: v === 'side-by-side' ? undefined : v })} />
         </div>
       )}
-      {formFactorSpec(group.formFactor).kind === 'fiber' && <EngineFields group={group} set={set} />}
+      {isFiber && <EngineFields group={group} set={set} />}
       {group.role === 'outlet' && <OutletFields group={group} set={set} />}
       <Button variant="danger" onClick={onRemove}>Remove group</Button>
     </details>

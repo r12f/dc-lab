@@ -8,8 +8,8 @@ import { speedLabel } from './breakout';
  * "OSFP 800G", "OSFP 2x400G", "RJ45 1G", "LC", "C13".
  */
 /**
- * A port group's connector as shown: fiber connector ports carry the gender of the cable end they take
- * ("MPO-8F" = plug a female end in, "MMC-16M"); cages, RJ45 and power keep the plain form factor.
+ * A port group's connector as shown: multi-fiber connector ports carry the gender of the cable end they take
+ * ("MPO-8F" = plug a female end in, "MMC-16M"); duplex/simplex fiber, cages, RJ45 and power keep the plain form factor.
  */
 export function groupConnector(group: PortGroup): string {
   return genderedConnector(group.formFactor, group.cableGender);
