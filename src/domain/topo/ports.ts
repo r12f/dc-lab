@@ -51,12 +51,17 @@ export function portUse(g: VGroup, v: VirtualTopo): PortUse {
   const byName = new Map(v.groups.map((x) => [x.name, x]));
   const owner = new Map<string, number>(); const used = new Map<string, number>(); const pool = new Map<string, string>();
   for (const [name, ports] of Object.entries(g.poolNames)) {
-    for (const port of ports) pool.set(port, name);
+    for (const port of ports) {
+      if (!pool.has(port)) pool.set(port, name);
+    }
     const uses = v.links.flatMap((l) => linkPoolDemands(l, byName).filter((d) => d.group === g.name && d.pool === name));
     const cap = Math.min(ports.length, Math.round(maxPoolNeed(g, uses, byName)));
     let at = 0;
     for (const u of uses) {
-      for (let k = 0; k < Math.round(u.ports) && at < cap; k++, at++) owner.set(ports[at], u.linkIndex);
+      for (let k = 0; k < Math.round(u.ports) && at < cap; k++, at++) {
+        const p = ports[at];
+        if (pool.get(p) === name && !owner.has(p)) owner.set(p, u.linkIndex);
+      }
     }
     used.set(name, at);
   }

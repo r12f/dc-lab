@@ -16,6 +16,7 @@ import {
   planLinkCables,
   poolSpeeds,
   resolveEffectivePoolOptic,
+  resolveGroupPortOverlaps,
   topoHardware,
   type GroupHardware,
 } from './hardware';
@@ -725,17 +726,21 @@ function estimateGroup(
   const use = portUse(g, v);
   const validDevice = hw.device && isTopoGroupDevice(hw.device) ? hw.device : undefined;
   const data = validDevice ? dataPorts(validDevice) : undefined;
+  const overlapState = resolveGroupPortOverlaps(lib, g, hw);
   const poolInputs = Object.entries(g.poolNames).map(([pool, names]) => {
-    const used = names.filter((p) => use.owner.has(p));
+    const usedCount = use.used.get(pool) ?? 0;
+    const used = names.slice(0, usedCount);
     const uses = v.links.flatMap((l) => linkPoolDemands(l, byName).filter((d) => d.group === g.name && d.pool === pool));
     const need = Math.round(maxPoolNeed(g, uses, byName));
     const portsResolve = canResolvePoolPorts(lib, g, pool, hw);
     const validOptic = portsResolve ? resolveEffectivePoolOptic(lib, g, pool, hw) : undefined;
+    const collidingSlots = overlapState.collidingSlotsByPool.get(pool);
     const usedCages: string[] = [];
     if (portsResolve) {
       const seenInPool = new Set<string>();
-      for (const p of used) {
-        const c = cageKey(g, hw, data, p);
+      for (let s = 0; s < used.length; s++) {
+        if (collidingSlots?.has(s)) continue;
+        const c = cageKey(g, hw, data, used[s]);
         if (c === undefined || seenInPool.has(c)) continue;
         seenInPool.add(c);
         usedCages.push(c);
