@@ -195,6 +195,15 @@ export class FakeFsDirectoryHandle {
     return out;
   }
 
+  hasDirectory(relPath: string): boolean {
+    const parts = relPath.split('/').filter(Boolean);
+    let cur: FakeFsDirectoryHandle | undefined = this;
+    for (const seg of parts) {
+      cur = cur?.dirs.get(seg);
+    }
+    return cur !== undefined;
+  }
+
   asHandle(): FileSystemDirectoryHandle {
     return this as unknown as FileSystemDirectoryHandle;
   }
@@ -253,6 +262,24 @@ export class FakeFsDirectoryHandle {
       this.files.set(name, fh);
     }
     return fh as unknown as FileSystemFileHandle;
+  }
+
+  async removeEntry(name: string, options?: FileSystemRemoveOptions): Promise<void> {
+    if (this.files.has(name)) {
+      this.files.delete(name);
+      return;
+    }
+    const childDir = this.dirs.get(name);
+    if (childDir) {
+      if (!options?.recursive && (childDir.files.size > 0 || childDir.dirs.size > 0)) {
+        const err = new Error(`Directory is not empty: ${name}`);
+        err.name = 'InvalidModificationError';
+        throw err;
+      }
+      this.dirs.delete(name);
+      return;
+    }
+    throw notFoundError(`Entry not found: ${name}`);
   }
 }
 
@@ -1047,6 +1074,181 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       'devices/servers.json',
     ]);
     expect(useAppStore.getState().file?.name).toBe('existing-target');
+  });
+
+  it('removes prior project data files on Save As overwrite so later Save has no false conflict and Reload does not resurrect old items', async () => {
+    const env = installEnv({ chromium: true });
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    // 1. Create `Cluster V1` with custom switch `Acme Spine Switch` (`new-switch`) and Save into `cluster-draft`.
+    act(() => {
+      clickButton(env.container, 'New');
+      useAppStore.getState().renameProject('Cluster V1');
+      useAppStore.getState().upsert('devices', {
+        ...newDevice('new-switch'),
+        name: 'Acme Spine Switch',
+      });
+    });
+
+    const clusterDraft = new FakeFsDirectoryHandle('cluster-draft', {
+      '.git/HEAD': 'ref: refs/heads/main\n',
+      'README.md': '# Draft Repo\n',
+      'custom-hw/notes.txt': 'keep non-project file\n',
+    });
+    env.setNextDirectory(clusterDraft);
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+
+    expect(Object.keys(clusterDraft.snapshotFiles()).sort()).toEqual([
+      '.git/HEAD',
+      'README.md',
+      'custom-hw/notes.txt',
+      'devices/default.json',
+      PROJECT_FOLDER_ENTRY,
+    ]);
+
+    // Also seed a custom-glob file declared on the old manifest to verify custom multi-file globs are cleaned too.
+    const oldManifest = JSON.parse(clusterDraft.readTextSync(PROJECT_FOLDER_ENTRY)!) as Record<
+      string,
+      unknown
+    >;
+    clusterDraft.seedFile(
+      PROJECT_FOLDER_ENTRY,
+      jsonText({
+        ...oldManifest,
+        devices: [
+          { schema: DEVICE_SCHEMA, path: 'devices/default.json' },
+          { schema: DEVICE_SCHEMA, path: 'devices/*.json' },
+          { schema: DEVICE_SCHEMA, path: 'custom-hw/switches/*.json' },
+        ],
+      }),
+    );
+    clusterDraft.seedFile(
+      'custom-hw/switches/extra.json',
+      jsonText([{ ...newDevice('extra-switch'), schema: DEVICE_SCHEMA, name: 'Extra Switch' }]),
+    );
+
+    // 2. Start fresh `Cluster V2` (with empty `Devices`), decline overwrite once (leaving old files intact), then confirm Save As onto `cluster-draft`.
+    act(() => {
+      clickButton(env.container, 'New');
+      useAppStore.getState().renameProject('Cluster V2');
+    });
+    expect(useAppStore.getState().project.devices).toEqual([]);
+
+    env.setNextDirectory(clusterDraft);
+    env.setConfirmResult(false);
+    await act(async () => {
+      clickButton(env.container, 'Save As');
+    });
+    expect(clusterDraft.readTextSync('devices/default.json')).toBeDefined();
+    expect(clusterDraft.readTextSync('custom-hw/switches/extra.json')).toBeDefined();
+
+    env.setConfirmResult(true);
+    await act(async () => {
+      clickButton(env.container, 'Save As');
+    });
+
+    // Old `devices/default.json` and `custom-hw/switches/extra.json` (plus emptied dirs) are removed; `.git/HEAD`, `README.md`, and `custom-hw/notes.txt` stay untouched.
+    expect(Object.keys(clusterDraft.snapshotFiles()).sort()).toEqual([
+      '.git/HEAD',
+      'README.md',
+      'custom-hw/notes.txt',
+      PROJECT_FOLDER_ENTRY,
+    ]);
+    expect(clusterDraft.hasDirectory('devices')).toBe(false);
+    expect(clusterDraft.hasDirectory('custom-hw/switches')).toBe(false);
+    expect(clusterDraft.hasDirectory('custom-hw')).toBe(true);
+
+    // 3. Add a new server in `Cluster V2` and click `Save`: saves cleanly with NO false `Files changed on disk` dialog.
+    clusterDraft.writeEvents.length = 0;
+    act(() => {
+      useAppStore.getState().upsert('devices', {
+        ...newDevice('new-server'),
+        category: 'server',
+        name: 'Compute Server V2',
+      });
+    });
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
+    expect(clusterDraft.writeEvents.map((w) => w.path)).toEqual(['devices/default.json']);
+    expect(
+      (JSON.parse(clusterDraft.readTextSync('devices/default.json')!) as { id: string; name: string }[]).map(
+        (d) => ({ id: d.id, name: d.name }),
+      ),
+    ).toEqual([{ id: 'new-server', name: 'Compute Server V2' }]);
+
+    // 4. Reload (`⟳`) and re-Open `cluster-draft`: loads only `Cluster V2`'s server with 0 problems and never resurrects `Acme Spine Switch`.
+    const reloadBtn = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]!;
+    await act(async () => {
+      reloadBtn.dispatch('click');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')).toHaveLength(0);
+    expect(useAppStore.getState().project.name).toBe('Cluster V2');
+    expect(useAppStore.getState().project.devices.map((d) => ({ id: d.id, name: d.name }))).toEqual([
+      { id: 'new-server', name: 'Compute Server V2' },
+    ]);
+
+    env.setNextDirectory(clusterDraft);
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')).toHaveLength(0);
+    expect(useAppStore.getState().project.devices.map((d) => d.id)).toEqual(['new-server']);
+  });
+
+  it('cleans prior project data files when saving an unbound project@1 file over an existing folder (and confirms on pre-existing data files without main.dclab.json)', async () => {
+    const env = installEnv({ chromium: true });
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    // Open a standalone device JSON (`folder` becomes `undefined` -> `!hasManifestSections` branch on Save / Save As).
+    const standaloneSwitch = { ...newDevice('standalone-sw'), schema: DEVICE_SCHEMA, name: 'Standalone Switch' };
+    env.setNextOpenFile('standalone-sw.json', jsonText(standaloneSwitch));
+
+    act(() => {
+      const caret = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Open menu')[0]!;
+      caret.dispatch('click');
+    });
+    await act(async () => {
+      const openFileItem = env.container.queryAll(
+        (el) => el.tagName === 'BUTTON' && el.textContent.includes('Open file…'),
+      )[0]!;
+      openFileItem.dispatch('click');
+    });
+    expect(useAppStore.getState().folder).toBeUndefined();
+
+    // Pick a folder without `main.dclab.json` that nevertheless has a leftover `racks/default.json`:
+    // prompts before overwriting, removes `racks/default.json`, and writes `main.dclab.json` + `devices/default.json`.
+    const leftoverDir = new FakeFsDirectoryHandle('leftover-dir', {
+      'racks/default.json': '[{"schema":"dc-lab/rack-design@1","id":"stale-rack"}]\n',
+    });
+    env.setNextDirectory(leftoverDir);
+    env.setConfirmResult(false);
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(env.confirms).toHaveLength(1);
+    expect(leftoverDir.readTextSync('racks/default.json')).toBeDefined();
+
+    env.setConfirmResult(true);
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(env.confirms).toHaveLength(2);
+    expect(Object.keys(leftoverDir.snapshotFiles()).sort()).toEqual([
+      'devices/default.json',
+      PROJECT_FOLDER_ENTRY,
+    ]);
+    expect(leftoverDir.hasDirectory('racks')).toBe(false);
   });
 
   it('opens legacy dc-lab/project@1 via Open file…, converts on Save into nested subdirectories, loads back deep-equal, and remembers both folders and files in Recent', async () => {
