@@ -69,19 +69,20 @@ function ItemRow({ item, depth, selectedId, activeSubId, open, onExpand, onSelec
 }) {
   const kids = item.children ?? [];
   const pad = 12 + depth * 12;
+  const itemLabel = item.name.trim() || item.id;
   return (
     <>
       <div className={`sidebar-item ${item.id === selectedId ? 'active' : ''}`} style={{ paddingLeft: pad }} onClick={() => onSelect(item.id)}>
         {kids.length > 0
           ? <span className="caret" onClick={(e) => { e.stopPropagation(); onExpand(item.id, open); }}>{open ? '▾' : '▸'}</span>
           : <span className="caret" />}
-        <span className="sidebar-item-name">{item.name}</span>
+        <span className="sidebar-item-name">{itemLabel}</span>
         {item.badge && <span className="badge">{item.badge}</span>}
       </div>
       {open && kids.map((c) => (
         <div key={c.id} className={`sidebar-item sidebar-subitem ${c.id === selectedId || c.id === activeSubId ? 'active' : ''}`}
           style={{ paddingLeft: pad + 26 }} onClick={() => onSelect(c.id)}>
-          <span className="sidebar-item-name">{c.name}</span>
+          <span className="sidebar-item-name">{c.name.trim() || c.id}</span>
           {c.badge && <span className="badge">{c.badge}</span>}
         </div>
       ))}
@@ -188,6 +189,7 @@ export function Sidebar(props: Props) {
   const [itemOpen, setItemOpen] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const { items: visible, narrowedIds, hasFilter } = filterSidebarItems(items, filter);
   const selected = items.flatMap((i) => [i, ...(i.children ?? [])]).find((i) => i.id === selectedId);
+  const selectedLabel = selected ? selected.name.trim() || selected.id : '';
   const selectedOwner = items.find((i) => i.id === selectedId || i.children?.some((c) => c.id === selectedId));
   const selectedPathKeys = (selectedOwner?.path ?? []).map((_, n, p) => `/${p.slice(0, n + 1).join('/')}`);
   const selectedPath = new Set(selectedPathKeys);
@@ -258,15 +260,15 @@ export function Sidebar(props: Props) {
           {onNew && <Button variant="primary" onClick={onNew}>+ New</Button>}
           {onDuplicate && (
             <Button className="btn-icon" aria-label="Duplicate"
-              title={!selected ? 'Duplicate (select an item)' : canDuplicate && !canDuplicate(selected.id) ? cannotDuplicateReason : `Duplicate "${selected.name}"`}
+              title={!selected ? 'Duplicate (select an item)' : canDuplicate && !canDuplicate(selected.id) ? cannotDuplicateReason : `Duplicate "${selectedLabel}"`}
               disabled={!selected || (!!canDuplicate && !canDuplicate(selected.id))}
               onClick={() => selected && (!canDuplicate || canDuplicate(selected.id)) && onDuplicate(selected.id)}>⧉</Button>
           )}
           {onDelete && (
             <Button className="btn-icon" variant="danger" aria-label="Delete"
-              title={!selected ? 'Delete (select an item)' : canDelete && !canDelete(selected.id) ? cannotDeleteReason : `Delete "${selected.name}"`}
+              title={!selected ? 'Delete (select an item)' : canDelete && !canDelete(selected.id) ? cannotDeleteReason : `Delete "${selectedLabel}"`}
               disabled={!selected || (!!canDelete && !canDelete(selected.id))}
-              onClick={() => selected && confirm(`Delete "${selected.name}"?`) && onDelete(selected.id)}>✕</Button>
+              onClick={() => selected && confirm(`Delete "${selectedLabel}"?`) && onDelete(selected.id)}>✕</Button>
           )}
         </div>
       </div>

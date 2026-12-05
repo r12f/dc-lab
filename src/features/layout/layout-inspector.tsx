@@ -8,6 +8,7 @@ import { findColo, type Colo, type DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
 import { Button } from '../../ui/button';
 import { Section, TextField } from '../../ui/fields';
+import { ItemIdField } from '../../ui/item-id-field';
 import { ItemSource } from '../../ui/item-source';
 import type { LayoutEditor } from './use-layout-editor';
 import { isElementSelection, type LayoutSelection } from './selection';
@@ -27,6 +28,7 @@ interface Props {
   editor: LayoutEditor;
   selection?: LayoutSelection;
   onSelect(sel: LayoutSelection | undefined): void;
+  onRenameId?(oldId: string, newId: string): void;
 }
 
 export interface DcInspectorProps {
@@ -39,6 +41,7 @@ export interface DcInspectorProps {
   selectedColoIds: readonly string[];
   onSelectColos(ids: string[]): void;
   onOpenColo(coloId: string): void;
+  onRenameId?(oldId: string, newId: string): void;
 }
 
 function SelectionEditor({ lib, designs, layout, derived, colo, editor, selection, onSelect }: Props & { colo: Colo }) {
@@ -83,6 +86,7 @@ export function DcInspector({
   selectedColoIds,
   onSelectColos,
   onOpenColo,
+  onRenameId,
 }: DcInspectorProps) {
   const selectedSet = useMemo(() => new Set(selectedColoIds), [selectedColoIds]);
   const selectedColos = useMemo(
@@ -103,6 +107,7 @@ export function DcInspector({
     <div className="inspector-inner">
       <ItemSource section="layouts" itemId={layout.id} />
       <Section title="Layout">
+        <ItemIdField itemKey="layouts" itemId={layout.id} onRenamed={onRenameId} />
         <TextField label="Name" value={layout.name} onChange={editor.rename} />
       </Section>
       <Section title="Colo">
@@ -236,7 +241,7 @@ export function DcInspector({
 }
 
 export function LayoutInspector(props: Props) {
-  const { lib, designs, layout, derived, coloId, editor } = props;
+  const { lib, designs, layout, derived, coloId, editor, onRenameId } = props;
   const fallbackColo = useMemo(() => newColo(), []);
   const colo = findColo(layout, coloId) ?? fallbackColo;
   const warnings = useMemo(() => floorWarnings(colo), [colo]);
@@ -244,6 +249,7 @@ export function LayoutInspector(props: Props) {
     <div className="inspector-inner">
       <ItemSource section="layouts" itemId={layout.id} />
       <Section title="Layout">
+        <ItemIdField itemKey="layouts" itemId={layout.id} onRenamed={onRenameId} />
         <TextField label="Name" value={layout.name} onChange={editor.rename} />
       </Section>
       <Section title="Colo">

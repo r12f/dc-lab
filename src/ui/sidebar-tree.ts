@@ -49,9 +49,10 @@ export function buildTree(items: SidebarItem[]): TreeNode {
     }
     node.items.push(item);
   }
+  const itemLabel = (i: SidebarItem) => i.name.trim() || i.id;
   const sort = (n: TreeNode) => {
     n.folders.sort((a, b) => compareKeys(a.order ?? a.label, b.order ?? b.label) || a.label.localeCompare(b.label));
-    n.items.sort((a, b) => compareKeys(a.order ?? a.name, b.order ?? b.name) || a.name.localeCompare(b.name));
+    n.items.sort((a, b) => compareKeys(a.order ?? itemLabel(a), b.order ?? itemLabel(b)) || itemLabel(a).localeCompare(itemLabel(b)));
     n.folders.forEach(sort);
   };
   sort(root);
