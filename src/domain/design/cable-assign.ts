@@ -1,6 +1,7 @@
 import type { Library } from '../library/library';
 import type { PortFace } from '../device/types';
 import { cableGroupsOnFace, findGroup, formatPortRef, PSU_GROUP_ID } from '../device/ports';
+import { onFace } from '../rack/side-elements';
 import { endpointLegs } from './connectors';
 import { canonicalEndpoint, crossRackKeys, endpointKey, hasLiveRunEndpoints, isEndpointPortPresent, resolvedPortLegs } from './cross-rack';
 import { expandPlacements, isUnmountedPlacementInstance, placementInstanceLabel } from './placement';
@@ -13,10 +14,39 @@ import { endFits, type PortLeg } from '../ports/legs';
 
 export { endFits, endpointKey };
 
+const BOTH_PORT_FACES: readonly PortFace[] = ['front', 'rear'];
+const FRONT_ONLY_FACES: readonly PortFace[] = ['front'];
+const REAR_ONLY_FACES: readonly PortFace[] = ['rear'];
+const NO_PORT_FACES: readonly PortFace[] = [];
+
 /** Device face whose ports are seen from rack face `face`: a rear-mounted device shows its rear ports at the front. */
 export function deviceFaceSeenFrom(placement: Placement, face: PortFace): PortFace {
   if (placement.mount.kind === 'rack' && placement.mount.face === 'rear') return face === 'front' ? 'rear' : 'front';
   return face;
+}
+
+/**
+ * Device face(s) whose cable port groups are exposed on rack face `face`:
+ * - Rack-mounted device: `[deviceFaceSeenFrom(placement, face)]` (rear-mounted flips front/rear).
+ * - Side-mounted device in a `Front + rear` (`faces: 'both'`) side element: `[face]`.
+ * - Side-mounted device in a single-face (`faces: 'front' | 'rear'`) side element: `['front', 'rear']` on that face,
+ *   and `[]` on the opposite face where the side element does not exist.
+ */
+export function placementGroupFacesOnRackFace(
+  lib: Library,
+  design: RackDesign,
+  placement: Placement,
+  face: PortFace,
+): readonly PortFace[] {
+  if (placement.mount.kind === 'side') {
+    const rack = lib.racks.get(design.templateId);
+    if (!rack) return face === 'front' ? FRONT_ONLY_FACES : REAR_ONLY_FACES;
+    const mount = placement.mount;
+    const el = rack.sideElements.find((e) => e.id === mount.elementId);
+    if (!el || !onFace(el, face)) return NO_PORT_FACES;
+    return el.faces === 'both' ? (face === 'front' ? FRONT_ONLY_FACES : REAR_ONLY_FACES) : BOTH_PORT_FACES;
+  }
+  return deviceFaceSeenFrom(placement, face) === 'front' ? FRONT_ONLY_FACES : REAR_ONLY_FACES;
 }
 
 /** Every cable connector (leg) of a placement visible from a rack face, in faceplate order. Ports without a cable connector give one port-level endpoint. */
@@ -24,12 +54,14 @@ export function placementConnectors(lib: Library, design: RackDesign, placement:
   const device = lib.devices.get(placement.deviceId);
   if (!device) return [];
   const out: CableEndpoint[] = [];
-  for (const g of cableGroupsOnFace(device, deviceFaceSeenFrom(placement, face))) {
-    for (let i = 1; i <= g.count; i++) {
-      const portRef = formatPortRef({ groupId: g.id, index: i });
-      const legs = endpointLegs(lib, design, placement.id, portRef);
-      if (!legs) out.push({ placementId: placement.id, portRef });
-      else for (let c = 1; c <= legs.count; c++) out.push({ placementId: placement.id, portRef, connector: c });
+  for (const df of placementGroupFacesOnRackFace(lib, design, placement, face)) {
+    for (const g of cableGroupsOnFace(device, df)) {
+      for (let i = 1; i <= g.count; i++) {
+        const portRef = formatPortRef({ groupId: g.id, index: i });
+        const legs = endpointLegs(lib, design, placement.id, portRef);
+        if (!legs) out.push({ placementId: placement.id, portRef });
+        else for (let c = 1; c <= legs.count; c++) out.push({ placementId: placement.id, portRef, connector: c });
+      }
     }
   }
   return out;

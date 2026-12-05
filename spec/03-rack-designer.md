@@ -122,9 +122,9 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
   enough, each with its unit range ("Sidepod L, slot 3 (RU 27–28)"); the current slot stays listed as
   `(incompatible)` / `(missing)` when it no longer fits.
 - Canvas views: **Elevation** | **Cabling**, both with the front/rear toggle.
-- **Cabling view**: one block per placed device (rows top unit first, vertical PDUs beside the rear block) showing the chosen rack
+- **Cabling view**: one block per placed device (rows top unit first, 0U side strips beside their configured rack-face block) showing the chosen rack
   face **laid out like the faceplate** (groups left to right, each column-major over its rows; a rear-mounted
-  device shows its rear-face ports from the front). Each **physical port** box shows its index and mode
+  device shows its rear-face ports from the front; a device mounted in a single-face `Front only` or `Rear only` side element exposes all of its port groups on that face and is omitted from the opposite face). Each **physical port** box shows its index and mode
   (`OSFP 8x100G`) and contains one box per **connector** (leg) with what runs on it — mode and reach split over
   the module's connectors: an 8x100G 2xDR4 port = 2 connectors, each `4x100G DR4` on `MPO-12`. Ports without a
   module connector (empty cage, DAC/AEC/AOC, RJ45, fiber ports) are one connector box. Cabled connectors take
@@ -178,15 +178,13 @@ line across both, so a rear port can be cabled to a front one. Power is cabled t
 busbar-fed devices have none). IEC power connectors mate only with their counterpart (C13↔C14, C19↔C20);
 built-in cords: C13-C14, C19-C20.
 
-**Cabling view layout**: rack devices front | left side PDUs, rack devices rear, right side PDUs — PDU bays are
-on the rear, so the side PDUs flank the rear block. Side-mounted **0U** devices (vertical PDUs) stack top to bottom
+**Cabling view layout**: `[left front 0U strips |]` rack devices front `[| right front 0U strips]` `||` `[left rear 0U strips |]` rack devices rear `[| right rear 0U strips]` — 0U side strips (vertical PDUs, 0U patch strips) flank the face block(s) of their side element's `Faces` (`Front only`, `Rear only` as in built-in PDU bays, or `Front + rear` by port-group face). Side-mounted **0U** devices stack top to bottom
 in their side's column (element order, then slot top first), each drawn vertically (groups stacked, 2 ports per
-line, front and rear groups together). Rack devices keep one row per device across front and rear; each device box
+line; both front and rear groups together on a single-face bay, or per port-group face on a `Front + rear` sidepod). Rack devices keep one row per device across front and rear; each device box
 shrinks to its own ports (a rear face with only PSU inlets is a small box).
-**RU-high side devices** (e.g. sidepod patch panels) are not strips: each joins the row of the rack device(s)
-whose units its drawn span overlaps — rows it bridges merge — inside the FRONT block (its front groups) and the
-REAR block (its rear groups), in a column left of the rack devices for left-side elements and right of them for
-right-side elements (same convention in both blocks). Rows stay aligned across FRONT and REAR; a side device that
+**RU-high side devices** (e.g. sidepod patch panels, patch-panel holders) are not strips: each joins the row of the rack device(s)
+whose units its drawn span overlaps — rows it bridges merge — in a column left of the rack devices for left-side elements and right of them for
+right-side elements: inside both the FRONT block (its front groups) and the REAR block (its rear groups) when mounted in a `Front + rear` side element, or solely inside that face's block (with all of its front and rear port groups) when mounted in a single-face `Front only` or `Rear only` side element. Dual-face rows stay aligned across FRONT and REAR; a side device that
 overlaps no rack device gets its own row in top-unit order. E.g. a left panel at RU 35–36 and a right one beside a
 2RU switch at RU 35–36: `[PL1][SW1][PR1]`.
 
@@ -213,8 +211,7 @@ Runs of an unchecked item are not drawn as cable lines, while ports wired by tho
 for the session (not saved).
 
 **Views (Elevation and Cabling)**: a **Views n/2 ▾** dropdown (toolbar order: Views, Devices, Cables, then zoom) with Front and Rear (both by default; at least one
-stays checked). With one face only that panel / block is drawn, starting at the left edge; the Cabling view's
-side PDUs belong to the rear block. Session only. In the Elevation view the menu also has **Rack info**: unchecked hides the header above
+stays checked). With one face only that panel / block is drawn, starting at the left edge (including any 0U side strips and single-face sidepod devices configured on that face). Session only. In the Elevation view the menu also has **Rack info**: unchecked hides the header above
 each face (design name — face, rack, units, power, weight) and the drawing starts right above the side element names.
 
 **Cross-rack ports**: in the cabling view, **Mark cross-rack** marks the selected connectors as leaving the rack
@@ -231,9 +228,9 @@ the C13-C14 cord — instead of going empty until the other end is picked.
 **Cable lines in the cabling view**: every assigned cable (including compatible `Port: any` and `Quantity > 1` runs expanded onto their resolved non-cross-rack connector assemblies — pairing pass-through ports with the opposite-face twins of `cross-rack` or already-cabled connectors before allocating unpaired ports — whose resolved connectors also take the run's cabled state and block `Assign` / `Mark cross-rack`) is drawn as lines between its connectors, in the
 cable's colour — one line per connected A–B connector pair from the cable's fiber map / straight lane pairing (a 1:1 cable is one line, a breakout fans out to each B end, a straight conversion trunk such as `4x MPO-12F` to `6x MPO-8F` draws its ordered connected pairs, and a shuffle draws all-to-all pairs).
 Lines follow the run's **route** like the elevation. **Front and rear each have their own left and right cable
-channel** (ch | FRONT | ch || left PDUs | ch | REAR | ch | right PDUs); each line leaves its connector (see line
+channel** (`[left front strips |]` ch | FRONT | ch `[| right front strips]` || `[left rear strips |]` ch | REAR | ch `[| right rear strips]`); each line leaves its connector (see line
 exits below), runs to the route's channel of its own face block, along its lane, and back in. A front-rear run climbs its lane to the band above the devices, crosses to the other
-face's channel on the same route side and comes down there. Side PDUs (both sides) use the rear block's channels; when a 0U side strip routes to the opposite-side channel, its stub enters its adjacent rear channel and crosses in a nested horizontal track above or below the rear device block (whichever is shorter) rather than cutting across rear device cards. Per channel, runs get nested lanes by vertical span (shortest innermost), so runs in one channel
+face's channel on the same route side and comes down there. 0U side strips use their own face block's channels; when a 0U side strip routes to the opposite-side channel, its stub enters its adjacent channel on that face and crosses in a nested horizontal track above or below that face's device block (whichever is shorter) rather than cutting across device cards. Per channel, runs get nested lanes by vertical span (shortest innermost), so runs in one channel
 never cross. Drawn on top of the devices; hover shows
 both ends; clicking a line opens its run.
 **Highlight**: every run on a selected connector plus the run selected in the Cables tab is highlighted
