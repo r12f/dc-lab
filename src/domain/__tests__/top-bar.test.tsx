@@ -147,6 +147,11 @@ describe('shell.topbar.tabs L10 / L11 / L12 integration-level groups', () => {
     const prevFile = initial.file;
     const prevProject = initial.project;
     try {
+      const cleanHtml = renderToStaticMarkup(<TopBar />);
+      expect(cleanHtml).toContain('<span class="file-name">unsaved</span>');
+      expect(cleanHtml).not.toContain('file-dirty');
+      expect(cleanHtml).toContain('title="Not saved to a folder yet"');
+
       Object.assign(initial, {
         file: { name: 'untitled-project.dclab.json' },
         project: { ...prevProject, name: 'Modified Cluster' },

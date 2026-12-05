@@ -17,7 +17,7 @@ export interface FileSlice {
   folder?: ProjectFolder;
   /** On-disk `lastModified` of `main.dclab.json` when the folder was loaded or last saved. */
   manifestLastModified?: number;
-  /** Project object last written to / read from `file`; differs from `project` when dirty. */
+  /** Baseline clean project snapshot (initial empty project, or last opened / saved project); differs from `project` when dirty. */
   savedProject?: unknown;
   bindFile(
     file: FileRef | undefined,
