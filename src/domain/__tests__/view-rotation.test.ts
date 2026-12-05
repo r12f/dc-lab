@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { labelAngle, planTransform, rotateBy, viewSize } from '../layout/view-rotation';
+import { labelAngle, northCompassTransform, planTransform, rotateBy, viewSize } from '../layout/view-rotation';
 
 describe('DC layout view rotation', () => {
   it('steps by 90 in both directions and wraps', () => {
@@ -11,6 +11,12 @@ describe('DC layout view rotation', () => {
     expect(viewSize(90, 20000, 16000)).toEqual({ w: 16000, h: 20000 });
     expect(planTransform(90, 20000, 16000)).toBe('translate(16000 0) rotate(90)');
     expect(planTransform(0, 1, 1)).toBe('');
+  });
+  it('rotates the North compass clockwise in lockstep with the plan', () => {
+    expect(northCompassTransform(0, 19750, -680)).toBe('translate(19750 -680) rotate(0)');
+    expect(northCompassTransform(90, 15750, -680)).toBe('translate(15750 -680) rotate(90)');
+    expect(northCompassTransform(180, 19750, -680, 1)).toBe('translate(19750 -680) rotate(180)');
+    expect(northCompassTransform(270, 35500, -1056, 2)).toBe('translate(35500 -1056) scale(2) rotate(270)');
   });
   it('labels: upright stays horizontal; along never reads upside down', () => {
     expect(labelAngle(90, 'upright')).toBe(-90);

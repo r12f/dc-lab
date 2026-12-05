@@ -11,6 +11,7 @@ import { toSvgPoint } from '../../io/svg-point';
 import { paint } from '../../theme/paint';
 import { TRACE_COLORS } from './cross-traces';
 import type { LayoutViewItem } from './layout-view';
+import { NorthCompass } from './north-compass';
 import { RackTooltip } from './rack-tooltip';
 import type { LayoutEditor } from './use-layout-editor';
 
@@ -358,18 +359,7 @@ export function DcCanvas({
         <text x={0} y={-pad * 0.42} fontSize={headerFont} fontWeight={700} fill={paint.ink}>
           {stored.name}
         </text>
-        <g transform={`translate(${view.w - 250 * northScale} ${-pad * 0.48}) scale(${northScale}) rotate(${-rotation})`}>
-          <path d="M0,-200 L90,60 L0,10 L-90,60 Z" fill={paint.ink} />
-          <text
-            y={230}
-            fontSize={200}
-            textAnchor="middle"
-            fill={paint.inkMuted}
-            transform={rotation ? `rotate(${rotation} 0 160)` : undefined}
-          >
-            N
-          </text>
-        </g>
+        <NorthCompass x={view.w - 250 * northScale} y={-pad * 0.48} rotation={rotation} scale={northScale} />
 
         <g data-plan="" transform={planTransform(rotation, worldBounds.widthMm, worldBounds.depthMm) || undefined}>
           <g

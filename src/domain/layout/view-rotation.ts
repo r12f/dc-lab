@@ -15,6 +15,13 @@ export function planTransform(r: ViewRotation, widthMm: number, depthMm: number)
   }
 }
 
+/** SVG transform placing the North compass arrow at `(x, y)` rotated clockwise by `r` in lockstep with the plan. */
+export function northCompassTransform(r: ViewRotation, x: number, y: number, scale?: number): string {
+  return scale !== undefined && scale !== 1
+    ? `translate(${x} ${y}) scale(${scale}) rotate(${r})`
+    : `translate(${x} ${y}) rotate(${r})`;
+}
+
 /** On-screen size of the plan after rotation. */
 export function viewSize(r: ViewRotation, widthMm: number, depthMm: number): { w: number; h: number } {
   return r === 90 || r === 270 ? { w: depthMm, h: widthMm } : { w: widthMm, h: depthMm };
