@@ -68,6 +68,7 @@ export function RacksModule() {
         <ItemTabs key={rack.id} items={items_} itemCount={lib.variants.of(rack.id).length} itemSelected={!!variant}
           selectedItemId={variant?.id}
           selectedItemBuiltin={!!variant && typeReadOnly && lib.variants.isSynthesized(variant.id)}
+          ownerSection="rack_frames"
           onLeaveItem={() => variant && ed.select(rack.id)}>
           <RackInspector lib={lib} variants={variants} rack={rack} readOnly={typeReadOnly} onChange={ed.save}
             onDuplicate={() => ed.duplicate(rack.id)}

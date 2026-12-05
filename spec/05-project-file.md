@@ -98,7 +98,9 @@ New project folders (`newProjectFolder`) and converted projects (`projectToFolde
 - Every item inspector (`devices.right.source`) shows a read-only `Source:` line backed by this index and the new-item
   rule: `Source: <path>` for an item loaded from or saved to the bound folder, `Source: <target> (new)` for an unsaved
   item in a bound folder, `Source: Built-in` for built-in catalog items, and `Source: Not saved yet` when the project
-  is not bound to a folder (new project before first save or opened legacy / standalone JSON file).
+  is not bound to a folder (new project before first save or opened legacy / standalone JSON file). An untouched
+  `Generic` item synthesized from a catalog item type (with no `dc-lab/item@1` entry in `variants`) inherits its item
+  type's `Source:`.
 
 ### New-item placement and save rules
 

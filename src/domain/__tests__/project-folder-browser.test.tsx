@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import RAIL_EXAMPLE_RAW from './fixtures/legacy-project.dclab.json?raw';
 import { TopBar } from '../../app/top-bar';
 import { DevicesModule } from '../../features/devices/devices-module';
+import { RacksModule } from '../../features/racks/racks-module';
 import { SAVE_FOLDER_UNSUPPORTED_TOOLTIP } from '../../io/fallback-gateway';
 import { adaptDirectoryHandle } from '../../io/fs-access-gateway';
 import { setCanWriteBackOverride } from '../../io/gateway';
@@ -24,6 +25,7 @@ import {
 import { serializeDevice } from '../project/serializer';
 import { emptyProject } from '../project/types';
 import { newPropertyDef } from '../properties/properties';
+import { newRack } from '../rack/types';
 import { SHIPPED_CATALOG } from './catalog-fixture';
 
 function jsonText(v: unknown): string {
@@ -1809,5 +1811,77 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     expect(libAfterReload.variants.of('new-switch')).toHaveLength(2);
     expect(libAfterReload.variants.get('new-switch-item')?.properties).toEqual({ 'property-1': '4 weeks' });
     expect(libAfterReload.variants.defaultOf('new-switch')?.properties).toEqual({ 'property-1': '6 weeks' });
+  });
+
+  it('shows saved catalog file Source: (without (new) or unwritten items/default.json) on default Generic items of saved project devices and racks', async () => {
+    const env = installEnv({ chromium: true });
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(
+        <>
+          <TopBar />
+          <DevicesModule />
+          <RacksModule />
+        </>,
+      );
+    });
+
+    const sw = {
+      ...DEVICE_TEMPLATES.find((t) => t.id === 'switch')!.build('new-switch'),
+      name: 'Acme Leaf Switch',
+    };
+    const rack = { ...newRack('new-rack'), name: 'Acme 48RU Rack' };
+
+    act(() => {
+      clickButton(env.container, 'New');
+      useAppStore.getState().renameProject('Acme Cluster');
+      useAppStore.getState().upsert('devices', sw);
+      useAppStore.getState().upsert('racks', rack);
+      useAppStore.getState().select('devices', `item:${genericVariantId(sw.id)}`);
+      useAppStore.getState().select('racks', `item:${genericVariantId(rack.id)}`);
+    });
+
+    const sourceLines = () =>
+      env.container.queryAll((el) => el.classList.contains('item-source')).map((el) => el.textContent);
+
+    // Before first Save (unbound project): both Generic items display `Source: Not saved yet`
+    expect(sourceLines()).toEqual(['Source: Not saved yet', 'Source: Not saved yet']);
+
+    // Save to empty `acme-cluster/` folder: writes `main.dclab.json`, `devices/default.json`, `rack_frames/default.json` (no `items/default.json`)
+    const acmeDir = new FakeFsDirectoryHandle('acme-cluster');
+    env.setNextDirectory(acmeDir);
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+
+    expect(Object.keys(acmeDir.snapshotFiles()).sort()).toEqual([
+      'devices/default.json',
+      PROJECT_FOLDER_ENTRY,
+      'rack_frames/default.json',
+    ]);
+    expect(useAppStore.getState().project === useAppStore.getState().savedProject).toBe(true);
+    expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(0);
+
+    // Both `Generic Acme Leaf Switch` and `Generic Acme 48RU Rack` display their saved catalog source (never `items/default.json (new)`):
+    expect(sourceLines()).toEqual([
+      'Source: devices/default.json',
+      'Source: rack_frames/default.json',
+    ]);
+
+    // Clicking `Save` again emits 0 writes and leaves disk + Source lines clean:
+    acmeDir.writeEvents.length = 0;
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(acmeDir.writeEvents).toEqual([]);
+    expect(Object.keys(acmeDir.snapshotFiles()).sort()).toEqual([
+      'devices/default.json',
+      PROJECT_FOLDER_ENTRY,
+      'rack_frames/default.json',
+    ]);
+    expect(sourceLines()).toEqual([
+      'Source: devices/default.json',
+      'Source: rack_frames/default.json',
+    ]);
   });
 });
