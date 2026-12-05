@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { MODULES } from '../../app/modules';
 
 const rawRepoFiles = import.meta.glob(
-  ['../../../README.md', '../../../spec/*.md', '../../../docs/agents/*.md', '../../**/*.{ts,tsx}', '../../../src/styles/*.css'],
+  ['../../../README.md', '../../../spec/**/*.md', '../../../docs/agents/*.md', '../../**/*.{ts,tsx}', '../../../src/styles/*.css'],
   { query: '?raw', import: 'default', eager: true },
 ) as Record<string, string>;
 
-/** Normalize Vite glob keys (`../../../spec/ui-map.md` or `../../app/top-bar.tsx`) to repo-relative paths (`spec/ui-map.md`, `src/app/top-bar.tsx`). */
+/** Normalize Vite glob keys (`../../../spec/app/ui-map.md` or `../../app/top-bar.tsx`) to repo-relative paths (`spec/app/ui-map.md`, `src/app/top-bar.tsx`). */
 const REPO_FILES = new Map<string, string>(
   Object.entries(rawRepoFiles).map(([k, content]) => {
     if (k.startsWith('../../../')) return [k.slice('../../../'.length), content];
@@ -129,12 +129,12 @@ function splitMarkdownRow(line: string): string[] {
   return withoutTrailing.split('|').map((c) => c.trim());
 }
 
-/** Parse Section 4 ("Master Canonical Path Table") rows from `spec/ui-map.md`. */
+/** Parse Section 4 ("Master Canonical Path Table") rows from `spec/app/ui-map.md`. */
 export function parseMasterCanonicalTable(markdown: string): UiMapRow[] {
   const lines = markdown.split(/\r?\n/);
   const headingIdx = lines.findIndex((l) => /^##\s+4\.\s+Master Canonical Path Table\b/.test(l));
   if (headingIdx < 0) {
-    throw new Error('Missing "## 4. Master Canonical Path Table" heading in spec/ui-map.md');
+    throw new Error('Missing "## 4. Master Canonical Path Table" heading in spec/app/ui-map.md');
   }
 
   const rows: UiMapRow[] = [];
@@ -183,12 +183,12 @@ export function parseMasterCanonicalTable(markdown: string): UiMapRow[] {
   return rows;
 }
 
-/** Parse Section 3.3 ("Quick Translation Cheat-Sheet") rows from `spec/ui-map.md`. */
+/** Parse Section 3.3 ("Quick Translation Cheat-Sheet") rows from `spec/app/ui-map.md`. */
 export function parseCheatSheetTable(markdown: string): CheatSheetRow[] {
   const lines = markdown.split(/\r?\n/);
   const headingIdx = lines.findIndex((l) => /^###\s+3\.3\s+Quick Translation Cheat-Sheet\b/.test(l));
   if (headingIdx < 0) {
-    throw new Error('Missing "### 3.3 Quick Translation Cheat-Sheet" heading in spec/ui-map.md');
+    throw new Error('Missing "### 3.3 Quick Translation Cheat-Sheet" heading in spec/app/ui-map.md');
   }
 
   const rows: CheatSheetRow[] = [];
@@ -385,18 +385,18 @@ export function validateUiMapRows(
   // 7. Every module registered in src/app/modules.ts must be covered
   for (const modId of moduleIds) {
     if (!coveredScopes.has(modId)) {
-      errors.push(`Module "${modId}" from src/app/modules.ts has no canonical paths in spec/ui-map.md`);
+      errors.push(`Module "${modId}" from src/app/modules.ts has no canonical paths in spec/app/ui-map.md`);
     }
   }
   if (!coveredScopes.has('shell')) {
-    errors.push('Global "shell" scope has no canonical paths in spec/ui-map.md');
+    errors.push('Global "shell" scope has no canonical paths in spec/app/ui-map.md');
   }
 
   return errors;
 }
 
-describe('spec/ui-map.md canonical path bijection, module coverage, and source sync', () => {
-  const markdown = REPO_FILES.get('spec/ui-map.md') ?? '';
+describe('spec/app/ui-map.md canonical path bijection, module coverage, and source sync', () => {
+  const markdown = REPO_FILES.get('spec/app/ui-map.md') ?? '';
   const rows = parseMasterCanonicalTable(markdown);
 
   it('validates all canonical paths, zones, 1-to-1 targets, module coverage, and DOM hooks with zero drift', () => {
@@ -439,7 +439,7 @@ describe('spec/ui-map.md canonical path bijection, module coverage, and source s
       'topo.right.problems',
       'topo.right.rail',
     ]) {
-      expect(paths.has(expected), `expected canonical path "${expected}" in spec/ui-map.md`).toBe(true);
+      expect(paths.has(expected), `expected canonical path "${expected}" in spec/app/ui-map.md`).toBe(true);
     }
   });
 
@@ -458,8 +458,8 @@ describe('spec/ui-map.md canonical path bijection, module coverage, and source s
     expect(markdown).toContain('topo.bottom (底栏)');
   });
 
-  it('features spec/ui-map.md prominently near the top of README.md, spec/00-overview.md, and docs/agents/domain.md', () => {
-    for (const rel of ['README.md', 'spec/00-overview.md', 'docs/agents/domain.md']) {
+  it('features spec/app/ui-map.md prominently near the top of README.md, spec/README.md, and docs/agents/domain.md', () => {
+    for (const rel of ['README.md', 'spec/README.md', 'docs/agents/domain.md']) {
       const content = REPO_FILES.get(rel) ?? '';
       expect(content.length, `missing ${rel}`).toBeGreaterThan(0);
       const topLines = content.split(/\r?\n/).slice(0, 15).join('\n');
