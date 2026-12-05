@@ -822,16 +822,13 @@ describe('Complete topology YAML source (schema, name, view, bom inside DSL)', (
     expect(Object.keys(migrated2).sort()).toEqual(['id', 'source']);
     expect(migrated2).toEqual(migrated1);
 
-    // 3. Shipped rail-32plane-512su-8x100g example loads cleanly with 0 problems; saving migrates legacy per-design files cleanly.
+    // 3. Shipped rail-32plane-512su-8x100g example ships as raw per-design YAML with 0 problems and 0 writes/deletes on save.
     const rail = await loadExampleFolder(RAIL_EXAMPLE_FOLDER);
     expect(rail.problems).toEqual([]);
     const railTopo = rail.project.topologies[0]!;
     expect(Object.keys(railTopo).sort()).toEqual(['id', 'source']);
-    const railPlan = planFolderSave(rail.folder, rail.project);
-    expect(railPlan.deletes).toContain('topologies/default.json');
-    expect(railPlan.writes.find((w) => w.path === 'topologies/rail-32plane-512su-8x100g.yaml')?.text).toBe(
-      railTopo.source,
-    );
+    expect(rail.folder.itemFiles.topologies[railTopo.id]).toBe('topologies/rail-32plane-512su-8x100g.yaml');
+    expect(planFolderSave(rail.folder, rail.project)).toEqual({ writes: [], deletes: [] });
     const railV = parseVirtual(railTopo.source, railTopo.id);
     expect(railV.problems).toEqual([]);
     expect(railV.id).toBe('rail-32plane-512su-8x100g');

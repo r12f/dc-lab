@@ -1,0 +1,50 @@
+schema: dc-lab/topology@1
+name: rail-32plane-512su-8x100g
+dc:
+  id: dc1
+
+device_set_groups:
+  server:
+    role: server
+    count: 131072
+    device_type: gpu-tray-1ru-lc-4x800g
+    id_format: "{dc.id}-su{su:3}-srv{set.device.index:3}"
+    partitions:
+      - { key: su, count: 512 }
+    ports:
+      nic: { ports: "be{1-4}{a-h}", optic: osfp-800g-2xdr4 }
+
+  t0:
+    role: tor
+    count: 16384
+    device_type: switch-64x800g-osfp
+    id_format: "{dc.id}-su{su:3}-pl{plane:2}-t0"
+    partitions:
+      - { key: su, count: 512 }
+      - { key: plane, count: 32, per: su }
+    ports:
+      down: { ports: "osfp{1-32}{a-h}", optic: osfp-800g-2xdr4-ihs }
+      up:   { ports: "osfp{33-64}{a-h}", optic: osfp-800g-2xdr4-ihs }
+
+  t1:
+    role: leaf
+    count: 8192
+    device_type: switch-64x800g-osfp
+    id_format: "{dc.id}-pl{plane:2}-t1-{set.device.index:3}"
+    partitions:
+      - { key: plane, count: 32 }
+    ports:
+      down: { ports: "osfp{1-64}{a-h}", optic: osfp-800g-2xdr4-ihs }
+
+topo:
+  - name: server-t0
+    from: { group: server, key: "${su}", ports: nic }
+    to:   { group: t0, key: "${su}", ports: down }
+    pattern: { type: mesh, per_pair: 1 }
+    cable: mpo8-4x4-shuffle-smf
+
+  - name: t0-t1
+    from: { group: t0, key: "${plane}", ports: up }
+    to:   { group: t1, key: "${plane}", ports: down }
+    pattern: { type: mesh, per_pair: 1 }
+    cable: mpo8-4x4-shuffle-smf

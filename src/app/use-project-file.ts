@@ -47,6 +47,7 @@ export type ProjectFolderDialogState =
       readonly project: Project;
       readonly folder: ProjectFolder;
       readonly writes: readonly FolderWrite[];
+      readonly deletes: readonly string[];
       readonly changedFiles: readonly string[];
     };
 
@@ -195,7 +196,7 @@ export function useProjectFile() {
     }
   };
 
-  /** Opens a project folder (`main.dclab.json` + globbed data files). */
+  /** Opens a project folder (`main.dclab.yaml` or `main.dclab.json` + globbed data files). */
   const open = async () => {
     try {
       const opened = await projectFiles.openFolder();
@@ -368,8 +369,8 @@ export function useProjectFile() {
       return saveAs(curProject);
     }
     try {
-      const { writes } = planFolderSave(curFolder, curProject);
-      if (writes.length === 0) {
+      const { writes, deletes } = planFolderSave(curFolder, curProject);
+      if (writes.length === 0 && deletes.length === 0) {
         bindFile(curFolderRef, curProject, curFolder, curManifestMtime);
         return;
       }
@@ -385,6 +386,13 @@ export function useProjectFile() {
           changedFiles.push(w.path);
         }
       }
+      for (const delPath of deletes) {
+        const expectedMtime = loadedMtimeByPath.get(delPath);
+        const diskMtime = await projectFiles.lastModified(curFolderRef, delPath);
+        if (diskMtime !== undefined && diskMtime !== expectedMtime) {
+          changedFiles.push(delPath);
+        }
+      }
       if (changedFiles.length > 0) {
         setDialog({
           kind: 'conflict',
@@ -392,11 +400,12 @@ export function useProjectFile() {
           project: curProject,
           folder: curFolder,
           writes,
+          deletes,
           changedFiles,
         });
         return;
       }
-      await flushSaveWrites(curFolderRef, curProject, curFolder, writes, curManifestMtime);
+      await flushSaveWrites(curFolderRef, curProject, curFolder, writes, curManifestMtime, deletes);
     } catch (e) {
       report(e, 'Save');
     }
@@ -421,6 +430,7 @@ export function useProjectFile() {
         pending.folder,
         pending.writes,
         useAppStore.getState().manifestLastModified,
+        pending.deletes,
       );
     } catch (e) {
       report(e, 'Save');

@@ -80,7 +80,7 @@ export interface SaveConflictDialogProps {
   onCancel(): void;
 }
 
-/** Modal dialog shown before Save when target files changed on disk outside DC Lab. */
+/** Modal dialog shown before Save when target files about to be written or deleted changed on disk outside DC Lab. */
 export function SaveConflictDialog({
   folderName,
   files,
@@ -108,7 +108,7 @@ export function SaveConflictDialog({
         </header>
         <div className="modal-body">
           <p style={{ margin: 0 }}>
-            {`${files.length === 1 ? '1 file' : `${files.length} files`} about to be saved in "${folderName}" changed outside DC Lab since this folder was loaded:`}
+            {`${files.length === 1 ? '1 file' : `${files.length} files`} about to be saved or removed in "${folderName}" changed outside DC Lab since this folder was loaded:`}
           </p>
           <ul className="warnings">
             {files.map((path) => (
@@ -118,7 +118,8 @@ export function SaveConflictDialog({
             ))}
           </ul>
           <p className="muted" style={{ margin: 0 }}>
-            Reload re-opens the folder from disk. Overwrite replaces {files.length === 1 ? 'this file' : 'these files'} on disk with your current project.
+            Reload re-opens the folder from disk. Overwrite applies your current project to disk, replacing or removing{' '}
+            {files.length === 1 ? 'this file' : 'these files'}.
           </p>
         </div>
         <footer className="modal-foot">

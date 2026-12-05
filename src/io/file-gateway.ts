@@ -21,7 +21,7 @@ export interface OpenedFile {
 }
 
 export interface WriteFolderOptions {
-  /** Relative POSIX data-file paths to remove from `ref` before writing (pruning emptied subdirectories). */
+  /** Relative POSIX file paths to remove from `ref` after writing (pruning emptied subdirectories). */
   readonly removePaths?: readonly string[];
 }
 

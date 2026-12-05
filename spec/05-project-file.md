@@ -129,30 +129,33 @@ Single-file JSON projects (`*.dclab.json`) use schema `dc-lab/project@1`:
 
 - **New** starts an empty `dc-lab/project@2` folder in memory (`newProjectFolder`); the first **Save** asks for a folder.
 - **Open** (`Ctrl+O`, or **Open ▾ › Open folder…**) picks a project folder, replaces the current project (clean start, no
-  prompt), binds the folder, and remembers its directory handle in IndexedDB. A folder without `main.dclab.json` shows an
-  error message without replacing the open project; if `main.dclab.json` cannot be parsed or fails `dc-lab/project@2`
-  manifest validation, DC Lab shows the manifest load problems without replacing the open project or binding the folder.
-  When `main.dclab.json` is valid, any data-file load problems (`file` + `message`) are shown together in one dialog
-  while the project opens with the items that loaded.
+  prompt), binds the folder, and remembers its directory handle in IndexedDB. A folder without `main.dclab.yaml` or
+  `main.dclab.json` shows an error message without replacing the open project; if the entry manifest cannot be parsed or
+  fails `dc-lab/project@2` manifest validation, DC Lab shows the manifest load problems without replacing the open
+  project or binding the folder. When the entry manifest is valid, any data-file load problems (`file` + `message`) are
+  shown together in one dialog while the project opens with the items that loaded.
 - **Open ▾ › Open file…** opens a legacy `dc-lab/project@1` file or standalone item JSON (`dc-lab/device@1`,
   `dc-lab/rack@1`, `dc-lab/optic@1`, `dc-lab/cable@1`, etc.) without binding a folder. **Save** on an opened
   `dc-lab/project@1` or standalone item file behaves like **Save As** (folder picker + `projectToFolder`), converting
   and binding the project to the chosen folder.
 - **Open ▾ › Recent** keeps up to 10 recently used project folders (`FileSystemDirectoryHandle`) and legacy
   `dc-lab/project@1` files (`FileSystemFileHandle`) in IndexedDB, newest first.
-- **Save** (`Ctrl+S`) writes only `planFolderSave(folder, project)`'s changed files (creating missing subdirectories as
-  needed) and updates `folder` metadata with the new texts and `lastModified` timestamps. Before writing, every file
-  about to be written whose on-disk `lastModified` differs from the loaded one is listed in the conflict dialog
-  (**Reload** to re-open the folder, **Overwrite**, **Cancel**). With no bound folder yet, **Save** behaves like
-  **Save As**.
-- **Save As** (`Ctrl+Shift+S`) picks a folder; if it already contains `main.dclab.json` (or matched project data files),
-  DC Lab asks for confirmation before overwriting, removes any prior matched project data files not part of the newly
-  saved project, writes the whole project (`projectToFolder` or the current manifest), and binds to the new folder.
+- **Save** (`Ctrl+S`) applies `planFolderSave(folder, project)` — writing changed and newly created files first
+  (creating missing subdirectories as needed), then removing files in `deletes` (pruning emptied subdirectories) — and
+  updates `folder` metadata to reflect the new file set, texts, and `lastModified` timestamps. Before writing or
+  deleting, every file about to be written or deleted whose on-disk `lastModified` differs from the loaded one is listed
+  in the conflict dialog (**Reload** to re-open the folder, **Overwrite**, **Cancel**). With no bound folder yet,
+  **Save** behaves like **Save As**.
+- **Save As** (`Ctrl+Shift+S`) picks a folder and writes the whole project (`projectToFolder` or the current manifest,
+  without applying source-folder deletes). If the destination folder already contains `main.dclab.yaml`,
+  `main.dclab.json`, or matched project data files, DC Lab asks for confirmation before overwriting, writes the new
+  project files, removes any prior matched project data files not part of the newly saved project, and binds to the new
+  folder.
 - **⟳ Reload** (next to `Open ▾`, `Ctrl+R`, while `Ctrl+Shift+R` still reloads the page): re-reads the bound project
   folder from disk (re-evaluating all globs so files added, edited, or removed outside the app appear) and replaces the
-  project with it (no prompt) when `main.dclab.json` is valid, or surfaces the error without replacing the open project
-  or updating the bound folder baseline when `main.dclab.json` is missing, unreadable, or invalid; disabled until a
-  writable folder is open. The bound folder name is shown in the top bar.
+  project with it (no prompt) when the entry manifest (`main.dclab.yaml` or `main.dclab.json`) is valid, or surfaces
+  the error without replacing the open project or updating the bound folder baseline when the entry manifest is missing,
+  unreadable, or invalid; disabled until a writable folder is open. The bound folder name is shown in the top bar.
 - **Browser support:** Chrome and Edge use the File System Access API (`showDirectoryPicker({ mode: 'readwrite' })` and
   `showOpenFilePicker`). Firefox and Safari open folders read-only via `<input type="file" webkitdirectory>` (and single
   JSON files via `<input type="file">`); **Save** and **Save As** are disabled with the tooltip

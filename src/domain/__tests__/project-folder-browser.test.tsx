@@ -10,11 +10,13 @@ import { SAVE_FOLDER_UNSUPPORTED_TOOLTIP } from '../../io/fallback-gateway';
 import { adaptDirectoryHandle } from '../../io/fs-access-gateway';
 import { setCanWriteBackOverride } from '../../io/gateway';
 import { useAppStore } from '../../state/store';
+import { newDesign } from '../design/factory';
 import { newDevice } from '../device/factory';
 import { DEVICE_TEMPLATES } from '../device/templates';
 import { DEVICE_SCHEMA } from '../device/types';
 import { genericVariantId, type ItemVariant } from '../items/types';
 import { effectiveCatalogProperties } from '../items/variants';
+import { newLayout, newRow, withColo } from '../layout/factory';
 import { Library } from '../library/library';
 import {
   loadProjectFolder,
@@ -22,6 +24,7 @@ import {
   PROJECT_FOLDER_ENTRY,
   PROJECT_FOLDER_ENTRY_JSON,
   PROJECT_FOLDER_SCHEMA,
+  projectToFolder,
 } from '../project/folder';
 import { parseYamlData, stringifyYamlData } from '../yaml';
 import { serializeDevice } from '../project/serializer';
@@ -116,10 +119,12 @@ export class FakeFsDirectoryHandle {
   readonly kind = 'directory' as const;
   readonly name: string;
   readonly writeEvents: { path: string; text: string; lastModified: number }[];
+  readonly operations: { kind: 'write' | 'remove'; path: string }[];
   private readonly dirs = new Map<string, FakeFsDirectoryHandle>();
   private readonly files = new Map<string, FakeFsFileHandle>();
   private readonly prefix: string;
   private readonly nextTimestamp: () => number;
+  private readonly failWritePaths: Set<string>;
 
   constructor(
     name: string,
@@ -128,6 +133,8 @@ export class FakeFsDirectoryHandle {
     shared?: {
       prefix: string;
       writeEvents: { path: string; text: string; lastModified: number }[];
+      operations: { kind: 'write' | 'remove'; path: string }[];
+      failWritePaths: Set<string>;
       nextTimestamp: () => number;
     },
   ) {
@@ -135,11 +142,15 @@ export class FakeFsDirectoryHandle {
     if (shared) {
       this.prefix = shared.prefix;
       this.writeEvents = shared.writeEvents;
+      this.operations = shared.operations;
+      this.failWritePaths = shared.failWritePaths;
       this.nextTimestamp = shared.nextTimestamp;
     } else {
       let clock = clockStart;
       this.prefix = '';
       this.writeEvents = [];
+      this.operations = [];
+      this.failWritePaths = new Set<string>();
       this.nextTimestamp = () => {
         clock += 10;
         return clock;
@@ -151,6 +162,14 @@ export class FakeFsDirectoryHandle {
       const mtime = typeof entry === 'string' ? this.nextTimestamp() : entry.lastModified;
       this.seedFile(relPath, text, mtime);
     }
+  }
+
+  failWritesFor(relPath: string): void {
+    this.failWritePaths.add(relPath);
+  }
+
+  clearFailWrites(): void {
+    this.failWritePaths.clear();
   }
 
   seedFile(relPath: string, text: string, lastModified = this.nextTimestamp()): void {
@@ -165,6 +184,8 @@ export class FakeFsDirectoryHandle {
         child = new FakeFsDirectoryHandle(seg, {}, 0, {
           prefix: childPrefix,
           writeEvents: this.writeEvents,
+          operations: this.operations,
+          failWritePaths: this.failWritePaths,
           nextTimestamp: this.nextTimestamp,
         });
         cur.dirs.set(seg, child);
@@ -181,6 +202,7 @@ export class FakeFsDirectoryHandle {
         fileName,
         new FakeFsFileHandle(fileName, text, lastModified, this.nextTimestamp, (writtenText, mtime) => {
           this.writeEvents.push({ path: fullPath, text: writtenText, lastModified: mtime });
+          this.operations.push({ kind: 'write', path: fullPath });
         }),
       );
     }
@@ -260,6 +282,8 @@ export class FakeFsDirectoryHandle {
       child = new FakeFsDirectoryHandle(name, {}, 0, {
         prefix: childPrefix,
         writeEvents: this.writeEvents,
+        operations: this.operations,
+        failWritePaths: this.failWritePaths,
         nextTimestamp: this.nextTimestamp,
       });
       this.dirs.set(name, child);
@@ -268,12 +292,16 @@ export class FakeFsDirectoryHandle {
   }
 
   async getFileHandle(name: string, options?: FileSystemGetFileOptions): Promise<FileSystemFileHandle> {
+    const fullPath = this.prefix ? `${this.prefix}/${name}` : name;
+    if (options?.create && this.failWritePaths.has(fullPath)) {
+      throw new Error(`Simulated write failure: ${fullPath}`);
+    }
     let fh = this.files.get(name);
     if (!fh) {
       if (!options?.create) throw notFoundError(`File not found: ${name}`);
-      const fullPath = this.prefix ? `${this.prefix}/${name}` : name;
       fh = new FakeFsFileHandle(name, '', this.nextTimestamp(), this.nextTimestamp, (writtenText, mtime) => {
         this.writeEvents.push({ path: fullPath, text: writtenText, lastModified: mtime });
+        this.operations.push({ kind: 'write', path: fullPath });
       });
       this.files.set(name, fh);
     }
@@ -281,8 +309,10 @@ export class FakeFsDirectoryHandle {
   }
 
   async removeEntry(name: string, options?: FileSystemRemoveOptions): Promise<void> {
+    const fullPath = this.prefix ? `${this.prefix}/${name}` : name;
     if (this.files.has(name)) {
       this.files.delete(name);
+      this.operations.push({ kind: 'remove', path: fullPath });
       return;
     }
     const childDir = this.dirs.get(name);
@@ -293,6 +323,7 @@ export class FakeFsDirectoryHandle {
         throw err;
       }
       this.dirs.delete(name);
+      this.operations.push({ kind: 'remove', path: fullPath });
       return;
     }
     throw notFoundError(`Entry not found: ${name}`);
@@ -1966,5 +1997,361 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       'Source: devices/default.yaml',
       'Source: rack_frames/default.yaml',
     ]);
+  });
+
+  it('applies writes first then deletes on Save for rack design id rename (with cascading layout & topology updates) and keeps old file intact if write fails', async () => {
+    const env = installEnv({ chromium: true });
+    const t0Rack = newDesign('t0-leaf-rack-8x64x800g', 'T0 Leaf Rack', 'network-48ru-600-sidepods', 'T0');
+    const t1Rack = newDesign('t1-spine-rack-8x64x800g', 'T1 Spine Rack', 'network-48ru-600-sidepods', 'T1');
+    const row1 = newRow('row-1', 'R1');
+    const baseLayout = withColo(newLayout('dc1-hall', 'DC1 Hall'), {
+      rows: [row1],
+      sequence: [row1.id],
+    });
+    const layoutWithRefs = {
+      ...baseLayout,
+      assignments: [
+        { id: 'r-t0-1', rowId: row1.id, startTile: 0, designId: t0Rack.id, label: 'T0-01' },
+        { id: 'r-t1-1', rowId: row1.id, startTile: 1, designId: t1Rack.id, label: 'T1-01' },
+      ],
+    };
+    const topoSource = [
+      'schema: dc-lab/topology@1',
+      'name: spine-leaf',
+      'dc:',
+      '  id: dc1',
+      'device_set_groups:',
+      '  t1:',
+      '    role: spine',
+      '    count: 8',
+      '    device_type: switch-64x800g-osfp',
+      '    rack_design: t1-spine-rack-8x64x800g',
+      'topo: []',
+      '',
+    ].join('\n');
+    const seedProject = {
+      ...emptyProject('Spine Leaf Cluster'),
+      rackDesigns: [t0Rack, t1Rack],
+      layouts: [layoutWithRefs],
+      topologies: [{ id: 'spine-leaf', source: topoSource }],
+    };
+    const initialFiles = Object.fromEntries(projectToFolder(seedProject).writes.map((w) => [w.path, w.text]));
+    const dir = new FakeFsDirectoryHandle('spine-leaf-cluster', initialFiles);
+    env.setNextDirectory(dir);
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+    expect(Object.keys(dir.snapshotFiles()).sort()).toEqual([
+      'layouts/dc1-hall.yaml',
+      PROJECT_FOLDER_ENTRY,
+      'racks/t0-leaf-rack-8x64x800g.yaml',
+      'racks/t1-spine-rack-8x64x800g.yaml',
+      'topologies/spine-leaf.yaml',
+    ]);
+
+    // Rename `t1-spine-rack-8x64x800g` -> `t1-spine-rack`.
+    act(() => {
+      const err = useAppStore.getState().renameItem('rackDesigns', 't1-spine-rack-8x64x800g', 't1-spine-rack');
+      expect(err).toBeUndefined();
+    });
+
+    // 1. If writing the new file fails, writes-first ensures the old file is NOT deleted.
+    dir.writeEvents.length = 0;
+    dir.operations.length = 0;
+    dir.failWritesFor('racks/t1-spine-rack.yaml');
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(env.alerts.some((a) => a.includes('Simulated write failure'))).toBe(true);
+    expect(dir.readTextSync('racks/t1-spine-rack-8x64x800g.yaml')).toBeDefined();
+    expect(dir.operations.filter((op) => op.kind === 'remove')).toEqual([]);
+    dir.clearFailWrites();
+
+    // 2. Clean Save writes new rack file + updated layout & topology BEFORE removing the old rack file.
+    dir.writeEvents.length = 0;
+    dir.operations.length = 0;
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+
+    const writeOps = dir.operations.filter((op) => op.kind === 'write');
+    const removeOps = dir.operations.filter((op) => op.kind === 'remove');
+    expect(writeOps.map((op) => op.path).sort()).toEqual([
+      'layouts/dc1-hall.yaml',
+      'racks/t1-spine-rack.yaml',
+      'topologies/spine-leaf.yaml',
+    ]);
+    expect(removeOps).toEqual([{ kind: 'remove', path: 'racks/t1-spine-rack-8x64x800g.yaml' }]);
+    const lastWriteIdx = dir.operations.map((op) => op.kind).lastIndexOf('write');
+    const firstRemoveIdx = dir.operations.findIndex((op) => op.kind === 'remove');
+    expect(lastWriteIdx).toBeLessThan(firstRemoveIdx);
+
+    // Disk reflects renamed file and cascaded references in layout & topology.
+    expect(Object.keys(dir.snapshotFiles()).sort()).toEqual([
+      'layouts/dc1-hall.yaml',
+      PROJECT_FOLDER_ENTRY,
+      'racks/t0-leaf-rack-8x64x800g.yaml',
+      'racks/t1-spine-rack.yaml',
+      'topologies/spine-leaf.yaml',
+    ]);
+    expect(dir.readTextSync('racks/t1-spine-rack-8x64x800g.yaml')).toBeUndefined();
+    expect(dir.readTextSync('layouts/dc1-hall.yaml')).toContain('t1-spine-rack');
+    expect(dir.readTextSync('layouts/dc1-hall.yaml')).not.toContain('t1-spine-rack-8x64x800g');
+    expect(dir.readTextSync('topologies/spine-leaf.yaml')).toContain('rack_design: t1-spine-rack');
+    expect(dir.readTextSync('topologies/spine-leaf.yaml')).not.toContain('t1-spine-rack-8x64x800g');
+
+    // Bound folder reflects the new file set and clears dirty state.
+    const boundFolder = useAppStore.getState().folder!;
+    expect(boundFolder.files.map((f) => f.path).sort()).toEqual([
+      'layouts/dc1-hall.yaml',
+      'racks/t0-leaf-rack-8x64x800g.yaml',
+      'racks/t1-spine-rack.yaml',
+      'topologies/spine-leaf.yaml',
+    ]);
+    expect(boundFolder.itemFiles.racks).toEqual({
+      't0-leaf-rack-8x64x800g': 'racks/t0-leaf-rack-8x64x800g.yaml',
+      't1-spine-rack': 'racks/t1-spine-rack.yaml',
+    });
+    expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(0);
+
+    // 3. Follow-up Save performs 0 writes and 0 removes; Reload loads cleanly.
+    dir.writeEvents.length = 0;
+    dir.operations.length = 0;
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(dir.operations).toEqual([]);
+
+    const reloadBtn = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]!;
+    await act(async () => {
+      reloadBtn.dispatch('click');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')).toHaveLength(0);
+    expect(useAppStore.getState().project.rackDesigns.map((d) => d.id)).toEqual([
+      't0-leaf-rack-8x64x800g',
+      't1-spine-rack',
+    ]);
+  });
+
+  it('deletes a removed layout file on Save (0 writes), updates folder binding, and prunes the emptied layouts directory', async () => {
+    const env = installEnv({ chromium: true });
+    const rackA = newDesign('rack-a', 'Rack A', 'mgx-48ru', 'RA');
+    const layoutA = newLayout('dc1-hall', 'DC1 Hall');
+    const seedProject = {
+      ...emptyProject('Layout Delete Cluster'),
+      rackDesigns: [rackA],
+      layouts: [layoutA],
+    };
+    const initialFiles = Object.fromEntries(projectToFolder(seedProject).writes.map((w) => [w.path, w.text]));
+    const dir = new FakeFsDirectoryHandle('layout-delete-cluster', initialFiles);
+    env.setNextDirectory(dir);
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+    expect(dir.readTextSync('layouts/dc1-hall.yaml')).toBeDefined();
+
+    // Delete `dc1-hall` in memory -> delete-only Save plan (`writes: []`, `deletes: ['layouts/dc1-hall.yaml']`).
+    act(() => {
+      useAppStore.getState().remove('layouts', 'dc1-hall');
+    });
+    expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(1);
+
+    dir.writeEvents.length = 0;
+    dir.operations.length = 0;
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+
+    expect(dir.writeEvents).toEqual([]);
+    expect(dir.operations).toEqual([
+      { kind: 'remove', path: 'layouts/dc1-hall.yaml' },
+      { kind: 'remove', path: 'layouts' },
+    ]);
+    expect(dir.readTextSync('layouts/dc1-hall.yaml')).toBeUndefined();
+    expect(dir.hasDirectory('layouts')).toBe(false);
+    expect(Object.keys(dir.snapshotFiles()).sort()).toEqual([PROJECT_FOLDER_ENTRY, 'racks/rack-a.yaml']);
+
+    // Bound folder reflects removal and dirty state clears.
+    const boundFolder = useAppStore.getState().folder!;
+    expect(boundFolder.files.map((f) => f.path)).toEqual(['racks/rack-a.yaml']);
+    expect(boundFolder.itemFiles.layouts).toEqual({});
+    expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(0);
+
+    // Follow-up Save is a no-op and Reload keeps 0 layouts with 0 problems.
+    dir.operations.length = 0;
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(dir.operations).toEqual([]);
+
+    const reloadBtn = env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]!;
+    await act(async () => {
+      reloadBtn.dispatch('click');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')).toHaveLength(0);
+    expect(useAppStore.getState().project.layouts).toEqual([]);
+  });
+
+  it('lists files about to be deleted that changed on disk in the conflict dialog, supports Cancel/Reload, and applies writes+deletes on Overwrite', async () => {
+    const env = installEnv({ chromium: true });
+    const rackA = newDesign('rack-a', 'Rack A', 'mgx-48ru', 'RA');
+    const layoutA = newLayout('dc1-hall', 'DC1 Hall');
+    const seedProject = {
+      ...emptyProject('Conflict Delete Cluster'),
+      rackDesigns: [rackA],
+      layouts: [layoutA],
+    };
+    const initialFiles = Object.fromEntries(projectToFolder(seedProject).writes.map((w) => [w.path, w.text]));
+    const dir = new FakeFsDirectoryHandle('conflict-delete-cluster', initialFiles);
+    env.setNextDirectory(dir);
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+
+    // 1. Delete `dc1-hall` in memory AND modify `layouts/dc1-hall.yaml` externally on disk.
+    act(() => {
+      useAppStore.getState().remove('layouts', 'dc1-hall');
+    });
+    const externalLayoutText = dir.readTextSync('layouts/dc1-hall.yaml')!.replace('DC1 Hall', 'DC1 Hall (External)');
+    dir.seedFile('layouts/dc1-hall.yaml', externalLayoutText, 95_000);
+
+    dir.operations.length = 0;
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(dir.operations).toEqual([]);
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(1);
+    expect(env.container.textContent).toContain('layouts/dc1-hall.yaml');
+
+    // Cancel keeps the file on disk and keeps local deletion in memory.
+    act(() => {
+      clickButton(env.container, 'Cancel');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
+    expect(dir.readTextSync('layouts/dc1-hall.yaml')).toBe(externalLayoutText);
+    expect(useAppStore.getState().project.layouts).toEqual([]);
+
+    // Save -> Reload brings back the externally modified layout from disk.
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(1);
+    await act(async () => {
+      clickButton(env.container, 'Reload');
+    });
+    expect(useAppStore.getState().project.layouts.map((l) => l.name)).toEqual(['DC1 Hall (External)']);
+
+    // 2. Rename `rack-a` -> `rack-b` AND externally modify `racks/rack-a.yaml` (the file to be deleted).
+    act(() => {
+      useAppStore.getState().renameItem('rackDesigns', 'rack-a', 'rack-b');
+    });
+    const externalRackText = dir.readTextSync('racks/rack-a.yaml')!.replace('Rack A', 'Rack A (External)');
+    dir.seedFile('racks/rack-a.yaml', externalRackText, 99_000);
+
+    dir.operations.length = 0;
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(dir.operations).toEqual([]);
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(1);
+    expect(env.container.textContent).toContain('racks/rack-a.yaml');
+    expect(dir.readTextSync('racks/rack-b.yaml')).toBeUndefined();
+    expect(dir.readTextSync('racks/rack-a.yaml')).toBe(externalRackText);
+
+    // Overwrite writes `racks/rack-b.yaml` FIRST, then removes `racks/rack-a.yaml`.
+    await act(async () => {
+      clickButton(env.container, 'Overwrite');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
+    expect(dir.operations).toEqual([
+      { kind: 'write', path: 'racks/rack-b.yaml' },
+      { kind: 'remove', path: 'racks/rack-a.yaml' },
+    ]);
+    expect(dir.readTextSync('racks/rack-a.yaml')).toBeUndefined();
+    expect(dir.readTextSync('racks/rack-b.yaml')).toBeDefined();
+    expect(useAppStore.getState().folder?.itemFiles.racks).toEqual({ 'rack-b': 'racks/rack-b.yaml' });
+  });
+
+  it('Save As writes the whole folder to a fresh target with zero deletes even after renames and deletes in the source folder', async () => {
+    const env = installEnv({ chromium: true });
+    const rackA = newDesign('rack-a', 'Rack A', 'mgx-48ru', 'RA');
+    const layoutA = newLayout('dc1-hall', 'DC1 Hall');
+    const seedProject = {
+      ...emptyProject('Source Cluster'),
+      rackDesigns: [rackA],
+      layouts: [layoutA],
+    };
+    const initialFiles = Object.fromEntries(projectToFolder(seedProject).writes.map((w) => [w.path, w.text]));
+    const sourceDir = new FakeFsDirectoryHandle('source-cluster', initialFiles);
+    env.setNextDirectory(sourceDir);
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+
+    // Rename `rack-a` -> `rack-b` and delete `dc1-hall` in memory.
+    act(() => {
+      useAppStore.getState().renameItem('rackDesigns', 'rack-a', 'rack-b');
+      useAppStore.getState().remove('layouts', 'dc1-hall');
+    });
+
+    // Save As into a fresh folder `target-copy` (which has an unrelated README.md).
+    const targetDir = new FakeFsDirectoryHandle('target-copy', {
+      'README.md': '# Target Copy\n',
+    });
+    targetDir.operations.length = 0;
+    env.setNextDirectory(targetDir);
+
+    await act(async () => {
+      clickButton(env.container, 'Save As');
+    });
+
+    // Zero deletes in `target-copy`; writes only the current project files; source folder stays untouched.
+    expect(targetDir.operations.filter((op) => op.kind === 'remove')).toEqual([]);
+    expect(targetDir.operations.map((op) => op.path).sort()).toEqual([
+      PROJECT_FOLDER_ENTRY,
+      'racks/rack-b.yaml',
+    ]);
+    expect(Object.keys(targetDir.snapshotFiles()).sort()).toEqual([
+      'README.md',
+      PROJECT_FOLDER_ENTRY,
+      'racks/rack-b.yaml',
+    ]);
+    expect(Object.keys(sourceDir.snapshotFiles()).sort()).toEqual([
+      'layouts/dc1-hall.yaml',
+      PROJECT_FOLDER_ENTRY,
+      'racks/rack-a.yaml',
+    ]);
+    expect(useAppStore.getState().file?.name).toBe('target-copy');
+
+    // Follow-up Save on the bound target folder emits 0 writes and 0 removes.
+    targetDir.operations.length = 0;
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(targetDir.operations).toEqual([]);
   });
 });
