@@ -1,5 +1,5 @@
 import type { DeviceDefinition, PortFace } from '../device/types';
-import { categoryPickerLabel, traitsOf } from '../device/categories';
+import { categoryPickerLabel, isRepeatable, traitsOf } from '../device/categories';
 import { repeatCount, sizedDevice } from './sizing';
 import type { RackTemplate } from '../rack/types';
 import { acceptsLabel, sideAccepts, sideMountSpan, sidePriority, sideSlotProblem, slotInRack, type SideElement, type SideSlot } from '../rack/side-elements';
@@ -115,12 +115,17 @@ export function isUnmountedPlacement(lib: Library, design: RackDesign, p: Placem
     return Boolean(raw && (!sideAccepts(el, raw) || !fitsSideSlot(raw, slot, rack)));
   }
   if (raw && traitsOf(raw.category).sideOnly) return true;
-  const sized = raw ? sizedDevice(raw, rack, p.repeat) : undefined;
+  const sized = raw ? sizedDevice(raw, rack, p.repeat, p.mount) : undefined;
   if (sized && unitSystemProblem(sized, rack)) return true;
   const units = sized ? Math.max(1, unitsIn(sized.height, rack.unitSystem)) : 1;
   const bottom = mount.position;
   const top = bottom + units - 1;
   return bottom < 1 || top > rack.units;
+}
+
+function placementRackRepeat(design: RackDesign, id: string | undefined): number | undefined {
+  const p = id ? design.placements.find((x) => x.id === id) : undefined;
+  return p && p.mount.kind === 'rack' ? p.repeat : undefined;
 }
 
 /** Why `device` cannot go at `mount` in `design` (ignoring `ignoreId`), or undefined if it fits. */
@@ -130,8 +135,8 @@ export function placementProblem(
   device: DeviceDefinition,
   mount: Mount,
   ignoreId?: string,
-  /** Copies of a repeatable device; defaults to the placement being moved, else 1. */
-  repeat = design.placements.find((p) => p.id === ignoreId)?.repeat,
+  /** Copies of a repeatable device; defaults to the rack-mounted placement being moved, else 1. */
+  repeat = placementRackRepeat(design, ignoreId),
 ): string | undefined {
   const rack = lib.racks.get(design.templateId);
   if (!rack) return 'Unknown rack template';
@@ -163,7 +168,7 @@ export function placementProblem(
     return taken ? 'Side slot occupied' : undefined;
   }
   if (traits.sideOnly) return `${categoryPickerLabel(resolved.category)} mounts only in a side element slot (sidepod), not on the rack body`;
-  device = sizedDevice(resolved, rack, repeat);
+  device = sizedDevice(resolved, rack, repeat, mount);
   if (device.height.units === 0) return '0U device mounts in a side element (PDU bay / sidepod), not in the rack body';
   const sys = unitSystemProblem(device, rack);
   if (sys) return sys;
@@ -173,7 +178,7 @@ export function placementProblem(
   for (const other of design.placements) {
     if (other.id === ignoreId || isUnmountedPlacement(lib, design, other)) continue;
     const od = lib.devices.get(other.deviceId);
-    const os = od && spanOf(sizedDevice(od, rack, other.repeat), rack, other.mount);
+    const os = od && spanOf(sizedDevice(od, rack, other.repeat, other.mount), rack, other.mount);
     if (os && spansOverlap(span, os)) return `Overlaps ${other.label}`;
   }
   return undefined;
@@ -186,7 +191,7 @@ export function firstFreePosition(
   device: DeviceDefinition,
   face: PortFace = 'front',
   ignoreId?: string,
-  repeat = design.placements.find((p) => p.id === ignoreId)?.repeat,
+  repeat = placementRackRepeat(design, ignoreId),
 ): number | undefined {
   const rack = lib.racks.get(design.templateId);
   if (!rack) return undefined;
@@ -432,7 +437,9 @@ export function duplicatePlacement(lib: Library, design: RackDesign, id: string,
   }
   if (!mount) return undefined;
   const label = nextLabel(design, src.label.replace(/\d+$/, '') || traitsOf(device.category).labelPrefix);
-  return { ...structuredClone(src), id: newId, label, mount };
+  const cloned = structuredClone(src);
+  if (mount.kind !== 'rack' || !isRepeatable(device)) delete cloned.repeat;
+  return { ...cloned, id: newId, label, mount };
 }
 
 /**
@@ -476,14 +483,15 @@ export function recoveryMount(lib: Library, design: RackDesign, placement: Place
   const device = lib.devices.get(placement.deviceId);
   if (!device) return undefined;
   if (needsSideSlot(device)) return firstFreeSideSlot(lib, design, device, placement.id);
-  if (placement.mount.kind === 'side' && repeatCount(device, placement.repeat) <= 1) {
+  if (placement.mount.kind === 'side' && repeatCount(device, placement.repeat, placement.mount) <= 1) {
     const side = firstFreeSideSlot(lib, design, device, placement.id);
     if (side) return side;
   }
+  const effRepeat = repeatCount(device, placement.repeat, placement.mount);
   const faces: PortFace[] =
     placement.mount.kind === 'rack' && placement.mount.face === 'rear' ? ['rear', 'front'] : ['front', 'rear'];
   for (const face of faces) {
-    const pos = firstFreePosition(lib, design, device, face, placement.id, placement.repeat);
+    const pos = firstFreePosition(lib, design, device, face, placement.id, effRepeat);
     if (pos !== undefined) return { kind: 'rack', position: pos, face };
   }
   return undefined;

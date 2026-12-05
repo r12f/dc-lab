@@ -66,7 +66,7 @@ function computeBuildRackBomTree(lib: Library, design: RackDesign): BomNode | un
       if (!d || traitsOf(d.category).filler === 'reserved') continue;
       const v = item(d.id);
       const key = `${scope}:device:${d.id}`;
-      const n = repeatCount(d, p.repeat);
+      const n = repeatCount(d, p.repeat, p.mount);
       let g = groups.get(key);
       if (!g) {
         g = {

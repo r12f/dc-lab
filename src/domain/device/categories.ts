@@ -1,5 +1,6 @@
 import { normalizePortGroup } from './ports';
 import type { DeviceCategory, DeviceDefinition } from './types';
+import type { UnitSystem } from '../units';
 
 /** Behaviour and presentation traits per device category (registry pattern). */
 export interface CategoryTraits {
@@ -69,9 +70,26 @@ export function categoryFolder(category: DeviceCategory): string {
   return t.folder ?? t.label;
 }
 
-/** Repeatable device: its own flag, else its category's default (fillers). */
-export const isRepeatable = (device: { category: DeviceCategory; repeatable?: boolean }): boolean =>
-  device.repeatable ?? !!traitsOf(device.category).repeatable;
+/**
+ * True when `device` can stack multiple copies on rack rails: excludes side-only categories (`sidepod-patch-panel`),
+ * room-level facility equipment (`dc-pdu`), and `0U` side-mounted devices (`height.units <= 0`).
+ */
+export function canBeRepeatable(device: {
+  category: DeviceCategory;
+  height?: { units: number; system?: UnitSystem };
+}): boolean {
+  const traits = traitsOf(device.category);
+  if (traits.sideOnly || traits.facility) return false;
+  if (device.height !== undefined && device.height.units <= 0) return false;
+  return true;
+}
+
+/** Repeatable device: eligible to stack on rack rails, and enabled on the device or by its category default (fillers). */
+export const isRepeatable = (device: {
+  category: DeviceCategory;
+  repeatable?: boolean;
+  height?: { units: number; system?: UnitSystem };
+}): boolean => canBeRepeatable(device) && (device.repeatable ?? !!traitsOf(device.category).repeatable);
 
 /** True when `category` carries cooling capacity and pump power (`cdu`, `chiller`). */
 export function isCoolingCategory(category: DeviceCategory): boolean {
@@ -84,7 +102,10 @@ export function canHaveZeroHeight(category: DeviceCategory): boolean {
   return t.allowsZeroU || !!t.facility;
 }
 
-/** Strips category-exclusive fields (`cooling`, `power.capacityW`, `pdu`) and enforces `height.units >= 1` when `0U` is disallowed. */
+/**
+ * Strips category-exclusive fields (`cooling`, `power.capacityW`, `pdu`), enforces `height.units >= 1` when `0U` is
+ * disallowed, and clears `repeatable` when the device cannot stack copies (`sideOnly`, `facility`, or `0U`).
+ */
 export function normalizeDeviceForCategory(d: DeviceDefinition): DeviceDefinition {
   const traits = traitsOf(d.category);
   const keepCooling = isCoolingCategory(d.category);
@@ -93,18 +114,21 @@ export function normalizeDeviceForCategory(d: DeviceDefinition): DeviceDefinitio
   const minUnits = canHaveZeroHeight(d.category) ? 0 : 1;
 
   const nextUnits = Math.max(minUnits, d.height.units);
+  const keepRepeatable = canBeRepeatable({ category: d.category, height: { units: nextUnits } });
   const dropCooling = !keepCooling && 'cooling' in d;
   const dropPdu = !keepPdu && 'pdu' in d;
   const dropCapacity = !keepCapacityW && 'capacityW' in d.power;
+  const dropRepeatable = !keepRepeatable && 'repeatable' in d;
   const fixHeight = nextUnits !== d.height.units;
   const normalizedPorts = d.ports.map(normalizePortGroup);
   const fixPorts = normalizedPorts.some((p, i) => p !== d.ports[i]);
 
-  if (!dropCooling && !dropPdu && !dropCapacity && !fixHeight && !fixPorts) return d;
+  if (!dropCooling && !dropPdu && !dropCapacity && !dropRepeatable && !fixHeight && !fixPorts) return d;
 
-  const { cooling: _cooling, pdu: _pdu, ...rest } = d;
+  const { cooling: _cooling, pdu: _pdu, repeatable: _repeatable, ...rest } = d;
   void _cooling;
   void _pdu;
+  void _repeatable;
   const { capacityW: _capacityW, ...restPower } = d.power;
   void _capacityW;
 
@@ -113,6 +137,7 @@ export function normalizeDeviceForCategory(d: DeviceDefinition): DeviceDefinitio
     ...(fixPorts ? { ports: normalizedPorts } : {}),
     height: fixHeight ? { ...d.height, units: nextUnits } : d.height,
     power: dropCapacity ? restPower : d.power,
+    ...(keepRepeatable && d.repeatable !== undefined ? { repeatable: d.repeatable } : {}),
     ...(keepCooling && d.cooling !== undefined ? { cooling: d.cooling } : {}),
     ...(keepPdu && d.pdu !== undefined ? { pdu: d.pdu } : {}),
   };

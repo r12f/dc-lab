@@ -165,7 +165,7 @@ export function portItemCounts(
   const cables = new Map<string, number>();
   const cablePlugs = new Map<string, number>();
   const cableUsage = new Map<string, PortCableSidePlugs>();
-  const copies = repeatCount(device, placement.repeat);
+  const copies = repeatCount(device, placement.repeat, placement.mount);
   const wired = wiredLegsByPort(lib, design, placement.id);
   for (const ref of allPortRefs(device)) {
     const r = resolvePlacedPort(lib, device, placement, ref);
@@ -232,7 +232,7 @@ export function unwiredPortCableLegs(
   if (!p || !dev) return undefined;
   const resolved = resolvePlacedPort(lib, dev, p, portRef);
   if (!resolved?.cableId) return undefined;
-  const copies = repeatCount(dev, p.repeat);
+  const copies = repeatCount(dev, p.repeat, p.mount);
   const wired = wiredLegsByPort(lib, design, p.id).get(portRef) ?? 0;
   const { unwiredPlugs, cablesPerPlug, endKind } = unwiredPortCableShare(lib, resolved, copies, wired);
   return unwiredPlugs > 0

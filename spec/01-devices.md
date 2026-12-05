@@ -164,7 +164,7 @@ Drawing strategy is selected by device shape:
   counts n of the item (one line, unit power per copy), Cabling / Cross-rack cabling / Topo tracing expose n
   stacked device instances (`SRV1..SRVn` across the n occupied unit slots), and Topo Builder layout synthesis,
   `device_labels`, and `mapping` treat the placement as n rack-mounted device slots. Off by default and enabled
-  per device in the Devices inspector. Fillers (below) default to on. Legacy `resizable` (Variable height) and
+  per device in the Devices inspector (not offered on side-only, `0U`, or room-level facility devices, which never stack on rack rails). Fillers (below) default to on. Legacy `resizable` (Variable height) and
   placement `units` load as `repeatable` / `repeat`.
 - **PSU arrangement** (`psus.layout`): `split` (default, half on each rear edge) or `row` (one row side by side,
   e.g. power shelves).

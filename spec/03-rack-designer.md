@@ -41,7 +41,7 @@ A **rack design** (`schema: "dc-lab/rack-design@1"`) is a rack template populate
   is a problem for the device in it. Zero-U and side-only devices default to (and are moved back to) the first
   free accepting slot that is tall enough, dedicated spaces first (PDU bay, then sidepod), slots in stored order.
 - An RU-high side device is drawn at its own height at the **top** of its slot (a 2RU panel in a 2RU slot fills
-  it); a 0U strip fills its slot.
+  it); a 0U strip fills its slot. Side-element slots hold a single physical device (`repeat` is cleared when moving a placement into a side slot and ignored on side mounts).
 - Optic connector must match the port group connector; port-attached `cableId` overrides in `groupSettings` / `portSettings` must fit the resolved port/optic connector, fiber type, gender, and direct-attach speed/kind (changing `Speed / breakout`, `Module Type`, `Module`, or `Breakout profile` in `designer.right.device` clears invalidated `cableId` overrides, while stale incompatible `cableId` entries from catalog edits or loaded JSON are surfaced as `(incompatible)` in `designer.right.device` and flagged in `designer.right.bom-metrics` and `layout.right.bom-metrics` without billing incompatible cables or active-cable power).
 
 ## In-rack cabling

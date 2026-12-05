@@ -1,5 +1,6 @@
 import type { DeviceCategory, DeviceDefinition } from '../../domain/device/types';
 import {
+  canBeRepeatable,
   canHaveZeroHeight,
   categoryPickerLabel,
   DEVICE_CATEGORIES,
@@ -34,17 +35,19 @@ export function DeviceGeneralForm({ device: d, onChange }: Props) {
         onChange={(category) => onChange(normalizeDeviceForCategory({ ...d, category }))} />
       <div className="row2">
         <NumberField label="Height" value={d.height.units} min={minHeight}
-          onChange={(units) => set({ height: { ...d.height, units: Math.max(minHeight, units) } })} />
+          onChange={(units) => onChange(normalizeDeviceForCategory({ ...d, height: { ...d.height, units: Math.max(minHeight, units) } }))} />
         <SelectField<UnitSystem> label="Unit" value={d.height.system} options={systemOptions}
           onChange={(system) => set({ height: { ...d.height, system } })} />
       </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <label className="checkbox" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <input type="checkbox" checked={isRepeatable(d)} onChange={(e) => set({ repeatable: e.target.checked })} />
-          <span>Repeatable</span>
-        </label>
-        <InfoTip label="About Repeatable" text={REPEATABLE_TOOLTIP_TEXT} />
-      </div>
+      {canBeRepeatable(d) && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <label className="checkbox" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            <input type="checkbox" checked={isRepeatable(d)} onChange={(e) => set({ repeatable: e.target.checked })} />
+            <span>Repeatable</span>
+          </label>
+          <InfoTip label="About Repeatable" text={REPEATABLE_TOOLTIP_TEXT} />
+        </div>
+      )}
       <div className="row2">
         <NumberField label="Depth (mm)" value={d.depthMm} min={0} onChange={(depthMm) => set({ depthMm })} />
         <NumberField label="Weight (kg)" value={d.weightKg} min={0} step={0.1} onChange={(weightKg) => set({ weightKg })} />
