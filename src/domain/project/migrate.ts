@@ -136,9 +136,13 @@ export function mergePassThroughGroups(d: Json): Json {
 }
 
 export function migrateDevice(d0: Json): Json {
-  // Variable height (`resizable`) became Repeatable.
+  // Variable height (`resizable`) became Repeatable; side-only, facility, and 0U devices cannot stack copies.
   const { resizable, ...d } = d0;
   if (resizable !== undefined && d.repeatable === undefined) d.repeatable = resizable;
+  const rawUnits = isPlainObj(d.height) ? Number(d.height.units) : NaN;
+  if (d.category === 'sidepod-patch-panel' || d.category === 'dc-pdu' || (Number.isFinite(rawUnits) && rawUnits <= 0)) {
+    delete d.repeatable;
+  }
   // Derived pass-through twins are never stored (an older save may have written them).
   const ports = ((mergePassThroughGroups({ ...d, ports: ((d.ports as Json[]) ?? []).filter((g) => !g.passThroughOf) }).ports as Json[]) ?? []).map(migrateGroup);
   const breakoutProfiles = ((d.breakoutProfiles as Json[]) ?? []).map((p) => ({
@@ -200,11 +204,13 @@ export function migrateRack(r0: Json): Json {
   return { ...rest, sideElements };
 }
 
-/** Old side mounts `{ side, slot }` -> `{ elementId: "sidepod-<side>", slot }`. */
+/** Old side mounts `{ side, slot }` -> `{ elementId: "sidepod-<side>", slot }`; side mounts never carry `repeat`. */
 function migrateSideMount(p: Json): Json {
   const m = p.mount as Json | undefined;
-  if (m?.kind !== 'side' || m.elementId) return p;
-  return { ...p, mount: { kind: 'side', elementId: `sidepod-${String(m.side)}`, slot: m.slot } };
+  if (m?.kind !== 'side') return p;
+  const { repeat: _repeat, ...rest } = p;
+  void _repeat;
+  return m.elementId ? rest : { ...rest, mount: { kind: 'side', elementId: `sidepod-${String(m.side)}`, slot: m.slot } };
 }
 
 /** Optic `connector`/`media` -> `formFactor`/`reach` (+ fiber connector guessed from the reach). */

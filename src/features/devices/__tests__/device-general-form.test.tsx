@@ -150,6 +150,35 @@ describe('DeviceGeneralForm Repeatable checkbox and InfoTip', () => {
     expect(onChange).toHaveBeenLastCalledWith({ ...sampleDevice, repeatable: false });
   });
 
+  it('omits Repeatable on Sidepod Patch Panel and 0U devices and clears repeatable when Category or Height makes a device non-repeatable', () => {
+    const onChange = vi.fn<(next: DeviceDefinition) => void>();
+    const repeatablePatch: DeviceDefinition = {
+      ...SHIPPED_CATALOG.devices.find((d) => d.category === 'patch-panel')!,
+      id: 'pp-2ru',
+      height: { units: 2, system: 'RU' },
+      repeatable: true,
+    };
+
+    const initialTree = DeviceGeneralForm({ device: repeatablePatch, onChange });
+    expect(findElements(initialTree, (el) => el.type === 'input' && el.props.type === 'checkbox')).toHaveLength(1);
+
+    // Changing Category to `sidepod-patch-panel` strips `repeatable`
+    const catSelect = findElements(initialTree, (el) => el.props.label === 'Category')[0]!;
+    (catSelect.props.onChange as (c: string) => void)('sidepod-patch-panel');
+    const afterCategory = onChange.mock.lastCall![0]!;
+    expect(afterCategory.category).toBe('sidepod-patch-panel');
+    expect('repeatable' in afterCategory).toBe(false);
+    expect(renderToStaticMarkup(<DeviceGeneralForm device={afterCategory} onChange={onChange} />)).not.toContain('Repeatable');
+
+    // Setting Height to `0` on `patch-panel` also strips `repeatable` and hides `Repeatable`
+    const heightField = findElements(initialTree, (el) => el.props.label === 'Height')[0]!;
+    (heightField.props.onChange as (u: number) => void)(0);
+    const afterZeroHeight = onChange.mock.lastCall![0]!;
+    expect(afterZeroHeight.height).toEqual({ units: 0, system: 'RU' });
+    expect('repeatable' in afterZeroHeight).toBe(false);
+    expect(renderToStaticMarkup(<DeviceGeneralForm device={afterZeroHeight} onChange={onChange} />)).not.toContain('Repeatable');
+  });
+
   it('clamps tooltip coordinates across right, bottom, and near-top/negative anchors and detects offscreen scroll', () => {
     const viewport = { width: 1280, height: 720 };
     const tipSize = { width: 280, height: 64 };

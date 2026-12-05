@@ -63,7 +63,7 @@ export function rackSummary(
     const d = placedDevice(lib, design, p);
     if (d && traitsOf(d.category).filler === 'reserved') continue;
     const name = d?.name ?? p.deviceId;
-    const n = d ? repeatCount(d, p.repeat) : 1;
+    const n = d ? repeatCount(d, p.repeat, p.mount) : 1;
     counts.set(name, (counts.get(name) ?? 0) + n);
   }
   return [
