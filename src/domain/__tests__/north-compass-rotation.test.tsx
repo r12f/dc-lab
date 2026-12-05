@@ -378,6 +378,7 @@ class FakeNode {
     ev.nativeEvent = ev;
 
     const path: FakeNode[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) {
       path.push(cur);
     }

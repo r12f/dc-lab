@@ -282,6 +282,7 @@ describe('Incompatible in-rack cables excluded from Rack/DC BOMs, active power, 
       }
       dispatch(type: string): void {
         const chain: FakeNode[] = [];
+        // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
         for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) chain.push(cur);
         const ev: Record<string, unknown> = {
           type, bubbles: true, cancelable: true, defaultPrevented: false, target: this, srcElement: this, currentTarget: null,

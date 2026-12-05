@@ -43,8 +43,9 @@ export function withPigtail(o: OpticDefinition, pigtail: Pigtail): OpticDefiniti
 /** Switches packaging; converting a module to pigtail preserves/derives its leg count, connector, gender, and fiber type. */
 export function withPackaging(o: OpticDefinition, packaging: OpticPackaging): OpticDefinition {
   if (packaging === 'module') {
-    const { pigtail: _drop, ...rest } = o;
-    return { ...rest, packaging };
+    const rest = { ...o, packaging };
+    delete rest.pigtail;
+    return rest;
   }
   return withPigtail({ ...o, packaging }, o.pigtail ?? defaultPigtailFor(o));
 }

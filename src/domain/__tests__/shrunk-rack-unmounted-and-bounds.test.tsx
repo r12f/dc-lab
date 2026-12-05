@@ -491,6 +491,7 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
       }
       dispatch(type: string, extra: Record<string, unknown> = {}): void {
         const chain: FakeNode[] = [];
+        // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
         for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) chain.push(cur);
         let stopped = false;
         const ev: Record<string, unknown> = {

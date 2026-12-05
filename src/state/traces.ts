@@ -93,7 +93,8 @@ export const useTraces = create<TraceState>()((set) => ({
       const dy = Number.isFinite(o.dy) ? o.dy || 0 : 0;
       if (dx === 0 && dy === 0) {
         if (!prev || !Object.hasOwn(prev, block)) return s;
-        const { [block]: _drop, ...rest } = prev;
+        const rest = { ...prev };
+        delete rest[block];
         return { offsets: { ...s.offsets, [traceId]: rest } };
       }
       if (prev && Object.hasOwn(prev, block) && prev[block].dx === dx && prev[block].dy === dy) {

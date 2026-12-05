@@ -4393,7 +4393,8 @@ export function moveBlocks(d: TraceDrawing, offsets: Readonly<Record<string, { d
     const nextLane = finalBrackets.get(i)?.lane;
     if (nextLane === e.lane) return e;
     if (nextLane === undefined) {
-      const { lane: _drop, ...rest } = e;
+      const rest = { ...e };
+      delete rest.lane;
       return rest;
     }
     return { ...e, lane: nextLane };

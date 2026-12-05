@@ -121,6 +121,7 @@ class FakeElement {
   }
   dispatch(type: string, bubbles = true) {
     const chain: FakeElement[] = [];
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- cursor walks parent chain from this
     for (let cur: FakeElement | null = this; cur; cur = cur.parentNode) {
       chain.push(cur);
       if (!bubbles) break;

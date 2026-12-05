@@ -162,7 +162,7 @@ export function DcCanvas({
     [],
   );
 
-  const coloPlans = useMemo(() => computeColoFloorPlans(stored), [stored.colos]);
+  const coloPlans = useMemo(() => computeColoFloorPlans({ colos: stored.colos }), [stored.colos]);
   const populatedRowIds = useMemo(
     () => new Set(stored.assignments.map((a) => a.rowId)),
     [stored.assignments],

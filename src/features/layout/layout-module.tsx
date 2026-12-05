@@ -95,9 +95,10 @@ export function LayoutModule() {
     ? scoped
     : { key: layoutSessionKey, coloIds: [], traceSides: {}, sides: {} };
 
+  const layoutColos = layout?.colos;
   const validColoIds = useMemo(
-    () => (layout ? new Set(layout.colos.map((c) => c.id)) : undefined),
-    [layout?.colos],
+    () => (layoutColos ? new Set(layoutColos.map((c) => c.id)) : undefined),
+    [layoutColos],
   );
   const selectedColoIds = useMemo(() => {
     if (!validColoIds || !active.coloIds.length) return EMPTY_COLO_IDS;

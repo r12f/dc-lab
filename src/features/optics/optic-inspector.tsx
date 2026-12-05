@@ -48,7 +48,8 @@ function PigtailSection({
     const next: Pigtail = { ...p, ...patch };
     if (patch.connector !== undefined) {
       if (!isMultiFiber(next.connector)) {
-        const { gender: _drop, ...rest } = next;
+        const rest = { ...next };
+        delete rest.gender;
         onChange(rest);
         return;
       }
