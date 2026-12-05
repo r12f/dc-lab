@@ -4,7 +4,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { SHIPPED_CATALOG } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { parseOpenedFile } from '../project/serializer';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import * as fromTopo from '../layout/from-topo';
@@ -24,16 +23,7 @@ import {
   GenerateLayoutDialog,
   type GeneratedLayoutCommit,
 } from '../../features/topo/generate-layout-dialog';
-
-const RAW_EXAMPLES = import.meta.glob('../../../examples/**/*', {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>;
-
-const RAIL_512SU_RAW = Object.entries(RAW_EXAMPLES).find(([p]) =>
-  p.endsWith('/rail-32plane-512su-8x100g.dclab.json'),
-)![1];
+import { loadExampleProject } from './example-project';
 
 describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, and DC Layout navigation', () => {
   it('renders Generate Layout in TopoModule toolbar, disables it with tooltip on invalid/empty YAML, and commits layout + YAML + navigation', () => {
@@ -395,8 +385,8 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     expect(parseVirtual(commit.nextSource).problems).toEqual([]);
   });
 
-  it('generates layout, writes YAML, and computes DC metrics + BOM on examples/rail-32plane-512su-8x100g.dclab.json without hang', () => {
-    const { project } = parseOpenedFile(RAIL_512SU_RAW);
+  it('generates layout, writes YAML, and computes DC metrics + BOM on examples/rail-32plane-512su-8x100g without hang', async () => {
+    const project = await loadExampleProject();
     const lib = new Library(
       SHIPPED_CATALOG,
       project,

@@ -3,7 +3,6 @@ import { SHIPPED_CATALOG } from './catalog-fixture';
 import { uniqueId, uniqueIdAllocator, uniqueName, uniqueNameAllocator } from '../ids';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { parseOpenedFile } from '../project/serializer';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { toggleCrossRack } from '../design/cross-rack';
@@ -24,16 +23,7 @@ import { synthesizeDcLayoutFromTopo } from '../layout/from-topo';
 import type { DesignLookup } from '../layout/tiles';
 import type { Colo, DcLayout } from '../layout/types';
 import { parseVirtual } from '../topo/virtual';
-
-const RAW_EXAMPLES = import.meta.glob('../../../examples/**/*', {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>;
-
-const RAIL_512SU_RAW = Object.entries(RAW_EXAMPLES).find(([p]) =>
-  p.endsWith('/rail-32plane-512su-8x100g.dclab.json'),
-)?.[1]!;
+import { loadExampleProject } from './example-project';
 
 describe('Amortized O(1) ID/label allocators and multi-colo duplication scale', () => {
   it('matches stateless uniqueId, uniqueName, and nextSequentialLabel byte-for-byte across interleaved, dense, and sparse inputs', () => {
@@ -211,8 +201,8 @@ describe('Amortized O(1) ID/label allocators and multi-colo duplication scale', 
     expect(new Set(allLabels).size).toBe(allLabels.length);
   });
 
-  it('duplicates 1 colo (624 racks), 6 colos (3,886 racks), and 20 rows on the 32-colo 20,992-rack generated cluster in sub-second linear time', () => {
-    const { project } = parseOpenedFile(RAIL_512SU_RAW);
+  it('duplicates 1 colo (624 racks), 6 colos (3,886 racks), and 20 rows on the 32-colo 20,992-rack generated cluster in sub-second linear time', async () => {
+    const project = await loadExampleProject();
     const lib = new Library(
       SHIPPED_CATALOG,
       project,

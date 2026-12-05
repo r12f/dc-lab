@@ -22,15 +22,9 @@ import {
 } from '../layout/topo-trace';
 import type { DcLayout } from '../layout/types';
 import { Library } from '../library/library';
-import { parseProjectFile } from '../project/serializer';
 import { emptyProject, type Project } from '../project/types';
 import { parseVirtual } from '../topo/virtual';
-
-const exampleRawMap = import.meta.glob('../../../examples/rail-32plane-512su-8x100g.dclab.json', {
-  query: '?raw',
-  import: 'default',
-  eager: true,
-}) as Record<string, string>;
+import { loadExampleProject } from './example-project';
 
 class FakeIFrameElement {}
 
@@ -431,10 +425,12 @@ function installFakeDom(): { doc: FakeDocument; container: FakeElement } {
   return { doc, container };
 }
 
-function loadRailProject(): { project: Project; lib: Library; designs: DesignLookup } {
-  const rawJson = Object.values(exampleRawMap)[0];
-  expect(rawJson).toBeTruthy();
-  const project = parseProjectFile(rawJson);
+async function loadRailProject(): Promise<{
+  project: Project;
+  lib: Library;
+  designs: DesignLookup;
+}> {
+  const project = await loadExampleProject();
   const lib = new Library(
     BUILTIN_CATALOG,
     {
@@ -473,8 +469,8 @@ afterEach(() => {
 });
 
 describe('DC Layout Topo tracing scaling & memoization on multi-thousand-rack layouts', () => {
-  it('traces, reconciles, expands/collapses, and moves blocks on the 20,992-rack rail-32plane-512su hall without quadratic scans', () => {
-    const { project, lib, designs } = loadRailProject();
+  it('traces, reconciles, expands/collapses, and moves blocks on the 20,992-rack rail-32plane-512su hall without quadratic scans', async () => {
+    const { project, lib, designs } = await loadRailProject();
     const topo = project.topologies[0];
     const virtual = parseVirtual(topo.source);
     const commit = buildGeneratedLayoutCommit({
@@ -597,7 +593,7 @@ describe('DC Layout Topo tracing scaling & memoization on multi-thousand-rack la
   }, 15_000);
 
   it('keeps LayoutModule interactive and skips redundant trace reconciliations across Trace, expand/collapse, drag, and mode/selection switches on 2,624 racks (64 SUs)', async () => {
-    const { project, lib } = loadRailProject();
+    const { project, lib } = await loadRailProject();
     const baseTopo = project.topologies[0];
     const scaledSource = baseTopo.source
       .replace('count: 8192', 'count: 1024')
