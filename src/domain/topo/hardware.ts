@@ -279,6 +279,7 @@ interface LinkSideInfo {
   readonly optic?: OpticDefinition;
   readonly poolOpticInvalid: boolean;
   readonly portsUnresolved: boolean;
+  readonly poolPortsOverlap: boolean;
   readonly sharedCageOpticConflict?: { readonly pool: string; readonly cages: readonly string[] };
 }
 
@@ -319,15 +320,19 @@ function buildLinkSide(lib: Library, end: VEnd, group: VGroup, ghw: GroupHardwar
     byPool.set(end.ports, info);
   }
   const opticId = group.poolOptics[end.ports];
-  const cageState = resolveGroupPoolCageState(lib, group, ghw);
+  const device = group.deviceType ? (ghw?.device ?? lib.devices.get(group.deviceType)) : undefined;
+  const overlapState = resolveGroupPortOverlaps(lib, group, ghw, device);
+  const poolPortsOverlap = overlapState.invalidPools.has(end.ports);
+  const cageState = resolveGroupPoolCageState(lib, group, ghw, device);
   const inheritedOpticId = !opticId ? cageState.inheritedOpticByPool.get(end.ports) : undefined;
   const effectiveOpticId = opticId ?? inheritedOpticId;
   const optic = effectiveOpticId ? lib.optics.get(effectiveOpticId) : undefined;
   const poolOpticInvalid = Boolean(opticId && (!optic || !cageState.validOpticPools.has(end.ports)));
   let sharedCageOpticConflict: { readonly pool: string; readonly cages: readonly string[] } | undefined;
   if (!opticId && cageState.anyConfiguredOpticByCage.size > 0) {
-    const device = group.deviceType ? (ghw?.device ?? lib.devices.get(group.deviceType)) : undefined;
-    const refs = resolvePoolHardwareInfo(lib, group, end.ports, device).cageRefs;
+    const refs =
+      overlapState.nonCollidingCageRefsByPool.get(end.ports) ??
+      resolvePoolHardwareInfo(lib, group, end.ports, device).cageRefs;
     let conflictPool: string | undefined;
     const sharedCages: string[] = [];
     for (let i = 0; i < refs.length; i++) {
@@ -350,11 +355,15 @@ function buildLinkSide(lib: Library, end: VEnd, group: VGroup, ghw: GroupHardwar
     optic,
     poolOpticInvalid,
     portsUnresolved: info.portsUnresolved,
+    poolPortsOverlap,
     ...(sharedCageOpticConflict ? { sharedCageOpticConflict } : {}),
   };
 }
 
 function endpointPoolProblem(linkName: string, side: LinkSideInfo): string | undefined {
+  if (side.poolPortsOverlap) {
+    return `${linkName}: ${side.group.name} ${side.end.ports} has overlapping or duplicate ports`;
+  }
   if (side.poolOpticInvalid) {
     const label = side.optic ? side.optic.name : (side.opticId ?? '');
     return `${linkName}: ${label} is incompatible with ${side.group.name} ${side.end.ports}`;
@@ -2188,7 +2197,16 @@ export function compatibleLinkCables(
 
   const sideA = buildLinkSide(lib, link.from, ga, hw.get(ga.name));
   const sideB = buildLinkSide(lib, link.to, gb, hw.get(gb.name));
-  if (sideA.poolOpticInvalid || sideB.poolOpticInvalid || sideA.portsUnresolved || sideB.portsUnresolved) return [];
+  if (
+    sideA.poolOpticInvalid ||
+    sideB.poolOpticInvalid ||
+    sideA.portsUnresolved ||
+    sideB.portsUnresolved ||
+    sideA.poolPortsOverlap ||
+    sideB.poolPortsOverlap
+  ) {
+    return [];
+  }
   const ctx: PrecomputedLinkContext = { ga, gb, sideA, sideB };
 
   let optGraph: LinkReceptacleGraph | undefined;
@@ -2648,6 +2666,247 @@ function isPoolOpticSelfValid(
   return isOpticCompatibleWithPoolModes(g, pool, o, hw);
 }
 
+export interface PoolPortCollision {
+  readonly poolName: string;
+  readonly slotIndex: number;
+  readonly portName: string;
+  readonly firstPoolName: string;
+  readonly firstSlotIndex: number;
+  readonly firstPortName: string;
+  /** Physical port/connector label when resolved on a typed topology device (e.g. `osfp/4`, `osfp/1 (lane a)`). */
+  readonly physicalLabel?: string;
+}
+
+export interface GroupPortOverlapState {
+  readonly collisions: readonly PoolPortCollision[];
+  readonly invalidPools: ReadonlySet<string>;
+  readonly collidingSlotsByPool: ReadonlyMap<string, ReadonlySet<number>>;
+  readonly nonCollidingCageRefsByPool: ReadonlyMap<string, readonly string[]>;
+}
+
+interface CagePortClaim {
+  readonly poolName: string;
+  readonly slotIndex: number;
+  readonly portName: string;
+  readonly lane: number | undefined;
+  readonly cageLabel?: string;
+  readonly slotLabel?: string;
+}
+
+const groupPortOverlapCache = new WeakMap<
+  Library,
+  WeakMap<VGroup, WeakMap<object, Map<string, GroupPortOverlapState>>>
+>();
+
+function isUntypedPassivePatchRole(role: string): boolean {
+  const r = role.trim().toLowerCase();
+  return r === 'patch' || r === 'patch-panel' || r === 'sidepod-patch-panel' || r === 'panel' || r === 'spp';
+}
+
+function lanesOverlap(a: number | undefined, b: number | undefined): boolean {
+  return a === b || a === undefined || b === undefined;
+}
+
+/**
+ * Resolves intra-pool duplicate active ports and cross-pool overlapping ports/lanes for `g`.
+ * Multi-lane passive fiber housing receptacles (`passiveReceptacleLanes > 1`, or untyped passive patch roles without
+ * `optic`) may legitimately repeat within a single pool to terminate multi-link cables, while distinct breakout
+ * sub-ports (`osfp1a` vs `osfp1b`) or distinct passive connectors (`fm1_1a` vs `fm1_1b`) may share a physical cage.
+ */
+export function resolveGroupPortOverlaps(
+  lib: Library,
+  g: VGroup,
+  hw?: GroupHardware,
+  explicitDevice?: DeviceDefinition,
+): GroupPortOverlapState {
+  const device = explicitDevice ?? (g.deviceType ? (hw?.device ?? lib.devices.get(g.deviceType)) : undefined);
+  const ghwKey: object = hw ?? NO_GHW_SENTINEL;
+  const devKey = device?.id ?? '';
+
+  let byGroup = groupPortOverlapCache.get(lib);
+  if (!byGroup) {
+    byGroup = new WeakMap();
+    groupPortOverlapCache.set(lib, byGroup);
+  }
+  let byGhw = byGroup.get(g);
+  if (!byGhw) {
+    byGhw = new WeakMap();
+    byGroup.set(g, byGhw);
+  }
+  let byDev = byGhw.get(ghwKey);
+  if (!byDev) {
+    byDev = new Map();
+    byGhw.set(ghwKey, byDev);
+  }
+  const hit = byDev.get(devKey);
+  if (hit) return hit;
+
+  const isTypedTopo = Boolean(device && isTopoGroupDevice(device));
+  const devPorts = isTypedTopo && device ? getDevicePortsInfo(device) : undefined;
+  const untypedPassive = !g.deviceType && isUntypedPassivePatchRole(g.role);
+
+  const claimsByCage = new Map<string, CagePortClaim[]>();
+  const collisions: PoolPortCollision[] = [];
+  const invalidPools = new Set<string>();
+  const collidingSlotsByPool = new Map<string, Set<number>>();
+  const nonCollidingCageRefsByPool = new Map<string, readonly string[]>();
+
+  for (const [poolName, names] of Object.entries(g.poolNames)) {
+    const nonCollidingRefs: string[] = [];
+    const seenCageRefInPool = new Set<string>();
+    const allowUntypedIntraRepeat = untypedPassive && !g.poolOptics[poolName];
+
+    for (let s = 0; s < names.length; s++) {
+      const portName = names[s];
+      let cageKey: string;
+      let poolCageRef: string | undefined;
+      let lane: number | undefined;
+      let cageLabel: string | undefined;
+      let slotLabel: string | undefined;
+      let allowIntraPoolRepeat: boolean;
+
+      if (devPorts && device) {
+        const num = portNumber(portName);
+        const cage = cageFromParsed(devPorts.byGroupId, devPorts.data, num);
+        if (!num || !cage) continue;
+        const passive = cage.group.speedGbps === 0 && !cage.group.opticalEngine;
+        if (passive) {
+          const maxConnectors = isEnginePort(cage.group) ? Math.max(1, cage.group.connectorsPerPort ?? 1) : 1;
+          if (num.lane !== undefined && (maxConnectors <= 1 || num.lane >= maxConnectors)) continue;
+          const recIdx = maxConnectors > 1 ? Math.min(maxConnectors - 1, Math.max(0, num.lane ?? 0)) : 0;
+          cageKey = cage.ref;
+          poolCageRef = cage.ref;
+          lane = recIdx;
+          cageLabel = cage.ref;
+          slotLabel = maxConnectors > 1 && num.lane !== undefined ? `${cage.ref}.${recIdx + 1}` : cage.ref;
+          allowIntraPoolRepeat = passiveReceptacleLanes(cage.group) > 1;
+        } else {
+          cageKey = cage.ref;
+          poolCageRef = cage.ref;
+          lane = num.lane;
+          cageLabel = cage.ref;
+          slotLabel = num.lane !== undefined ? `${cage.ref} (lane ${String.fromCharCode(97 + num.lane)})` : cage.ref;
+          allowIntraPoolRepeat = false;
+        }
+      } else {
+        const num = portNumber(portName);
+        if (num) {
+          cageKey = `${num.prefix.toLowerCase()}#${num.n}`;
+          poolCageRef = !g.deviceType ? `${num.prefix}${num.n}` : undefined;
+          lane = num.lane;
+        } else {
+          const trimmed = portName.trim();
+          if (!trimmed) continue;
+          cageKey = `raw:${trimmed}`;
+          poolCageRef = undefined;
+          lane = undefined;
+        }
+        allowIntraPoolRepeat = allowUntypedIntraRepeat;
+      }
+
+      let claims = claimsByCage.get(cageKey);
+      const first = claims?.find((c) => lanesOverlap(c.lane, lane));
+      if (!first) {
+        if (!claims) {
+          claims = [];
+          claimsByCage.set(cageKey, claims);
+        }
+        claims.push({ poolName, slotIndex: s, portName, lane, cageLabel, slotLabel });
+        if (poolCageRef && !seenCageRefInPool.has(poolCageRef)) {
+          seenCageRefInPool.add(poolCageRef);
+          nonCollidingRefs.push(poolCageRef);
+        }
+        continue;
+      }
+
+      if (first.poolName === poolName && allowIntraPoolRepeat) {
+        if (poolCageRef && !seenCageRefInPool.has(poolCageRef)) {
+          seenCageRefInPool.add(poolCageRef);
+          nonCollidingRefs.push(poolCageRef);
+        }
+        continue;
+      }
+
+      const physicalLabel = first.lane === lane ? (slotLabel ?? first.slotLabel) : (cageLabel ?? first.cageLabel);
+      collisions.push({
+        poolName,
+        slotIndex: s,
+        portName,
+        firstPoolName: first.poolName,
+        firstSlotIndex: first.slotIndex,
+        firstPortName: first.portName,
+        ...(physicalLabel ? { physicalLabel } : {}),
+      });
+      invalidPools.add(poolName);
+      let slotSet = collidingSlotsByPool.get(poolName);
+      if (!slotSet) {
+        slotSet = new Set<number>();
+        collidingSlotsByPool.set(poolName, slotSet);
+      }
+      slotSet.add(s);
+    }
+
+    nonCollidingCageRefsByPool.set(
+      poolName,
+      g.deviceType && !devPorts ? EMPTY_CAGE_REFS : nonCollidingRefs,
+    );
+  }
+
+  const state: GroupPortOverlapState = {
+    collisions,
+    invalidPools,
+    collidingSlotsByPool,
+    nonCollidingCageRefsByPool,
+  };
+  byDev.set(devKey, state);
+  return state;
+}
+
+function formatGroupPortOverlapProblems(g: VGroup, state: GroupPortOverlapState): Problem[] {
+  if (state.collisions.length === 0) return [];
+  const byPair = new Map<string, PoolPortCollision[]>();
+  const seenKeyByPair = new Map<string, Set<string>>();
+  for (let i = 0; i < state.collisions.length; i++) {
+    const c = state.collisions[i];
+    const pairKey = `${c.poolName}\u0000${c.firstPoolName}`;
+    let seen = seenKeyByPair.get(pairKey);
+    if (!seen) {
+      seen = new Set<string>();
+      seenKeyByPair.set(pairKey, seen);
+    }
+    const itemKey = `${c.portName}\u0000${c.firstPortName}\u0000${c.physicalLabel ?? ''}`;
+    if (seen.has(itemKey)) continue;
+    seen.add(itemKey);
+    let list = byPair.get(pairKey);
+    if (!list) {
+      list = [];
+      byPair.set(pairKey, list);
+    }
+    list.push(c);
+  }
+
+  const problems: Problem[] = [];
+  for (const list of byPair.values()) {
+    const first = list[0];
+    const phys = first.physicalLabel ? ` (${first.physicalLabel})` : '';
+    const suffix = list.length > 1 ? ` (and ${list.length - 1} more)` : '';
+    let message: string;
+    if (first.poolName === first.firstPoolName) {
+      message =
+        first.portName === first.firstPortName
+          ? `group ${g.name}: pool ${first.poolName}: duplicate port ${first.portName}${phys}${suffix}`
+          : `group ${g.name}: pool ${first.poolName}: port ${first.portName} overlaps ${first.firstPortName}${phys}${suffix}`;
+    } else {
+      message =
+        first.portName === first.firstPortName
+          ? `group ${g.name}: pool ${first.poolName}: port ${first.portName} overlaps pool ${first.firstPoolName}${phys}${suffix}`
+          : `group ${g.name}: pool ${first.poolName}: port ${first.portName} overlaps ${first.firstPortName} in pool ${first.firstPoolName}${phys}${suffix}`;
+    }
+    problems.push({ message });
+  }
+  return problems;
+}
+
 function resolveGroupPoolCageState(
   lib: Library,
   g: VGroup,
@@ -2676,6 +2935,7 @@ function resolveGroupPoolCageState(
   const hit = byDev.get(devKey);
   if (hit) return hit;
 
+  const overlapState = resolveGroupPortOverlaps(lib, g, hw, device);
   const validOpticPools = new Set<string>();
   const validPoolsByCage = new Map<string, CageOpticOwner[]>();
   const cageOpticOwners = new Map<string, CageOpticOwner>();
@@ -2684,17 +2944,18 @@ function resolveGroupPoolCageState(
 
   for (const pool of Object.keys(g.poolNames)) {
     const info = resolvePoolHardwareInfo(lib, g, pool, device);
+    const cageRefs = overlapState.nonCollidingCageRefsByPool.get(pool) ?? info.cageRefs;
     const priorForPool = new Map<string, CageOpticOwner>();
-    for (let i = 0; i < info.cageRefs.length; i++) {
-      const c = info.cageRefs[i];
+    for (let i = 0; i < cageRefs.length; i++) {
+      const c = cageRefs[i];
       const owner = cageOpticOwners.get(c);
       if (owner) priorForPool.set(c, owner);
     }
 
     const rawOpticId = g.poolOptics[pool];
     if (rawOpticId) {
-      for (let i = 0; i < info.cageRefs.length; i++) {
-        const c = info.cageRefs[i];
+      for (let i = 0; i < cageRefs.length; i++) {
+        const c = cageRefs[i];
         if (!anyConfiguredOpticByCage.has(c)) {
           anyConfiguredOpticByCage.set(c, { pool, opticId: rawOpticId });
         }
@@ -2724,8 +2985,8 @@ function resolveGroupPoolCageState(
 
     validOpticPools.add(pool);
     const entry: CageOpticOwner = { pool, opticId: rawOpticId };
-    for (let i = 0; i < info.cageRefs.length; i++) {
-      const c = info.cageRefs[i];
+    for (let i = 0; i < cageRefs.length; i++) {
+      const c = cageRefs[i];
       if (!cageOpticOwners.has(c)) {
         cageOpticOwners.set(c, entry);
       }
@@ -2738,17 +2999,18 @@ function resolveGroupPoolCageState(
   const inheritedOpticByPool = new Map<string, string>();
   if (cageOpticOwners.size > 0) {
     for (const pool of Object.keys(g.poolNames)) {
-      if (g.poolOptics[pool]) continue;
+      if (g.poolOptics[pool] || overlapState.invalidPools.has(pool)) continue;
       const info = resolvePoolHardwareInfo(lib, g, pool, device);
-      if (!info.portsResolveOnDevice || !info.allPortsHaveCage || info.cageRefs.length === 0) continue;
+      const cageRefs = overlapState.nonCollidingCageRefsByPool.get(pool) ?? info.cageRefs;
+      if (!info.portsResolveOnDevice || !info.allPortsHaveCage || cageRefs.length === 0) continue;
       if (g.deviceType && hw && hw.ports.size > 0) {
         const names = g.poolNames[pool] ?? [];
         if (names.some((n) => !hw.ports.has(n))) continue;
       }
       let sharedOpticId: string | undefined;
       let allOwnedSame = true;
-      for (let i = 0; i < info.cageRefs.length; i++) {
-        const owner = cageOpticOwners.get(info.cageRefs[i]);
+      for (let i = 0; i < cageRefs.length; i++) {
+        const owner = cageOpticOwners.get(cageRefs[i]);
         if (!owner) {
           allOwnedSame = false;
           break;
@@ -2967,6 +3229,7 @@ export function topoHardware(lib: Library, v: VirtualTopo): Map<string, GroupHar
         }
       }
     }
+    ghw.problems.push(...formatGroupPortOverlapProblems(g, resolveGroupPortOverlaps(lib, g, ghw)));
     for (const c of resolveGroupPoolCageState(lib, g, ghw).conflicts) {
       const opticName = lib.optics.get(c.opticId)?.name ?? c.opticId;
       const earlierName = lib.optics.get(c.earlierOpticId)?.name ?? c.earlierOpticId;

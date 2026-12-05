@@ -189,7 +189,9 @@ its port group) wins, then the one fitting the fewest modules in cages the group
 profile order. In the example the shipped "All 2x400G, 2xDR4" fits. No profile fits: a problem lists, per profile,
 the first need it misses. The profile's own optics are not used: optics come from the pools and cables from the links.
 
-Also checked: every pool port has a number and names a port the device has; a pool's optic fits its cages (form
+Also checked: every pool port has a number and names a port the device has; active ports and 1-lane receptacles are
+not duplicated inside a pool or shared across pools of a group (only distinct breakout sub-ports on a shared cage or
+multi-fiber passive housing receptacles within one pool may share a cage); a pool's optic fits its cages (form
 factor, heat sink, no faster than the cage); a link's `cable` fits both ends of the link (a fiber or breakout cable
 mates both ends' optics or native fiber ports in either A→B or B→A orientation, a copper patch cable mates native
 copper ports, and a DAC / AEC / AOC plugs into both cages at matching speed with no optic on either pool). A key a

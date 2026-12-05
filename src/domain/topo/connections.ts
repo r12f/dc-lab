@@ -17,6 +17,7 @@ import {
   orientStreamingLinkCable,
   packIndexedComponentsIntoAssemblies,
   resolveEffectivePoolOptic,
+  resolveGroupPortOverlaps,
   resolveLinkCablePrefixes,
   topoHardware,
   type DevicePort,
@@ -195,6 +196,7 @@ function buildPreencodedSlotSide(
   pool: string,
   opticName: string,
   ghw: GroupHardware | undefined,
+  collidingSlots: ReadonlySet<number> | undefined,
 ): PreencodedSlotSide {
   const names = group.poolNames[pool] ?? [];
   const slotCount = names.length;
@@ -207,14 +209,16 @@ function buildPreencodedSlotSide(
 
   for (let s = 0; s < slotCount; s++) {
     const poolPort = names[s] ?? '';
-    const dp = poolPort ? ghw?.ports.get(poolPort) : undefined;
+    const colliding = collidingSlots?.has(s) ?? false;
+    const dp = !colliding && poolPort ? ghw?.ports.get(poolPort) : undefined;
     const physPort = formatPhysicalPort(poolPort, dp);
     const mode = dp?.mode ?? '';
-    const slotOpticSuffix = !group.deviceType || dp ? opticSuffix : emptyOpticSuffix;
+    const unresolved = colliding || (Boolean(group.deviceType) && !dp);
+    const slotOpticSuffix = unresolved ? emptyOpticSuffix : opticSuffix;
     middleBytes[s] = UTF8_ENCODER.encode(
       `${groupPrefix}${escapeCsvStr(poolPort)},${escapeCsvStr(physPort)},${escapeCsvStr(mode)}${slotOpticSuffix}`,
     );
-    speeds[s] = dp ? (dp.speedGbps > 0 ? dp.speedGbps : -1) : unresolvedCode;
+    speeds[s] = colliding ? -2 : dp ? (dp.speedGbps > 0 ? dp.speedGbps : -1) : unresolvedCode;
   }
   // Overflow slot (`slot >= slotCount` -> `poolPort = ""`):
   middleBytes[slotCount] = UTF8_ENCODER.encode(
@@ -505,8 +509,14 @@ export function* streamTopoConnectionsCsv(
     const validToOptic = resolveEffectivePoolOptic(lib, toGroup, link.to.ports, toHw);
     const toOpticName = validToOptic ? validToOptic.name : '';
 
-    const sideA = buildPreencodedSlotSide(fromGroup, link.from.ports, fromOpticName, fromHw);
-    const sideB = buildPreencodedSlotSide(toGroup, link.to.ports, toOpticName, toHw);
+    const fromCollidingSlots = resolveGroupPortOverlaps(lib, fromGroup, fromHw).collidingSlotsByPool.get(
+      link.from.ports,
+    );
+    const toCollidingSlots = resolveGroupPortOverlaps(lib, toGroup, toHw).collidingSlotsByPool.get(
+      link.to.ports,
+    );
+    const sideA = buildPreencodedSlotSide(fromGroup, link.from.ports, fromOpticName, fromHw, fromCollidingSlots);
+    const sideB = buildPreencodedSlotSide(toGroup, link.to.ports, toOpticName, toHw, toCollidingSlots);
     const slotOverflowA = sideA.middleBytes.length - 1;
     const slotOverflowB = sideB.middleBytes.length - 1;
 
@@ -1127,6 +1137,17 @@ export function expandTopoConnections(
     return custom ? custom : `${group.name}-${memberIdx + 1}`;
   };
 
+  const poolCursors = new Map<string, Int32Array>();
+  const getPoolCursor = (g: VGroup, pool: string): Int32Array => {
+    const key = `${g.name}\u0000${pool}`;
+    let cur = poolCursors.get(key);
+    if (!cur) {
+      cur = new Int32Array(Math.max(0, g.count));
+      poolCursors.set(key, cur);
+    }
+    return cur;
+  };
+
   const connections: PortConnection[] = [];
 
   for (let lPos = 0; lPos < virtual.links.length; lPos++) {
@@ -1138,8 +1159,16 @@ export function expandTopoConnections(
     const pairs = expandedByLink.get(link) ?? [];
     if (!pairs.length) continue;
 
+    const cursorA = getPoolCursor(fromGroup, link.from.ports);
+    const cursorB = getPoolCursor(toGroup, link.to.ports);
     const fromHw = hardware.get(fromGroup.name);
     const toHw = hardware.get(toGroup.name);
+    const fromCollidingSlots = resolveGroupPortOverlaps(lib, fromGroup, fromHw).collidingSlotsByPool.get(
+      link.from.ports,
+    );
+    const toCollidingSlots = resolveGroupPortOverlaps(lib, toGroup, toHw).collidingSlotsByPool.get(
+      link.to.ports,
+    );
     const validFromOptic = resolveEffectivePoolOptic(lib, fromGroup, link.from.ports, fromHw);
     const validToOptic = resolveEffectivePoolOptic(lib, toGroup, link.to.ports, toHw);
 
@@ -1154,10 +1183,14 @@ export function expandTopoConnections(
 
     for (let i = 0; i < pairs.length; i++) {
       const pair = pairs[i];
-      const fromDp = pair.fromPoolPort ? fromHw?.ports.get(pair.fromPoolPort) : undefined;
-      const toDp = pair.toPoolPort ? toHw?.ports.get(pair.toPoolPort) : undefined;
-      const fromUnresolved = Boolean(fromGroup.deviceType) && !fromDp;
-      const toUnresolved = Boolean(toGroup.deviceType) && !toDp;
+      const rawFromSlot = cursorA[pair.fromMemberIdx]++;
+      const rawToSlot = cursorB[pair.toMemberIdx]++;
+      const fromColliding = fromCollidingSlots?.has(rawFromSlot) ?? false;
+      const toColliding = toCollidingSlots?.has(rawToSlot) ?? false;
+      const fromDp = !fromColliding && pair.fromPoolPort ? fromHw?.ports.get(pair.fromPoolPort) : undefined;
+      const toDp = !toColliding && pair.toPoolPort ? toHw?.ports.get(pair.toPoolPort) : undefined;
+      const fromUnresolved = fromColliding || (Boolean(fromGroup.deviceType) && !fromDp);
+      const toUnresolved = toColliding || (Boolean(toGroup.deviceType) && !toDp);
       const rowFromOptic = fromUnresolved ? undefined : validFromOptic;
       const rowToOptic = toUnresolved ? undefined : validToOptic;
       const fromSpeed = fromDp && fromDp.speedGbps > 0 ? fromDp.speedGbps : undefined;
