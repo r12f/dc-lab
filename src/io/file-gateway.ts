@@ -20,6 +20,11 @@ export interface OpenedFile {
   text: string;
 }
 
+export interface WriteFolderOptions {
+  /** Relative POSIX data-file paths to remove from `ref` before writing (pruning emptied subdirectories). */
+  readonly removePaths?: readonly string[];
+}
+
 /**
  * Reads and writes user-chosen project folders and legacy/item JSON files.
  * Chrome / Edge use File System Access handles; Firefox / Safari open read-only via `<input>`.
@@ -38,7 +43,11 @@ export interface FileGateway {
   /** Returns on-disk `lastModified` (ms) of `path` inside `ref`, or `undefined` when missing. */
   lastModified(ref: FolderRef, path: string): Promise<number | undefined>;
   /** Writes `writes` into `ref`, creating missing subdirectories and files, and returns new `lastModified` per path. */
-  writeFolder(ref: FolderRef, writes: readonly FolderWrite[]): Promise<Record<string, number>>;
+  writeFolder(
+    ref: FolderRef,
+    writes: readonly FolderWrite[],
+    options?: WriteFolderOptions,
+  ): Promise<Record<string, number>>;
 }
 
 /** True when the user dismissed a picker (not an error worth reporting). */

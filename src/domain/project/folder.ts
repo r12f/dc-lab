@@ -218,6 +218,13 @@ export interface FolderWrite {
   readonly text: string;
 }
 
+export interface PlannedFolderOverwrite {
+  /** Existing candidate data files in `dir` matched by the prior `main.dclab.json` or `nextManifest`. */
+  readonly matchedPaths: readonly string[];
+  /** Existing matched data files in `dir` not rewritten by `writes` that must be removed on overwrite. */
+  readonly removePaths: readonly string[];
+}
+
 const SOURCE_TAG = Symbol('folderItemSource');
 
 interface SourceTag {
@@ -1574,4 +1581,72 @@ export function applyFolderWrites(
       unindexedItemsJson: nextUnindexedItemsJson,
     },
   };
+}
+
+/**
+ * Plans which existing project data files inside `dir` belong to an overwritten project folder
+ * (matching either the existing `main.dclab.json` section globs or `nextManifest`'s effective
+ * section globs) and which of them must be removed because `writes` does not rewrite them.
+ */
+export async function planFolderOverwrite(
+  dir: ProjectDirectory,
+  nextManifest: FolderSectionsMap,
+  writes: readonly FolderWrite[],
+): Promise<PlannedFolderOverwrite> {
+  const uniquePaths = [...new Set(await dir.list())];
+  const candidatePaths = uniquePaths.filter(
+    (p) => isValidFolderDataPath(p) && !p.split('/').includes('.git'),
+  );
+  if (candidatePaths.length === 0) {
+    return { matchedPaths: [], removePaths: [] };
+  }
+
+  const globs = new Set<string>();
+
+  if (uniquePaths.includes(PROJECT_FOLDER_ENTRY)) {
+    try {
+      const existingManifestRead = await dir.read(PROJECT_FOLDER_ENTRY);
+      const parsed = JSON.parse(existingManifestRead.text) as unknown;
+      if (isPlainObject(parsed) && parsed.schema === PROJECT_FOLDER_SCHEMA) {
+        for (const section of FOLDER_SECTIONS) {
+          const rawEntries = parsed[section];
+          if (!Array.isArray(rawEntries)) continue;
+          for (const rawEntry of rawEntries) {
+            if (
+              isPlainObject(rawEntry) &&
+              typeof rawEntry.schema === 'string' &&
+              typeof rawEntry.path === 'string' &&
+              SECTION_ALLOWED_SCHEMAS[section].includes(rawEntry.schema) &&
+              validateFolderGlob(rawEntry.path) === undefined
+            ) {
+              globs.add(rawEntry.path);
+            }
+          }
+        }
+      }
+    } catch {
+      // Unreadable or malformed existing manifest: fall through to `nextManifest` globs.
+    }
+  }
+
+  for (const section of FOLDER_SECTIONS) {
+    const rawEntries = nextManifest[section];
+    const effectiveEntries = rawEntries.every((e) => validateFolderGlob(e.path) !== undefined)
+      ? defaultSectionEntries(section)
+      : rawEntries;
+    for (const entry of effectiveEntries) {
+      if (validateFolderGlob(entry.path) === undefined) {
+        globs.add(entry.path);
+      }
+    }
+  }
+
+  const patterns = [...globs];
+  const matchedPaths = candidatePaths
+    .filter((path) => patterns.some((pattern) => matchFolderGlob(pattern, path)))
+    .sort(compareFolderPaths);
+  const writtenPaths = new Set(writes.map((w) => w.path));
+  const removePaths = matchedPaths.filter((path) => !writtenPaths.has(path));
+
+  return { matchedPaths, removePaths };
 }

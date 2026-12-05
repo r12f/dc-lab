@@ -4,6 +4,7 @@ import {
   FOLDER_SECTIONS,
   loadProjectFolder,
   newProjectFolder,
+  planFolderOverwrite,
   planFolderSave,
   PROJECT_FOLDER_ENTRY,
   PROJECT_FOLDER_SCHEMA,
@@ -241,8 +242,13 @@ export function useProjectFile() {
     baseFolder: ProjectFolder,
     writes: readonly FolderWrite[],
     prevManifestMtime: number | undefined,
+    removePaths?: readonly string[],
   ): Promise<void> => {
-    const lastModifiedByPath = await projectFiles.writeFolder(targetRef, writes);
+    const lastModifiedByPath = await projectFiles.writeFolder(
+      targetRef,
+      writes,
+      removePaths && removePaths.length > 0 ? { removePaths } : undefined,
+    );
     const savedFolder = applyFolderWrites(baseFolder, targetProject, writes, lastModifiedByPath);
     const nextManifestMtime = Object.hasOwn(lastModifiedByPath, PROJECT_FOLDER_ENTRY)
       ? lastModifiedByPath[PROJECT_FOLDER_ENTRY]
@@ -258,6 +264,30 @@ export function useProjectFile() {
     try {
       const picked = await projectFiles.pickSaveFolder();
       if (!picked) return;
+
+      const curFolder = useAppStore.getState().folder;
+      const hasManifestSections =
+        curFolder !== undefined && FOLDER_SECTIONS.some((s) => curFolder.manifest[s].length > 0);
+      const { baseFolder, writes, nextManifest } = hasManifestSections
+        ? (() => {
+            const freshBase = stripFolderDiskBaseline(curFolder, p);
+            const plannedWrites = planFolderSave(freshBase, p);
+            const previewFolder = applyFolderWrites(freshBase, p, plannedWrites);
+            return {
+              baseFolder: freshBase,
+              writes: plannedWrites,
+              nextManifest: previewFolder.manifest,
+            };
+          })()
+        : (() => {
+            const { folder: converted, writes: convertedWrites } = projectToFolder(p);
+            return {
+              baseFolder: converted,
+              writes: convertedWrites,
+              nextManifest: converted.manifest,
+            };
+          })();
+
       const existingManifestMtime = await projectFiles.lastModified(picked, PROJECT_FOLDER_ENTRY);
       if (
         existingManifestMtime !== undefined &&
@@ -265,20 +295,20 @@ export function useProjectFile() {
       ) {
         return;
       }
-      const curFolder = useAppStore.getState().folder;
-      const hasManifestSections =
-        curFolder !== undefined && FOLDER_SECTIONS.some((s) => curFolder.manifest[s].length > 0);
-      if (!hasManifestSections) {
-        const { folder: converted, writes } = projectToFolder(p);
-        const lastModifiedByPath = await projectFiles.writeFolder(picked, writes);
-        const savedFolder = applyFolderWrites(converted, p, [], lastModifiedByPath);
-        bindFile(picked, p, savedFolder, lastModifiedByPath[PROJECT_FOLDER_ENTRY]);
-        if (picked.handle) void rememberHandle(picked.handle).catch(() => undefined);
-      } else {
-        const freshBase = stripFolderDiskBaseline(curFolder, p);
-        const writes = planFolderSave(freshBase, p);
-        await flushSaveWrites(picked, p, freshBase, writes, undefined);
+
+      const targetDir = projectFiles.directoryOf(picked);
+      const overwrite = targetDir
+        ? await planFolderOverwrite(targetDir, nextManifest, writes)
+        : { matchedPaths: [], removePaths: [] };
+      if (
+        existingManifestMtime === undefined &&
+        overwrite.matchedPaths.length > 0 &&
+        !confirm(`"${picked.name}" already contains project data files. Overwrite existing project files?`)
+      ) {
+        return;
       }
+
+      await flushSaveWrites(picked, p, baseFolder, writes, undefined, overwrite.removePaths);
       setDialog(undefined);
     } catch (e) {
       report(e, 'Save As');

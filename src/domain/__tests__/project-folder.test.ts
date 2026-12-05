@@ -23,6 +23,7 @@ import {
   matchFolderGlob,
   matchGlobPaths,
   newProjectFolder,
+  planFolderOverwrite,
   planFolderSave,
   PROJECT_FOLDER_ENTRY,
   PROJECT_FOLDER_SCHEMA,
@@ -1308,5 +1309,85 @@ describe('standalone exported catalog JSON files placed inside dc-lab/project@2 
       'rack_frames/legacy-rack.json',
       'items/default.json',
     ]);
+  });
+});
+
+describe('planFolderOverwrite stale project data-file cleanup', () => {
+  it('identifies prior project data files across empty sections and custom globs while preserving rewritten and non-project files', async () => {
+    const oldSwitch = { ...newDevice('new-switch'), schema: DEVICE_SCHEMA, name: 'Acme Spine Switch' };
+    const oldRackDesign = newDesign('old-rack', 'Old Rack', 'rack-42u-600x1200', 'OR');
+    const dir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY]: jsonText({
+        schema: PROJECT_FOLDER_SCHEMA,
+        name: 'Cluster V1',
+        devices: [
+          { schema: DEVICE_SCHEMA, path: 'devices/*.json' },
+          { schema: DEVICE_SCHEMA, path: 'custom-hw/**/*.json' },
+        ],
+        racks: [{ schema: 'dc-lab/rack-design@1', path: 'racks/*.json' }],
+      }),
+      'devices/default.json': jsonText([oldSwitch]),
+      'custom-hw/switches/spine.json': jsonText([oldSwitch]),
+      'racks/default.json': jsonText([oldRackDesign]),
+      'README.md': '# Cluster Notes\n',
+      'docs/diagram.svg': '<svg/>\n',
+      '.git/HEAD': 'ref: refs/heads/main\n',
+    });
+
+    // Overwriting with an empty Cluster V2 removes all old matched data files and keeps README.md, docs/diagram.svg, and .git/*
+    const { folder: v2Folder, writes: v2Writes } = newProjectFolder('Cluster V2');
+    const planEmpty = await planFolderOverwrite(dir, v2Folder.manifest, v2Writes);
+    expect(planEmpty.matchedPaths).toEqual([
+      'custom-hw/switches/spine.json',
+      'devices/default.json',
+      'racks/default.json',
+    ]);
+    expect(planEmpty.removePaths).toEqual([
+      'custom-hw/switches/spine.json',
+      'devices/default.json',
+      'racks/default.json',
+    ]);
+
+    // When the new project writes `racks/default.json`, `racks/default.json` is excluded from `removePaths`
+    const v2WithRack = {
+      ...emptyProject('Cluster V2'),
+      rackDesigns: [newDesign('v2-rack', 'V2 Rack', 'rack-42u-600x1200', 'V2')],
+    };
+    const convertedWithRack = projectToFolder(v2WithRack);
+    const planWithRack = await planFolderOverwrite(
+      dir,
+      convertedWithRack.folder.manifest,
+      convertedWithRack.writes,
+    );
+    expect(planWithRack.removePaths).toEqual([
+      'custom-hw/switches/spine.json',
+      'devices/default.json',
+    ]);
+  });
+
+  it('falls back to effective next-manifest globs when the existing main.dclab.json is malformed or missing', async () => {
+    const dir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY]: '{ invalid json',
+      'devices/default.json': '[]\n',
+      'optics/extra.json': '[]\n',
+      'notes.txt': 'keep me\n',
+    });
+
+    // Even if `nextManifest` has empty section arrays, default section globs still catch `<section>/*.json`
+    const sparseManifest = {
+      devices: [],
+      optics: [],
+      cables: [],
+      rack_frames: [],
+      racks: [],
+      items: [],
+      layouts: [],
+      topologies: [],
+    };
+    const plan = await planFolderOverwrite(dir, sparseManifest, [
+      { path: PROJECT_FOLDER_ENTRY, text: '{}\n' },
+    ]);
+    expect(plan.matchedPaths).toEqual(['devices/default.json', 'optics/extra.json']);
+    expect(plan.removePaths).toEqual(['devices/default.json', 'optics/extra.json']);
   });
 });
