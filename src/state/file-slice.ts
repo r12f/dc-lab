@@ -15,7 +15,7 @@ export interface FileSlice {
   file?: FileRef;
   /** Folder manifest, matched files, and item -> file index (`undefined` after opening a legacy `project@1` or item JSON). */
   folder?: ProjectFolder;
-  /** On-disk `lastModified` of `main.dclab.json` when the folder was loaded or last saved. */
+  /** On-disk `lastModified` of the entry manifest (`main.dclab.yaml` or `main.dclab.json`) when the folder was loaded or last saved. */
   manifestLastModified?: number;
   /** Baseline clean project snapshot (initial empty project, or last opened / saved project); differs from `project` when dirty. */
   savedProject?: unknown;

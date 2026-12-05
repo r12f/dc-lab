@@ -905,13 +905,13 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
       },
     });
     expect(selectItemSource(useAppStore.getState(), 'devices', 'gpu-tray-1ru-lc-4x800g')).toBe(
-      'devices/default.json',
+      'devices/default.yaml',
     );
     expect(
       selectItemSource(useAppStore.getState(), 'items', genericVariantId('gpu-tray-1ru-lc-4x800g')),
-    ).toBe('devices/default.json');
+    ).toBe('devices/default.yaml');
     expect(extractSourceLines(renderToStaticMarkup(<DevicesModule />))).toEqual([
-      'Source: devices/default.json',
+      'Source: devices/default.yaml',
     ]);
 
     // 2. Saved and unsaved project catalog types across all 4 catalog sections (Devices, Racks, Optics, Cables)

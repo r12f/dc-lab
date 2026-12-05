@@ -1,0 +1,414 @@
+schema: dc-lab/rack-design@1
+name: T0 Rail-Leaf Rack (8x 64x800G OSFP)
+abbr: T0
+templateId: network-48ru-600-sidepods
+placements:
+  - id: pdu-a
+    deviceId: pdu-vertical-3ph
+    label: PDU-A
+    mount: { kind: side, elementId: pdu-bay-l, slot: 1 }
+    portSettings: {}
+    groupSettings: {}
+  - id: pdu-b
+    deviceId: pdu-vertical-3ph
+    label: PDU-B
+    mount: { kind: side, elementId: pdu-bay-r, slot: 1 }
+    portSettings: {}
+    groupSettings: {}
+  - id: sw1
+    deviceId: switch-64x800g-osfp
+    label: T0-1
+    mount: { kind: rack, position: 4, face: front }
+    portSettings: {}
+    groupSettings: {}
+    breakoutProfileId: all-8x100g
+  - id: sw2
+    deviceId: switch-64x800g-osfp
+    label: T0-2
+    mount: { kind: rack, position: 8, face: front }
+    portSettings: {}
+    groupSettings: {}
+    breakoutProfileId: all-8x100g
+  - id: sw3
+    deviceId: switch-64x800g-osfp
+    label: T0-3
+    mount: { kind: rack, position: 12, face: front }
+    portSettings: {}
+    groupSettings: {}
+    breakoutProfileId: all-8x100g
+  - id: sw4
+    deviceId: switch-64x800g-osfp
+    label: T0-4
+    mount: { kind: rack, position: 16, face: front }
+    portSettings: {}
+    groupSettings: {}
+    breakoutProfileId: all-8x100g
+  - id: sw5
+    deviceId: switch-64x800g-osfp
+    label: T0-5
+    mount: { kind: rack, position: 24, face: front }
+    portSettings: {}
+    groupSettings: {}
+    breakoutProfileId: all-8x100g
+  - id: sw6
+    deviceId: switch-64x800g-osfp
+    label: T0-6
+    mount: { kind: rack, position: 28, face: front }
+    portSettings: {}
+    groupSettings: {}
+    breakoutProfileId: all-8x100g
+  - id: sw7
+    deviceId: switch-64x800g-osfp
+    label: T0-7
+    mount: { kind: rack, position: 32, face: front }
+    portSettings: {}
+    groupSettings: {}
+    breakoutProfileId: all-8x100g
+  - id: sw8
+    deviceId: switch-64x800g-osfp
+    label: T0-8
+    mount: { kind: rack, position: 36, face: front }
+    portSettings: {}
+    groupSettings: {}
+    breakoutProfileId: all-8x100g
+  - id: con1
+    deviceId: console-server-48
+    label: CON1
+    mount: { kind: rack, position: 45, face: front }
+    portSettings: {}
+    groupSettings: {}
+  - id: oob1
+    deviceId: switch-48x1g-mgmt
+    label: OOB1
+    mount: { kind: rack, position: 47, face: front }
+    portSettings: {}
+    groupSettings: {}
+cables:
+  - route: left
+    from:
+      - { placementId: sw1, portRef: psu/1 }
+    to:
+      - { placementId: pdu-a, portRef: bank-a-c19/1 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c
+  - route: left
+    from:
+      - { placementId: sw2, portRef: psu/1 }
+    to:
+      - { placementId: pdu-a, portRef: bank-a-c19/2 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-2
+  - route: left
+    from:
+      - { placementId: sw3, portRef: psu/1 }
+    to:
+      - { placementId: pdu-a, portRef: bank-a-c19/3 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-3
+  - route: left
+    from:
+      - { placementId: sw4, portRef: psu/1 }
+    to:
+      - { placementId: pdu-a, portRef: bank-b-c19/1 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-4
+  - route: left
+    from:
+      - { placementId: sw5, portRef: psu/1 }
+    to:
+      - { placementId: pdu-a, portRef: bank-b-c19/2 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-5
+  - route: left
+    from:
+      - { placementId: sw6, portRef: psu/1 }
+    to:
+      - { placementId: pdu-a, portRef: bank-b-c19/3 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-6
+  - route: left
+    from:
+      - { placementId: sw7, portRef: psu/1 }
+    to:
+      - { placementId: pdu-a, portRef: bank-c-c19/1 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-7
+  - route: left
+    from:
+      - { placementId: sw8, portRef: psu/1 }
+    to:
+      - { placementId: pdu-a, portRef: bank-c-c19/2 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-8
+  - route: right
+    from:
+      - { placementId: sw1, portRef: psu/2 }
+    to:
+      - { placementId: pdu-b, portRef: bank-a-c19/1 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-9
+  - route: right
+    from:
+      - { placementId: sw2, portRef: psu/2 }
+    to:
+      - { placementId: pdu-b, portRef: bank-a-c19/2 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-10
+  - route: right
+    from:
+      - { placementId: sw3, portRef: psu/2 }
+    to:
+      - { placementId: pdu-b, portRef: bank-a-c19/3 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-11
+  - route: right
+    from:
+      - { placementId: sw4, portRef: psu/2 }
+    to:
+      - { placementId: pdu-b, portRef: bank-b-c19/1 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-12
+  - route: right
+    from:
+      - { placementId: sw5, portRef: psu/2 }
+    to:
+      - { placementId: pdu-b, portRef: bank-b-c19/2 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-13
+  - route: right
+    from:
+      - { placementId: sw6, portRef: psu/2 }
+    to:
+      - { placementId: pdu-b, portRef: bank-b-c19/3 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-14
+  - route: right
+    from:
+      - { placementId: sw7, portRef: psu/2 }
+    to:
+      - { placementId: pdu-b, portRef: bank-c-c19/1 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-15
+  - route: right
+    from:
+      - { placementId: sw8, portRef: psu/2 }
+    to:
+      - { placementId: pdu-b, portRef: bank-c-c19/2 }
+    mediaId: power-c19-c20
+    quantity: 1
+    id: c-16
+  - route: left
+    from:
+      - { placementId: con1, portRef: psu/1 }
+    to:
+      - { placementId: pdu-a, portRef: bank-a-c13/1 }
+    mediaId: power-c13-c14
+    quantity: 1
+    id: c-17
+  - route: left
+    from:
+      - { placementId: oob1, portRef: psu/1 }
+    to:
+      - { placementId: pdu-a, portRef: bank-b-c13/1 }
+    mediaId: power-c13-c14
+    quantity: 1
+    id: c-18
+  - route: right
+    from:
+      - { placementId: con1, portRef: psu/2 }
+    to:
+      - { placementId: pdu-b, portRef: bank-a-c13/1 }
+    mediaId: power-c13-c14
+    quantity: 1
+    id: c-19
+  - route: right
+    from:
+      - { placementId: oob1, portRef: psu/2 }
+    to:
+      - { placementId: pdu-b, portRef: bank-b-c13/1 }
+    mediaId: power-c13-c14
+    quantity: 1
+    id: c-20
+  - route: right
+    from:
+      - { placementId: sw1, portRef: mgmt/1 }
+    to:
+      - { placementId: oob1, portRef: rj45/1 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-21
+  - route: right
+    from:
+      - { placementId: sw2, portRef: mgmt/1 }
+    to:
+      - { placementId: oob1, portRef: rj45/2 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-22
+  - route: right
+    from:
+      - { placementId: sw3, portRef: mgmt/1 }
+    to:
+      - { placementId: oob1, portRef: rj45/3 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-23
+  - route: right
+    from:
+      - { placementId: sw4, portRef: mgmt/1 }
+    to:
+      - { placementId: oob1, portRef: rj45/4 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-24
+  - route: right
+    from:
+      - { placementId: sw5, portRef: mgmt/1 }
+    to:
+      - { placementId: oob1, portRef: rj45/5 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-25
+  - route: right
+    from:
+      - { placementId: sw6, portRef: mgmt/1 }
+    to:
+      - { placementId: oob1, portRef: rj45/6 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-26
+  - route: right
+    from:
+      - { placementId: sw7, portRef: mgmt/1 }
+    to:
+      - { placementId: oob1, portRef: rj45/7 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-27
+  - route: right
+    from:
+      - { placementId: sw8, portRef: mgmt/1 }
+    to:
+      - { placementId: oob1, portRef: rj45/8 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-28
+  - route: right
+    from:
+      - { placementId: con1, portRef: uplink-rj45/1 }
+    to:
+      - { placementId: oob1, portRef: rj45/9 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-29
+  - route: right
+    from:
+      - { placementId: con1, portRef: uplink-rj45/2 }
+    to:
+      - { placementId: oob1, portRef: rj45/10 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-30
+  - route: right
+    from:
+      - { placementId: pdu-a, portRef: mgmt/1 }
+    to:
+      - { placementId: oob1, portRef: rj45/11 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-31
+  - route: right
+    from:
+      - { placementId: pdu-b, portRef: mgmt/1 }
+    to:
+      - { placementId: oob1, portRef: rj45/12 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-32
+  - route: left
+    from:
+      - { placementId: sw1, portRef: console/1 }
+    to:
+      - { placementId: con1, portRef: async/1 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-33
+  - route: left
+    from:
+      - { placementId: sw2, portRef: console/1 }
+    to:
+      - { placementId: con1, portRef: async/2 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-34
+  - route: left
+    from:
+      - { placementId: sw3, portRef: console/1 }
+    to:
+      - { placementId: con1, portRef: async/3 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-35
+  - route: left
+    from:
+      - { placementId: sw4, portRef: console/1 }
+    to:
+      - { placementId: con1, portRef: async/4 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-36
+  - route: left
+    from:
+      - { placementId: sw5, portRef: console/1 }
+    to:
+      - { placementId: con1, portRef: async/5 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-37
+  - route: left
+    from:
+      - { placementId: sw6, portRef: console/1 }
+    to:
+      - { placementId: con1, portRef: async/6 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-38
+  - route: left
+    from:
+      - { placementId: sw7, portRef: console/1 }
+    to:
+      - { placementId: con1, portRef: async/7 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-39
+  - route: left
+    from:
+      - { placementId: sw8, portRef: console/1 }
+    to:
+      - { placementId: con1, portRef: async/8 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-40
+  - route: left
+    from:
+      - { placementId: oob1, portRef: console/1 }
+    to:
+      - { placementId: con1, portRef: async/9 }
+    mediaId: cat6a
+    quantity: 1
+    id: c-41

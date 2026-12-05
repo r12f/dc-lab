@@ -134,7 +134,7 @@ Human chat inputs follow the forgiving `.`-separated pattern:
 | `顶栏.冲突弹窗` / `topbar.conflict-dialog` | `shell.topbar.conflict-dialog` | Save conflict (`Reload` / `Overwrite` / `Cancel`) & folder load-problems dialogs |
 | `顶栏.主题` / `topbar.theme` | `shell.topbar.theme` | Light / Dark / System & style theme `<select>` |
 | `devices.左栏` / `设备.左栏` | `devices.left.tree` | Devices category & item tree |
-| `devices.右栏.source` / `设备.右栏.来源` | `devices.right.source` | Shared inspector `Source:` file line (`devices/1.json`, `(new)`, `Built-in`, `Not saved yet`) |
+| `devices.右栏.source` / `设备.右栏.来源` | `devices.right.source` | Shared inspector `Source:` file line (`devices/default.yaml`, `(new)`, `Built-in`, `Not saved yet`) |
 | `devices.右栏.general` / `设备.右栏.通用` | `devices.right.general` | Device `General` form (`Repeatable`, dimensions, power) |
 | `devices.右栏.port groups` | `devices.right.port-groups` | Device `Port groups` editor |
 | `devices.右栏.breakout profiles` | `devices.right.breakout-profiles` | Device `Breakout profiles` editor |

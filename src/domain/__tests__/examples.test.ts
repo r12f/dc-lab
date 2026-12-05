@@ -6,8 +6,8 @@ import { Library } from '../library/library';
 import {
   compareFolderPaths,
   isProjectFolderEntry,
-  loadProjectFolder,
   planFolderSave,
+  PROJECT_FOLDER_ENTRY,
   PROJECT_FOLDER_SCHEMA,
 } from '../project/folder';
 import { estimateTopoBom, topologyBom } from '../topo/bom';
@@ -28,14 +28,14 @@ import {
   RAIL_EXAMPLE_FOLDER,
 } from './example-project';
 
-describe('examples/*/main.dclab.json', () => {
+describe('examples/*/main.dclab.yaml', () => {
   const allRelPaths = [...EXAMPLE_FILES_BY_REL_PATH.keys()];
   const exampleFolders = listExampleFolders();
 
-  it('contains examples/rail-32plane-512su-8x100g/main.dclab.json and no top-level or non-JSON stray files', () => {
+  it('contains examples/rail-32plane-512su-8x100g/main.dclab.yaml and no top-level or non-YAML stray files', () => {
     const topLevelFiles = allRelPaths.filter((p) => !p.includes('/'));
     expect(topLevelFiles).toEqual([]);
-    expect(allRelPaths.every((p) => p.endsWith('.json'))).toBe(true);
+    expect(allRelPaths.every((p) => p.endsWith('.yaml'))).toBe(true);
 
     const topLevelFolders = [...new Set(allRelPaths.map((p) => p.split('/')[0]!))].sort(
       compareFolderPaths,
@@ -51,32 +51,24 @@ describe('examples/*/main.dclab.json', () => {
     await expect(loadExampleProject('nonexistent-example')).rejects.toThrow(
       'Example project folder not found: examples/nonexistent-example',
     );
-    const dir = createRawDirectory({ 'main.dclab.json': '{}\n' });
-    expect(await dir.list()).toEqual(['main.dclab.json']);
-    await expect(dir.read('missing.json')).rejects.toThrow('ENOENT: missing.json');
+    const dir = createRawDirectory({ 'main.dclab.yaml': '{}\n' });
+    expect(await dir.list()).toEqual(['main.dclab.yaml']);
+    await expect(dir.read('missing.yaml')).rejects.toThrow('ENOENT: missing.yaml');
     await expect(loadProjectFromDirectory(dir, 'examples/broken')).rejects.toThrow(
-      'Failed to load examples/broken: main.dclab.json: expected schema "dc-lab/project@2"',
+      'Failed to load examples/broken: main.dclab.yaml: expected schema "dc-lab/project@2"',
     );
   });
 
   for (const folderName of exampleFolders) {
-    it(`examples/${folderName} loads with zero problems, migrates cleanly on save with 0 subsequent writes/deletes, and validates every rack design and topology`, async () => {
+    it(`examples/${folderName} loads with zero problems, plans 0 writes and 0 deletes on an unedited save, and validates every rack design and topology`, async () => {
       const { project, folder, problems } = await loadExampleFolder(folderName);
       expect(problems).toEqual([]);
+      expect(folder.entryPath).toBe(PROJECT_FOLDER_ENTRY);
       expect(folder.manifest.schema).toBe(PROJECT_FOLDER_SCHEMA);
 
-      const plan = planFolderSave(folder, project);
-      const prefix = `${folderName}/`;
-      const copy = new Map<string, string>();
-      for (const [relPath, text] of EXAMPLE_FILES_BY_REL_PATH) {
-        if (relPath.startsWith(prefix)) copy.set(relPath.slice(prefix.length), text);
-      }
-      for (const delPath of plan.deletes) copy.delete(delPath);
-      for (const w of plan.writes) copy.set(w.path, w.text);
-      const reloaded = await loadProjectFolder(createRawDirectory(copy));
-      expect(reloaded.problems).toEqual([]);
-      expect(planFolderSave(reloaded.folder, reloaded.project)).toEqual({ writes: [], deletes: [] });
+      expect(planFolderSave(folder, project)).toEqual({ writes: [], deletes: [] });
 
+      const prefix = `${folderName}/`;
       const diskDataFiles = allRelPaths
         .filter((p) => p.startsWith(prefix))
         .map((p) => p.slice(prefix.length))
@@ -129,10 +121,14 @@ describe('examples/*/main.dclab.json', () => {
 
   it('validates NVL72 800G rack designs and 32-plane 512-SU 8x100G rail topology in examples/rail-32plane-512su-8x100g', async () => {
     const { project, folder } = await loadExampleFolder(RAIL_EXAMPLE_FOLDER);
+    expect(folder.entryPath).toBe(PROJECT_FOLDER_ENTRY);
     expect(folder.files.map((f) => f.path)).toEqual([
-      'devices/default.json',
-      'racks/default.json',
-      'topologies/default.json',
+      'devices/default.yaml',
+      'racks/cdu-sidecar-110kw.yaml',
+      'racks/nvl72-800g-compute-rack.yaml',
+      'racks/t0-leaf-rack-8x64x800g.yaml',
+      'racks/t1-spine-rack-8x64x800g.yaml',
+      'topologies/rail-32plane-512su-8x100g.yaml',
     ]);
 
     const lib = new Library(
@@ -145,13 +141,13 @@ describe('examples/*/main.dclab.json', () => {
 
     expect(project.name).toBe('NVL72 800G Rail-Optimized 32-Plane 512-SU');
     expect(project.rackDesigns.map((d) => ({ id: d.id, abbr: d.abbr, templateId: d.templateId }))).toEqual([
+      { id: 'cdu-sidecar-110kw', abbr: 'CDU', templateId: 'cdu-rack-sidecar' },
       { id: 'nvl72-800g-compute-rack', abbr: 'GPU', templateId: 'mgx-48ru' },
       { id: 't0-leaf-rack-8x64x800g', abbr: 'T0', templateId: 'network-48ru-600-sidepods' },
       { id: 't1-spine-rack-8x64x800g', abbr: 'T1', templateId: 'network-48ru-600-sidepods' },
-      { id: 'cdu-sidecar-110kw', abbr: 'CDU', templateId: 'cdu-rack-sidecar' },
     ]);
 
-    const [gpuRack, t0Rack, t1Rack, cduRack] = project.rackDesigns;
+    const [cduRack, gpuRack, t0Rack, t1Rack] = project.rackDesigns;
 
     // 1. GPU Compute Rack: 42/48 RU, 90 in-rack cables, 72 x osfp-800g-2xdr4 auto-resolved in BOM
     const gpuMetrics = computeRackMetrics(lib, gpuRack);
@@ -169,10 +165,13 @@ describe('examples/*/main.dclab.json', () => {
     const cduMetrics = computeRackMetrics(lib, cduRack);
     expect([cduMetrics.usedUnits, cduMetrics.totalUnits, cduMetrics.coolingCapacityKw]).toEqual([48, 48, 110]);
 
-    // 4. L12 Topology: 32-plane, 512-SU, 8x100G
+    // 4. L12 Topology: 32-plane, 512-SU, 8x100G (stored as raw topology YAML DSL)
     expect(project.topologies).toHaveLength(1);
     const topo = project.topologies[0];
     expect(topo.id).toBe('rail-32plane-512su-8x100g');
+    expect(
+      EXAMPLE_FILES_BY_REL_PATH.get(`${RAIL_EXAMPLE_FOLDER}/topologies/rail-32plane-512su-8x100g.yaml`),
+    ).toBe(topo.source);
 
     const v = parseVirtual(topo.source, topo.id);
     const hw = topoHardware(lib, v);

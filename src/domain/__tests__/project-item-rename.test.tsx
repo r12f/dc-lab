@@ -118,10 +118,10 @@ describe('Project item Id and Name editing, reference cascading, validation, und
 
     const renamedProject = r2.project;
     expect(renamedProject.rackDesigns.map((d) => d.id)).toEqual([
+      'cdu-sidecar-110kw',
       'compute-rack-next',
       'tor-leaf-rack-next',
       't1-spine-rack-8x64x800g',
-      'cdu-sidecar-110kw',
     ]);
 
     // Every assignment across both colos updated cleanly.

@@ -203,7 +203,7 @@ async function removeNestedFile(root: FileSystemDirectoryHandle, path: string): 
   }
 }
 
-/** Writes `writes` into `root`, creating missing subdirectories and files, and returns new `lastModified` per path. */
+/** Writes `writes` into `root`, creating missing subdirectories and files, then removes any `options.removePaths`, returning new `lastModified` per written path. */
 export async function writeDirectoryFiles(
   root: FileSystemDirectoryHandle,
   writes: readonly FolderWrite[],
@@ -212,9 +212,6 @@ export async function writeDirectoryFiles(
   const removePaths = options?.removePaths ?? [];
   if (writes.length === 0 && removePaths.length === 0) return {};
   await ensureHandlePermission(root, 'readwrite');
-  for (const relPath of removePaths) {
-    await removeNestedFile(root, relPath);
-  }
   const lastModifiedByPath: Record<string, number> = {};
   for (const { path, text } of writes) {
     const fh = await resolveNestedFileHandle(root, path, true);
@@ -223,6 +220,9 @@ export async function writeDirectoryFiles(
     await stream.close();
     const written = await fh.getFile();
     lastModifiedByPath[path] = written.lastModified;
+  }
+  for (const relPath of removePaths) {
+    await removeNestedFile(root, relPath);
   }
   return lastModifiedByPath;
 }
