@@ -93,6 +93,7 @@ L10 (Catalog)                L11 (Rack)                   L12 (Data Center)
 | Topic | Level | Purpose | Spec |
 |---|---|---|---|
 | Architecture | app | Directory layout, pure domain vs UI, Zustand stores, Escape layers, SVG export, performance, CI and build pipeline | [app/architecture.md](app/architecture.md) |
+| Release | app | One-click release workflow, semver tag bumping, packaged site zip, and build version stamping | [app/release.md](app/release.md) |
 | Themes | app | Theme token model, CSS variables, WCAG contrast rules, alert-color reservation, built-in presets, standalone SVG export | [app/themes.md](app/themes.md) |
 | Frontend UI Map | app | Canonical 1-to-1 UI paths (`shell.*`, `<mod>.*`) and bilingual chat shorthands checked in CI | [app/ui-map.md](app/ui-map.md) |
 

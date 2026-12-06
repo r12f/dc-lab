@@ -1,0 +1,165 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Semver increment (first release uses package.json version unchanged)
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+        default: patch
+        required: true
+      dry_run:
+        description: Build and package without creating a git tag or GitHub Release
+        type: boolean
+        default: false
+        required: false
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Enforce main branch
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Release workflow must run from refs/heads/main (got ${GITHUB_REF})."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify release preconditions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head_sha=$(git rev-parse HEAD)
+          existing_tags=$(git tag --points-at HEAD --list 'v*')
+          if [ -n "${existing_tags}" ]; then
+            echo "::error::HEAD (${head_sha}) is already tagged: ${existing_tags}"
+            exit 1
+          fi
+
+          latest_conclusion=$(gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${head_sha}&per_page=100" \
+            --jq '[.workflow_runs[] | select(.status == "completed")] | sort_by(.run_number) | last | .conclusion // ""')
+          if [ "${latest_conclusion}" != "success" ]; then
+            echo "::error::CI workflow is not green for main HEAD (${head_sha}); latest completed conclusion: ${latest_conclusion:-none}."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Compute release version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          info=$(node scripts/release-version.mjs --bump "${BUMP}" --json)
+          version=$(printf '%s' "${info}" | jq -r '.version')
+          tag=$(printf '%s' "${info}" | jq -r '.tag')
+          previous_tag=$(printf '%s' "${info}" | jq -r '.previousTag // ""')
+          {
+            echo "version=${version}"
+            echo "tag=${tag}"
+            echo "previous_tag=${previous_tag}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Release version: ${version} (tag ${tag}, previous tag: ${previous_tag:-none})"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Stamp job package version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: npm version "${VERSION}" --no-git-tag-version --allow-same-version
+
+      - name: Run checks
+        run: npm run check
+
+      - name: Build release bundle
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: npm run build
+
+      - name: Package release zip
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          zip_name="dc-lab-${TAG}.zip"
+          stage=$(mktemp -d)
+          trap 'rm -rf "${stage}"' EXIT
+          cp -R dist/. "${stage}/"
+          cp -R examples "${stage}/examples"
+          (cd "${stage}" && zip -qr "${GITHUB_WORKSPACE}/${zip_name}" .)
+          unzip -l "${zip_name}"
+
+      - name: Generate release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PREVIOUS_TAG: ${{ steps.version.outputs.previous_tag }}
+        run: |
+          head_sha=$(git rev-parse HEAD)
+          args=(-f "tag_name=${TAG}" -f "target_commitish=${head_sha}")
+          if [ -n "${PREVIOUS_TAG}" ]; then
+            args+=(-f "previous_tag_name=${PREVIOUS_TAG}")
+          fi
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            "${args[@]}" \
+            --jq '.body' > release-notes.md
+          echo "=== Generated release notes for ${TAG} ==="
+          cat release-notes.md
+
+      - name: Summarize dry run
+        if: ${{ inputs.dry_run }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          {
+            echo "## Dry Run: DC Lab ${TAG}"
+            echo ""
+            echo "- Version: \`${VERSION}\`"
+            echo "- Tag (not created): \`${TAG}\`"
+            echo "- Archive: \`dc-lab-${TAG}.zip\`"
+            echo ""
+            echo "### Generated Release Notes"
+            echo ""
+            cat release-notes.md
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload dry-run zip artifact
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dc-lab-${{ steps.version.outputs.tag }}
+          path: dc-lab-${{ steps.version.outputs.tag }}.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          head_sha=$(git rev-parse HEAD)
+          gh release create "${TAG}" "dc-lab-${TAG}.zip" \
+            --target "${head_sha}" \
+            --title "DC Lab ${TAG}" \
+            --notes-file release-notes.md
