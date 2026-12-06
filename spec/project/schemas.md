@@ -166,9 +166,9 @@ Exporting a single device, rack frame, optic, or cable from its inspector emits 
 - `src/domain/yaml/yaml.ts`, `src/domain/yaml/index.ts`
 
 **Tests**
-- `src/domain/__tests__/project-folder.test.ts`
-- `src/domain/__tests__/migrate.test.ts`
-- `src/domain/__tests__/yaml.test.ts`
-- `src/domain/__tests__/topo-complete-source.test.tsx`
-- `src/domain/__tests__/standalone-json-open-and-export.test.tsx`
-- `src/domain/__tests__/examples.test.ts`
+- `src/domain/project/folder.test.ts`
+- `src/domain/project/migrate.test.ts`, `src/domain/project/serializer.test.ts`
+- `src/domain/yaml/yaml.test.ts`
+- `src/domain/topo/source.test.ts`
+- `src/scenarios/standalone-json-open-and-export.test.tsx`
+- `src/scenarios/examples.test.ts`

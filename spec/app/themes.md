@@ -92,20 +92,20 @@ Ordered in `THEMES` (`src/theme/registry.ts`):
 
 ## Rules
 
-1. **Hex format and variable parity** (`src/theme/__tests__/themes.test.ts`):
+1. **Hex format and variable parity** (`src/theme/registry.test.ts`):
    - Every CSS variable produced by `themeToCssVars(theme)` must match `/^#[0-9A-Fa-f]{6}$/`.
    - Every theme must define a non-empty `description` and at least `6` `highlightPalette` entries.
    - All themes must expose the exact same set of CSS variable keys (excluding `--palette-*`).
-2. **WCAG contrast minimums** (`src/theme/color.ts`, `src/theme/__tests__/themes.test.ts`):
+2. **WCAG contrast minimums** (`src/theme/color.ts`, `src/theme/registry.test.ts`):
    - `general.onAccent` on `general.accent`: `>= 4.5:1`. (`darkTheme` computes `onAccent` automatically via `readableOn(accent, focused.fg, text, base)`.)
    - `general.text` on `surface.panel`: `>= 4.5:1`.
    - `tab.focused.fg` on `tab.focused.bg`: `>= 4.5:1`.
    - `canvas.frame` vs `canvas.paper`: `>= 3:1`.
    - `canvas.frameText` on `canvas.frame`: `>= 4.5:1`.
-3. **Alert-color reservation** (`src/domain/__tests__/no-alert-colors.test.ts`):
+3. **Alert-color reservation** (`src/scenarios/no-alert-colors.test.ts`):
    - Drawing sources (`src/features/devices/drawing/*.{ts,tsx}`, `src/features/layout/*.{ts,tsx}`, `src/features/designer/*.{ts,tsx}`, `src/features/optics/optic-drawing.tsx`, `src/domain/optics/factory.ts`, `src/theme/paint.ts`) and built-in cable files (`src/catalog/cables/*.json`) must contain zero saturated alert-hue hex literals (`max - min >= 0.12` and hue `< 70°` or `> 330°` — red, orange, yellow, and red-adjacent pink).
    - Hot aisles use violet (`#A855F7`), cold aisles use blue (`#3B82F6`), power trays and facilities use slate (`#64748B` / `#475569`), and `FACEPLATE_BORDER` is neutral slate (`#64748B`).
-4. **Scheme-aware rack and layout palettes** (`src/domain/__tests__/rack-colors.test.ts`):
+4. **Scheme-aware rack and layout palettes** (`src/theme/paint.test.ts`):
    - Every `RACK_FRAME` and `categoryStyle` variable is defined for both `light` and `dark`, with distinct scheme colors.
    - Both `light` and `dark` schemes define 6 distinct IT rack design colors (`--lay-rack-it0`..`--lay-rack-it5`) and 6 trace colors (`--lay-trace0`..`--lay-trace5`).
 5. **Default = System and preference persistence** (`src/theme/registry.ts`, `src/theme/system-scheme.ts`, `src/state/preferences.ts`):
@@ -146,7 +146,7 @@ Ordered in `THEMES` (`src/theme/registry.ts`):
 - `src/app/theme-picker.tsx`, `src/app/brand-logo.tsx`, `src/styles/app.css`, `src/io/export-svg.ts`
 
 **Tests**
-- `src/theme/__tests__/themes.test.ts`
-- `src/domain/__tests__/no-alert-colors.test.ts`
-- `src/domain/__tests__/rack-colors.test.ts`
-- `src/domain/__tests__/brand-assets.test.ts`
+- `src/theme/registry.test.ts`
+- `src/theme/paint.test.ts`
+- `src/scenarios/no-alert-colors.test.ts`
+- `src/scenarios/brand-assets.test.ts`

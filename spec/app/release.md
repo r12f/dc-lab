@@ -81,6 +81,6 @@ Release notes are generated via `POST /repos/{owner}/{repo}/releases/generate-no
 - `.github/workflows/release.yml`, `.github/workflows/ci.yml`, `.github/workflows/pages.yml`
 
 **Tests**
-- `src/domain/__tests__/release-version.test.ts`
-- `src/domain/__tests__/top-bar.test.tsx`
-- `src/domain/__tests__/ci-workflow.test.ts`
+- `src/scenarios/release-version.test.ts`
+- `src/app/top-bar.test.tsx`
+- `src/scenarios/ci-workflow.test.ts`

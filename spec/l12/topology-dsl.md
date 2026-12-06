@@ -481,19 +481,12 @@ The DSL is edited directly as raw YAML or through structured sidebar forms that 
 
 ### Test suites
 
-- `src/domain/__tests__/topo-spec-example.test.ts` — parses and validates the worked example fenced YAML block from this spec
-- `src/domain/__tests__/topo-builder.test.ts` — YAML reader, `parseVirtual`, pools, links, hardware matching
-- `src/domain/__tests__/topo-complete-source.test.tsx` — `schema`, `name`, `view`, `bom` lossless round-trip and legacy migration
-- `src/domain/__tests__/topo-partitions.test.ts` — single-parent `per`, flat splits, range-keyed `sizes`
-- `src/domain/__tests__/topo-devices.test.ts` — `id_format` parsing, formatting, previews, uniqueness checks
-- `src/domain/__tests__/topo-dc-and-rack-spec.test.tsx` — `dc:` grid/floorplan keys, `rack_design`, `row_position`
-- `src/domain/__tests__/topo-edit.test.ts` — lossless in-place YAML edits and cascading renames
-- `src/domain/__tests__/topo-partition-rename.test.tsx` — partition key rename propagation
-- `src/domain/__tests__/topo-map-end-keys.test.tsx` — `map` key requirements and validation
-- `src/domain/__tests__/topo-keyed-link-unmatched-keys.test.tsx` — keyed-link unmatched partition key validation, `filters` exclusions, and trailing diagram ellipses
-- `src/domain/__tests__/topo-overlapping-active-ports.test.tsx` — duplicate/overlapping pool port checks
-- `src/domain/__tests__/topo-shared-cage-pool-optics.test.tsx` — shared-cage optic inheritance and conflicts
-- `src/domain/__tests__/topo-multiconnector-passive-housing.test.tsx` — passive multi-connector port pools and lane capacity
-- `src/domain/__tests__/topo-ocs-and-native-fiber.test.tsx` — native fiber / engine / copper port validation
-- `src/domain/__tests__/topo-digit-port-group-names.test.ts` — digit-ending port group ids, delimited notation, breakout port grids, and ambiguity reporting
-- `src/domain/__tests__/examples.test.ts` — shipped `examples/rail-32plane-512su-8x100g` validation
+- `src/scenarios/topo-spec-sync.test.ts` — parses and validates the worked example fenced YAML block from this spec
+- `src/domain/topo/yaml.test.ts`, `src/domain/topo/virtual.test.ts` — YAML reader, `parseVirtual`, `dc:` grid/floorplan keys, pools, links, `map` keys, and filters
+- `src/domain/topo/source.test.ts` — `schema`, `name`, `view`, `bom` lossless round-trip and legacy migration
+- `src/domain/topo/partitions.test.ts` — single-parent `per`, flat splits, range-keyed `sizes`
+- `src/domain/topo/devices.test.ts` — `id_format` parsing, formatting, previews, uniqueness checks
+- `src/domain/topo/hardware.test.ts` — hardware matching, overlapping active ports, shared-cage optic inheritance, multi-connector passive housings, native fiber / engine / copper port validation, and digit-ending port group ids
+- `src/domain/topo/edit.test.ts`, `src/domain/topo/yaml-edit.test.ts` — lossless in-place YAML edits and cascading partition / group / rack-design renames
+- `src/domain/topo/ports.test.ts`, `src/domain/topo/rule.test.ts`, `src/domain/topo/slice.test.ts`, `src/domain/topo/diagram.test.ts` — port pools, rule expansion, diagram slicing, and trailing slice ellipses
+- `src/scenarios/examples.test.ts` — shipped `examples/rail-32plane-512su-8x100g` validation

@@ -250,7 +250,7 @@ Canonical UI paths follow [`spec/app/ui-map.md`](../app/ui-map.md) (`topo.*`):
 
 ### Test suites
 
-- **Expansion, hardware & streaming connections**: `src/domain/__tests__/topo-builder.test.ts`, `topo-partitions.test.ts`, `topo-devices.test.ts`, `topo-connections-stream.test.ts`, `topo-connections-export-scale.test.tsx`, `topo-intra-group-and-shared-pool.test.tsx`, `topo-overlapping-active-ports.test.tsx`, `topo-shared-cage-pool-optics.test.tsx`, `topo-multiconnector-passive-housing.test.tsx`, `topo-ocs-and-native-fiber.test.tsx`, `cpo-npo-templates-and-topo.test.tsx`, `topo-scale-perf.test.tsx`
-- **Diagram & UI**: `src/domain/__tests__/topo-single-device-sets-and-captions.test.tsx`, `topo-diagram-index-filters-and-keys.test.tsx`, `topo-multivar-diagram.test.tsx`, `topo-group-drag-bounds.test.tsx`, `topo-group-header-click-jitter-and-noop-drag.test.tsx`, `topo-deleted-group-view-cleanup.test.tsx`, `topo-link-editor.test.tsx`, `topo-group-panel-perf.test.tsx`, `topo-ui.test.tsx`
-- **BOM**: `src/domain/__tests__/topo-bom-props-and-sync.test.tsx`, `topo-incompatible-pool-optics-bom.test.tsx`, `topo-unnamed-duplicate-link-bom.test.tsx`
-- **Generate Layout**: `src/domain/__tests__/layout-from-topo.test.ts`, `topo-generate-layout.test.tsx`, `from-topo-builtin-busbar-power-sidecars.test.tsx`, `unmounted-placements-metrics-bom-topo.test.tsx`
+- **Expansion, hardware & streaming connections**: `src/domain/topo/{virtual,partitions,devices,hardware,connections,ports,rule,slice,source,edit,yaml,yaml-edit}.test.ts`, `src/scenarios/{cpo-laser-bom,gpu-reference-architectures,topo-connections-stream}.test.ts`, `src/scenarios/topo-scale-perf.test.tsx`
+- **Diagram & UI**: `src/domain/topo/diagram.test.ts`, `src/features/topo/{topo-diagram,topo-editor,topo-inspector,link-panel-editors,topo-module}.test.tsx`
+- **BOM**: `src/domain/topo/bom.test.ts`, `src/features/topo/topo-bom.test.tsx`
+- **Generate Layout**: `src/domain/layout/from-topo.test.ts`, `src/features/topo/generate-layout-dialog.test.tsx`, `src/scenarios/topo-generate-layout-scale.test.ts`, `src/scenarios/{busbar-power-sidecars,topo-generate-layout-undo,topo-sidepod-patch-panels,unmounted-placements}.test.tsx`

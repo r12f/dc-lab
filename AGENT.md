@@ -10,7 +10,7 @@ Instructions for coding agents working in this repository. Start by reading [spe
 - `src/io/`: project folder gateways (`fs-access-gateway.ts` for Chrome/Edge File System Access API and `fallback-gateway.ts`), file downloads, SVG export, and recent-file tracking.
 - `src/catalog/`: built-in hardware catalog for optics, cables, and rack frames (devices live in each project's `devices/` folder).
 - `src/app/`, `src/ui/`, `src/drawing/`, `src/theme/`: application shell, shared UI primitives, SVG rack drawing helpers, and theme presets.
-- `src/test/`, `src/scenarios/`: shared test kit, domain builders, legacy allowlist (`src/test/legacy-tests.txt`), and cross-module scenario tests.
+- `src/test/`, `src/scenarios/`: shared test kit, domain builders, and cross-module scenario tests.
 - `examples/`: sample `dc-lab/project@2` folders (JSON project files with YAML topologies), including the 512-SU scale benchmark at `examples/rail-32plane-512su-8x100g/`.
 - `spec/`: authoritative system and module specifications indexed by [spec/README.md](spec/README.md).
 
@@ -20,7 +20,7 @@ Read [spec/app/ui-map.md](spec/app/ui-map.md) whenever a task, bug report, or us
 
 - Translate informal chat hints into the single canonical UI path defined in [spec/app/ui-map.md](spec/app/ui-map.md) (for example `topo.left-bottom.port-pools`, `optics.left.tree`, or `shell.topbar.project`) when writing specs, issues, pull request descriptions, review comments, and UI test descriptions.
 - Never invent ad-hoc path synonyms or 4-segment paths.
-- Update [spec/app/ui-map.md](spec/app/ui-map.md) whenever you add, remove, or rename a mapped UI zone or DOM hook. `src/domain/__tests__/ui-map-sync.test.ts` fails if the map drifts from source files.
+- Update [spec/app/ui-map.md](spec/app/ui-map.md) whenever you add, remove, or rename a mapped UI zone or DOM hook. `src/scenarios/ui-map-sync.test.ts` fails if the map drifts from source files.
 
 ## Spec-first workflow
 
@@ -42,7 +42,7 @@ Read [spec/app/ui-map.md](spec/app/ui-map.md) whenever a task, bug report, or us
 Run these commands from the repository root before pushing:
 
 ```sh
-npm run check:test-layout  # verify test file locations, kit usage, and allowlist
+npm run check:test-layout  # verify test file locations and kit usage
 npm run lint               # eslint . --max-warnings 0 (TypeScript ESLint + react-hooks)
 npm run typecheck          # tsc -b
 npm test                   # vitest run
@@ -59,8 +59,8 @@ npm run build              # tsc -b && vite build
 - **Cross-module scenarios**: place end-to-end flows that span multiple modules in `src/scenarios/<scenario>.test.ts` or `src/scenarios/<scenario>.test.tsx`.
 - **Behavior-based grouping and naming**: group and name tests after the behavior they verify. Do not name files or suites after issue numbers, pull requests, or fix batches.
 - **Test features, not catalog data**: assert observable outputs, compiled structures, BOM totals, rendered UI state, and state transitions rather than private helpers or static catalog contents. Test each feature branch once with one representative input. Do not add a second device or loop that only changes parameters such as speed, port count, PSU count, or power capacity.
-- **Build test data with the kit**: construct devices, port groups, rack frames, rack designs, projects, and libraries with `src/test/builders.ts` (`device`, `portGroup`, `rackFrame`, `rackDesign`, `project`, `library`). Do not import `src/domain/__tests__/catalog-fixture.ts` or shared fixture JSON devices in new or migrated tests.
+- **Build test data with the kit**: construct devices, port groups, rack frames, rack designs, projects, and libraries with `src/test/builders.ts` (`device`, `portGroup`, `rackFrame`, `rackDesign`, `project`, `library`).
 - **Reuse shared test helpers**: use `src/test/dom.ts` (`installFakeDom`), `src/test/ui.tsx` (`render`, `renderModule`, `click`, `clickButton`, `setInputValue`, `typeText`, `setSelectValue`, `setCheckbox`, `findByLabel`, `findByText`, `findButtonByText`, `selectOptionsOf`, `findElements`), `src/test/stream.ts` (`decodeStream`), and `src/test/examples.ts` (`loadExampleProject`) instead of re-declaring DOM or UI helpers.
-- **Automated layout check**: `npm run check:test-layout` (`scripts/check-test-layout.mjs`) runs inside `npm run check` and CI. It enforces colocated or `src/scenarios/` locations, blocks re-declared kit helpers outside `src/test/`, blocks `catalog-fixture` imports outside the allowlist, and checks that every entry in `src/test/legacy-tests.txt` still exists. Never add new entries to `src/test/legacy-tests.txt`; remove each entry as its file is migrated.
+- **Automated layout check**: `npm run check:test-layout` (`scripts/check-test-layout.mjs`) runs inside `npm run check` and CI. It enforces colocated or `src/scenarios/` locations and blocks re-declared kit helpers outside `src/test/`.
 - **Node environment**: Vitest runs with `environment: 'node'` (`vite.config.ts`). Use `render` or `renderModule` from `src/test/ui.tsx` for interactive component tests, or `renderToStaticMarkup` from `react-dom/server` for static markup checks.
 - **Regression, scale, and doc-sync tests**: every bug fix needs a test that fails without the fix. Scale-sensitive changes use `loadExampleProject()` (`examples/rail-32plane-512su-8x100g/`) or large synthetic inputs. Keep `ui-map-sync.test.ts` and `brand-assets.test.ts` green when editing docs, UI hooks, or assets.

@@ -158,4 +158,4 @@ Presets supply starting values only; every field stays editable:
 - **Domain**: `src/domain/rack/{types,side-elements}.ts`, `src/domain/project/migrate.ts`
 - **Drawing**: `src/drawing/{rack-frame,rack-geometry,side-element-drawing}.ts*`
 - **Features & UI**: `src/features/racks/{racks-module,rack-inspector,side-elements-editor,rack-template-drawing,footprint-drawing}.tsx`
-- **Tests**: `src/domain/__tests__/{deleted-rack-template-recovery-and-no-hijack,footprint-tiles,fractional-tiles,infra-racks,internal-side-elements,network-rack-width,network-sidepods,rack-items,racks-properties-export-and-duplicate,shrunk-rack-unmounted-and-bounds,side-elements,side-elements-editor-and-supply-capacity,side-slots-and-sidepod-panels,zero-u-mount}.test.ts*`
+- **Tests**: `src/domain/rack/side-elements.test.ts`, `src/drawing/rack-geometry.test.ts`, `src/features/racks/{racks-module,rack-inspector,side-elements-editor}.test.tsx`, `src/scenarios/{deleted-rack-template-recovery,deleted-refs-no-hijack,racks-properties-and-export,shrunk-rack-recovery}.test.tsx`
