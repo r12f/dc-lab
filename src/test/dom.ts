@@ -7,6 +7,7 @@ export interface DispatchInit {
   buttons?: number;
   detail?: number;
   pointerId?: number;
+  pointerType?: string;
   clientX?: number;
   clientY?: number;
   ctrlKey?: boolean;
@@ -25,6 +26,7 @@ export interface FakeDomEvent {
   buttons: number;
   detail: number;
   pointerId: number;
+  pointerType: string;
   clientX: number;
   clientY: number;
   ctrlKey: boolean;
@@ -155,6 +157,10 @@ export class FakeNode {
       child.parentNode = null;
     }
     return child;
+  }
+
+  remove(): void {
+    this.parentNode?.removeChild(this);
   }
 
   get textContent(): string {
@@ -301,6 +307,14 @@ function splitDescendantParts(selector: string): string[] {
   return parts;
 }
 
+function escapeXmlAttr(v: string): string {
+  return v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function escapeXmlText(v: string): string {
+  return v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 export class FakeElement extends FakeNode {
   tagName: string;
   namespaceURI: string;
@@ -315,6 +329,9 @@ export class FakeElement extends FakeNode {
   href = '';
   download = '';
   type = '';
+  clientHeight = 800;
+  scrollTop = 0;
+  scrollLeft = 0;
   oninput: unknown = null;
   onchange: unknown = null;
   private _value = '';
@@ -337,6 +354,34 @@ export class FakeElement extends FakeNode {
 
   get clientWidth(): number {
     return this.classList.contains('canvas-scroll') ? 820 : 900;
+  }
+
+  get viewBox(): { baseVal: { x: number; y: number; width: number; height: number } } {
+    const raw = this.attrs.get('viewBox') ?? '0 0 0 0';
+    const [x = 0, y = 0, width = 0, height = 0] = raw.trim().split(/\s+/).map(Number);
+    return { baseVal: { x, y, width, height } };
+  }
+
+  cloneNode(deep = false): FakeElement {
+    const isSvg = this.namespaceURI === 'http://www.w3.org/2000/svg';
+    const copy = new FakeElement(this.tagName, this.ownerDocument, isSvg);
+    for (const [k, v] of this.attrs.entries()) copy.setAttribute(k, v);
+    if (deep) {
+      for (const child of this.childNodes) {
+        if (child instanceof FakeElement) copy.appendChild(child.cloneNode(true));
+        else if (child instanceof FakeText) copy.appendChild(new FakeText(child.nodeValue, this.ownerDocument));
+      }
+    }
+    return copy;
+  }
+
+  serializeXml(): string {
+    const attrs = [...this.attrs.entries()].map(([k, v]) => ` ${k}="${escapeXmlAttr(v)}"`).join('');
+    if (!this.childNodes.length) return `<${this.tagName}${attrs}/>`;
+    const inner = this.childNodes
+      .map((c) => (c instanceof FakeElement ? c.serializeXml() : c instanceof FakeText ? escapeXmlText(c.nodeValue) : ''))
+      .join('');
+    return `<${this.tagName}${attrs}>${inner}</${this.tagName}>`;
   }
 
   get selected(): boolean {
@@ -620,6 +665,7 @@ export class FakeElement extends FakeNode {
       buttons: init.buttons ?? 0,
       detail: init.detail ?? (type === 'dblclick' ? 2 : 1),
       pointerId: init.pointerId ?? 1,
+      pointerType: init.pointerType ?? 'mouse',
       clientX: init.clientX ?? 0,
       clientY: init.clientY ?? 0,
       ctrlKey: Boolean(init.ctrlKey),
@@ -660,6 +706,23 @@ export class FakeElement extends FakeNode {
 }
 
 class FakeIFrameElement extends FakeElement {}
+class FakePointerEvent {}
+
+const DEFAULT_THEME_VARS: Record<string, string> = {
+  '--canvas-paper': '#ffffff',
+  '--canvas-ink': '#111827',
+  '--canvas-ink-muted': '#6b7280',
+  '--canvas-frame': '#e5e7eb',
+  '--canvas-frame-text': '#1f2937',
+  '--canvas-slot': '#f9fafb',
+  '--canvas-selection': '#2563eb',
+  '--general-accent': '#2563eb',
+  '--status-danger': '#dc2626',
+  '--lay-rack-it0': '#a9c8ff',
+  '--lay-rack-it0-line': '#5b8ef0',
+  '--lay-rack-it0-text': '#14275e',
+  '--lay-trace0': '#26c49b',
+};
 
 class FakeResizeObserver {
   observe(): void {}
@@ -705,9 +768,12 @@ export class FakeDocument extends FakeNode {
       HTMLInputElement: FakeElement,
       HTMLSelectElement: FakeElement,
       HTMLTextAreaElement: FakeElement,
+      HTMLDetailsElement: FakeElement,
       HTMLIFrameElement: FakeIFrameElement,
+      PointerEvent: FakePointerEvent,
       SVGElement: FakeElement,
       ResizeObserver: FakeResizeObserver,
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
       navigator: { userAgent: 'node' },
       addEventListener: (type: string, fn: (e: FakeDomEvent) => void, options?: boolean | { capture?: boolean }) => {
         const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
@@ -732,6 +798,7 @@ export class FakeDocument extends FakeNode {
           buttons: init.buttons ?? 0,
           detail: init.detail ?? 1,
           pointerId: init.pointerId ?? 1,
+          pointerType: init.pointerType ?? 'mouse',
           clientX: init.clientX ?? 0,
           clientY: init.clientY ?? 0,
           ctrlKey: Boolean(init.ctrlKey),
@@ -880,11 +947,15 @@ const GLOBAL_KEYS = [
   'HTMLInputElement',
   'HTMLSelectElement',
   'HTMLTextAreaElement',
+  'HTMLDetailsElement',
   'HTMLIFrameElement',
+  'PointerEvent',
   'Element',
   'Node',
   'SVGElement',
   'ResizeObserver',
+  'getComputedStyle',
+  'XMLSerializer',
   'DOMRect',
   'DOMPoint',
   'requestAnimationFrame',
@@ -929,11 +1000,22 @@ export function installFakeDom(): InstalledFakeDom {
   g.HTMLInputElement = FakeElement;
   g.HTMLSelectElement = FakeElement;
   g.HTMLTextAreaElement = FakeElement;
+  g.HTMLDetailsElement = FakeElement;
   g.HTMLIFrameElement = FakeIFrameElement;
+  g.PointerEvent = FakePointerEvent;
   g.Element = FakeElement;
   g.Node = FakeNode;
   g.SVGElement = FakeElement;
   g.ResizeObserver = FakeResizeObserver;
+  g.getComputedStyle = () => ({
+    fontFamily: 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif',
+    getPropertyValue: (name: string) => DEFAULT_THEME_VARS[name] ?? '#111827',
+  });
+  g.XMLSerializer = class {
+    serializeToString(node: FakeElement): string {
+      return node.serializeXml();
+    }
+  };
   g.requestAnimationFrame = doc.defaultView.requestAnimationFrame;
   g.cancelAnimationFrame = doc.defaultView.cancelAnimationFrame;
   g.DOMRect =
