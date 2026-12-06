@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeProject } from './serializer';
+import { device, library, portGroup, project } from '../../test/builders';
+import { withPassThrough } from '../device/ports';
+import { normalizeProject, serializeDevice, serializeProject } from './serializer';
+import type { Project } from './types';
 
 describe('project serializer normalization', () => {
   it('normalizes legacy single cable endpoints into endpoint arrays', () => {
@@ -243,5 +246,39 @@ describe('legacy layout migration', () => {
       ],
     });
     expect(p.layouts[0]!.colos[0]!.doors).toEqual([]);
+  });
+});
+
+describe('passThroughOf stripping on serializeDevice and serializeProject', () => {
+  it('omits runtime-derived passThroughOf twin groups from serialized devices and projects', () => {
+    const panel = device({
+      id: 'pt-panel',
+      category: 'patch-panel',
+      ports: [1, 2, 3, 4].map((n) =>
+        portGroup({
+          id: `fm${n}`,
+          label: `M${n}`,
+          formFactor: 'MMC-16',
+          count: 10,
+          speedGbps: 0,
+          lanes: 16,
+          passThrough: { rearId: `rm${n}`, rearLabel: `Rear M${n}`, rearCableGender: 'female' },
+        }),
+      ),
+    });
+    const lib = library({ devices: [panel] });
+    const resolved = lib.devices.get('pt-panel')!;
+    expect(resolved.ports.some((g) => Boolean(g.passThroughOf))).toBe(true);
+
+    const parsedDevice = JSON.parse(serializeDevice(resolved)) as {
+      schema: string;
+      ports: { id: string; passThroughOf?: string }[];
+    };
+    expect(Object.keys(parsedDevice)[0]).toBe('schema');
+    expect(parsedDevice.ports.some((g) => Boolean(g.passThroughOf))).toBe(false);
+    expect(parsedDevice.ports).toHaveLength(4);
+
+    const projJson = JSON.parse(serializeProject(project({ devices: [withPassThrough(panel)] }))) as Project;
+    expect(projJson.devices[0]!.ports.map((p) => p.id)).toEqual(['fm1', 'fm2', 'fm3', 'fm4']);
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
-import { cableSummary, fiberMap } from './fiber-map';
+import { cableSummary, describeEnd, fiberMap } from './fiber-map';
+import type { CableMedia } from './types';
 
 const cable = (id: string) => BUILTIN_CATALOG.cableMedia.find((c) => c.id === id)!;
 
@@ -63,5 +64,41 @@ describe('fiberMap and cableSummary', () => {
   it('reverses fiber positions on the B side under polarity B', () => {
     const links = fiberMap(cable('mpo8-smf')).links;
     expect(links[0]).toEqual({ a: { connector: 1, fiber: 1 }, b: { connector: 1, fiber: 8 } });
+  });
+
+  it('formats gendered multi-fiber end descriptions', () => {
+    expect(describeEnd({ count: 20, connector: 'MPO-8', gender: 'male' })).toBe('20x MPO-8M');
+  });
+
+  it('maps duplex MDC cables to two fiber links and ignores stale shuffle mapping on DACs', () => {
+    const mdcCable: CableMedia = {
+      schema: 'dc-lab/cable@1',
+      id: 'mdc-smf',
+      name: 'MDC duplex SMF patch',
+      type: 'fiber-sm',
+      mapping: 'straight',
+      color: '#38bdf8',
+      ends: {
+        a: { count: 1, connector: 'MDC' },
+        b: { count: 1, connector: 'MDC' },
+      },
+    };
+    expect(fiberMap(mdcCable).links).toHaveLength(2);
+
+    const staleDac: CableMedia = {
+      schema: 'dc-lab/cable@1',
+      id: 'dac-stale-shuffle',
+      name: '800G 4x OSFP DAC',
+      type: 'copper-dac',
+      speedGbps: 800,
+      mapping: 'shuffle',
+      color: '#38bdf8',
+      ends: {
+        a: { count: 4, connector: 'OSFP' },
+        b: { count: 4, connector: 'OSFP' },
+      },
+    };
+    expect(cableSummary(staleDac)).toBe('4x OSFP → 4x OSFP');
+    expect(fiberMap(staleDac).links).toEqual([]);
   });
 });
