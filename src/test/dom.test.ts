@@ -92,7 +92,6 @@ describe('fake DOM kit', () => {
 
     const ctm = g.getScreenCTM()!;
     expect(ctm).not.toBeNull();
-    // scale = (400 / 200) * 2 = 4; e = (30 - 10) * 4 = 80; f = (40 - 20) * 4 = 80
     expect(ctm.a).toBe(4);
     expect(ctm.d).toBe(4);
     expect(ctm.e).toBe(80);

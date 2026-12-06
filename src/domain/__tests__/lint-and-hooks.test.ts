@@ -119,7 +119,7 @@ export function BadEffect({ value, onRun }: { value: number; onRun: (v: number) 
       scripts: Record<string, string>;
     };
     expect(pkg.scripts.lint).toBe('eslint . --max-warnings 0');
-    expect(pkg.scripts.check).toBe('npm run lint && npm run typecheck && npm test');
+    expect(pkg.scripts.check).toBe('npm run check:test-layout && npm run lint && npm run typecheck && npm test');
     expect(pkg.scripts.prepare).toBeTruthy();
 
     const env = cleanGitEnv();
