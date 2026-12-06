@@ -52,7 +52,7 @@ async function loadNodeHelpers() {
     import(/* @vite-ignore */ `${'node:'}url`),
     import(/* @vite-ignore */ `${'es'}lint`),
   ])) as [FsPromises, ChildProcessMod, OsMod, PathMod, UrlMod, EslintMod];
-  const repoRoot = urlMod.fileURLToPath(new URL('../../..', import.meta.url));
+  const repoRoot = urlMod.fileURLToPath(new URL('../..', import.meta.url));
   return { fsMod, cpMod, osMod, pathMod, repoRoot, ESLint: eslintMod.ESLint };
 }
 
@@ -83,7 +83,7 @@ export function Bad({ flag }: { flag: boolean }) {
 `,
       { filePath: pathMod.join(repoRoot, 'src/example-bad-hook.tsx') },
     );
-    expect(conditionalHook.messages).toContainEqual(
+    expect(conditionalHook!.messages).toContainEqual(
       expect.objectContaining({ ruleId: 'react-hooks/rules-of-hooks', severity: 2 }),
     );
 
@@ -98,14 +98,14 @@ export function BadEffect({ value, onRun }: { value: number; onRun: (v: number) 
 `,
       { filePath: pathMod.join(repoRoot, 'src/example-bad-effect.tsx') },
     );
-    expect(missingDep.messages).toContainEqual(
+    expect(missingDep!.messages).toContainEqual(
       expect.objectContaining({ ruleId: 'react-hooks/exhaustive-deps', severity: 2 }),
     );
 
     const [unusedVar] = await eslint.lintText('export function f() { const unused = 1; return 2; }\n', {
       filePath: pathMod.join(repoRoot, 'src/example-unused.ts'),
     });
-    expect(unusedVar.messages).toContainEqual(
+    expect(unusedVar!.messages).toContainEqual(
       expect.objectContaining({ ruleId: '@typescript-eslint/no-unused-vars', severity: 2 }),
     );
 
@@ -132,8 +132,7 @@ export function BadEffect({ value, onRun }: { value: number; onRun: (v: number) 
       const init = cpMod.spawnSync('git', ['init'], { cwd: repoDir, env, encoding: 'utf8' });
       expect(init.status).toBe(0);
 
-      // Running prepare inside a non-git subdirectory must NOT mutate the parent repo's hooksPath.
-      const noop = cpMod.spawnSync(pkg.scripts.prepare, [], {
+      const noop = cpMod.spawnSync(pkg.scripts.prepare!, [], {
         cwd: nonRepoChild,
         env,
         encoding: 'utf8',
@@ -147,8 +146,7 @@ export function BadEffect({ value, onRun }: { value: number; onRun: (v: number) 
       });
       expect(before.status).not.toBe(0);
 
-      // Running prepare at the git checkout root configures core.hooksPath = .githooks.
-      const act = cpMod.spawnSync(pkg.scripts.prepare, [], {
+      const act = cpMod.spawnSync(pkg.scripts.prepare!, [], {
         cwd: repoDir,
         env,
         encoding: 'utf8',

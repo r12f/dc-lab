@@ -39,7 +39,7 @@ interface UrlMod {
 }
 
 async function loadReleaseModule(): Promise<ReleaseVersionModule> {
-  const moduleUrl = new URL('../../../scripts/release-version.mjs', import.meta.url).href;
+  const moduleUrl = new URL('../../scripts/release-version.mjs', import.meta.url).href;
   return (await import(/* @vite-ignore */ moduleUrl)) as ReleaseVersionModule;
 }
 
@@ -51,7 +51,7 @@ async function loadNodeHelpers() {
     import(/* @vite-ignore */ `${'node:'}path`),
     import(/* @vite-ignore */ `${'node:'}url`),
   ])) as [FsPromises, ChildProcessMod, OsMod, PathMod, UrlMod];
-  const scriptPath = urlMod.fileURLToPath(new URL('../../../scripts/release-version.mjs', import.meta.url));
+  const scriptPath = urlMod.fileURLToPath(new URL('../../scripts/release-version.mjs', import.meta.url));
   const proc = (globalThis as { process?: { execPath?: string; env?: Record<string, string | undefined> } }).process;
   const nodeBin = proc?.execPath ?? 'node';
   const baseEnv: Record<string, string | undefined> = {};

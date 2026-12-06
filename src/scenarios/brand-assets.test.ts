@@ -7,7 +7,7 @@ async function loadFs() {
   };
 }
 
-const REPO_ROOT = new URL('../../../', import.meta.url);
+const REPO_ROOT = new URL('../../', import.meta.url);
 
 describe('brand icons and README image assets', () => {
   it('links favicon.svg, favicon.ico and apple-touch-icon.png in index.html under ./ and ships each file in public/', async () => {
@@ -16,7 +16,7 @@ describe('brand icons and README image assets', () => {
 
     expect(html).toContain('<title>DC Lab</title>');
 
-    const links = [...html.matchAll(/<link\b([^>]+)>/gi)].map((m) => m[1]);
+    const links = [...html.matchAll(/<link\b([^>]+)>/gi)].map((m) => m[1]!);
     const iconLinks = links.filter((attrs) => /\brel="(?:icon|apple-touch-icon)"/.test(attrs));
     const hrefs = iconLinks.map((attrs) => /\bhref="([^"]+)"/.exec(attrs)?.[1] ?? '');
 
@@ -55,11 +55,11 @@ describe('brand icons and README image assets', () => {
 
     const imagePaths = new Set<string>();
     for (const m of readme.matchAll(/<(?:img|source)\b[^>]*\b(?:src|srcset)="([^"]+)"/gi)) {
-      const target = m[1].trim().split(/\s+/)[0];
+      const target = m[1]!.trim().split(/\s+/)[0]!;
       if (!/^https?:\/\//i.test(target)) imagePaths.add(target);
     }
     for (const m of readme.matchAll(/!\[[^\]]*\]\(([^)\s]+)[^)]*\)/g)) {
-      const target = m[1].trim();
+      const target = m[1]!.trim();
       if (!/^https?:\/\//i.test(target)) imagePaths.add(target);
     }
 

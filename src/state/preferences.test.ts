@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_PANES, inspectorWidthFor } from '../../state/preferences';
+import { DEFAULT_PANES, inspectorWidthFor } from './preferences';
 
-describe('inspector width per module', () => {
-  it('Rack Designer defaults wider than the shared inspector; its own width wins once set', () => {
+describe('inspectorWidthFor', () => {
+  it('defaults Rack Designer wider than the shared inspector and prefers per-module width once set', () => {
     expect(inspectorWidthFor('designer', DEFAULT_PANES, {})).toBe(640);
     expect(inspectorWidthFor('designer', DEFAULT_PANES, { designer: 800 })).toBe(800);
     expect(inspectorWidthFor('devices', DEFAULT_PANES, {})).toBe(DEFAULT_PANES.inspector);

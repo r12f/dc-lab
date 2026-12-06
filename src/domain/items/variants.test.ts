@@ -307,6 +307,39 @@ topo:
     expect(dm.warnings).toContain('Cooling 1: cools 0.9 kW but max is 0.7 kW');
   });
 
+  it('synthesizes a Generic default variant for each item type, appends project variants, and respects hidden generic ids', () => {
+    const sw = device({ id: 'sw-osfp', name: 'Test Switch' });
+    const acme = {
+      id: 'a1',
+      name: 'Acme X',
+      target: 'device' as const,
+      itemId: sw.id,
+      vendor: 'Acme',
+      model: 'SW-6400',
+      properties: { lead: 12 },
+    };
+
+    const emptyLib = library({ devices: [sw] });
+    expect(emptyLib.variants.defaultOf(sw.id)).toMatchObject({
+      id: `${sw.id}--generic`,
+      vendor: 'Generic',
+      target: 'device',
+    });
+    expect(emptyLib.variants.defaultOf('osfp-800g-2xdr4')?.target).toBe('optic');
+    expect(emptyLib.variants.defaultOf('mpo8-smf')?.target).toBe('cable');
+
+    const withAcme = library({ devices: [sw], variants: [acme] });
+    expect(withAcme.variants.of(sw.id).map((v) => v.id)).toEqual([`${sw.id}--generic`, 'a1']);
+    expect(withAcme.variants.defaultOf(sw.id)?.id).toBe(`${sw.id}--generic`);
+
+    const deletedGeneric = library({
+      devices: [sw],
+      variants: [acme],
+      hiddenBuiltins: [`${sw.id}--generic`],
+    });
+    expect(deletedGeneric.variants.of(sw.id).map((v) => v.id)).toEqual(['a1']);
+  });
+
   it('handles 0 W overrides, unset active cable powerWPerEnd, and passive cable safety in withOpticSpecs and withCableSpecs', () => {
     const optic: OpticDefinition = {
       schema: OPTIC_SCHEMA,
