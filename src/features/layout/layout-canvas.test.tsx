@@ -266,4 +266,147 @@ describe('LayoutCanvas rotated resize and tray cursors', () => {
       errSpy.mockRestore();
     }
   });
+
+  it('keeps aisle, overhead tray, floating tray, rack, and rack-area labels from overlapping on short aisles', () => {
+    interface TextBox {
+      text: string;
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      fontSize: number;
+    }
+    const parseTextBoxes = (svg: string): TextBox[] => {
+      const out: TextBox[] = [];
+      for (const m of svg.matchAll(/<text\b([^>]*)>([^<]*)<\/text>/g)) {
+        const attrs = m[1]!;
+        const text = m[2]!.trim();
+        if (!text) continue;
+        const num = (name: string) => {
+          const hit = attrs.match(new RegExp(`\\b${name}="([^"]+)"`));
+          return hit ? Number(hit[1]) : NaN;
+        };
+        const x = num('x');
+        const y = num('y');
+        const fontSize = num('font-size');
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(fontSize)) continue;
+        const rotated = /transform="rotate\(-?90\b/.test(attrs) || /transform="rotate\(-?270\b/.test(attrs);
+        const anchoredStart = !/text-anchor="middle"/.test(attrs);
+        const textLen = text.length * fontSize * 0.52;
+        const lineH = fontSize * 1.3;
+        if (rotated) {
+          out.push({ text, x0: x - lineH / 2, y0: y - textLen / 2, x1: x + lineH / 2, y1: y + textLen / 2, fontSize });
+        } else if (anchoredStart) {
+          out.push({ text, x0: x, y0: y - lineH * 0.85, x1: x + textLen, y1: y + lineH * 0.25, fontSize });
+        } else {
+          out.push({ text, x0: x - textLen / 2, y0: y - lineH / 2, x1: x + textLen / 2, y1: y + lineH / 2, fontSize });
+        }
+      }
+      return out;
+    };
+    const boxesOverlap = (a: TextBox, b: TextBox) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+
+    const lib = library();
+    for (const tiles of [5, 8, 10]) {
+      const depthMm = tiles * 600;
+      const layout = withColo(newLayout(`short-${tiles}`, 'Short Hall'), {
+        whitespace: { x: 3000, y: 2000, widthMm: 14000, depthMm },
+        rows: [
+          { ...newRow('r1', 'Row 1'), tileCount: tiles },
+          { ...newRow('r2', 'Row 2'), tileCount: tiles },
+        ],
+        aisles: [newAisle('a1')],
+        sequence: ['r1', 'a1', 'r2'],
+        trays: [newTray('t1', 'a1')],
+      });
+      for (const forExport of [false, true]) {
+        const html = renderToStaticMarkup(
+          <LayoutCanvas lib={lib} designs={() => undefined} layout={layout} forExport={forExport} editor={noopEditor} onSelect={() => {}} />,
+        );
+        const boxes = parseTextBoxes(html);
+        const aisleBox = boxes.find((b) => b.text === 'cold aisle 1200 mm')!;
+        const trayBox = boxes.find((b) => b.text === 'data tray (overhead)')!;
+        const captionBox = boxes.find((b) => b.text.startsWith('Rack area '))!;
+        expect(aisleBox).toBeDefined();
+        expect(trayBox).toBeDefined();
+        expect(captionBox).toBeDefined();
+        expect(boxesOverlap(aisleBox, trayBox)).toBe(false);
+        expect(boxesOverlap(trayBox, captionBox)).toBe(false);
+        expect(aisleBox.y0).toBeGreaterThanOrEqual(2000);
+        expect(aisleBox.y1).toBeLessThanOrEqual(2000 + depthMm);
+        expect(trayBox.y0).toBeGreaterThanOrEqual(2000);
+        expect(trayBox.y1).toBeLessThanOrEqual(2000 + depthMm);
+      }
+    }
+
+    const frame = rackFrame({ id: 'it-42', units: 42 });
+    const rackLib = library({ racks: [frame] });
+    const design = rackDesign({ id: 'srv-rack', name: 'Server Rack', templateId: frame.id, abbr: 'SRV' });
+    const lookup = (id: string) => (id === design.id ? design : undefined);
+    const smallGenerated: DcLayout = {
+      ...withColo(newLayout('small-topo', 'Small Topo'), {
+        room: { widthMm: 12000, depthMm: 7000 },
+        whitespace: { x: 3000, y: 2000, widthMm: 6000, depthMm: 3000 },
+        rows: [
+          { ...newRow('r1', 'R01'), tileCount: 5 },
+          { ...newRow('r2', 'R02'), tileCount: 5 },
+        ],
+        aisles: [newAisle('a1'), { ...newAisle('a2'), kind: 'hot' }, newAisle('a3')],
+        sequence: ['a1', 'r1', 'a2', 'r2', 'a3'],
+        trays: [
+          newTray('t1', 'a1'),
+          newTray('t2', 'a2'),
+          newTray('t3', 'a3'),
+          { id: 'tf1', kind: 'data', widthMm: 300, floating: true, fromId: 'a1', toId: 'a3', y: 3350 },
+        ],
+      }),
+      assignments: [
+        { id: 'as-1', rowId: 'r1', startTile: 1, designId: design.id, label: 'R01-02' },
+        { id: 'as-2', rowId: 'r1', startTile: 2, designId: design.id, label: 'R01-03' },
+        { id: 'as-3', rowId: 'r2', startTile: 1, designId: design.id, label: 'R02-02' },
+        { id: 'as-4', rowId: 'r2', startTile: 2, designId: design.id, label: 'R02-03' },
+      ],
+    };
+    const smallHtml = renderToStaticMarkup(
+      <LayoutCanvas lib={rackLib} designs={lookup} layout={smallGenerated} editor={noopEditor} onSelect={() => {}} />,
+    );
+    const smallBoxes = parseTextBoxes(smallHtml);
+    const floatBox = smallBoxes.find((b) => b.text === 'data tray (floating)')!;
+    expect(floatBox).toBeDefined();
+    const rackTextBoxes = smallBoxes.filter((b) => b.text === 'R01-03' || b.text === 'R02-03' || b.text === 'SRV');
+    expect(rackTextBoxes.length).toBeGreaterThan(0);
+    for (const rb of rackTextBoxes) {
+      expect(boxesOverlap(floatBox, rb)).toBe(false);
+    }
+    const aisleAndOverhead = smallBoxes.filter((b) => b.text.includes('aisle') || b.text === 'data tray (overhead)');
+    for (let i = 0; i < aisleAndOverhead.length; i++) {
+      expect(boxesOverlap(floatBox, aisleAndOverhead[i]!)).toBe(false);
+      for (let j = i + 1; j < aisleAndOverhead.length; j++) {
+        expect(boxesOverlap(aisleAndOverhead[i]!, aisleAndOverhead[j]!)).toBe(false);
+      }
+    }
+
+    const multiTrayLayout = withColo(newLayout('multi-tray', 'Multi Tray'), {
+      whitespace: { x: 3000, y: 2000, widthMm: 6000, depthMm: 3000 },
+      rows: [
+        { ...newRow('r1', 'Row 1'), tileCount: 5 },
+        { ...newRow('r2', 'Row 2'), tileCount: 5 },
+      ],
+      aisles: [newAisle('a1')],
+      sequence: ['r1', 'a1', 'r2'],
+      trays: [newTray('t1', 'a1'), { ...newTray('t2', 'a1'), kind: 'power' }],
+    });
+    const multiBoxes = parseTextBoxes(
+      renderToStaticMarkup(
+        <LayoutCanvas lib={lib} designs={() => undefined} layout={multiTrayLayout} editor={noopEditor} onSelect={() => {}} />,
+      ),
+    );
+    const multiLabels = multiBoxes.filter((b) => b.text === 'cold aisle 1200 mm' || b.text.endsWith('(overhead)'));
+    expect(multiLabels).toHaveLength(3);
+    for (let i = 0; i < multiLabels.length; i++) {
+      for (let j = i + 1; j < multiLabels.length; j++) {
+        expect(boxesOverlap(multiLabels[i]!, multiLabels[j]!)).toBe(false);
+      }
+    }
+  });
 });

@@ -40,6 +40,7 @@ import {
 import type { LayoutEditor } from './use-layout-editor';
 import { LOD_ZOOM_THRESHOLD, MemoRowDrawing } from './row-drawing';
 import { AreaDrawing } from './area-drawing';
+import { aisleLabelText, planAreaLabels, trayLabelText, type AreaLabelPlacement } from './area-labels';
 import { RackTooltip } from './rack-tooltip';
 import { rackSummary } from './rack-summary';
 import { useDragMove } from './use-drag-move';
@@ -177,6 +178,7 @@ const AislesLayer = memo(function AislesLayer({
   plan,
   aisleById,
   rotation,
+  labelPlacements,
   selectedIds,
   draggingId,
   forExport,
@@ -185,6 +187,7 @@ const AislesLayer = memo(function AislesLayer({
   plan: FloorPlan;
   aisleById: ReadonlyMap<string, Aisle>;
   rotation: 0 | 90 | 180 | 270;
+  labelPlacements: ReadonlyMap<string, AreaLabelPlacement>;
   selectedIds: ReadonlySet<string>;
   draggingId?: string;
   forExport?: boolean;
@@ -199,7 +202,9 @@ const AislesLayer = memo(function AislesLayer({
             <AreaDrawing
               rect={b.rect}
               fill={AISLE_COLORS[a.kind]}
-              label={`${a.kind}${b.cross ? ' cross' : ''} aisle ${a.widthMm} mm`}
+              label={aisleLabelText(a, b.cross)}
+              axis={b.cross ? 'x' : 'y'}
+              placement={labelPlacements.get(a.id)}
               cursor={b.cross ? 'pointer' : 'move'}
               selected={selectedIds.has(a.id)}
               onPointerDown={(e) => onStartDrag('aisle', a.id, e)}
@@ -233,8 +238,7 @@ const TraysLayer = memo(function TraysLayer({
   trays,
   plan,
   rotation,
-  hideTrays,
-  hideFloatingTrays,
+  labelPlacements,
   selectedIds,
   draggingId,
   onStartDrag,
@@ -242,15 +246,14 @@ const TraysLayer = memo(function TraysLayer({
   trays: readonly CableTray[];
   plan: FloorPlan;
   rotation: 0 | 90 | 180 | 270;
-  hideTrays: boolean;
-  hideFloatingTrays: boolean;
+  labelPlacements: ReadonlyMap<string, AreaLabelPlacement>;
   selectedIds: ReadonlySet<string>;
   draggingId?: string;
   onStartDrag(kind: DragKind, id: string, e: PointerEvent<SVGElement>): void;
 }) {
   return (
     <>
-      {trays.filter((t) => !(t.floating ? hideFloatingTrays : hideTrays)).map((t) => {
+      {trays.map((t) => {
         const rect = trayRect(plan, t);
         return (
           rect && (
@@ -259,10 +262,11 @@ const TraysLayer = memo(function TraysLayer({
                 rect={rect}
                 fill={TRAY_COLORS[t.kind]}
                 opacity={0.35}
-                label={`${t.kind} tray (${t.floating ? 'floating' : 'overhead'})`}
+                label={trayLabelText(t)}
                 dashed
                 labelAt={0.8}
                 axis={trayRunsEastWest(plan, t) ? 'x' : 'y'}
+                placement={labelPlacements.get(t.id)}
                 overhead
                 cursor={t.floating ? axisResizeCursor(rotation, 'y') : 'move'}
                 selected={selectedIds.has(t.id)}
@@ -514,6 +518,29 @@ export function LayoutCanvas({
   })();
   const hovered = hover && !drag.dragging && !crossSides && liveDerived.index.byId.get(hover.id);
   const showHeader = !hidden.has('row-labels');
+  const hideTrays = hidden.has('trays');
+  const hideFloatingTrays = hidden.has('floating-trays');
+  const visibleTrays = useMemo(
+    () => colo.trays.filter((t) => !(t.floating ? hideFloatingTrays : hideTrays)),
+    [colo.trays, hideFloatingTrays, hideTrays],
+  );
+  const areaLabels = useMemo(() => {
+    const rackRects = [];
+    if (visibleTrays.some((t) => t.floating)) {
+      for (const b of plan.bands) {
+        if (b.kind !== 'row') continue;
+        const row = rowById.get(b.id);
+        if (!row) continue;
+        const list = liveDerived.index.byRow.get(row.id);
+        if (!list?.length) continue;
+        for (const a of list) {
+          const width = liveDerived.designWidths.get(a.designId) ?? tileWidthOf(lib, designs(a.designId));
+          rackRects.push(tileRect(b.rect, row, a.startTile, width));
+        }
+      }
+    }
+    return planAreaLabels({ plan, aisleById, trays: visibleTrays, rackRects });
+  }, [plan, aisleById, visibleTrays, rowById, liveDerived.index.byRow, liveDerived.designWidths, lib, designs]);
 
   return (
     <>
@@ -585,6 +612,7 @@ export function LayoutCanvas({
               plan={plan}
               aisleById={aisleById}
               rotation={rotation}
+              labelPlacements={areaLabels.aisles}
               selectedIds={selectedAisleIds}
               draggingId={drag.dragging?.id}
               forExport={forExport}
@@ -631,11 +659,10 @@ export function LayoutCanvas({
             })}
             <MemoFeedLines colo={colo} plan={plan} loads={feedLoads} highlightedIds={feedHighlightIds} showHeader={showHeader} />
             <TraysLayer
-              trays={colo.trays}
+              trays={visibleTrays}
               plan={plan}
               rotation={rotation}
-              hideTrays={hidden.has('trays')}
-              hideFloatingTrays={hidden.has('floating-trays')}
+              labelPlacements={areaLabels.trays}
               selectedIds={selectedTrayIds}
               draggingId={drag.dragging?.id}
               onStartDrag={handleElementDrag}
