@@ -612,6 +612,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     await act(async () => {
       clickBtn(env.container, 'Reload');
     });
+    expect(env.confirms).toEqual([]);
     expect(dir.writeEvents).toEqual([]);
     expect(useAppStore.getState().project.devices.find((d) => d.id === 'leaf-sw-1')?.name).toBe('External Disk Leaf Edit');
     expect(useAppStore.getState().project.devices.some((d) => d.id === 'added-outside')).toBe(true);
@@ -1463,5 +1464,162 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
     expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
     expect(extDir.writeEvents.map((w) => w.path)).toEqual(['devices/default.json']);
+  });
+
+  it('prompts before discarding unsaved changes on Reload (Ctrl+R / ⟳), Open-recent, Open folder, and Open file, and preserves edits and Undo on cancel', async () => {
+    const env = await setupBrowserEnv(<TopBar />);
+    const dirA = buildMultiFileFolder('pod-alpha');
+    const dirB = buildMultiFileFolder('pod-beta');
+    dirB.seedFile(
+      PROJECT_FOLDER_ENTRY,
+      dirB.readTextSync(PROJECT_FOLDER_ENTRY)!.replace('Campus Pod', 'Beta Pod'),
+    );
+
+    const legacyProjectText = serializeProject({
+      ...emptyProject('Legacy Pod'),
+      devices: [{ ...newDevice('legacy-sw-1'), name: 'Legacy Switch 1' }],
+    });
+
+    env.setNextOpenFile('legacy-pod.dclab.json', legacyProjectText);
+    act(() => {
+      env.container.queryAll((el) => el.getAttribute('aria-label') === 'Open menu')[0]!.dispatch('click');
+    });
+    await act(async () => {
+      env.container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.includes('Open file…'))[0]!.dispatch('click');
+    });
+    expect(useAppStore.getState().project.name).toBe('Legacy Pod');
+
+    env.setNextDirectory(dirA);
+    await act(async () => {
+      clickBtn(env.container, 'Open');
+    });
+    env.setNextDirectory(dirB);
+    await act(async () => {
+      clickBtn(env.container, 'Open');
+    });
+    expect(useAppStore.getState().file?.name).toBe('pod-beta');
+    expect(useAppStore.getState().project.name).toBe('Beta Pod');
+    expect(env.confirms).toEqual([]);
+
+    const openRecentEntry = async (label: string) => {
+      await act(async () => {
+        env.container.queryAll((el) => el.getAttribute('aria-label') === 'Open menu')[0]!.dispatch('click');
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      const entry = env.container
+        .queryAll((el) => el.classList.contains('dropdown-item'))
+        .find((el) => el.textContent.includes(label));
+      expect(entry, `Expected recent entry "${label}"`).toBeDefined();
+      await act(async () => {
+        entry!.dispatch('click');
+      });
+    };
+
+    const dispatchCtrlKey = async (key: string) => {
+      await act(async () => {
+        env.doc.defaultView.dispatch('keydown', { key, ctrlKey: true });
+      });
+    };
+
+    await act(async () => {
+      env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]!.dispatch('click');
+    });
+    await dispatchCtrlKey('r');
+    await openRecentEntry('pod-alpha/');
+    expect(useAppStore.getState().file?.name).toBe('pod-alpha');
+    expect(env.confirms).toEqual([]);
+
+    act(() => {
+      useAppStore.getState().update('devices', 'leaf-sw-1', (d) => ({ ...d, name: 'Leaf Switch 1 v4' }));
+    });
+    expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(1);
+    expect(useAppStore.getState().past.length).toBeGreaterThan(0);
+
+    env.setConfirmResult(false);
+    const expectedPrompt = 'Discard unsaved changes to the current project?';
+
+    await dispatchCtrlKey('r');
+    expect(env.confirms).toEqual([expectedPrompt]);
+    expect(useAppStore.getState().project.devices.find((d) => d.id === 'leaf-sw-1')?.name).toBe('Leaf Switch 1 v4');
+    expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(1);
+    expect(useAppStore.getState().past.length).toBeGreaterThan(0);
+
+    await act(async () => {
+      env.container.queryAll((el) => el.getAttribute('aria-label') === 'Reload')[0]!.dispatch('click');
+    });
+    expect(env.confirms).toHaveLength(2);
+    expect(useAppStore.getState().project.devices.find((d) => d.id === 'leaf-sw-1')?.name).toBe('Leaf Switch 1 v4');
+
+    await openRecentEntry('pod-beta/');
+    expect(env.confirms).toHaveLength(3);
+    expect(useAppStore.getState().file?.name).toBe('pod-alpha');
+    expect(useAppStore.getState().project.devices.find((d) => d.id === 'leaf-sw-1')?.name).toBe('Leaf Switch 1 v4');
+
+    await openRecentEntry('legacy-pod.dclab.json');
+    expect(env.confirms).toHaveLength(4);
+    expect(useAppStore.getState().file?.name).toBe('pod-alpha');
+    expect(useAppStore.getState().project.devices.find((d) => d.id === 'leaf-sw-1')?.name).toBe('Leaf Switch 1 v4');
+
+    env.setNextDirectory(dirB);
+    await dispatchCtrlKey('o');
+    expect(env.confirms).toHaveLength(5);
+    expect(useAppStore.getState().file?.name).toBe('pod-alpha');
+    expect(useAppStore.getState().project.devices.find((d) => d.id === 'leaf-sw-1')?.name).toBe('Leaf Switch 1 v4');
+
+    env.setNextOpenFile('legacy-pod.dclab.json', legacyProjectText);
+    act(() => {
+      env.container.queryAll((el) => el.getAttribute('aria-label') === 'Open menu')[0]!.dispatch('click');
+    });
+    await act(async () => {
+      env.container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.includes('Open file…'))[0]!.dispatch('click');
+    });
+    expect(env.confirms).toHaveLength(6);
+    expect(env.confirms.every((msg) => msg === expectedPrompt)).toBe(true);
+    expect(useAppStore.getState().file?.name).toBe('pod-alpha');
+    expect(useAppStore.getState().project.devices.find((d) => d.id === 'leaf-sw-1')?.name).toBe('Leaf Switch 1 v4');
+
+    env.confirms.length = 0;
+    env.setNextDirectory(undefined);
+    await act(async () => {
+      clickBtn(env.container, 'Open');
+    });
+    expect(env.confirms).toEqual([]);
+
+    env.setNextDirectory(new FakeFsDirectoryHandle('broken-pod', { [PROJECT_FOLDER_ENTRY_JSON]: '{ invalid' }));
+    await act(async () => {
+      clickBtn(env.container, 'Open');
+    });
+    expect(env.confirms).toEqual([]);
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')).toHaveLength(1);
+    clickButton(env.container, 'OK');
+
+    act(() => {
+      useAppStore.getState().undo();
+    });
+    expect(useAppStore.getState().project.devices.find((d) => d.id === 'leaf-sw-1')?.name).toBe('Leaf Switch 1');
+    expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(0);
+
+    act(() => {
+      useAppStore.getState().redo();
+    });
+    expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(1);
+
+    env.setConfirmResult(true);
+    await dispatchCtrlKey('r');
+    expect(env.confirms).toEqual([expectedPrompt]);
+    expect(useAppStore.getState().project.devices.find((d) => d.id === 'leaf-sw-1')?.name).toBe('Leaf Switch 1');
+    expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(0);
+
+    act(() => {
+      useAppStore.getState().update('devices', 'leaf-sw-1', (d) => ({ ...d, name: 'Leaf Switch 1 v5' }));
+    });
+    await openRecentEntry('pod-beta/');
+    expect(env.confirms).toEqual([expectedPrompt, expectedPrompt]);
+    expect(useAppStore.getState().file?.name).toBe('pod-beta');
+    expect(useAppStore.getState().project.name).toBe('Beta Pod');
+    expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(0);
   });
 });

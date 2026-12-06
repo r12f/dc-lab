@@ -123,7 +123,10 @@ export function useProjectFile() {
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
 
-  const confirmDiscard = () => !dirty || confirm('Discard unsaved changes to the current project?');
+  const confirmDiscard = () => {
+    const { project, savedProject } = useAppStore.getState();
+    return project === savedProject || confirm('Discard unsaved changes to the current project?');
+  };
 
   const newProject = () => {
     if (!confirmDiscard()) return;
@@ -146,6 +149,7 @@ export function useProjectFile() {
     ref: FolderRef,
     dir: ProjectDirectory,
     rememberInRecent: boolean,
+    promptDiscard = true,
   ): Promise<void> => {
     let listedManifest = false;
     let manifestMtime: number | undefined;
@@ -179,6 +183,7 @@ export function useProjectFile() {
       });
       return;
     }
+    if (promptDiscard && !confirmDiscard()) return;
     setProject(result.project);
     const loaded = useAppStore.getState().project;
     bindFile(ref, loaded, result.folder, manifestMtime);
@@ -225,16 +230,22 @@ export function useProjectFile() {
     }
   };
 
+  const commitOpenedFile = (fileName: string, parsed: ParsedOpenedFile): boolean => {
+    if (!confirmDiscard()) return false;
+    applyOpened(parsed);
+    const loaded = useAppStore.getState().project;
+    bindFile(undefined, loaded, undefined, undefined);
+    syncSingleFileProblems(fileName, parsed.problems);
+    return true;
+  };
+
   /** Opens a legacy `dc-lab/project@1` file or standalone item JSON (`Open ▾` -> `Open file…`); has no bound folder. */
   const openFile = async () => {
     try {
       const opened = await projectFiles.openFile();
       if (!opened) return;
       const parsed = parseSingleOpenedFile(opened.ref.name, opened.text);
-      applyOpened(parsed);
-      const loaded = useAppStore.getState().project;
-      bindFile(undefined, loaded, undefined, undefined);
-      syncSingleFileProblems(opened.ref.name, parsed.problems);
+      if (!commitOpenedFile(opened.ref.name, parsed)) return;
       if (parsed.kind === 'project') {
         const fh = fileHandleOf(opened.ref);
         if (fh) void rememberHandle(fh).catch(() => undefined);
@@ -267,10 +278,7 @@ export function useProjectFile() {
       }
       const fh = handle as FileSystemFileHandle;
       const parsed = parseSingleOpenedFile(fh.name, await readRecent(fh));
-      applyOpened(parsed);
-      const loaded = useAppStore.getState().project;
-      bindFile(undefined, loaded, undefined, undefined);
-      syncSingleFileProblems(fh.name, parsed.problems);
+      if (!commitOpenedFile(fh.name, parsed)) return;
       if (parsed.kind === 'project') {
         void rememberHandle(fh).catch(() => undefined);
       } else {
@@ -476,7 +484,7 @@ export function useProjectFile() {
     const dir = projectFiles.directoryOf(folderRef);
     if (!dir) return;
     try {
-      await loadFromDirectory(folderRef, dir, false);
+      await loadFromDirectory(folderRef, dir, false, false);
     } catch (e) {
       report(e, 'Reload');
     }
