@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { BUILTIN_CATALOG_FOR_TESTS, SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { computeFacilityLoads, facilityCapacityKw, pruneFacilityLinks, rowHotAisle } from '../layout/facility-load';
@@ -99,8 +99,8 @@ describe('migration and catalog', () => {
     expect('feeds' in p.layouts[0]).toBe(false);
   });
   it('ships a DC PDU item, an in-row chiller and a chiller rack', () => {
-    expect(SHIPPED_CATALOG.devices.find((d) => d.category === 'dc-pdu')).toBeTruthy();
-    expect(SHIPPED_CATALOG.devices.find((d) => d.category === 'chiller')?.cooling).toBeTruthy();
-    expect(SHIPPED_CATALOG.racks.find((r) => r.kind === 'chiller')?.units).toBe(48);
+    expect(BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.category === 'dc-pdu')).toBeTruthy();
+    expect(BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.category === 'chiller')?.cooling).toBeTruthy();
+    expect(BUILTIN_CATALOG_FOR_TESTS.racks.find((r) => r.kind === 'chiller')?.units).toBe(48);
   });
 });

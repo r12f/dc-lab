@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { effectiveMode, isModeAllowed, validateProfile } from '../device/breakout';
 import type { DeviceDefinition } from '../device/types';
-import sw from '../../catalog/devices/switch-64x800g-osfp.json';
+import sw from './fixtures/catalog-devices/switch-64x800g-osfp.json';
 
 const device = sw as unknown as DeviceDefinition;
 const group = device.ports[0];

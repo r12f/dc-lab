@@ -11,7 +11,7 @@ import {
   type ProjectDirectory,
 } from '../project/folder';
 import { parseOpenedFile, serializeProject } from '../project/serializer';
-import { emptyProject, PROJECT_SCHEMA, type Project } from '../project/types';
+import { PROJECT_SCHEMA, type Project } from '../project/types';
 import { estimateTopoBom, linkPickKey } from '../topo/bom';
 import { buildGroupDevices, createGroupIdPreviewer, supportedIdVariables } from '../topo/devices';
 import { setPhysicalTopoSections } from '../topo/edit';
@@ -29,7 +29,7 @@ import {
   topologyView,
   type Topology,
 } from '../topo/virtual';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 import { loadExampleFolder, RAIL_EXAMPLE_FOLDER } from './example-project';
 
 // --- Minimal MemoryDirectory for project@2 legacy folder migration tests -------------------------------------------
@@ -662,7 +662,7 @@ describe('Complete topology YAML source (schema, name, view, bom inside DSL)', (
     expect(legacyRaw.problems.some((p) => p.message.includes('not topology, version'))).toBe(true);
 
     // Hardware & layout synthesis are completely unaffected by `view:` and `bom:`.
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
     const baseHw = topoHardware(lib, baseV);
     const enrichedHw = topoHardware(lib, enrichedV);
     expect(hardwareProblems(lib, baseV, baseHw)).toEqual([]);
@@ -858,7 +858,7 @@ describe('Complete topology YAML source (schema, name, view, bom inside DSL)', (
 
     try {
       const initialProject: Project = {
-        ...emptyProject('Topo Complete Source Test'),
+        ...emptyProjectWithTestDevices('Topo Complete Source Test'),
         variants: [acmeSwitch],
         topologies: [
           {

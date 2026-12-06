@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { create } from 'zustand';
 import { BUILTIN_CATALOG } from '../../catalog';
+import { CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { createProjectSlice, type ProjectSlice } from '../../state/project-slice';
 import { Library } from '../library/library';
 import { DEVICE_TEMPLATES } from '../device/templates';
@@ -28,17 +29,17 @@ function makeLib(s: ProjectSlice): Library {
 }
 
 describe('Breakout profile deletion/reset cleanup, port-shrink override pruning, and unrated rack stat highlights', () => {
-  it('clears orphaned placement breakoutProfileId on Delete profile and Reset to built-in profiles so new profiles never hijack placed devices', () => {
+  it('clears orphaned placement breakoutProfileId on Delete profile so new profiles never hijack placed devices', () => {
     const useStore = makeStore();
     const swId = 'switch-64x800g-osfp';
-    const baseSw = BUILTIN_CATALOG.devices.find((d) => d.id === swId)!;
+    const baseSw = CATALOG_DEVICE_FIXTURES.find((d) => d.id === swId)!;
 
-    // 1. Add non-default profile 'profile' (DR8) to built-in 64x800G OSFP Switch (2PSU):
+    // 1. Add non-default profile 'profile' (DR8) to 64x800G OSFP Switch (2PSU):
     const pDr8Id = uniqueId('profile', baseSw.breakoutProfiles.map((p) => p.id));
     expect(pDr8Id).toBe('profile');
     const pDr8 = { ...newProfile(pDr8Id, 'New profile'), groupDefaults: { osfp: { reach: 'DR8' } } };
-    useStore.getState().setBuiltinProfiles(swId, {
-      defaultProfileId: baseSw.defaultProfileId,
+    useStore.getState().upsert('devices', {
+      ...structuredClone(baseSw),
       breakoutProfiles: [...baseSw.breakoutProfiles, pDr8],
     });
 
@@ -61,21 +62,21 @@ describe('Breakout profile deletion/reset cleanup, port-shrink override pruning,
     expect(buildRackBom(lib, useStore.getState().project.rackDesigns[0]).find((l) => l.category === 'Optic')?.qty).toBe(64);
     expect(buildDcBom(lib, (id) => useStore.getState().project.rackDesigns.find((d) => d.id === id), useStore.getState().project.layouts[0]).find((l) => l.category === 'Optic')?.qty).toBe(64);
 
-    // 3a. Delete 'profile' on the built-in switch -> SW1.breakoutProfileId clears to undefined:
-    useStore.getState().setBuiltinProfiles(swId, {
-      defaultProfileId: baseSw.defaultProfileId,
+    // 3a. Delete 'profile' on the switch -> SW1.breakoutProfileId clears to undefined:
+    useStore.getState().update('devices', swId, (dev) => ({
+      ...dev,
       breakoutProfiles: baseSw.breakoutProfiles,
-    });
+    }));
     expect(useStore.getState().project.rackDesigns[0].placements[0].breakoutProfileId).toBeUndefined();
 
     // 3b. Re-add a new non-default profile (again getting id = 'profile', with 2xSR4) -> SW1 stays on Device default (0 optics)!
     const pSr4Id = uniqueId('profile', baseSw.breakoutProfiles.map((p) => p.id));
     expect(pSr4Id).toBe('profile');
     const pSr4 = { ...newProfile(pSr4Id, 'New profile'), groupDefaults: { osfp: { reach: '2xSR4' } } };
-    useStore.getState().setBuiltinProfiles(swId, {
-      defaultProfileId: baseSw.defaultProfileId,
+    useStore.getState().update('devices', swId, (dev) => ({
+      ...dev,
       breakoutProfiles: [...baseSw.breakoutProfiles, pSr4],
-    });
+    }));
     lib = makeLib(useStore.getState());
     const afterDeleteDesign = useStore.getState().project.rackDesigns[0];
     expect(afterDeleteDesign.placements[0].breakoutProfileId).toBeUndefined();
@@ -83,26 +84,6 @@ describe('Breakout profile deletion/reset cleanup, port-shrink override pruning,
     const csvAfterDelete = bomTreeToCsv(buildRackBomTree(lib, afterDeleteDesign)!);
     expect(csvAfterDelete).not.toContain('2xSR4');
     expect(buildDcBom(lib, (id) => useStore.getState().project.rackDesigns.find((d) => d.id === id), useStore.getState().project.layouts[0]).filter((l) => l.category === 'Optic')).toEqual([]);
-
-    // 4. Assign 'profile' explicitly to SW1 again, then click 'Reset to built-in profiles' (setBuiltinProfiles(swId, undefined)):
-    useStore.getState().update('rackDesigns', design.id, (d) => ({
-      ...d,
-      placements: d.placements.map((p) => ({ ...p, breakoutProfileId: pSr4Id })),
-    }));
-    expect(useStore.getState().project.rackDesigns[0].placements[0].breakoutProfileId).toBe('profile');
-
-    useStore.getState().setBuiltinProfiles(swId, undefined);
-    expect(useStore.getState().project.rackDesigns[0].placements[0].breakoutProfileId).toBeUndefined();
-
-    // Adding another '+ Profile' ('profile' = 2xSR4) after reset also leaves SW1 untouched on Device default:
-    useStore.getState().setBuiltinProfiles(swId, {
-      defaultProfileId: baseSw.defaultProfileId,
-      breakoutProfiles: [...baseSw.breakoutProfiles, pSr4],
-    });
-    lib = makeLib(useStore.getState());
-    const afterResetDesign = useStore.getState().project.rackDesigns[0];
-    expect(afterResetDesign.placements[0].breakoutProfileId).toBeUndefined();
-    expect(buildRackBom(lib, afterResetDesign).filter((l) => l.category === 'Optic')).toEqual([]);
   });
 
   it('prunes stale placement portSettings/groupSettings and device profile overrides when ports are shrunk or port groups are removed', () => {
@@ -159,6 +140,7 @@ describe('Breakout profile deletion/reset cleanup, port-shrink override pruning,
 
   it('omits .stat.warn on Max power and Payload / limit when rack maxPowerW or maxLoadKg is 0 (unrated) and warns when > 0 limits are exceeded', () => {
     const useStore = makeStore();
+    useStore.getState().upsert('devices', structuredClone(CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'switch-64x800g-osfp')!));
     const baseRack = BUILTIN_CATALOG.racks.find((r) => r.id === 'network-42ru-600')!;
     const unratedRack = { ...structuredClone(baseRack), id: 'unrated-rack', name: 'Unrated Rack', maxPowerW: 0, maxLoadKg: 0 };
     const tightRack = { ...structuredClone(baseRack), id: 'tight-rack', name: 'Tight Rack', maxPowerW: 1000, maxLoadKg: 10 };

@@ -1,9 +1,8 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { newCable } from '../optics/factory';
 import { cableConnectorPairs, cablePairs, fiberMap } from '../optics/fiber-map';
 import type { CableMedia } from '../optics/types';
@@ -560,7 +559,7 @@ describe('Straight non-multiple conversion trunks across Optics & Cables, Rack D
     ]);
 
     // Partially populated 10x MMC-16 -> 20x MPO-8 trunk on 10 MMC-16 ports and 16 MPO-8 ports (4 MPO legs spare) pairs 1:2 on MMC 1..8 only.
-    const baseLib = new Library(SHIPPED_CATALOG, emptyProject());
+    const baseLib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
     const mmcTrunk = baseLib.cableMedia.get('mmc16-mpo8-160f-trunk-smf')!;
     expect(cableConnectorPairs(mmcTrunk, 10, 16, 'a')).toEqual(
       Array.from({ length: 16 }, (_, j) => [Math.floor(j / 2), j]),
@@ -569,7 +568,7 @@ describe('Straight non-multiple conversion trunks across Optics & Cables, Rack D
 
   it('routes 8 ordered lines (not 24) in Rack Designer Cabling view for forward, reversed, and Port: any conversion trunks', () => {
     const trunk = build4xMpo12To6xMpo8Trunk('straight');
-    const proj = { ...emptyProject(), cableMedia: [trunk] };
+    const proj = { ...emptyProjectWithTestDevices(), cableMedia: [trunk] };
     const lib = new Library(SHIPPED_CATALOG, proj);
 
     const design = newDesign('d-conv', 'Conversion Rack', 'network-42ru-600', 'CNV');
@@ -684,7 +683,7 @@ describe('Straight non-multiple conversion trunks across Optics & Cables, Rack D
       to: [1, 2, 3, 4, 5, 6].map((i) => ({ placementId: 'pp1', portRef: `fc1/${i}` })),
     });
 
-    const project = { ...emptyProject(), cableMedia: [trunk], rackDesigns: [rackDesign] };
+    const project = { ...emptyProjectWithTestDevices(), cableMedia: [trunk], rackDesigns: [rackDesign] };
     const lib = new Library(SHIPPED_CATALOG, project);
     const designs = (id: string) => (id === rackDesign.id ? rackDesign : undefined);
 
@@ -758,7 +757,7 @@ describe('Straight non-multiple conversion trunks across Optics & Cables, Rack D
     const { useAppStore } = await import('../../state/store');
     const { LayoutModule } = await import('../../features/layout/layout-module');
 
-    resetAppStore = () => useAppStore.getState().setProject(emptyProject());
+    resetAppStore = () => useAppStore.getState().setProject(emptyProjectWithTestDevices());
     useAppStore.getState().setProject(project);
     useAppStore.getState().setTab('layout');
     useAppStore.getState().select('layout', dcLayout.id);

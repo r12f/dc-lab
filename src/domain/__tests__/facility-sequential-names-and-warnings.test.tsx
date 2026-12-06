@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { newLayout, withColo } from '../layout/factory';
@@ -59,7 +59,7 @@ describe('DC Layout sequential facility names on + Add / Duplicate and duplicate
   });
 
   it('renders distinct PDU 1, PDU 2 feed summaries on dual-fed rows and never emits duplicate React keys in WarningList', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
     const design = newDesign('d1', 'Switch Rack', 'network-42ru-600');
     design.placements.push(newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 10, face: 'front' }));
     const designs = (id: string) => (id === 'd1' ? design : undefined);

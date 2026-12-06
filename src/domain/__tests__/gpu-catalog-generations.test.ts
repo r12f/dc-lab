@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { validateProfile } from '../device/breakout';
@@ -22,7 +22,7 @@ function boxesOverlap(a: Box, b: Box): boolean {
 }
 
 describe('GPU compute generations, MGX power shelves, 2RU 3-phase PDU, and racks', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   it('ships all four GPU compute generations with valid profiles, optics, and port ordering', () => {
     expect(lib.devices.get('gpu-tray-1ru-lc')).toBeUndefined();
@@ -218,8 +218,8 @@ describe('GPU compute generations, MGX power shelves, 2RU 3-phase PDU, and racks
     expect(cageOf(srv, srvData, 'ibmgmt2')?.ref).toBe('ibmgmt/2');
   });
 
-  it('produces zero overlapping port or PSU boxes on both faces of every shipped device', () => {
-    for (const d of SHIPPED_CATALOG.devices) {
+  it('produces zero overlapping port or PSU boxes on both faces of every fixture device', () => {
+    for (const d of BUILTIN_CATALOG_FOR_TESTS.devices) {
       const f0 = layoutFace(d, 'front');
       const r0 = layoutFace(d, 'rear');
       const sharedW = Math.max(f0.width, r0.width);
@@ -413,7 +413,10 @@ describe('GPU compute generations, MGX power shelves, 2RU 3-phase PDU, and racks
       'constructor--generic',
     ]);
 
-    const project = normalizeProject(raw);
+    const project = normalizeProject({
+      ...raw,
+      devices: [lib.devices.get('gpu-tray-1ru-lc-4x1600g')!],
+    });
 
     // 1. placements & variants (itemId + --generic id)
     expect(project.rackDesigns[0].placements[0].deviceId).toBe('gpu-tray-1ru-lc-4x1600g');
@@ -422,10 +425,11 @@ describe('GPU compute generations, MGX power shelves, 2RU 3-phase PDU, and racks
       ['custom-tray-v1', 'gpu-tray-1ru-lc-4x1600g'],
     ]);
 
-    // 2. builtinProperties (plain & --generic keys)
-    expect(project.builtinProperties).toEqual({
-      'gpu-tray-1ru-lc-4x1600g': { assetTag: 'OLD-TYPE' },
-      'gpu-tray-1ru-lc-4x1600g--generic': { sku: 'OLD-GENERIC' },
+    // 2. builtinProperties for present device merged into its Generic item and removed from builtinProperties
+    expect(project.builtinProperties).toEqual({});
+    expect(project.variants.find((v) => v.id === 'gpu-tray-1ru-lc-4x1600g--generic')?.properties).toEqual({
+      assetTag: 'OLD-TYPE',
+      sku: 'GEN-1',
     });
 
     // 3. rackDesigns[].bomItems (key & --generic value) & rackDesigns[].bomSiAdjustable
@@ -436,9 +440,11 @@ describe('GPU compute generations, MGX power shelves, 2RU 3-phase PDU, and racks
       'gpu-tray-1ru-lc-4x1600g': true,
     });
 
-    // 4. builtinProfiles keys (plus reach rename `2xDR4-2` -> `2xDR4+`)
-    expect(Object.keys(project.builtinProfiles)).toEqual(['gpu-tray-1ru-lc-4x1600g']);
-    expect(project.builtinProfiles['gpu-tray-1ru-lc-4x1600g'].breakoutProfiles[1].groupDefaults.be.reach).toBe('2xDR4+');
+    // 4. builtinProfiles folded into project device (plus reach rename `2xDR4-2` -> `2xDR4+`)
+    expect(project.builtinProfiles).toEqual({});
+    const mergedTray = project.devices.find((d) => d.id === 'gpu-tray-1ru-lc-4x1600g')!;
+    expect(mergedTray.defaultProfileId).toBe('be-2x800g');
+    expect(mergedTray.breakoutProfiles[1].groupDefaults.be.reach).toBe('2xDR4+');
 
     // 5. topologies[].source bom: items (both current & legacy bom shapes)
     expect(topologyBom(project.topologies[0].source)?.items).toEqual({
@@ -457,10 +463,10 @@ describe('GPU compute generations, MGX power shelves, 2RU 3-phase PDU, and racks
     expect(project.topologies[1].source).toContain('device_type: "gpu-tray-1ru-lc-4x1600g" # keep comment');
     expect(project.topologies[1].source).toContain('device_type: constructor\n');
 
-    // Migrated topology compiles cleanly against the shipped catalog with zero hardware problems.
+    // Migrated topology compiles cleanly with zero hardware problems.
     const vt = parseVirtual(migratedSrc);
     expect(vt.problems).toEqual([]);
-    const hw = topoHardware(new Library(SHIPPED_CATALOG, project, [], project.builtinProperties, project.builtinProfiles), vt);
+    const hw = topoHardware(new Library(BUILTIN_CATALOG_FOR_TESTS, project, [], project.builtinProperties, project.builtinProfiles), vt);
     for (const g of hw.values()) expect(g.problems).toEqual([]);
   });
 });

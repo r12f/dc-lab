@@ -12,7 +12,7 @@ import { RacksModule } from '../../features/racks/racks-module';
 import { RackInspector } from '../../features/racks/rack-inspector';
 import { duplicateCatalogItemVariants } from '../../state/use-catalog-editor';
 import { useAppStore } from '../../state/store';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { CATALOG_DEVICE_FIXTURES, SHIPPED_CATALOG } from './catalog-fixture';
 
 function findDirectCustomPropertiesSection(node: ReactNode): ReactElement<Record<string, unknown>> | undefined {
   if (Array.isArray(node)) {
@@ -118,7 +118,7 @@ describe('Racks custom properties single source of truth, standalone JSON export
     }
   });
 
-  it('includes effective Generic custom property values in Export device JSON and preserves builtinProperties and builtinProfiles on Duplicate', () => {
+  it('includes effective Generic custom property values in Export device JSON and preserves custom properties and profiles on Duplicate', () => {
     const initial = useAppStore.getInitialState();
     const prevProject = initial.project;
     const prevSelected = initial.selected;
@@ -133,16 +133,25 @@ describe('Racks custom properties single source of truth, standalone JSON export
         showInBom: true,
       };
       useAppStore.getState().upsertPropertyDef(zoneDef);
-      useAppStore.getState().setBuiltinProperty(swGid, 'property-1', 'Pod-1');
 
-      const baseSw = SHIPPED_CATALOG.devices.find((d) => d.id === swId)!;
+      const baseSw = CATALOG_DEVICE_FIXTURES.find((d) => d.id === swId)!;
       const customProfiles = [
         ...baseSw.breakoutProfiles,
         { id: '2x400g-leaf', name: '2x400G Leaf', groupDefaults: { osfp: { mode: '2x400G' } }, overrides: {} },
       ];
-      useAppStore.getState().setBuiltinProfiles(swId, {
+      useAppStore.getState().upsert('devices', {
+        ...structuredClone(baseSw),
         breakoutProfiles: customProfiles,
         defaultProfileId: '2x400g-leaf',
+      });
+      useAppStore.getState().upsert('variants', {
+        id: swGid,
+        name: `Generic ${baseSw.name}`,
+        target: 'device',
+        itemId: swId,
+        vendor: 'Generic',
+        model: baseSw.name,
+        properties: { 'property-1': 'Pod-1' },
       });
 
       const p1 = useAppStore.getState().project;
@@ -161,7 +170,7 @@ describe('Racks custom properties single source of truth, standalone JSON export
       expect(parsedDevice.properties).toEqual({ 'property-1': 'Pod-1' });
       expect(parsedDevice.defaultProfileId).toBe('2x400g-leaf');
 
-      // 2. Duplicating the built-in switch preserves both `builtinProfiles` and `Generic` custom properties (`Zone = "Pod-1"`):
+      // 2. Duplicating the switch preserves both `breakoutProfiles` and `Generic` custom properties (`Zone = "Pod-1"`):
       const copyId = `${swId}-copy`;
       const copyDevice = {
         ...structuredClone(resolvedSw),

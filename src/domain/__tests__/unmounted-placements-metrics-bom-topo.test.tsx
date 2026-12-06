@@ -1,7 +1,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { newRack, type RackTemplate } from '../rack/types';
@@ -92,7 +92,7 @@ describe('Unmounted placements excluded across Rack Designer, DC Layout, and Top
       units: 2,
       sideElements: [newSideElement('sidepod-left', 'sidepod', 'left', { depthMm: 1200, units: 2 })],
     };
-    const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), racks: [shrunkRack] });
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), racks: [shrunkRack] });
 
     const spineRack = newDesign('spine-rack', 'Spine Rack', shrunkRack.id, 'SPN');
     const sw1 = newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 1, face: 'front' });
@@ -190,7 +190,7 @@ describe('Unmounted placements excluded across Rack Designer, DC Layout, and Top
 
     // Overlapping mounted devices exceeding totalUnits highlight `Units` stat with `.warn`:
     const threeRuRack: RackTemplate = { ...shrunkRack, id: 'three-ru', units: 3 };
-    const lib3 = new Library(SHIPPED_CATALOG, { ...emptyProject(), racks: [threeRuRack] });
+    const lib3 = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), racks: [threeRuRack] });
     const overlapMounted: RackDesign = {
       ...newDesign('ov', 'Overlap Mounted', threeRuRack.id, 'OV'),
       placements: [
@@ -315,7 +315,7 @@ describe('Unmounted placements excluded across Rack Designer, DC Layout, and Top
     };
 
     const rackDesigns = [leafRack, spineRack, zeroMountedRack];
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       racks: [acme2Ru, acme1Ru],
     });

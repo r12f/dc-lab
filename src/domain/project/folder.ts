@@ -27,7 +27,7 @@ import {
   validateFolderGlob,
 } from './glob';
 import { pruneProjectPropertyValues } from './property-cleanup';
-import { humanizePropertyId, inferPropertyType, normalizeProject } from './serializer';
+import { humanizePropertyId, inferPropertyType, normalizeProjectWithReport } from './serializer';
 import {
   emptyProject,
   PROJECT_FOLDER_SCHEMA,
@@ -164,7 +164,7 @@ export interface FolderManifest extends FolderSectionsMap {
   readonly name: string;
   readonly propertyDefs: PropertyDef[];
   readonly builtinProperties: Record<string, Record<string, PropertyValue>>;
-  readonly builtinProfiles: Record<string, BuiltinProfiles>;
+  readonly builtinProfiles?: Record<string, BuiltinProfiles>;
 }
 
 /**
@@ -234,7 +234,8 @@ export type FolderProblemKind =
   | 'schema-mismatch'
   | 'missing-id'
   | 'id-mismatch'
-  | 'duplicate-id';
+  | 'duplicate-id'
+  | 'unknown-device';
 
 export interface FolderProblem {
   readonly kind: FolderProblemKind;
@@ -400,12 +401,13 @@ function buildManifest(
   project: Pick<Project, 'name' | 'propertyDefs' | 'builtinProperties' | 'builtinProfiles'>,
   sections: FolderSectionsMap,
 ): FolderManifest {
+  const hasBuiltinProfiles = Object.keys(project.builtinProfiles).length > 0;
   return {
     schema: PROJECT_FOLDER_SCHEMA,
     name: project.name,
     propertyDefs: project.propertyDefs,
     builtinProperties: project.builtinProperties,
-    builtinProfiles: project.builtinProfiles,
+    ...(hasBuiltinProfiles ? { builtinProfiles: project.builtinProfiles } : {}),
     devices: sections.devices,
     optics: sections.optics,
     cables: sections.cables,
@@ -449,9 +451,20 @@ function emptyFolder(manifestText?: string, entryPath: string = PROJECT_FOLDER_E
   };
 }
 
-/** True when `problems` includes any problem on a folder entry manifest (`main.dclab.yaml` or `main.dclab.json`). */
+const FATAL_MANIFEST_PROBLEM_KINDS: ReadonlySet<FolderProblemKind> = new Set([
+  'missing-manifest',
+  'duplicate-manifest',
+  'invalid-json',
+  'invalid-yaml',
+  'invalid-manifest',
+  'unknown-section',
+  'invalid-glob',
+  'schema-mismatch',
+]);
+
+/** True when `problems` includes any fatal manifest problem on `main.dclab.yaml` or `main.dclab.json`. */
 export function hasManifestProblem(problems: readonly FolderProblem[]): boolean {
-  return problems.some((p) => isProjectFolderEntry(p.file));
+  return problems.some((p) => isProjectFolderEntry(p.file) && FATAL_MANIFEST_PROBLEM_KINDS.has(p.kind));
 }
 
 function itemMatchesEntrySchema(
@@ -1568,7 +1581,30 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     ...(validBuiltinProfiles !== undefined ? { builtinProfiles: validBuiltinProfiles } : {}),
   };
 
-  const normalized = normalizeProject(rawProject);
+  const { project: normalized, migration } = normalizeProjectWithReport(rawProject);
+  for (const deviceId of migration.droppedProfileDeviceIds) {
+    problems.push({
+      kind: 'unknown-device',
+      file: entryPath,
+      message: `${entryPath}: dropped "builtinProfiles.${deviceId}" because device "${deviceId}" is not in the project`,
+    });
+  }
+  for (const deviceId of migration.droppedPropertyDeviceIds) {
+    problems.push({
+      kind: 'unknown-device',
+      file: entryPath,
+      message: `${entryPath}: dropped "builtinProperties" for unknown device "${deviceId}"`,
+    });
+  }
+  const mergedProfileDeviceIdSet = new Set(migration.mergedProfileDeviceIds);
+  const mergedPropertyVariantIdSet = new Set(
+    migration.mergedPropertyDeviceIds.map((id) => genericVariantId(id)),
+  );
+  const migratedBuiltinDevices =
+    migration.mergedProfileDeviceIds.length > 0 ||
+    migration.mergedPropertyDeviceIds.length > 0 ||
+    migration.droppedProfileDeviceIds.length > 0 ||
+    migration.droppedPropertyDeviceIds.length > 0;
   const itemFiles = emptyItemFiles();
   const normalizedItemBySecAndId = new Map<FolderSection, Map<string, { id: string }>>(
     FOLDER_SECTIONS.map((s) => [s, new Map()]),
@@ -1647,7 +1683,10 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
       itemIds: pf.itemIds,
     };
     const isLegacyPerDesign = isPerDesignSection(pf.section) && !isNativePerDesignFile(matchedFile);
-    if (!pf.hasEmbeddedFields && !isLegacyPerDesign) {
+    const hasMergedLegacyDevice =
+      (pf.section === 'devices' && pf.itemIds.some((id) => mergedProfileDeviceIdSet.has(id))) ||
+      (pf.section === 'items' && pf.itemIds.some((id) => mergedPropertyVariantIdSet.has(id)));
+    if (!pf.hasEmbeddedFields && !isLegacyPerDesign && !hasMergedLegacyDevice) {
       fileItemsJson[pf.path] = pf.itemIds.map((id) =>
         baselineKeyForItem(pf.section, byId.get(id)!),
       );
@@ -1669,7 +1708,16 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     itemFiles,
     _baseline: {
       manifest: buildManifestBaseline(
-        { ...normalized, propertyDefs: manifestBaselineDefs },
+        {
+          ...normalized,
+          propertyDefs: manifestBaselineDefs,
+          ...(migratedBuiltinDevices
+            ? {
+                builtinProperties: (validBuiltinProperties ?? {}) as Project['builtinProperties'],
+                builtinProfiles: (validBuiltinProfiles ?? {}) as unknown as Project['builtinProfiles'],
+              }
+            : {}),
+        },
         sections,
         true,
       ),

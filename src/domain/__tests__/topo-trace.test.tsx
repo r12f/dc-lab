@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
-import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS, emptyProjectWithTestDevices } from './catalog-fixture';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import type { RackDesign } from '../design/types';
@@ -22,7 +21,7 @@ import { TraceView } from '../../features/layout/trace-view';
 import { TracePanel } from '../../features/layout/trace-panel';
 import { useAppStore } from '../../state/store';
 
-const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
+const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProjectWithTestDevices());
 const SW = 'switch-32x400g-qsfpdd';
 const FH = 'fiber-housing-80xmmc16';
 
@@ -537,7 +536,7 @@ describe('topo tracing', () => {
     const prevProject = useAppStore.getState().project;
     try {
       useAppStore.getState().setProject({
-        ...emptyProject(),
+        ...emptyProjectWithTestDevices(),
         rackDesigns: [torRack, leafRack],
         layouts: [wiredLayout],
       });

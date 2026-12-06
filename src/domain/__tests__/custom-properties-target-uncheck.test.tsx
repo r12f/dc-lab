@@ -15,11 +15,11 @@ import { Library } from '../library/library';
 import { isActiveCable } from '../optics/cable-types';
 import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
 import { parseOpenedFile, serializeCatalogItem, serializeDevice, serializeProject, serializeRack } from '../project/serializer';
-import { emptyProject, PROJECT_SCHEMA, type Project } from '../project/types';
+import { PROJECT_SCHEMA, type Project } from '../project/types';
 import { defsFor, newPropertyDef } from '../properties/properties';
 import { RACK_SCHEMA } from '../rack/types';
 import { parseYamlData } from '../yaml';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 
 class FakeIFrameElement {}
 
@@ -653,7 +653,7 @@ describe('Custom properties target unchecking: stored value cleanup, standalone 
     ];
     for (const v of seedVariants) store.getState().upsert('variants', v);
 
-    const builtinDevId = SHIPPED_CATALOG.devices[0]!.id;
+    const builtinDevId = CATALOG_DEVICE_FIXTURES[0]!.id;
     const builtinRackId = SHIPPED_CATALOG.racks[0]!.id;
     const builtinOpticId = SHIPPED_CATALOG.optics[0]!.id;
     const builtinCableId = SHIPPED_CATALOG.cableMedia[0]!.id;
@@ -746,7 +746,7 @@ describe('Custom properties target unchecking: stored value cleanup, standalone 
     ]);
     resetStoreFn = () => {
       useAppStore.setState({
-        project: emptyProject(),
+        project: emptyProjectWithTestDevices(),
         past: [],
         future: [],
         tab: 'devices',
@@ -937,7 +937,7 @@ describe('Custom properties target unchecking: stored value cleanup, standalone 
     const { useAppStore } = await import('../../state/store');
     resetStoreFn = () => {
       useAppStore.setState({
-        project: emptyProject(),
+        project: emptyProjectWithTestDevices(),
         past: [],
         future: [],
       });
@@ -1031,7 +1031,7 @@ describe('Custom properties target unchecking: stored value cleanup, standalone 
     // 3. Loading a pre-existing contradictory project file via parseOpenedFile + setProject also strips stale builtinProperties on built-in racks.
     const builtinRackId = SHIPPED_CATALOG.racks[0]!.id;
     const legacyBrokenProjectJson = serializeProject({
-      ...emptyProject('Legacy Project'),
+      ...emptyProjectWithTestDevices('Legacy Project'),
       schema: PROJECT_SCHEMA,
       propertyDefs: [deviceOnlyDef],
       variants: [

@@ -4,7 +4,7 @@
 
 ## Concepts
 
-A DC Lab project on disk is a **project folder** (`dc-lab/project@2`) rooted at an entry manifest — `main.dclab.yaml` by default, or legacy `main.dclab.json`. The manifest stores project-wide metadata (`name`, `propertyDefs`, `builtinProperties`, `builtinProfiles`) and up to eight **sections**, each listing `{ schema, path }` glob entries that select data files inside the folder.
+A DC Lab project on disk is a **project folder** (`dc-lab/project@2`) rooted at an entry manifest — `main.dclab.yaml` by default, or legacy `main.dclab.json`. The manifest stores project-wide metadata (`name`, `propertyDefs`, `builtinProperties`) and up to eight **sections**, each listing `{ schema, path }` glob entries that select data files inside the folder.
 
 Sections split into two layouts:
 
@@ -34,7 +34,6 @@ schema: dc-lab/project@2
 name: My cluster
 propertyDefs: []
 builtinProperties: {}
-builtinProfiles: {}
 devices:
   - { schema: dc-lab/device@1, path: devices/default.yaml }
   - { schema: dc-lab/device@1, path: devices/*.yaml }
@@ -69,8 +68,8 @@ Schema ID: `dc-lab/project@2` (`PROJECT_FOLDER_SCHEMA` in `src/domain/project/ty
 | `schema` | `'dc-lab/project@2'` | yes | — | Manifest schema identifier. |
 | `name` | `string` | no | `'Untitled project'` | Display name of the project. |
 | `propertyDefs` | `PropertyDef[]` | no | `[]` | Project-wide custom property definitions. |
-| `builtinProperties` | `Record<string, Record<string, PropertyValue>>` | no | `{}` | Custom property values for built-in racks and built-in Generic items, keyed by item ID (or `<id>--generic`). |
-| `builtinProfiles` | `Record<string, BuiltinProfiles>` | no | `{}` | Breakout profile overrides on built-in devices, keyed by built-in device ID. |
+| `builtinProperties` | `Record<string, Record<string, PropertyValue>>` | no | `{}` | Custom property values for built-in racks, optics, cables, and their Generic items, keyed by item ID (or `<id>--generic`). Legacy device entries migrate into matching project devices' Generic items on load or report `unknown-device` if absent. |
+| `builtinProfiles` | `Record<string, BuiltinProfiles>` | no | `{}` | Legacy-only field accepted on load: entries matching a device in `project.devices` fold into that device's `breakoutProfiles`/`defaultProfileId`; absent devices are dropped with an `unknown-device` problem. Omitted when empty on save. |
 | `devices` | `FolderSectionEntry[]` | no | `[]` | Multi-item section selecting `dc-lab/device@1` files (`Project.devices`). |
 | `optics` | `FolderSectionEntry[]` | no | `[]` | Multi-item section selecting `dc-lab/optic@1` files (`Project.optics`). |
 | `cables` | `FolderSectionEntry[]` | no | `[]` | Multi-item section selecting `dc-lab/cable@1` files (`Project.cableMedia`). |
@@ -113,12 +112,12 @@ Schema ID: `dc-lab/project@2` (`PROJECT_FOLDER_SCHEMA` in `src/domain/project/ty
 | `defaultValue` | `string \| number \| boolean` | no | — | Fallback value when an item has no explicit value (dropped if invalid for `type`/`options`). |
 | `showInBom` | `boolean` | yes | `false` | When `true`, renders as a BOM column in Rack Designer, DC Layout, Topo Builder, and CSV exports. |
 
-### `BuiltinProfiles` (inline in manifest)
+### `BuiltinProfiles` (legacy manifest field)
 
 | Field | Type | Required | Default | Meaning |
 |---|---|---|---|---|
-| `breakoutProfiles` | `BreakoutProfile[]` | yes | — | Replacement breakout profiles for the built-in device ID. |
-| `defaultProfileId` | `string` | no | — | Active default profile ID for that built-in device. |
+| `breakoutProfiles` | `BreakoutProfile[]` | yes | — | Breakout profiles folded into a matching project device on load. |
+| `defaultProfileId` | `string` | no | — | Active default profile ID folded into a matching project device on load. |
 
 ### `ProjectFolder` (in-memory runtime index)
 
@@ -143,8 +142,8 @@ Schema ID: `dc-lab/project@1` (`PROJECT_SCHEMA` in `src/domain/project/types.ts`
 | `devices`, `racks`, `optics`, `cableMedia`, `variants`, `rackDesigns`, `layouts`, `topologies` | arrays | no | `[]` | All project entities in one JSON document. |
 | `hiddenBuiltins` | `string[]` | no | `[]` | Legacy field kept for compatibility; always normalized to `[]`. |
 | `propertyDefs` | `PropertyDef[]` | no | `[]` | Custom property definitions. |
-| `builtinProperties` | `Record<string, Record<string, PropertyValue>>` | no | `{}` | Custom property values on built-in items. |
-| `builtinProfiles` | `Record<string, BuiltinProfiles>` | no | `{}` | Breakout profile overrides on built-in devices. |
+| `builtinProperties` | `Record<string, Record<string, PropertyValue>>` | no | `{}` | Custom property values on built-in racks, optics, and cables (legacy device keys migrate on load). |
+| `builtinProfiles` | `Record<string, BuiltinProfiles>` | no | `{}` | Legacy breakout profile overrides on devices (folded into matching project devices or dropped with a problem on load). |
 
 ## Rules
 
@@ -168,7 +167,7 @@ Schema ID: `dc-lab/project@1` (`PROJECT_SCHEMA` in `src/domain/project/types.ts`
    - Section not an array (`invalid-manifest`): `<entryPath>: section "<key>" must be an array of { schema, path } entries`
    - Entry missing string `schema` or `path` (`invalid-manifest`): `<entryPath>: invalid entry in section "<key>" (expected { schema, path })`
    - Disallowed entry schema (`schema-mismatch`): `<entryPath>: entry schema "<schema>" does not match section "<key>"`
-5. **Manifest problems abort open/reload**: `hasManifestProblem(problems)` returns `true` when any problem targets `main.dclab.yaml` or `main.dclab.json`. In the browser, manifest problems keep the currently open project and bound folder baseline untouched and open `FolderProblemsDialog` with: `"<folderName>" could not be loaded because <manifestFile> is invalid. The current project was kept unchanged.`
+5. **Manifest problems abort open/reload**: `hasManifestProblem(problems)` returns `true` when any fatal manifest problem (`missing-manifest`, `duplicate-manifest`, `invalid-json`, `invalid-yaml`, `invalid-manifest`, `unknown-section`, `invalid-glob`, `schema-mismatch`) targets `main.dclab.yaml` or `main.dclab.json`. In the browser, fatal manifest problems keep the currently open project and bound folder baseline untouched and open `FolderProblemsDialog` with: `"<folderName>" could not be loaded because <manifestFile> is invalid. The current project was kept unchanged.` Non-fatal `unknown-device` migration problems (dropped legacy `builtinProfiles` or device `builtinProperties`) still open the project and surface in `FolderProblemsDialog`.
 
 ### Glob matching (`src/domain/project/glob.ts`)
 

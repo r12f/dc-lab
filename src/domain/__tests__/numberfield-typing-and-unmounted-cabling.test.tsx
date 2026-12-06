@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { newRack, type RackTemplate } from '../rack/types';
@@ -329,7 +329,7 @@ describe('NumberField mid-keystroke keyboard entry & unmounted device exclusion 
       let cableLen = 2;
 
       const render = () => {
-        const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), racks: [rack] });
+        const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), racks: [rack] });
         act(() => {
           root.render(
             <div>
@@ -465,7 +465,7 @@ describe('NumberField mid-keystroke keyboard entry & unmounted device exclusion 
       units: 32,
       sideElements: [newSideElement('sidepod-left', 'sidepod', 'left', { depthMm: 1000, units: 32 })],
     };
-    const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), racks: [shrunkRack] });
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), racks: [shrunkRack] });
 
     const design = newDesign('compute-rack', 'Compute Rack', shrunkRack.id, 'CMP');
     design.placements.push(

@@ -1,4 +1,5 @@
 import { act } from 'react';
+import { emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
 import { bodyX, rackGeometry, unitTopY } from '../../drawing/rack-geometry';
@@ -9,7 +10,6 @@ import { newPlacement } from '../design/placement';
 import { DEVICE_TEMPLATES } from '../device/templates';
 import type { DeviceDefinition } from '../device/types';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { onFace } from '../rack/side-elements';
 import { FakeElement, FakeNode, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 
@@ -32,7 +32,7 @@ function buildRepeatableSwitch(id = 'rep-switch-1ru'): DeviceDefinition {
 describe('Rack Designer Elevation cable routing for repeated placement copies and same-device ports', () => {
   it('routes intra-stack cables between repeated placement copies at each copy unit and widens gutters per copy link', () => {
     const repSw = buildRepeatableSwitch();
-    const lib = new Library(BUILTIN_CATALOG, { ...emptyProject(), devices: [repSw] });
+    const lib = new Library(BUILTIN_CATALOG, { ...emptyProjectWithTestDevices(), devices: [...CATALOG_DEVICE_FIXTURES, repSw] });
     const rack = lib.racks.get('network-42ru-600')!;
     const geo = rackGeometry(rack, 34);
 
@@ -149,7 +149,7 @@ describe('Rack Designer Elevation cable routing for repeated placement copies an
         },
       ],
     };
-    const lib = new Library(BUILTIN_CATALOG, { ...emptyProject(), devices: [repSw, frontOnlyPanel] });
+    const lib = new Library(BUILTIN_CATALOG, { ...emptyProjectWithTestDevices(), devices: [...CATALOG_DEVICE_FIXTURES, repSw, frontOnlyPanel] });
     const rack = lib.racks.get('network-42ru-600')!;
     const rackFront = { ...rack, sideElements: rack.sideElements.filter((e) => onFace(e, 'front')) };
     const rackRear = { ...rack, sideElements: rack.sideElements.filter((e) => onFace(e, 'rear')) };
@@ -287,7 +287,7 @@ describe('Rack Designer Elevation cable routing for repeated placement copies an
       });
     };
 
-    useAppStore.getState().setProject(emptyProject());
+    useAppStore.getState().setProject(emptyProjectWithTestDevices());
     useAppStore.getState().setTab('devices');
 
     act(() => {

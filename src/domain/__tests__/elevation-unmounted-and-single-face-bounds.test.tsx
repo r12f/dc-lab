@@ -1,10 +1,9 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { FakeElement, FakeNode, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { RackElevation, estimateElevationTextWidth } from '../../features/designer/rack-elevation';
@@ -56,7 +55,7 @@ describe('RackElevation unmounted callout card sizing and single-face warning/ca
       });
     };
 
-    useAppStore.getState().setProject(emptyProject());
+    useAppStore.getState().setProject(emptyProjectWithTestDevices());
     useAppStore.getState().setTab('designer');
 
     act(() => {
@@ -351,7 +350,7 @@ describe('RackElevation unmounted callout card sizing and single-face warning/ca
   });
 
   it('expands both unmountedCardW and two-face viewBox when an extra-long unmounted reason exceeds two-face panel width', () => {
-    const baseSwitch = SHIPPED_CATALOG.devices.find(
+    const baseSwitch = CATALOG_DEVICE_FIXTURES.find(
       (d) => d.name === '48x1G RJ45 + 4x100G QSFP28 Management Switch (Busbar)',
     )!;
     expect(baseSwitch).toBeDefined();
@@ -360,7 +359,7 @@ describe('RackElevation unmounted callout card sizing and single-face warning/ca
       id: 'custom-long-mgmt-switch',
       name: '48x1G RJ45 + 4x100G QSFP28 Redundant OOB Management Switch (Busbar)',
     };
-    const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), devices: [longNamedSwitch] });
+    const lib = new Library(SHIPPED_CATALOG, { ...emptyProjectWithTestDevices(), devices: [...CATALOG_DEVICE_FIXTURES, longNamedSwitch] });
     const design = newDesign('power-rack', 'Power Rack', 'power-rack-48ru', 'PWR');
     // Placed at unit 49 of a side-element-free 600mm 48RU rack (`panelsTotalW = 640`), producing a 109-char callout.
     design.placements.push(

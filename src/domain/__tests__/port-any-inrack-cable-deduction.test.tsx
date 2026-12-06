@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { newCable } from '../optics/factory';
@@ -56,7 +56,7 @@ const breakoutAec4x100: CableMedia = {
 
 describe('Port: any (`portRef = ""`) in-rack cable runs deduct wired endpoints from port-attached cables and active power', () => {
   it('deducts all 128 OSFP AEC ports across SW1 and SW2 on a Quantity = 64 Port: any run across designer.right.bom-metrics, CSV export, and layout.right.bom-metrics', () => {
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       variants: [acmeAecSku],
     });
@@ -220,7 +220,7 @@ describe('Port: any (`portRef = ""`) in-rack cable runs deduct wired endpoints f
   });
 
   it('conserves partial runs, mixed port-bound + Port: any runs, and reserves cross-rack-marked ports for DC Layout cross-rack deduction', () => {
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       variants: [acmeAecSku],
     });
@@ -370,7 +370,7 @@ describe('Port: any (`portRef = ""`) in-rack cable runs deduct wired endpoints f
   });
 
   it('handles forward and reversed asymmetric breakout AECs (including busbar/cord split), 2xDR4 dual-leg optics, Repeat > 1 stacks, and non-matching Port: any cables', () => {
-    const baseTray = SHIPPED_CATALOG.devices.find((d) => d.id === 'gpu-tray-1ru-lc-4x800g')!;
+    const baseTray = BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.id === 'gpu-tray-1ru-lc-4x800g')!;
     const repeatableTray: DeviceDefinition = {
       ...baseTray,
       id: 'gpu-tray-rep-osfp',
@@ -399,7 +399,7 @@ describe('Port: any (`portRef = ""`) in-rack cable runs deduct wired endpoints f
       defaultProfileId: undefined,
     };
 
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       devices: [repeatableTray, busbarQsfp28Tray],
       cableMedia: [breakoutAec4x100],

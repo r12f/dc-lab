@@ -8,7 +8,7 @@ Instructions for coding agents working in this repository. Start by reading [spe
 - `src/features/`: feature UI modules (`devices`, `optics`, `items`, `racks`, `designer`, `layout`, `topo`, and `properties`).
 - `src/state/`: Zustand store slices (`project-slice.ts`, `file-slice.ts`, `ui-slice.ts`), undo/redo history, preferences, and store hooks.
 - `src/io/`: project folder gateways (`fs-access-gateway.ts` for Chrome/Edge File System Access API and `fallback-gateway.ts`), file downloads, SVG export, and recent-file tracking.
-- `src/catalog/`: built-in hardware catalog for devices, optics, cables, and rack frames.
+- `src/catalog/`: built-in hardware catalog for optics, cables, and rack frames (devices live in each project's `devices/` folder).
 - `src/app/`, `src/ui/`, `src/drawing/`, `src/theme/`: application shell, shared UI primitives, SVG rack drawing helpers, and theme presets.
 - `examples/`: sample `dc-lab/project@2` YAML folders, including the 512-SU scale benchmark at `examples/rail-32plane-512su-8x100g/`.
 - `spec/`: authoritative system and module specifications indexed by [spec/README.md](spec/README.md).

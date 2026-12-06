@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_CATALOG } from '../../catalog';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { LayoutCanvas } from '../../features/layout/layout-canvas';
 import type { LayoutViewItem } from '../../features/layout/layout-view';
 import type { LayoutEditor } from '../../features/layout/use-layout-editor';
@@ -176,7 +176,7 @@ function expectBoxesDisjointAndInViewBox(boxes: readonly ScreenBox[], svgMarkup:
 }
 
 function makeFixture() {
-  const lib = new Library(BUILTIN_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
   const gpuRack = newDesign('gpu-rack', 'New rack design', 'mgx-48ru', 'R');
   gpuRack.placements.push(
     newPlacement('srv-1', 'gpu-server-8ru-4x800g', 'SRV1', { kind: 'rack', position: 1, face: 'front' }),

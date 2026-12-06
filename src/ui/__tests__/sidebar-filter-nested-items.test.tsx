@@ -1,7 +1,7 @@
 import { act } from 'react';
 import type { Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from '../../domain/__tests__/catalog-fixture';
+import { CATALOG_DEVICE_FIXTURES, SHIPPED_CATALOG } from '../../domain/__tests__/catalog-fixture';
 import { newDesign } from '../../domain/design/factory';
 import { assignTiles } from '../../domain/layout/assign';
 import { addColo } from '../../domain/layout/colos';
@@ -654,13 +654,14 @@ describe('Module sidebars narrow nested sub-items and reject cross-child multi-t
     ]);
     resetStoreFn = () => useAppStore.getState().setProject(emptyProject());
 
-    const sw = SHIPPED_CATALOG.devices.find((d) => d.name === '64x800G OSFP Switch (2PSU)') ?? SHIPPED_CATALOG.devices[0]!;
+    const sw = CATALOG_DEVICE_FIXTURES.find((d) => d.name === '64x800G OSFP Switch (2PSU)') ?? CATALOG_DEVICE_FIXTURES[0]!;
     const optic = SHIPPED_CATALOG.optics[0]!;
     const cable = SHIPPED_CATALOG.cableMedia[0]!;
     const rack = SHIPPED_CATALOG.racks[0]!;
 
     useAppStore.getState().setProject({
       ...emptyProject(),
+      devices: [structuredClone(sw)],
       variants: [
         {
           id: `${sw.id}-item`,

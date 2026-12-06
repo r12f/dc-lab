@@ -1,11 +1,11 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { Library } from '../library/library';
 import { DEVICE_TEMPLATES } from '../device/templates';
 import { withPassThrough } from '../device/ports';
-import { emptyProject, type Project } from '../project/types';
+import { type Project } from '../project/types';
 import { parseOpenedFile, serializeDevice, serializeProject } from '../project/serializer';
 import { parseYamlData } from '../yaml';
 import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
@@ -385,7 +385,7 @@ afterEach(() => {
   projectFiles.directoryOf = origDirectoryOf;
   setCanWriteBackOverride(undefined);
   vi.restoreAllMocks();
-  useAppStore.getState().setProject(emptyProject());
+  useAppStore.getState().setProject(emptyProjectWithTestDevices());
   useAppStore.getState().bindFile(undefined, undefined);
 
   const g = globalThis as Record<string, unknown>;
@@ -399,7 +399,7 @@ afterEach(() => {
 describe('Export device JSON passThroughOf stripping and Topbar Open/Save single-item handle safety', () => {
   it('omits runtime-derived passThroughOf twin port groups from Export device JSON and serializeProject', () => {
     const rawPatchPanel = DEVICE_TEMPLATES.find((t) => t.id === 'patch-panel')!.build('new-patch-panel');
-    const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), devices: [rawPatchPanel] });
+    const lib = new Library(SHIPPED_CATALOG, { ...emptyProjectWithTestDevices(), devices: [...CATALOG_DEVICE_FIXTURES, rawPatchPanel] });
     const resolvedPatchPanel = lib.devices.get('new-patch-panel')!;
 
     // In-memory Library device carries both stored `mpo` and derived `mpo-r` (`passThroughOf: 'mpo'`).
@@ -421,9 +421,7 @@ describe('Export device JSON passThroughOf stripping and Topbar Open/Save single
         <DeviceInspector
           lib={lib}
           device={resolvedPatchPanel}
-          readOnly={false}
           onChange={() => {}}
-          onDuplicate={() => {}}
           onProfileChange={() => {}}
           selectedPorts={new Set()}
           onSelectPorts={() => {}}
@@ -455,7 +453,7 @@ describe('Export device JSON passThroughOf stripping and Topbar Open/Save single
     }
 
     // `serializeProject` also strips derived twins defensively if present on `project.devices`.
-    const projText = serializeProject({ ...emptyProject(), devices: [withPassThrough(rawPatchPanel)] });
+    const projText = serializeProject({ ...emptyProjectWithTestDevices(), devices: [withPassThrough(rawPatchPanel)] });
     const projJson = JSON.parse(projText) as Project;
     expect(projJson.devices[0].ports.map((p) => p.id)).toEqual(['mpo']);
   });
@@ -507,7 +505,7 @@ describe('Export device JSON passThroughOf stripping and Topbar Open/Save single
 
     // 1. Opening a legacy `dc-lab/project@1` file via `Open ▾ -> Open file…` has no bound folder;
     //    `Save` asks for a folder (`projectToFolder`) and binds to that folder.
-    const existingProject: Project = { ...emptyProject('Campus Lab') };
+    const existingProject: Project = { ...emptyProjectWithTestDevices('Campus Lab') };
     projectFiles.openFile = async () => ({
       ref: { name: 'campus-lab.dclab.json', handle: { kind: 'file', name: 'campus-lab.dclab.json' } } as never,
       text: serializeProject(existingProject),

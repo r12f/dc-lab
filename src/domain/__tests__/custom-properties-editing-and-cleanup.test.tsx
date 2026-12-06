@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { create } from 'zustand';
 import { Library } from '../library/library';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 import { createProjectSlice, type ProjectSlice } from '../../state/project-slice';
 import {
   coerce,
@@ -85,6 +85,7 @@ describe('Custom properties choices/defaults editing and orphaned value cleanup'
 
   it('purges stored values across variants, racks, and builtinProperties on removePropertyDef and prunes incompatible values on Type / Choices changes', () => {
     const store = create<ProjectSlice>()((...a) => createProjectSlice(...a));
+    store.getState().setProject(emptyProjectWithTestDevices());
 
     // Create custom switch, custom rack, and vendor item
     const customRack = { ...structuredClone(SHIPPED_CATALOG.racks[0]), id: 'custom-rack', name: 'Custom Rack', properties: { 'property-1': 'StaleRackText' } };

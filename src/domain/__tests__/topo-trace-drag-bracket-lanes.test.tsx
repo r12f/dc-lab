@@ -1,4 +1,5 @@
 import { act } from 'react';
+import { emptyProjectWithTestDevices } from './catalog-fixture';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
@@ -24,7 +25,6 @@ import {
 } from '../layout/topo-trace';
 import type { DcLayout } from '../layout/types';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { TraceView } from '../../features/layout/trace-view';
 import { FakeElement, FakeNode, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 
@@ -253,7 +253,7 @@ function assertNoOverlappingBadges(badges: { text: string; box: BadgeBox }[]): v
 }
 
 function buildDualCableCrossRackFixture() {
-  const lib = new Library(BUILTIN_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG, emptyProjectWithTestDevices());
   let leafDesign: RackDesign = {
     ...newDesign('leaf-rack', 'Leaf Rack', 'network-42ru-600'),
     abbr: 'LR',
@@ -397,7 +397,7 @@ describe('DC Layout Topo tracing bracket lanes & cable-count badges on dragged c
   });
 
   it('keeps multi-hop staggered tier stacks (Spine / Leaf / ToR) free of trunk collisions, box crossings, and badge overlaps, and clamps multi-lane stacks inside viewBox', () => {
-    const lib = new Library(BUILTIN_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG, emptyProjectWithTestDevices());
     const mkSwitchDesign = (id: string, name: string, abbr: string): RackDesign => {
       const base: RackDesign = {
         ...newDesign(id, name, 'network-42ru-600'),
@@ -583,7 +583,7 @@ describe('DC Layout Topo tracing bracket lanes & cable-count badges on dragged c
 
     useTraces.getState().clear();
     useAppStore.getState().setProject({
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       rackDesigns: [leafDesign],
       layouts: [layout],
     });

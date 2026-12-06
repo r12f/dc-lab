@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_CATALOG } from '../../catalog';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import type { InspectorTab } from '../../features/designer/design-inspector';
 import type { DesignEditor } from '../../features/designer/use-design-editor';
 import { paint } from '../../theme/paint';
@@ -41,7 +41,7 @@ const makeFilter = (devices: string[] = [], cables: string[] = []): ViewFilter =
 describe('Rack Designer CablingView port cabled status and run click-select under Cables / Devices filters', () => {
   it('preserves cabled port fill (#cad1dc / #b0d2fd / danger) when cable items or peer devices are hidden', async () => {
     const { CablingView, computeCablingLayout } = await import('../../features/designer/cabling-view');
-    const lib = new Library(BUILTIN_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
     const sw1 = newPlacement('p-1', 'switch-32x100g-qsfp28', 'SW1', { kind: 'rack', position: 1, face: 'front' });
     const sw2 = newPlacement('p-2', 'switch-32x100g-qsfp28', 'SW2', { kind: 'rack', position: 2, face: 'front' });
@@ -137,7 +137,7 @@ describe('Rack Designer CablingView port cabled status and run click-select unde
     // 5. Shipped `examples/rail-32plane-512su-8x100g/` (`T0 Rail-Leaf Rack`):
     //    unchecking `cat6a` keeps all 42 Cat6A-wired RJ45 connectors shaded `#b0d2fd` instead of `fill="none"`.
     const exampleProject = await loadExampleProject();
-    const exampleLib = new Library(BUILTIN_CATALOG, exampleProject);
+    const exampleLib = new Library(BUILTIN_CATALOG_FOR_TESTS, exampleProject);
     const t0Rack = exampleProject.rackDesigns.find((d) => d.abbr === 'T0')!;
     expect(t0Rack).toBeDefined();
 
@@ -442,7 +442,7 @@ describe('Rack Designer CablingView port cabled status and run click-select unde
     const root = createRoot(container as unknown as Element);
 
     try {
-      const lib = new Library(BUILTIN_CATALOG, emptyProject());
+      const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
       const sw1 = newPlacement('p-1', 'switch-32x100g-qsfp28', 'SW1', { kind: 'rack', position: 1, face: 'front' });
       const sw2 = newPlacement('p-2', 'switch-32x100g-qsfp28', 'SW2', { kind: 'rack', position: 2, face: 'front' });
       const sw3 = newPlacement('p-3', 'switch-32x100g-qsfp28', 'SW3', { kind: 'rack', position: 3, face: 'front' });
@@ -597,7 +597,7 @@ describe('Rack Designer CablingView port cabled status and run click-select unde
 
       // D. Shipped `T0 Rail-Leaf Rack` (`examples/rail-32plane-512su-8x100g/`) hover check on `PDU-A mgmt/1`:
       const exampleProject = await loadExampleProject();
-      const exampleLib = new Library(BUILTIN_CATALOG, exampleProject);
+      const exampleLib = new Library(BUILTIN_CATALOG_FOR_TESTS, exampleProject);
       const t0Rack = exampleProject.rackDesigns.find((d) => d.abbr === 'T0')!;
       const pduA = t0Rack.placements.find((p) => p.label === 'PDU-A')!;
 

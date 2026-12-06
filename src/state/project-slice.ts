@@ -2,15 +2,8 @@ import type { StateCreator } from 'zustand';
 import { BUILTIN_CATALOG } from '../catalog';
 import { reconcileDesignPorts } from '../domain/design/cross-rack';
 import { basePlacementId } from '../domain/design/placement';
-import { placedDevice } from '../domain/design/sizing';
 import type { Placement } from '../domain/design/types';
-import {
-  pruneDeviceProfileSettings,
-  pruneGroupSettingsMap,
-  prunePortSettingsMap,
-  validPortGroupCounts,
-  validPortGroups,
-} from '../domain/device/port-settings';
+import { pruneDeviceProfileSettings } from '../domain/device/port-settings';
 import { normalizeDeviceForCategory } from '../domain/device/categories';
 import type { BreakoutProfile, DeviceDefinition, PortSetting } from '../domain/device/types';
 import { GENERIC_SUFFIX, genericVariantId, isGenericVariant, type ItemTarget, type ItemVariant } from '../domain/items/types';
@@ -22,7 +15,7 @@ import type { DcLayout, Facility } from '../domain/layout/types';
 import { Library, type CatalogSet } from '../domain/library/library';
 import { isActiveCable, normalizeCableForType } from '../domain/optics/cable-types';
 import type { CableMedia } from '../domain/optics/types';
-import type { BuiltinProfiles, Project } from '../domain/project/types';
+import type { Project } from '../domain/project/types';
 import {
   LIST_KEY_TO_SECTION,
   newProjectFolder,
@@ -263,18 +256,6 @@ function pruneCatalogSettingRefs(
     return { ...d, breakoutProfiles };
   });
 
-  let builtinProfilesChanged = false;
-  const builtinProfiles: Project['builtinProfiles'] = {};
-  for (const [devId, entry] of Object.entries(project.builtinProfiles)) {
-    const breakoutProfiles = scrubBreakoutProfilesRefs(entry.breakoutProfiles, dropOptic, dropCable);
-    if (breakoutProfiles !== entry.breakoutProfiles) {
-      builtinProfilesChanged = true;
-      builtinProfiles[devId] = { ...entry, breakoutProfiles };
-    } else {
-      builtinProfiles[devId] = entry;
-    }
-  }
-
   let designsChanged = false;
   const rackDesigns = project.rackDesigns.map((d) => {
     let pChanged = false;
@@ -290,11 +271,10 @@ function pruneCatalogSettingRefs(
     return { ...d, placements };
   });
 
-  if (!devicesChanged && !builtinProfilesChanged && !designsChanged) return project;
+  if (!devicesChanged && !designsChanged) return project;
   return {
     ...project,
     ...(devicesChanged ? { devices } : {}),
-    ...(builtinProfilesChanged ? { builtinProfiles } : {}),
     ...(designsChanged ? { rackDesigns } : {}),
   };
 }
@@ -427,43 +407,6 @@ export function cascadeCatalogRemoval(
         return { ...v, specs: Object.keys(restSpecs).length ? restSpecs : undefined };
       });
       if (variantsChanged) nextProject = { ...nextProject, variants };
-    } else if (key === 'devices') {
-      const existingProfiles = nextProject.builtinProfiles[id];
-      if (existingProfiles) {
-        const pruned = pruneDeviceProfileSettings({ ...(restoredBuiltin as DeviceDefinition), ...existingProfiles }, true);
-        if (pruned.breakoutProfiles !== existingProfiles.breakoutProfiles) {
-          nextProject = {
-            ...nextProject,
-            builtinProfiles: {
-              ...nextProject.builtinProfiles,
-              [id]: { ...existingProfiles, breakoutProfiles: pruned.breakoutProfiles },
-            },
-          };
-        }
-      }
-      if (nextProject.rackDesigns.some((d) => d.placements.some((p) => p.deviceId === id))) {
-        const lib = new Library(builtin, nextProject, nextProject.hiddenBuiltins, nextProject.builtinProperties, nextProject.builtinProfiles);
-        let designsChanged = false;
-        const rackDesigns = nextProject.rackDesigns.map((d) => {
-          let pChanged = false;
-          const placements = d.placements.map((p) => {
-            if (p.deviceId !== id) return p;
-            const dev = placedDevice(lib, d, p);
-            if (!dev) return p;
-            const counts = validPortGroupCounts(dev);
-            const groups = validPortGroups(dev);
-            const gs = pruneGroupSettingsMap(p.groupSettings, counts, groups);
-            const ps = prunePortSettingsMap(p.portSettings, counts, groups);
-            if (!gs.changed && !ps.changed) return p;
-            pChanged = true;
-            return { ...p, groupSettings: gs.next, portSettings: ps.next };
-          });
-          if (!pChanged) return d;
-          designsChanged = true;
-          return { ...d, placements };
-        });
-        if (designsChanged) nextProject = { ...nextProject, rackDesigns };
-      }
     }
     return syncLayoutCrossCables(nextProject, undefined, builtin);
   }
@@ -1199,10 +1142,8 @@ export interface ProjectSlice {
   redo(): void;
   upsertPropertyDef(def: PropertyDef): void;
   removePropertyDef(id: string): void;
-  /** Sets a custom property value on a built-in device/rack (stored in the project). */
+  /** Sets a custom property value on a built-in rack/optic/cable (stored in the project). */
   setBuiltinProperty(itemId: string, propertyId: string, value: PropertyValue | undefined): void;
-  /** Saves the breakout profiles of a built-in device (undefined = back to the built-in ones). */
-  setBuiltinProfiles(deviceId: string, profiles: BuiltinProfiles | undefined): void;
 }
 
 export const createProjectSlice: StateCreator<
@@ -1662,21 +1603,4 @@ export const createProjectSlice: StateCreator<
         future: [],
       };
     }),
-  setBuiltinProfiles: (deviceId, profiles) => {
-    set((s) => {
-      const next = { ...s.project.builtinProfiles };
-      if (profiles) {
-        const builtinDev = BUILTIN_CATALOG.devices.find((d) => d.id === deviceId);
-        next[deviceId] = builtinDev
-          ? { ...profiles, breakoutProfiles: pruneDeviceProfileSettings({ ...builtinDev, ...profiles }, true).breakoutProfiles }
-          : profiles;
-      } else delete next[deviceId];
-      return {
-        project: syncLayoutCrossCables({ ...s.project, builtinProfiles: next }),
-        past: pushPast(s.past, s.project),
-        future: [],
-      };
-    });
-    syncSessionTraces(get().project);
-  },
 });

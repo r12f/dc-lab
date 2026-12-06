@@ -1,7 +1,7 @@
 import { act } from 'react';
 import type { Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import type { ItemVariant } from '../items/types';
 import { assignTiles } from '../layout/assign';
 import { buildLayoutDerived } from '../layout/derived';
@@ -11,7 +11,6 @@ import type { DcLayout } from '../layout/types';
 import { Library } from '../library/library';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
-import { emptyProject } from '../project/types';
 
 interface FakeEventInit {
   bubbles?: boolean;
@@ -499,7 +498,7 @@ describe('DC BOM Facility Item vendor SKU pick & Undo/Redo synchronization with 
       specs: { typicalW: 5000, maxW: 7500, weightKg: 620 },
     };
 
-    const sw = SHIPPED_CATALOG.devices.find((d) => d.category === 'switch')!;
+    const sw = CATALOG_DEVICE_FIXTURES.find((d) => d.category === 'switch')!;
     const rackDesign = {
       ...newDesign('d-it', 'IT Rack', 'network-42ru-600'),
       abbr: 'IT',
@@ -507,7 +506,7 @@ describe('DC BOM Facility Item vendor SKU pick & Undo/Redo synchronization with 
     };
 
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       variants: [pduSkuA, pduSkuB],
     });
     const designs = (id: string) => (id === rackDesign.id ? rackDesign : undefined);
@@ -608,7 +607,7 @@ describe('DC BOM Facility Item vendor SKU pick & Undo/Redo synchronization with 
     });
 
     useAppStore.getState().setProject({
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       variants: [pduSku],
       layouts: [layoutInit],
     });

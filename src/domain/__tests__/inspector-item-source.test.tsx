@@ -275,7 +275,6 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
     const virtual = parseVirtual(SAMPLE_TOPOLOGY);
     const hw = topoHardware(lib, virtual);
 
-    const builtinDev = SHIPPED_CATALOG.devices[0]!;
     const builtinRack = SHIPPED_CATALOG.racks[0]!;
     const builtinOptic = SHIPPED_CATALOG.optics[0]!;
     const builtinCable = SHIPPED_CATALOG.cableMedia[0]!;
@@ -287,9 +286,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
           <DeviceInspector
             lib={lib}
             device={lib.devices.get(devLoaded.id)!}
-            readOnly={false}
             onChange={() => {}}
-            onDuplicate={() => {}}
             onProfileChange={() => {}}
             selectedPorts={new Set()}
             onSelectPorts={() => {}}
@@ -451,9 +448,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
           <DeviceInspector
             lib={lib}
             device={lib.devices.get(devNew.id)!}
-            readOnly={false}
             onChange={() => {}}
-            onDuplicate={() => {}}
             onProfileChange={() => {}}
             selectedPorts={new Set()}
             onSelectPorts={() => {}}
@@ -572,23 +567,6 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
     expect(
       extractSourceLines(
         renderToStaticMarkup(
-          <DeviceInspector
-            lib={lib}
-            device={lib.devices.get(builtinDev.id)!}
-            readOnly
-            onChange={() => {}}
-            onDuplicate={() => {}}
-            onProfileChange={() => {}}
-            selectedPorts={new Set()}
-            onSelectPorts={() => {}}
-          />,
-        ),
-      ),
-    ).toEqual(['Source: Built-in']);
-
-    expect(
-      extractSourceLines(
-        renderToStaticMarkup(
           <RackInspector
             lib={lib}
             variants={noopVariantCommands}
@@ -635,7 +613,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
             items={<div>Generic Editor</div>}
             itemCount={1}
             itemSelected
-            selectedItemId={genericVariantId(builtinDev.id)}
+            selectedItemId={genericVariantId(builtinRack.id)}
             selectedItemBuiltin
             onLeaveItem={() => {}}
           >
@@ -690,9 +668,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
             <DeviceInspector
               lib={lib}
               device={lib.devices.get(devLoaded.id)!}
-              readOnly={false}
               onChange={() => {}}
-              onDuplicate={() => {}}
               onProfileChange={() => {}}
               selectedPorts={new Set()}
               onSelectPorts={() => {}}
@@ -769,15 +745,14 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
       expect(
         extractSourceLines(
           renderToStaticMarkup(
-            <DeviceInspector
+            <RackInspector
               lib={lib}
-              device={lib.devices.get(builtinDev.id)!}
+              variants={noopVariantCommands}
+              rack={lib.racks.get(builtinRack.id)!}
               readOnly
               onChange={() => {}}
               onDuplicate={() => {}}
-              onProfileChange={() => {}}
-              selectedPorts={new Set()}
-              onSelectPorts={() => {}}
+              onSelectElement={() => {}}
             />,
           ),
         ),
@@ -1151,15 +1126,15 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
     ]);
 
     // 5. `ownerSection` disambiguates synthesized Generic items when two catalog sections share the same base ID:
-    const sharedId = SHIPPED_CATALOG.devices[0]!.id;
-    const rackSameId = { ...newRack(sharedId), name: 'Custom Same-ID Rack' };
+    const sharedId = SHIPPED_CATALOG.racks[0]!.id;
+    const devSameId = { ...newDevice(sharedId), name: 'Custom Same-ID Device' };
     const sharedDir = memoryDir({
       [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Shared ID Folder',
-        rack_frames: [{ schema: SECTION_SCHEMAS.rack_frames, path: 'rack_frames/*.json' }],
+        devices: [{ schema: SECTION_SCHEMAS.devices, path: 'devices/*.json' }],
       }),
-      'rack_frames/custom.json': jsonText([serializeFolderItem('rack_frames', rackSameId)]),
+      'devices/custom.json': jsonText([serializeFolderItem('devices', devSameId)]),
     });
     const sharedLoaded = await loadProjectFolder(sharedDir);
     expect(sharedLoaded.problems).toEqual([]);
@@ -1170,10 +1145,10 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
       savedProject: sharedLoaded.project,
     });
     expect(
-      selectItemSource(useAppStore.getState(), 'items', genericVariantId(sharedId), undefined, 'devices'),
+      selectItemSource(useAppStore.getState(), 'items', genericVariantId(sharedId), undefined, 'rack_frames'),
     ).toBe('Built-in');
     expect(
-      selectItemSource(useAppStore.getState(), 'items', genericVariantId(sharedId), undefined, 'rack_frames'),
-    ).toBe('rack_frames/custom.json');
+      selectItemSource(useAppStore.getState(), 'items', genericVariantId(sharedId), undefined, 'devices'),
+    ).toBe('devices/custom.json');
   });
 });

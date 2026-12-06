@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { planCable } from '../design/cable-assign';
@@ -18,10 +17,10 @@ import type { DcLayout } from '../layout/types';
 import { computeCablingLayout } from '../../features/designer/cabling-view';
 import { useAppStore } from '../../state/store';
 
-const lib = new Library(SHIPPED_CATALOG, emptyProject());
+const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
 
 afterEach(() => {
-  useAppStore.getState().setProject(emptyProject());
+  useAppStore.getState().setProject(emptyProjectWithTestDevices());
 });
 
 describe('Rack Designer port optic/speed changes vs cross-rack marks & in-rack cable checks', () => {
@@ -66,7 +65,7 @@ describe('Rack Designer port optic/speed changes vs cross-rack marks & in-rack c
     };
 
     useAppStore.getState().setProject({
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       rackDesigns: [torRack, peerRack],
       layouts: [wiredLayout],
     });

@@ -1,6 +1,6 @@
 import { act, type ReactElement } from 'react';
+import { emptyProjectWithTestDevices } from './catalog-fixture';
 import { afterEach, describe, expect, it } from 'vitest';
-import { emptyProject } from '../project/types';
 
 interface FakeDomEvent {
   type: string;
@@ -680,7 +680,7 @@ describe('Rack Designer Cabling view and Cables selection Duplicate/Delete isola
     const prevSelected = prevState.selected;
 
     try {
-      useAppStore.getState().setProject(emptyProject());
+      useAppStore.getState().setProject(emptyProjectWithTestDevices());
       const root = createRoot(container as unknown as Element);
       unmountActiveRoot = async () => {
         act(() => {
@@ -941,7 +941,7 @@ describe('Rack Designer Cabling view and Cables selection Duplicate/Delete isola
     const prevSelected = prevState.selected;
 
     try {
-      useAppStore.getState().setProject(emptyProject());
+      useAppStore.getState().setProject(emptyProjectWithTestDevices());
       const root = createRoot(container as unknown as Element);
       unmountActiveRoot = async () => {
         act(() => {
@@ -1063,7 +1063,7 @@ describe('Rack Designer Cabling view and Cables selection Duplicate/Delete isola
     const prevSelected = prevState.selected;
 
     try {
-      useAppStore.getState().setProject(emptyProject());
+      useAppStore.getState().setProject(emptyProjectWithTestDevices());
       const root = createRoot(container as unknown as Element);
       unmountActiveRoot = async () => {
         act(() => {

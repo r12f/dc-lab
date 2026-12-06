@@ -50,8 +50,8 @@ Schema ID: `dc-lab/device@1` (stored in project section `devices`; see [`spec/pr
 
 | field | type | required | default | meaning |
 |---|---|---|---|---|
-| `schema` | `'dc-lab/device@1'` | no | `'dc-lab/device@1'` | Schema identifier (file-level in multi-item project files; present on standalone exports and built-in catalog JSON) |
-| `id` | `string` | yes | — | Unique lowercase kebab-case identifier across built-in and project devices |
+| `schema` | `'dc-lab/device@1'` | no | `'dc-lab/device@1'` | Schema identifier (file-level in multi-item project files; present on standalone exports) |
+| `id` | `string` | yes | — | Unique lowercase kebab-case identifier across project devices |
 | `name` | `string` | yes | `'New device'` | Display name of the item type |
 | `category` | `DeviceCategory` | yes | `'switch'` | One of 18 categories (see Category traits below) |
 | `height` | `{ units: number, system: 'RU' \| 'OU' }` | yes | `{ units: 1, system: 'RU' }` | Chassis height (`RU` = 44.45 mm, `OU` = 48 mm); `0` = zero-U (only when `allowsZeroU` or `facility`) |
@@ -176,37 +176,38 @@ Schema ID: `dc-lab/device@1` (stored in project section `devices`; see [`spec/pr
    - Cage optics must pass `opticFitsCage`: `moduleFits(group.formFactor, optic.formFactor)` **and** `heatSinkOf(group) === heatSinkOf(optic)` (unset defaults to `RHS`).
    - **Module Type** (`moduleType`) folds reach variants (`2xDR4+`, `2xDR4 LPO` → `2xDR4`; `DR4-2` → `DR4`; `PSM4` ↔ `DR4`, displayed as `PSM4` on `<= 100G` ports and `DR4` above). Auto-pick (`pickOptic`) chooses a module of that type at the mode's total speed (preferring plain pluggable module over pigtail/LPO and exact reach match), falling back to the fastest compatible module of that type `<= group.speedGbps`.
    - When a reach is chosen with no matching catalog optic (`missingModule`), the port setting editor prints `"No <reach> module for <formFactor> at <mode> in the catalog."` or `"No module in the catalog fits <formFactor> at <mode>."`.
-8. **Built-in devices and profiles**:
-   - Built-in devices are read-only and non-deletable (`"Built-in items cannot be deleted"`), except their `breakoutProfiles` and `defaultProfileId` can be edited per project (`project.builtinProfiles[deviceId]`) and reset with `"Reset to built-in profiles"`.
+8. **Project-owned devices and default profiles**:
+   - All devices are project-owned (`BUILTIN_CATALOG.devices = []`) and directly editable and deletable in the Devices module. Child `Generic` items remain locked against duplication and deletion.
    - Every device always has a default profile (`withDefaultProfile`); the default profile cannot be deleted until another profile is made default.
-9. **Legacy migrations** (`migrateDevice`):
+9. **Legacy migrations** (`migrateDevice`, `normalizeProjectWithReport`):
    - `resizable` → `repeatable` (stripped for `sidepod-patch-panel`, `dc-pdu`, and `0U`).
    - Legacy `connector` → `formFactor`, `gender` → `cableGender`, `QSFP-DD800` → `QSFP-DD`, `DR` → `DR1`, `2xDR4-2` → `2xDR4+`, DAC optics → `reach: 'DAC'` + cable.
    - Matching front/rear `patch-panel` port groups auto-merge into single `passThrough` groups (`mergePassThroughGroups`), and persisted `passThroughOf` twins are stripped.
    - Profile `cableId` fields are dropped on load.
+   - Legacy `builtinProfiles` and device-keyed `builtinProperties` fold into matching project devices (and their `Generic` items) on load, and drop with an `unknown-device` problem when the device is absent.
 
 ## UI
 
-- `devices.left.header` — Title `"Devices"`, **+ New** template picker (`NewDeviceMenu`: 15 templates — Switch, CPO switch, NPO switch, Server, Vertical PDU (0U), Horizontal PDU (1U), Patch / Fiber Housing, Optical circuit switch, Power shelf, Storage, Blanking panel, Stiffener, Brush panel, Empty (Reserved), Blank), Duplicate (`⧉`), and Delete (`✕`, disabled on built-in devices and Generic items).
+- `devices.left.header` — Title `"Devices"`, **+ New** template picker (`NewDeviceMenu`: 15 templates — Switch, CPO switch, NPO switch, Server, Vertical PDU (0U), Horizontal PDU (1U), Patch / Fiber Housing, Optical circuit switch, Power shelf, Storage, Blanking panel, Stiffener, Brush panel, Empty (Reserved), Blank), Duplicate (`⧉`), and Delete (`✕`, disabled on `Generic` items).
 - `devices.left.filter` — Filter input matching name, id, category keywords, and nested vendor item vendor/model, plus Expand all / Collapse all icon buttons.
-- `devices.left.tree` — Tree **Category folder → Item type → Item** (fillers share the `Misc` folder; `dc-pdu` shares `PDU`). Switches sort by `dataBandwidthGbps` descending (ties by name); other categories sort alphabetically. Height badge (`1RU`, `0U`) adds `*` for project-owned devices.
+- `devices.left.tree` — Tree **Category folder → Item type → Item** (fillers share the `Misc` folder; `dc-pdu` shares `PDU`). Switches sort by `dataBandwidthGbps` descending (ties by name); other categories sort alphabetically. Height badge shows `1RU`, `0U`, etc.
 - `devices.left.rail` / `devices.right.rail` — Collapsible pane rails (`«` / `»`).
 - `devices.canvas.toolbar` — Device title, hint `"Click a port; Ctrl/Shift-click to multi-select"`, `Export SVG`, zoom (`−`, `%`, `+`), and maximize (`⤢`).
 - `devices.canvas.viewport` — Interactive SVG drawing chosen by `drawingStrategyFor`: filler panels (`FillerDrawing`), 0U vertical PDUs (`PduDrawing` with phase-colored banks), or front/rear faceplates (`RackDeviceDrawing`). Clicking ports toggles selection; Ctrl/Cmd/Shift-click multi-selects. Selecting a vendor item previews its `specs` overrides on the drawing (`withItemSpecs`).
 - `devices.right.tabs` — `Item type` | `Items (n)` tabs (`ItemTabs`); opening an item switches to `Items (n)` and leaving returns to the item type.
-- `devices.right.source` — Shared read-only `Source:` file indicator (project file path, `(new)`, `Built-in`, or `Not saved yet`).
+- `devices.right.source` — Shared read-only `Source:` file indicator (project file path, `(new)`, or `Not saved yet`).
 - `devices.right.items` — Vendor SKU list (`ItemsSection`) or selected SKU editor (`ItemVariantEditor` with Vendor, Model / Vendor PN, Power & weight overrides, and Custom properties). See [`items.md`](items.md).
 - `devices.right.general` — `General` section: read-only `Id`, `Name`, `Category`, `Height` + `Unit`, `Repeatable` checkbox with `InfoTip` (shown only when `canBeRepeatable`), `Depth (mm)`, `Weight (kg)`, `Typical W`, `Max W`, conditional `Cooling capacity kW` + `Pump power W` (`cdu`/`chiller`), and conditional `Supply capacity W` (`suppliesPower`). Validation warnings render at the top of the inspector (`WarningList`).
 - `devices.right.power-input` — `Power input` section: `+ PSUs` / `Remove PSUs` (`PSUs`, `Inlet`, `Rated W`, `Arrangement`: `Split left / right` or `One row`), plus `+ PDU input` / `Remove PDU input` (`Phases`, `Voltage V`, `Input A`, `Input plug`) when `category === 'pdu'`.
 - `devices.right.port-groups` — `Port groups` section (`+ Group`): collapsible card per non-derived group editing Label, Role, Form factor, Count, Speed G, Face, Rows, Lanes, Empty cells (`holes`), Port order (`fill` + `bottomUp`), Ports per number (`subPorts`), First number, Face row, Pass-through (`rearId`, `rearLabel`, `rearCableGender`), Mirrored left to right (`rightToLeft`), Port numbers in fill order (`portNumbers`), conditional Heat sink (cages), Breakout modes, Takes cable connector (`cableGender`, multi-fiber), Connectors per port + Connector layout (fiber), Optical engine + Supported reaches (fiber), and Bank / Phase / Breaker A (`outlet`).
-- `devices.right.breakout-profiles` — `Breakout profiles` section (`+ Profile`, editable even on built-in devices with `Reset to built-in profiles`): profile picker, `Make default`, `Profile name`, selected-ports editor (`PortSettingFields` with `profile={true}` — no cable or DAC/AEC/AOC reach; `Select whole group` and `Clear overrides`; missing-port orphan cleanup), `Group defaults` accordion, `ProfileOverridesList`, and `Delete profile` (blocked on the default profile). Bottom includes `Export device JSON` (bundling child variants, effective custom properties, and referenced `propertyDefs`, without derived `passThroughOf` twins).
+- `devices.right.breakout-profiles` — `Breakout profiles` section (`+ Profile`): profile picker, `Make default`, `Profile name`, selected-ports editor (`PortSettingFields` with `profile={true}` — no cable or DAC/AEC/AOC reach; `Select whole group` and `Clear overrides`; missing-port orphan cleanup), `Group defaults` accordion, `ProfileOverridesList`, and `Delete profile` (blocked on the default profile). Bottom includes `Export device JSON` (bundling child variants, effective custom properties, and referenced `propertyDefs`, without derived `passThroughOf` twins).
 
 ## Decisions
 
 - **Category traits registry instead of hardcoded category checks** — Keeps rack mounting, power supply, busbar exclusion, cooling, and filler logic decoupled from specific category IDs ([`#57`](https://github.com/r12f/dc-lab/pull/57), [`#194`](https://github.com/r12f/dc-lab/pull/194)).
 - **Derived pass-through twins (`withPassThrough`)** — Only the front port group is persisted; the rear mirrored group is synthesized in `Library` and stripped on export/save so front/rear grids cannot drift while preserving stable rear port refs ([`#41`](https://github.com/r12f/dc-lab/pull/41), [`#67`](https://github.com/r12f/dc-lab/pull/67)).
 - **Multi-fiber-only `cableGender`** — Gender expresses what cable plug the port *accepts* and is gated strictly to MPO/MTP/MMC connectors so simplex/duplex fiber ports stay genderless ([`#197`](https://github.com/r12f/dc-lab/pull/197)).
-- **Editable breakout profiles on built-in devices** — Stored in `project.builtinProfiles` rather than requiring users to fork built-in hardware definitions; orphaned profile/port overrides prune automatically on port-group edits ([`#50`](https://github.com/r12f/dc-lab/pull/50), [`#73`](https://github.com/r12f/dc-lab/pull/73), [`#89`](https://github.com/r12f/dc-lab/pull/89)).
+- **Project-owned devices with automatic profile pruning** — All devices live in the project's `devices/` files and store their own `breakoutProfiles`; orphaned profile/port overrides prune automatically on port-group edits ([`#50`](https://github.com/r12f/dc-lab/pull/50), [`#73`](https://github.com/r12f/dc-lab/pull/73), [`#89`](https://github.com/r12f/dc-lab/pull/89)).
 - **Repeatable restricted to rail-mounted devices** — `canBeRepeatable` excludes `sideOnly`, `facility`, and `0U` devices, preventing invalid copy stacking in side slots ([`#90`](https://github.com/r12f/dc-lab/pull/90), [`#194`](https://github.com/r12f/dc-lab/pull/194)).
 - **InfoTip for Repeatable** — Replaced verbose inline prose with a hover/focus tooltip to keep the `General` form compact ([`#9`](https://github.com/r12f/dc-lab/pull/9)).
 

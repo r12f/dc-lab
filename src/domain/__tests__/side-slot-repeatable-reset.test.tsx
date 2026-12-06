@@ -1,10 +1,9 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { FakeElement, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { normalizeProject } from '../project/serializer';
 import { canBeRepeatable, isRepeatable, normalizeDeviceForCategory } from '../device/categories';
 import type { DeviceDefinition } from '../device/types';
@@ -92,8 +91,8 @@ describe('Side-slot repeatable placement & side-only / 0U device repeatability i
     expect(zeroUHtml).not.toContain('Repeatable');
 
     // Vertical 0U PDU and room-level facility PDU also never offer Repeatable
-    const vPdu = SHIPPED_CATALOG.devices.find((d) => d.id === 'pdu-vertical-3ph')!;
-    const dcPdu = SHIPPED_CATALOG.devices.find((d) => d.id === 'dc-pdu-floor')!;
+    const vPdu = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'pdu-vertical-3ph')!;
+    const dcPdu = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'dc-pdu-floor')!;
     expect(isRepeatable({ ...vPdu, repeatable: true })).toBe(false);
     expect(isRepeatable({ ...dcPdu, height: { units: 2, system: 'RU' }, repeatable: true })).toBe(false);
     expect(renderToStaticMarkup(<DeviceGeneralForm device={vPdu} onChange={() => {}} />)).not.toContain('Repeatable');
@@ -101,8 +100,8 @@ describe('Side-slot repeatable placement & side-only / 0U device repeatability i
 
     // DevicePalette never displays `×n` badge for side-only or 0U devices even if raw JSON carried `repeatable: true`
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
-      devices: [
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, 
         { ...rack2ru, id: 'raw-spp', name: 'Raw Sidepod Panel', category: 'sidepod-patch-panel', repeatable: true },
         { ...rack2ru, id: 'raw-0u', name: 'Raw 0U Panel', height: { units: 0, system: 'RU' }, repeatable: true },
       ],
@@ -149,8 +148,8 @@ describe('Side-slot repeatable placement & side-only / 0U device repeatability i
     });
 
     useAppStore.getState().setProject({
-      ...emptyProject(),
-      devices: [patchPanel],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, patchPanel],
       rackDesigns: [design],
     });
     useAppStore.getState().select('designer', design.id);
@@ -254,7 +253,7 @@ describe('Side-slot repeatable placement & side-only / 0U device repeatability i
       });
     };
 
-    const baseServer = SHIPPED_CATALOG.devices.find((d) => d.id === 'gpu-tray-1ru-lc-4x800g')!;
+    const baseServer = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'gpu-tray-1ru-lc-4x800g')!;
     const osfpGroupId = baseServer.ports.find((g) => g.formFactor === 'OSFP')!.id;
     const repeatableTray: DeviceDefinition = {
       ...baseServer,
@@ -296,8 +295,8 @@ describe('Side-slot repeatable placement & side-only / 0U device repeatability i
     ];
 
     useAppStore.getState().setProject({
-      ...emptyProject(),
-      devices: [repeatableTray],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, repeatableTray],
       rackDesigns: [design],
     });
     useAppStore.getState().select('designer', design.id);
@@ -401,7 +400,7 @@ describe('Side-slot repeatable placement & side-only / 0U device repeatability i
         },
       ],
     });
-    const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), devices: [patchPanel] });
+    const lib = new Library(SHIPPED_CATALOG, { ...emptyProjectWithTestDevices(), devices: [...CATALOG_DEVICE_FIXTURES, patchPanel] });
     const rack = lib.racks.get('network-48ru-600-sidepods')!;
     const design = newDesign('d-stale', 'Stale Side Repeat', rack.id, 'SSR');
     const staleSide = {

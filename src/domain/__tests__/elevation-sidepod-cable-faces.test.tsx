@@ -1,10 +1,9 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { FakeElement, FakeNode, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { DEVICE_TEMPLATES } from '../device/templates';
 import type { DeviceDefinition, PortFace } from '../device/types';
 import { newDesign } from '../design/factory';
@@ -58,7 +57,7 @@ describe('Rack Designer Elevation cable face routing for sidepod (`faces: both`)
       });
     };
 
-    useAppStore.getState().setProject(emptyProject());
+    useAppStore.getState().setProject(emptyProjectWithTestDevices());
     useAppStore.getState().setTab('devices');
 
     act(() => {
@@ -523,8 +522,8 @@ describe('Rack Designer Elevation cable face routing for sidepod (`faces: both`)
     };
 
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
-      devices: [passThroughSidepodPanel, symmetricSidepodPanel, rearOnlySidepodPanel],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, passThroughSidepodPanel, symmetricSidepodPanel, rearOnlySidepodPanel],
       racks: [multiSlotSidepodRack],
     });
     const rack = lib.racks.get(multiSlotSidepodRack.id)!;
@@ -733,8 +732,8 @@ describe('Rack Designer Elevation cable face routing for sidepod (`faces: both`)
       ports: [{ ...symmetricSidepodPanel.ports[0]!, count: 16 }],
     };
     const libGutter = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
-      devices: [highDensitySym],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, highDensitySym],
       racks: [multiSlotSidepodRack],
     });
     const dGutter = newDesign('d-gutter-pods', 'Gutter Sidepods', rack.id);

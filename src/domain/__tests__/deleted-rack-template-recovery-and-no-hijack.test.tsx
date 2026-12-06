@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { create } from 'zustand';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 import { Library } from '../library/library';
 import { newRack } from '../rack/types';
 import { uniqueId } from '../ids';
@@ -56,6 +56,7 @@ function makeNoopEditor(onSetTemplate?: (templateId: string) => void): DesignEdi
 describe('Custom Rack template deletion consistency, non-hijacking + New IDs, and Rack template recovery', () => {
   it('preserves DC Layout footprint, excludes unmounted placements from BOM/power, surfaces missing-template warnings, prevents new-rack hijack, and recovers cleanly on template switch', () => {
     const store = create<ProjectSlice>()((...a) => createProjectSlice(...a));
+    store.getState().setProject(emptyProjectWithTestDevices());
 
     // 1. Create custom 900 mm (1.5-tile) 48RU rack template with default id 'new-rack':
     const acmeWideRack = {

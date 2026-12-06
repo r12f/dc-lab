@@ -1,4 +1,5 @@
 import { renderToStaticMarkup } from 'react-dom/server';
+import { emptyProjectWithTestDevices } from './catalog-fixture';
 import { describe, expect, it } from 'vitest';
 import { create } from 'zustand';
 import { BUILTIN_CATALOG } from '../../catalog';
@@ -19,10 +20,9 @@ import { computeDcMetrics } from '../layout/metrics';
 import { moveAssignments, relabelAssignment, updateRows } from '../layout/move';
 import type { DcLayout } from '../layout/types';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 
 function makeLib() {
-  return new Library(BUILTIN_CATALOG, emptyProject());
+  return new Library(BUILTIN_CATALOG, emptyProjectWithTestDevices());
 }
 
 const noopEditor = {
@@ -433,7 +433,7 @@ describe('DC Layout non-empty & unique Row names and Rack labels', () => {
         'leaf',
       ).layout;
 
-      const proj = emptyProject('UI Test Project');
+      const proj = emptyProjectWithTestDevices('UI Test Project');
       proj.rackDesigns.push(leaf);
       proj.layouts.push(initialLayout);
       useTestStore.getState().setProject(proj);
@@ -549,7 +549,7 @@ describe('DC Layout non-empty & unique Row names and Rack labels', () => {
       await act(async () => {
         root.unmount();
       });
-      useTestStore.getState().setProject(emptyProject());
+      useTestStore.getState().setProject(emptyProjectWithTestDevices());
       if (prevWin === undefined) delete g.window;
       else g.window = prevWin;
       if (prevDoc === undefined) delete g.document;

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { create } from 'zustand';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 import { Library } from '../library/library';
-import { emptyProject, type Project } from '../project/types';
+import { type Project } from '../project/types';
 import { slugify, uniqueId } from '../ids';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
@@ -32,6 +32,7 @@ const TOPO_YAML = setLinkField(
 describe('Deleting a vendor Item scrubs itemId and bomItems references across Rack BOM, DC BOM, and Topo BOM', () => {
   it('removes dangling references on remove("variants", id) so re-adding + Item reuses the ID without hijacking BOMs', () => {
     const useStore = create<ProjectSlice>()((...a) => createProjectSlice(...a));
+    useStore.getState().setProject(emptyProjectWithTestDevices());
     const makeLib = () => new Library(SHIPPED_CATALOG, useStore.getState().project);
 
     // 1. Add custom vendor items using the exact ID generator as useItemVariants.add
@@ -199,8 +200,9 @@ describe('Deleting a vendor Item scrubs itemId and bomItems references across Ra
 
   it('prunes pre-existing dangling variant IDs on setProject so loaded files cannot hijack future + Item additions', () => {
     const useStore = create<ProjectSlice>()((...a) => createProjectSlice(...a));
+    useStore.getState().setProject(emptyProjectWithTestDevices());
     const dirtyProject: Project = {
-      ...emptyProject('Loaded Project'),
+      ...emptyProjectWithTestDevices('Loaded Project'),
       rackDesigns: [
         {
           ...newDesign('r1', 'Rack 1', 'network-48ru-600', 'R1'),

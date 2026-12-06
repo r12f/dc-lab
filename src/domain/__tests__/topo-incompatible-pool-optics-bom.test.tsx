@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { DEVICE_TEMPLATES } from '../device/templates';
 import { Library } from '../library/library';
 import { newOptic } from '../optics/factory';
@@ -71,7 +71,7 @@ describe('Topo Builder Estimated BOM, Link BOM, and CSV exports on incompatible 
       fiberConnector: 'MPO-16',
       powerW: 16,
     };
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       optics: [customOptic],
     });
@@ -278,7 +278,7 @@ topo:
       },
     ];
 
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       devices: [cpo],
     });

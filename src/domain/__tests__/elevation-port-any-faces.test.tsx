@@ -1,10 +1,9 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { FakeElement, FakeNode, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { DEVICE_TEMPLATES } from '../device/templates';
 import type { DeviceDefinition, PortFace } from '../device/types';
 import { newDesign } from '../design/factory';
@@ -56,7 +55,7 @@ describe('Rack Designer Elevation cable face routing for unbound (`Port: any`) e
       });
     };
 
-    useAppStore.getState().setProject(emptyProject());
+    useAppStore.getState().setProject(emptyProjectWithTestDevices());
     useAppStore.getState().setTab('designer');
 
     act(() => {
@@ -410,8 +409,8 @@ describe('Rack Designer Elevation cable face routing for unbound (`Port: any`) e
     };
 
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
-      devices: [dualFaceMgmtServer, onePortTray],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, dualFaceMgmtServer, onePortTray],
     });
     const rack = lib.racks.get('network-42ru-600')!;
     const rackFront = { ...rack, sideElements: rack.sideElements.filter((e) => onFace(e, 'front')) };

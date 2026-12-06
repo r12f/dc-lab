@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { effectiveLengthM } from '../design/cabling';
@@ -21,7 +21,7 @@ import { CrossCablingPanel } from '../../features/layout/cross-cabling-panel';
 import { DcSummaryPanel } from '../../features/layout/dc-summary-panel';
 import { paint } from '../../theme/paint';
 
-const lib = new Library(SHIPPED_CATALOG, emptyProject());
+const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
 describe('Cable maxLengthM enforcement in Rack Designer and DC Layout', () => {
   it('flags in-rack runs whose estimated or manual length exceeds maxLengthM and clears when within reach', () => {
@@ -172,8 +172,8 @@ describe('Cable maxLengthM enforcement in Rack Designer and DC Layout', () => {
   });
 
   it('flags in-rack and cross-rack fiber runs exceeding optical transceiver, pigtail, or CPO/NPO reachM and clears when within reach', () => {
-    const mmf12 = SHIPPED_CATALOG.cableMedia.find((c) => c.id === 'mpo12-mmf')!;
-    const srOptic = SHIPPED_CATALOG.optics.find((o) => o.id === 'osfp-800g-2xsr4-ihs')!;
+    const mmf12 = BUILTIN_CATALOG_FOR_TESTS.cableMedia.find((c) => c.id === 'mpo12-mmf')!;
+    const srOptic = BUILTIN_CATALOG_FOR_TESTS.optics.find((o) => o.id === 'osfp-800g-2xsr4-ihs')!;
     expect(srOptic.reachM).toBe(50);
 
     // 1. In-rack: 800G OSFP 2xSR4 RHS (`reachM: 50`) wired over manual `120 m` MMF patch -> flags reach problem!
@@ -270,7 +270,7 @@ describe('Cable maxLengthM enforcement in Rack Designer and DC Layout', () => {
     ).toContain(expectedCrossWarn);
 
     // Switching the ports to single-mode `2xDR4+` (`reachM: 2000` m) with `mpo12-smf` clears all cross-rack reach warnings!
-    const drOptic = SHIPPED_CATALOG.optics.find((o) => o.id === 'osfp-800g-2xdr4-ihs')!;
+    const drOptic = BUILTIN_CATALOG_FOR_TESTS.optics.find((o) => o.id === 'osfp-800g-2xdr4-ihs')!;
     const drDesign: RackDesign = {
       ...okDesign,
       placements: okDesign.placements.map((p) => ({

@@ -30,8 +30,8 @@ import { traceTopology } from '../layout/topo-trace';
 import type { DcLayout } from '../layout/types';
 import { Library } from '../library/library';
 import type { CableMedia } from '../optics/types';
-import { emptyProject, type Project } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { type Project } from '../project/types';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 
 const noopEditor = {
   addRow: () => undefined,
@@ -143,7 +143,7 @@ describe('cross-rack cable connector-count bounds and swapped asymmetric cable e
     };
 
     const initialProject: Project = {
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       cableMedia: [customHarness],
       rackDesigns: [ocsRack],
       layouts: [baseLayout],
@@ -287,7 +287,7 @@ describe('cross-rack cable connector-count bounds and swapped asymmetric cable e
     };
 
     const store = makeStore({
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       cableMedia: [customBreakout],
       rackDesigns: [ocsRack],
       layouts: [wiredLayout],
@@ -387,7 +387,7 @@ describe('cross-rack cable connector-count bounds and swapped asymmetric cable e
     };
 
     const initProject: Project = {
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       cableMedia: [customBreakoutAec],
       rackDesigns: [switchRack, busbarRack, powerSidecar, cduSidecar],
       layouts: [baseLayout],
@@ -556,7 +556,7 @@ describe('cross-rack cable connector-count bounds and swapped asymmetric cable e
     };
 
     const leaf400Device = {
-      ...structuredClone(SHIPPED_CATALOG.devices.find((d) => d.id === 'switch-64x800g-osfp')!),
+      ...structuredClone(CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'switch-64x800g-osfp')!),
       id: 'switch-4x400g-osfp-custom',
       name: '4x400G OSFP Leaf Switch',
       ports: [
@@ -615,8 +615,8 @@ describe('cross-rack cable connector-count bounds and swapped asymmetric cable e
     };
 
     const forwardProject: Project = {
-      ...emptyProject(),
-      devices: [leaf400Device],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, leaf400Device],
       cableMedia: [speedBreakoutAec],
       rackDesigns: [sw800Rack, leafRack],
       layouts: [layout],

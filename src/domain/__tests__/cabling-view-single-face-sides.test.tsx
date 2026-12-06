@@ -1,10 +1,9 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { FakeElement, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import type { DeviceDefinition, PortFace } from '../device/types';
 import type { RackTemplate } from '../rack/types';
 import { newSideElement } from '../rack/side-elements';
@@ -200,8 +199,8 @@ describe('Rack Designer Cabling view single-face side-element (`Front only` / `R
   it('places Front-only 0U strips and pass-through sidepods on FRONT and Rear-only sidepods on REAR without phantom cards or cross-face detours', () => {
     const rack = buildSingleFaceSideRack();
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
-      devices: [acmeRearOobPanel, acmePassThroughPanel],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, acmeRearOobPanel, acmePassThroughPanel],
       racks: [rack],
     });
 
@@ -389,8 +388,8 @@ describe('Rack Designer Cabling view single-face side-element (`Front only` / `R
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const lib = new Library(SHIPPED_CATALOG, {
-        ...emptyProject(),
-        devices: [acmeRearOobPanel, zeroUPassThroughPatch, oneRuPatchPanel],
+        ...emptyProjectWithTestDevices(),
+        devices: [...CATALOG_DEVICE_FIXTURES, acmeRearOobPanel, zeroUPassThroughPatch, oneRuPatchPanel],
         racks: [multiBayRack],
       });
 
@@ -533,8 +532,8 @@ describe('Rack Designer Cabling view single-face side-element (`Front only` / `R
     };
 
     useAppStore.getState().setProject({
-      ...emptyProject(),
-      devices: [acmeRearOobPanel, acmePassThroughPanel],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, acmeRearOobPanel, acmePassThroughPanel],
       racks: [rack],
       rackDesigns: [design],
     });

@@ -1,4 +1,5 @@
 import { act } from 'react';
+import { emptyProjectWithTestDevices } from './catalog-fixture';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
 import { newDesign } from '../design/factory';
@@ -6,7 +7,6 @@ import type { CableRun, Placement, RackDesign } from '../design/types';
 import { newLayout, newRow, withColo } from '../layout/factory';
 import type { DcLayout } from '../layout/types';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 
 class FakeIFrameElement {}
 
@@ -774,7 +774,7 @@ describe('DC Layout Topo tracing block header click jitter vs drag', () => {
     try {
       useTraces.getState().clear();
       useAppStore.getState().setProject({
-        ...emptyProject(),
+        ...emptyProjectWithTestDevices(),
         rackDesigns: [design],
         layouts: [layout],
       });

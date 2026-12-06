@@ -1,8 +1,8 @@
 import { act, type ReactElement } from 'react';
+import { emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { rackGeometry, unitTopY } from '../../drawing/rack-geometry';
 import { onFace } from '../rack/side-elements';
 import { newDesign } from '../design/factory';
@@ -689,7 +689,7 @@ describe('Rack Designer Elevation multi-U and repeated-stack drop preview', () =
     const prevSelected = prevState.selected;
 
     try {
-      useAppStore.getState().setProject(emptyProject());
+      useAppStore.getState().setProject(emptyProjectWithTestDevices());
       const root = createRoot(container as unknown as Element);
       unmountActiveRoot = async () => {
         act(() => {
@@ -897,9 +897,9 @@ describe('Rack Designer Elevation multi-U and repeated-stack drop preview', () =
       };
 
       // Custom 2 RU repeatable device (`repeatable: true`) + `Blanking Panel` (`1U × 3`) + `2U Server` obstacle
-      const baseProject = emptyProject();
+      const baseProject = emptyProjectWithTestDevices();
       const repSrv = {
-        ...BUILTIN_CATALOG.devices.find((d) => d.id === 'server-2u-2s')!,
+        ...CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'server-2u-2s')!,
         id: 'acme-rep-2u-srv',
         name: 'Acme Repeatable 2U Server',
         repeatable: true,
@@ -920,7 +920,7 @@ describe('Rack Designer Elevation multi-U and repeated-stack drop preview', () =
       };
       const project = {
         ...baseProject,
-        devices: [repSrv],
+        devices: [...baseProject.devices, repSrv],
         rackDesigns: [ruDesign, ouDesign],
       };
       const lib = new Library(BUILTIN_CATALOG, project);

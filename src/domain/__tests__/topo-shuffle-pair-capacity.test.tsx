@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { DEVICE_TEMPLATES } from '../device/templates';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
@@ -31,7 +31,7 @@ function selectOptionsOf(html: string, ariaLabel: string): string[] {
 }
 
 describe('Topo Builder optical shuffle and breakout per-pair fiber capacity when per_pair is 1', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   it('rejects 2x2, 4x2, and 4x4 MPO-8 shuffles on 2x400G links (8 fibers/link > 2-4 fibers/pair) across dropdowns, Problems, BOM, and Connections CSV', () => {
     const yaml4x4On2x400g = `device_set_groups:
@@ -320,7 +320,7 @@ topo:
         overrides: {},
       },
     ];
-    const cpoLib = new Library(SHIPPED_CATALOG, {
+    const cpoLib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       devices: [cpo],
     });

@@ -11,10 +11,10 @@ import { topoHardware } from '../topo/hardware';
 import { portUse } from '../topo/ports';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
 import { parseVirtual, type VLink } from '../topo/virtual';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 
 describe('expandTopoConnections — SAMPLE_TOPOLOGY', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
   const virtual = parseVirtual(SAMPLE_TOPOLOGY);
   const rows = expandTopoConnections(lib, virtual);
 
@@ -172,7 +172,7 @@ topo:
 });
 
 describe('expandTopoConnections — partitions, multi-key templates, filters, and same-group mesh', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   it('handles multi-key "${su}.${plane}" templates, uneven sizes, nested per keys, and <K>/<K>.index filters', () => {
     const v = parseVirtual(`device_set_groups:
@@ -289,8 +289,8 @@ topo:
   });
 });
 
-describe('expandTopoConnections — SHIPPED_CATALOG hardware, custom deviceIds, filter, and CSV', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+describe('expandTopoConnections — BUILTIN_CATALOG_FOR_TESTS hardware, custom deviceIds, filter, and CSV', () => {
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
   const optic400 = 'osfp-400g-dr4';
   const optic800 = 'osfp-800g-2xdr4-ihs';
   const cableMpo = 'mpo12-smf';

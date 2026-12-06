@@ -1,4 +1,5 @@
 import { act } from 'react';
+import { emptyProjectWithTestDevices } from './catalog-fixture';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
@@ -20,7 +21,6 @@ import {
   type TopoTrace,
 } from '../layout/topo-trace';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { TraceView } from '../../features/layout/trace-view';
 import { useTraces } from '../../state/traces';
 import { FakeElement, FakeNode, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
@@ -280,7 +280,7 @@ describe('DC Layout Topo tracing left-boundary clamping for bracket cable lines 
       });
 
     // Exact repro fixture: Leaf Rack with SW1 + SW2 (`64x800G OSFP Switch (2PSU)`) joined on `osfp/1` by 1 `800G OSFP DAC`.
-    const lib = new Library(BUILTIN_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG, emptyProjectWithTestDevices());
     const design = newDesign('leaf-rack', 'Acme Leaf Rack', 'network-42ru-600');
     design.placements.push(
       newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 40, face: 'front' }),
@@ -302,7 +302,7 @@ describe('DC Layout Topo tracing left-boundary clamping for bracket cable lines 
     expect(rack.label).toBe('C01-Row1-01');
 
     useAppStore.getState().setProject({
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       rackDesigns: [design],
       layouts: [layout],
     });
@@ -492,7 +492,7 @@ describe('DC Layout Topo tracing left-boundary clamping for bracket cable lines 
   });
 
   it('keeps multi-lane brackets, multi-digit cable badges, open design groups, and vertically aligned cross-rack cables inside viewBox', () => {
-    const lib = new Library(BUILTIN_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG, emptyProjectWithTestDevices());
 
     // 1. Multi-lane + multi-digit badge (64 cables across overlapping lanes) on a single rack AND inside an open design group.
     const multiDesign = newDesign('multi-rack', 'Leaf Rack', 'network-42ru-600');

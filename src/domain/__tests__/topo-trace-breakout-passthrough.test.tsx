@@ -23,8 +23,7 @@ import {
 } from '../layout/topo-trace';
 import type { DcLayout } from '../layout/types';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 import { installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 
 let unmountActiveRoot: (() => Promise<void>) | undefined;
@@ -138,7 +137,7 @@ function buildYBreakoutFixture(mode: 'two-planes' | 'shared-switch', reversedCom
           ],
         };
 
-  const project = { ...emptyProject(), rackDesigns: [computeRack, switchRack] };
+  const project = { ...emptyProjectWithTestDevices(), rackDesigns: [computeRack, switchRack] };
   const lib = new Library(SHIPPED_CATALOG, project);
   const designs = (id: string) =>
     id === computeRack.id ? computeRack : id === switchRack.id ? switchRack : undefined;
@@ -303,7 +302,7 @@ describe('DC Layout Topo tracing with multi-end breakout cables on pass-through 
     const { useAppStore } = await import('../../state/store');
     const { LayoutModule } = await import('../../features/layout/layout-module');
 
-    resetAppStore = () => useAppStore.getState().setProject(emptyProject());
+    resetAppStore = () => useAppStore.getState().setProject(emptyProjectWithTestDevices());
     useAppStore.getState().setProject(project);
     useAppStore.getState().setTab('layout');
     useAppStore.getState().select('layout', layout.id);
@@ -390,7 +389,7 @@ describe('DC Layout Topo tracing with multi-end breakout cables on pass-through 
   });
 
   it('preserves per-leg continuity across conversion trunks, asymmetric 16F->8F harnesses, 2-arg bypassPassThrough, and non-fiber octal breakouts', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
 
     // 1. Every shipped cable's `cableConnectorSpans` matches `cableConnectorPairs` in both orientations.
     for (const c of SHIPPED_CATALOG.cableMedia) {
@@ -480,7 +479,7 @@ describe('DC Layout Topo tracing with multi-end breakout cables on pass-through 
         b: { count: 1, connector: 'MPO-8', gender: 'female' as const, fibers: 8 },
       },
     };
-    const btLib = new Library(SHIPPED_CATALOG, { ...emptyProject(), cableMedia: [mpo8M2FPatch] });
+    const btLib = new Library(SHIPPED_CATALOG, { ...emptyProjectWithTestDevices(), cableMedia: [mpo8M2FPatch] });
     const mpo8SwitchRack: RackDesign = {
       ...newDesign('d-sw-mpo8', 'MPO8 Switch Rack', 'network-48ru-600', 'SWM'),
       placements: [

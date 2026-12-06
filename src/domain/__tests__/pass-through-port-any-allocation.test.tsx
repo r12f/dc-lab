@@ -1,10 +1,9 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { FakeElement, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { DEVICE_TEMPLATES } from '../device/templates';
 import type { DeviceDefinition } from '../device/types';
 import { newCable } from '../optics/factory';
@@ -71,7 +70,7 @@ describe('Rack Designer Port: any pass-through peer port allocation and cross-ra
       });
     };
 
-    useAppStore.getState().setProject(emptyProject());
+    useAppStore.getState().setProject(emptyProjectWithTestDevices());
     useAppStore.getState().setTab('devices');
 
     const clickButton = (text: string, scope?: FakeElement) => {
@@ -138,7 +137,7 @@ describe('Rack Designer Port: any pass-through peer port allocation and cross-ra
       setSelectByLabel('Takes cable connector', (o) => o.value === 'female');
     });
 
-    const createdPanel = useAppStore.getState().project.devices[0]!;
+    const createdPanel = useAppStore.getState().project.devices.at(-1)!;
     expect(createdPanel.name).toBe('VendorA 1RU MPO-12 Patch Panel');
     expect(createdPanel.ports[0]?.cableGender).toBe('female');
     expect(createdPanel.ports[0]?.passThrough).toEqual({ rearId: 'mpo-r', rearLabel: 'MPO (rear)' });
@@ -503,8 +502,8 @@ describe('Rack Designer Port: any pass-through peer port allocation and cross-ra
     };
 
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
-      devices: [sameGenderMpoPanel, rj45CouplerPanel, stackedSidepodPanel],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, sameGenderMpoPanel, rj45CouplerPanel, stackedSidepodPanel],
       cableMedia: [yCableMpo12],
     });
 

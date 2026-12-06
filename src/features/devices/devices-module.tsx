@@ -3,7 +3,6 @@ import type { DeviceDefinition } from '../../domain/device/types';
 import { useState } from 'react';
 import { useLibrary } from '../../state/use-library';
 import { useCatalogEditor } from '../../state/use-catalog-editor';
-import { useAppStore } from '../../state/store';
 import { categoryFolder } from '../../domain/device/categories';
 import { findProfile } from '../../domain/device/breakout';
 import { resolvePort } from '../../domain/device/port-settings';
@@ -26,8 +25,6 @@ import { ItemsSection } from '../items/items-section';
 export function DevicesModule() {
   const lib = useLibrary();
   const ed = useCatalogEditor('devices', 'devices', lib.devices);
-  const setBuiltinProfiles = useAppStore((s) => s.setBuiltinProfiles);
-  const builtinProfiles = useAppStore((s) => s.project.builtinProfiles);
   const [menuOpen, setMenuOpen] = useState(false);
   const [profileId, setProfileId] = useState<string>();
   const ports = usePortSelection();
@@ -38,11 +35,10 @@ export function DevicesModule() {
   const variant = rawVariant?.target === 'device' ? rawVariant : undefined;
   const device = variant ? lib.devices.get(variant.itemId) : ed.selected;
   const drawingDevice = device && withItemSpecs(device, variant);
-  const typeReadOnly = !!device && lib.devices.sourceOf(device.id) === 'builtin';
   const profile = device && findProfile(device, profileId);
 
   // Type (category) -> item type -> items.
-  const items = lib.devices.all().map(({ item, source }) => {
+  const items = lib.devices.all().map(({ item }) => {
     const path = [categoryFolder(item.category)];
     return {
       id: item.id,
@@ -50,7 +46,7 @@ export function DevicesModule() {
       path,
       order: deviceSortKey(item),
       keywords: item.category,
-      badge: `${formatHeight(item.height)}${source === 'project' ? ' *' : ''}`,
+      badge: formatHeight(item.height),
       children: variantChildren(lib, item.id, path),
     };
   });
@@ -85,6 +81,7 @@ export function DevicesModule() {
           canDuplicate={() => (variant ? variants.canDuplicate(variant) : true)}
           onDelete={deleteSel}
           canDelete={(k) => (variant ? variants.canDelete(variant) : ed.canDelete(k))}
+          cannotDeleteReason="Generic items cannot be deleted"
           header={menuOpen && (
             <NewDeviceMenu onClose={() => setMenuOpen(false)} onPick={(t) => ed.create(`new-${t.id}`, t.build)} />
           )}
@@ -117,20 +114,15 @@ export function DevicesModule() {
                   <button type="button" className="link" onClick={() => select(device.id)}>← All items</button>
                   <ItemVariantEditor key={variant.id} lib={lib} variant={variant} itemTypeName={device.name} commands={variants}
                     onDeleted={() => select(device.id)}
-                    readOnly={variants.isReadOnly(variant, typeReadOnly)} />
+                    readOnly={variants.isReadOnly(variant, false)} />
                 </>
               : <ItemsSection lib={lib} target="device" itemId={device.id} commands={variants}
                   onSelect={(id) => select(toItemKey(id))} />}
             itemCount={lib.variants.of(device.id).length}
             itemSelected={!!variant}
             selectedItemId={variant?.id}
-            selectedItemBuiltin={!!variant && typeReadOnly && lib.variants.isSynthesized(variant.id)}
             onLeaveItem={() => variant && select(device.id)}
-            readOnly={typeReadOnly}
             onChange={saveDevice}
-            onProfilesChange={typeReadOnly ? (d) => setBuiltinProfiles(d.id, { breakoutProfiles: d.breakoutProfiles, defaultProfileId: d.defaultProfileId }) : undefined}
-            onResetProfiles={typeReadOnly && builtinProfiles[device.id] ? () => setBuiltinProfiles(device.id, undefined) : undefined}
-            onDuplicate={() => ed.duplicate(device.id)}
             profileId={profileId}
             onProfileChange={setProfileId}
             selectedPorts={liveSelectedPorts}

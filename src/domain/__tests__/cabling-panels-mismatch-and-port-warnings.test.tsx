@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { newDesign } from '../design/factory';
@@ -322,7 +322,7 @@ function createFakeDom() {
 }
 
 describe('Rack Designer (designer.canvas.viewport) and DC Layout (layout.right.cabling-panel) cabling mismatch & port warnings', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   it('keeps compatible cables selectable and surfaces exact A/B mismatch, fanout, occupied, and cross-rack errors in domain planners', () => {
     const d = newDesign('d-q28', 'New rack design', 'network-42ru-600');

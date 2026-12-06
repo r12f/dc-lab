@@ -1,8 +1,8 @@
 import { act } from 'react';
+import { emptyProjectWithTestDevices } from './catalog-fixture';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FolderProblemsDialog, SaveConflictDialog } from '../../app/project-folder-dialogs';
 import { useMaximize } from '../../state/maximize';
-import { emptyProject } from '../project/types';
 import { FakeElement, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 
 let unmountActiveRoot: (() => Promise<void>) | null = null;
@@ -79,7 +79,7 @@ describe('Escape UI layer stack precedence across dialogs, dropdown menus, toolt
     const { App } = await import('../../app/app');
 
     resetStoreForCleanup = () => {
-      useAppStore.getState().setProject(emptyProject());
+      useAppStore.getState().setProject(emptyProjectWithTestDevices());
       useAppStore.getState().bindFile(undefined, useAppStore.getState().project, undefined, undefined);
       useAppStore.getState().setTab('devices');
     };
@@ -299,7 +299,7 @@ describe('Escape UI layer stack precedence across dialogs, dropdown menus, toolt
     const { App } = await import('../../app/app');
 
     resetStoreForCleanup = () => {
-      useAppStore.getState().setProject(emptyProject());
+      useAppStore.getState().setProject(emptyProjectWithTestDevices());
       useAppStore.getState().bindFile(undefined, useAppStore.getState().project, undefined, undefined);
       useAppStore.getState().setTab('devices');
     };
@@ -497,7 +497,7 @@ describe('Escape UI layer stack precedence across dialogs, dropdown menus, toolt
     const { App } = await import('../../app/app');
 
     resetStoreForCleanup = () => {
-      useAppStore.getState().setProject(emptyProject());
+      useAppStore.getState().setProject(emptyProjectWithTestDevices());
       useAppStore.getState().bindFile(undefined, useAppStore.getState().project, undefined, undefined);
       useAppStore.getState().setTab('devices');
     };

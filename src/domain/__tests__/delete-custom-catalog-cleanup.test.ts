@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
+import { CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { useAppStore } from '../../state/store';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
@@ -31,10 +32,11 @@ describe('Deleting custom catalog items cascades child vendor Items and cleans D
 
   it('prunes placements, cross-rack cables, traces, and child vendor Items when a custom Device is deleted', () => {
     const store = useAppStore.getState();
-    const baseSw = BUILTIN_CATALOG.devices.find((d) => d.id === 'switch-32x400g-qsfpdd')!;
+    const baseSw = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'switch-32x400g-qsfpdd')!;
     const copyId = 'switch-32x400g-qsfpdd-copy';
 
-    // 1. Duplicate switch and attach vendor item Acme SKU-1 + a saved generic override
+    // 1. Seed base switch + duplicate switch and attach vendor item Acme SKU-1 + a saved generic override
+    store.upsert('devices', structuredClone(baseSw));
     store.upsert('devices', { ...structuredClone(baseSw), id: copyId, name: `${baseSw.name} (copy)` });
     store.upsert('variants', {
       id: `${copyId}-item`,
@@ -236,7 +238,8 @@ describe('Deleting custom catalog items cascades child vendor Items and cleans D
   });
 
   it('defensively prunes cross-rack cables referencing missing deviceId or mediaId in loaded projects', () => {
-    const lib = new Library(BUILTIN_CATALOG, emptyProject());
+    const sw = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'switch-32x400g-qsfpdd')!;
+    const lib = new Library(BUILTIN_CATALOG, { ...emptyProject(), devices: [sw] });
     const d1 = newDesign('d1', 'D1', 'network-42ru-600');
     d1.placements.push(newPlacement('sw1', 'missing-custom-switch', 'SW1', { kind: 'rack', position: 40, face: 'front' }));
     d1.crossRack = [{ placementId: 'sw1', portRef: 'qsfpdd/1' }];

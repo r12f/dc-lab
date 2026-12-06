@@ -1,8 +1,8 @@
 import { act, type ReactElement } from 'react';
+import { emptyProjectWithTestDevices } from './catalog-fixture';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { rackGeometry, sideSlotRect, unitTopY } from '../../drawing/rack-geometry';
 import { onFace } from '../rack/side-elements';
 
@@ -697,7 +697,7 @@ describe('Rack Designer Elevation click jitter and no-op mount drag', () => {
     const prevFuture = prevState.future;
 
     try {
-      useAppStore.getState().setProject(emptyProject());
+      useAppStore.getState().setProject(emptyProjectWithTestDevices());
       const root = createRoot(container as unknown as Element);
       unmountActiveRoot = async () => {
         act(() => {
@@ -1231,7 +1231,7 @@ describe('Rack Designer Elevation click jitter and no-op mount drag', () => {
     const prevSelected = prevState.selected;
 
     try {
-      useAppStore.getState().setProject(emptyProject());
+      useAppStore.getState().setProject(emptyProjectWithTestDevices());
       const root = createRoot(container as unknown as Element);
       unmountActiveRoot = async () => {
         act(() => {

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { synthesizeDcLayoutFromTopo } from '../layout/from-topo';
@@ -28,7 +28,7 @@ function selectOptionsOf(html: string, ariaLabel: string): string[] {
 }
 
 describe('Topo Builder IT rack-design validation, non-power device filtering, and empty-cage optic guard', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   it('excludes infrastructure (CDU/power/chiller) and 0-placement rack designs in TopoInspector and flags explicit non-IT rack_design in problems', () => {
     const cduWithSwitch = {

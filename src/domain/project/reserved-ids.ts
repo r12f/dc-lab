@@ -202,12 +202,6 @@ export function reservedCatalogIds(
         collectPortSettingField(out, bp.overrides, 'opticId');
       }
     }
-    for (const entry of Object.values(project.builtinProfiles)) {
-      for (const bp of entry.breakoutProfiles) {
-        collectPortSettingField(out, bp.groupDefaults, 'opticId');
-        collectPortSettingField(out, bp.overrides, 'opticId');
-      }
-    }
     for (const id of collectTopologyReferencedIds(project.topologies).optics) {
       out.add(id);
     }
@@ -221,12 +215,6 @@ export function reservedCatalogIds(
     }
     for (const dev of project.devices) {
       for (const bp of dev.breakoutProfiles) {
-        collectPortSettingField(out, bp.groupDefaults, 'cableId');
-        collectPortSettingField(out, bp.overrides, 'cableId');
-      }
-    }
-    for (const entry of Object.values(project.builtinProfiles)) {
-      for (const bp of entry.breakoutProfiles) {
         collectPortSettingField(out, bp.groupDefaults, 'cableId');
         collectPortSettingField(out, bp.overrides, 'cableId');
       }

@@ -8,8 +8,8 @@ import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { normalizeProject } from '../project/serializer';
 import type { DeviceDefinition } from '../device/types';
 import type { RackTemplate } from '../rack/types';
-import pdu from '../../catalog/devices/pdu-vertical-3ph.json';
-import sw from '../../catalog/devices/switch-64x800g-osfp.json';
+import pdu from './fixtures/catalog-devices/pdu-vertical-3ph.json';
+import sw from './fixtures/catalog-devices/switch-64x800g-osfp.json';
 import rack from '../../catalog/racks/network-42ru-600.json';
 
 const r = rack as unknown as RackTemplate;

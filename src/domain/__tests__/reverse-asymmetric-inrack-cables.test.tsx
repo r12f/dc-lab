@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { newDesign } from '../design/factory';
@@ -48,7 +48,7 @@ const noopEditor: DesignEditor = {
 };
 
 describe('Reverse-oriented asymmetric and breakout in-rack cables (bound ports and CableEditor connector slots)', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   it('keeps reverse-oriented MMC-16M -> MPO-8F harness valid across Port=any, partial pin, and full bound ports in BOM, DC Layout, and Topo tracing', () => {
     const baseRack = newDesign('fiber-rack', 'Fiber Rack', 'network-42ru-600', 'FBR');
@@ -600,7 +600,7 @@ describe('Reverse-oriented asymmetric and breakout in-rack cables (bound ports a
       specs: { typicalW: 10 },
       properties: {},
     };
-    const customLib = new Library(SHIPPED_CATALOG, {
+    const customLib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       cableMedia: [breakoutAec],
       variants: [acmeBreakoutSku],

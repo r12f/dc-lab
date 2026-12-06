@@ -1,15 +1,15 @@
 # Built-in catalog
 
-> Bundled read-only L10/L11 devices, optics, cables, and rack frames loaded at build time · Level: project · UI: `devices.left.tree`, `optics.left.tree`, `racks.left.tree`, `devices.right.source` (see [`spec/app/ui-map.md`](../app/ui-map.md))
+> Bundled read-only L10/L11 optics, cables, and rack frames loaded at build time · Level: project · UI: `optics.left.tree`, `racks.left.tree`, `devices.right.source` (see [`spec/app/ui-map.md`](../app/ui-map.md))
 
 ## Concepts
 
-DC Lab ships with a **built-in catalog** of generic data center hardware so a brand-new project can immediately design racks, floor plans, and cluster topologies without importing external files.
+DC Lab ships a **built-in catalog** of generic optics, cables, and rack frames so projects can wire and rack equipment without defining common physical interconnect and enclosure standards by hand. Devices are not part of the built-in catalog (`BUILTIN_CATALOG.devices = []`); every device comes from the open project's `devices/*` files (created from templates in `src/domain/device/templates.ts` or imported).
 
-- **One JSON file per item**: `src/catalog/<kind>/<id>.json` (`devices`, `optics`, `cables`, `racks`), loaded eagerly at build time via Vite's `import.meta.glob('./<kind>/*.json', { eager: true })` in `src/catalog/index.ts`.
-- **Generic capability names**: Built-in items represent technical capability classes (e.g. `64x800G OSFP Switch (2PSU)`, `800G OSFP 2xDR4+ RHS`, `Network Rack 48RU`), never vendor brand names or vendor SKUs. Concrete vendor products belong in project `items` (`ItemVariant`, `dc-lab/item@1`).
+- **One JSON file per item**: `src/catalog/<kind>/<id>.json` (`optics`, `cables`, `racks`), loaded eagerly at build time via Vite's `import.meta.glob('./<kind>/*.json', { eager: true })` in `src/catalog/index.ts`.
+- **Generic capability names**: Built-in items represent technical capability classes (e.g. `800G OSFP 2xDR4+ RHS`, `Network Rack 48RU`), never vendor brand names or vendor SKUs. Concrete vendor products belong in project `items` (`ItemVariant`, `dc-lab/item@1`).
 - **Read-only with shadowing**: Built-in definitions cannot be edited or deleted directly. Duplicating a built-in copies it into the project with a new ID; saving a project item with the same `id` shadows the built-in in `Library`.
-- **Project-side overlays**: Two narrow edits on built-ins are stored inside the project manifest (`main.dclab.yaml`) without copying the item definition: custom property values (`builtinProperties`) and breakout profile edits on built-in devices (`builtinProfiles`).
+- **Project-side overlays**: Custom property values on built-in racks, optics, cables, and their synthesized `Generic` items are stored inside the project manifest (`main.dclab.yaml`) under `builtinProperties` without copying the item definition.
 - **Synthesized Generic items**: Every built-in and project item type automatically exposes a `Generic` item (`<itemId>--generic`) in `VariantIndex` so BOMs have a default line item until a vendor SKU is picked.
 
 Example built-in catalog file (`src/catalog/racks/network-48ru-600.json` shape):
@@ -39,43 +39,26 @@ Example built-in catalog file (`src/catalog/racks/network-48ru-600.json` shape):
 
 ### Runtime resolution (`CatalogSet`, `ItemCollection<T>`, `Library`)
 
-Schema IDs in `src/catalog/`: `dc-lab/device@1`, `dc-lab/optic@1`, `dc-lab/cable@1`, `dc-lab/rack@1`.
+Schema IDs in `src/catalog/`: `dc-lab/optic@1`, `dc-lab/cable@1`, `dc-lab/rack@1`.
 
 | Type / Field | Type | Required | Default | Meaning |
 |---|---|---|---|---|
-| `CatalogSet.devices` | `DeviceDefinition[]` | yes | `[]` | Built-in or project device types. |
+| `CatalogSet.devices` | `DeviceDefinition[]` | yes | `[]` | Always `[]` in `BUILTIN_CATALOG`; holds project device types in `Project` (or test fixtures in unit tests). |
 | `CatalogSet.racks` | `RackTemplate[]` | yes | `[]` | Built-in or project rack frame templates. |
 | `CatalogSet.optics` | `OpticDefinition[]` | yes | `[]` | Built-in or project optic transceivers. |
 | `CatalogSet.cableMedia` | `CableMedia[]` | yes | `[]` | Built-in or project cable media types. |
 | `CatalogSet.variants` | `ItemVariant[]` | no | `[]` | Project-only vendor items (`dc-lab/item@1`). |
 | `Sourced<T>.item` | `T` | yes | — | Resolved catalog definition. |
 | `Sourced<T>.source` | `'builtin' \| 'project'` | yes | — | Origin of the resolved item (`'project'` when shadowing a built-in). |
-| `Library.devices` | `ItemCollection<DeviceDefinition>` | yes | — | Built-in devices overlaid with `builtinProfiles`, run through `withPassThrough`, then shadowed by `project.devices`. |
+| `Library.devices` | `ItemCollection<DeviceDefinition>` | yes | — | Project devices run through `withPassThrough` (empty built-in layer in production). |
 | `Library.racks` | `ItemCollection<RackTemplate>` | yes | — | Built-in rack frames overlaid with `builtinProperties`, then shadowed by `project.racks`. |
 | `Library.optics` | `ItemCollection<OpticDefinition>` | yes | — | Built-in optics shadowed by `project.optics`. |
 | `Library.cableMedia` | `ItemCollection<CableMedia>` | yes | — | Built-in cables shadowed by `project.cableMedia`. |
 | `Library.variants` | `VariantIndex` | yes | — | Synthesized `<id>--generic` item plus project `variants` per item type, with `builtinProperties` merged on untouched built-in generics. |
 
-### Bundled inventory (`177` items total)
+### Bundled inventory (`131` items total)
 
-Counts verified directly from `src/catalog/*/*.json`:
-
-#### Devices (`46` files in `src/catalog/devices/`)
-
-| Category | Count | Examples (`id`) |
-|---|---|---|
-| `switch` | 15 | `switch-64x800g-osfp`, `switch-64x800g-osfp-4psu`, `switch-64x1600g-osfp`, `switch-72x1600g-osfp`, `switch-72x1600g-osfp-lc`, `switch-32x800g-osfp`, `switch-32x400g-qsfpdd`, `switch-28x400g-qsfpdd-smart`, `switch-64x100g-qsfp28`, `switch-32x100g-qsfp28`, `switch-48x25g-8x100g`, `switch-48x1g-mgmt`, `switch-48x1g-4x100g-mgmt`, `switch-48x1g-4x100g-mgmt-dc`, `scaleup-switch-tray-1ru-lc` |
-| `server` | 5 | `gpu-tray-1ru-lc-4x1600g`, `gpu-tray-1ru-lc-4x800g`, `gpu-tray-1ru-lc-4x400g`, `gpu-server-8ru-4x800g`, `server-2u-2s` |
-| `patch-panel` | 4 | `fiber-housing-80xmmc16`, `fiber-housing-2ru-96xmpo8`, `fiber-housing-2ru-144xmpo8`, `fiber-housing-2ru-288xmmc16` |
-| `power-shelf` | 4 | `power-shelf-15kw-3u`, `power-shelf-24kw-3u`, `power-shelf-mgx-33kw`, `power-shelf-mgx-110kw` |
-| `pdu` | 3 | `pdu-horizontal-2ru-3ph`, `pdu-vertical-1ph-9kw`, `pdu-vertical-3ph` |
-| `other` | 3 | `console-router-24async`, `fiber-housing-support-1ru`, `leak-tray` |
-| `cdu` | 2 | `cdu-in-rack-7kw`, `cdu-in-row-sidecar-110kw` |
-| `tester` | 2 | `tester-4x1600g-osfp`, `tester-8x800g-osfp` |
-| `blanking-panel`, `brush-panel`, `stiffener`, `reserved` | 4 (1 each) | `blanking-panel`, `brush-panel`, `stiffener`, `reserved` (1RU repeatable fillers) |
-| `chiller`, `console-server`, `dc-pdu`, `ocs` | 4 (1 each) | `chiller-in-row`, `console-server-48`, `dc-pdu-floor`, `ocs-64x64` |
-
-Device categories `storage` and `sidepod-patch-panel` currently have `0` built-in definitions (users create them in projects).
+Counts verified directly from `src/catalog/*/*.json`. No built-in devices ship in the app (`BUILTIN_CATALOG.devices = []`); example projects define the devices they use under `devices/`, and unit test fixtures live under `src/domain/__tests__/fixtures/catalog-devices/`.
 
 #### Optics (`82` files in `src/catalog/optics/`)
 
@@ -124,28 +107,28 @@ All 82 built-in optics use `packaging: "module"` and carry placeholder `powerW: 
 1. **Built-ins cannot be deleted**: Delete is disabled on built-in catalog items with tooltip `Built-in items cannot be deleted`. `normalizeProject` and `mergeProjects` always reset `hiddenBuiltins` to `[]` so built-ins hidden by older project files reappear.
 2. **Project shadowing and restoration**: Adding a project item with the same `id` as a built-in shadows the built-in (`sourceOf(id) === 'project'`). Deleting that shadowing project item removes only the project copy, restores the built-in, and reconciles dependent rack designs, layouts, breakout profile settings, and passive cable variant power overrides (`cascadeCatalogRemoval` in `src/state/project-slice.ts`).
 3. **Read-only definitions with project-side overlays**:
-   - Built-in definitions show `ReadOnlyNotice` in their inspector; users click **Duplicate** (creating an editable project item together with cloned child vendor items in one undo step).
-   - Built-in devices allow editing **Breakout profiles** (`project.builtinProfiles[deviceId]`), which replace the built-in profile list when `Library` constructs `devices`.
-   - Built-in racks and synthesized `Generic` items allow editing custom property values (`project.builtinProperties[itemId]`).
+   - Built-in optics, cables, and rack frames show `ReadOnlyNotice` in their inspector; users click **Duplicate** (creating an editable project item together with cloned child vendor items in one undo step).
+   - Built-in racks and synthesized `Generic` items of built-in racks, optics, and cables allow editing custom property values (`project.builtinProperties[itemId]`).
+   - Legacy project files carrying `builtinProfiles` or device keys in `builtinProperties` are migrated on load: entries matching a device in `project.devices` fold into that device (or its `Generic` item), while entries for absent devices are dropped and reported as `unknown-device` load problems.
 4. **Generic item identity and lock**: Every built-in and project item type has a `Generic` item (`<itemId>--generic`). It cannot be duplicated (disabled with tooltip `Generic items cannot be duplicated`), cannot be deleted, and its `Source:` resolves to its parent item type (`Source: Built-in` when untouched on a built-in type).
 5. **Deterministic alphabetical sorting**: `ItemCollection.all()` sorts items by `item.name.localeCompare(b.item.name)`.
-6. **Pass-through twin derivation**: `Library` applies `withPassThrough` to every built-in and project device on construction so pass-through fiber housings expose both front and rear port groups in views and cabling checks without storing the rear twin on disk.
+6. **Pass-through twin derivation**: `Library` applies `withPassThrough` to every device on construction so pass-through fiber housings expose both front and rear port groups in views and cabling checks without storing the rear twin on disk.
 7. **Alert-color compliance**: No cable JSON under `src/catalog/cables/*.json` may use saturated red, orange, or yellow hex colors (enforced by `src/domain/__tests__/no-alert-colors.test.ts`).
-8. **Illustrative placeholder data**: Built-in catalog power, weight, and dimension numbers are generic placeholders (all 82 built-in optics and 6 built-in active cables ship with `0 W`, and 34 of 46 built-in devices ship with `0 W` typical/max). Designs intended for procurement or facility engineering must override values via project copies or vendor `Items`.
+8. **Illustrative placeholder data**: Built-in catalog power, weight, and dimension numbers are generic placeholders (all 82 built-in optics and 6 built-in active cables ship with `0 W`). Designs intended for procurement or facility engineering must override values via project copies or vendor `Items`.
 
 ## UI
 
 | Canonical path | Behavior |
 |---|---|
-| `devices.left.tree`, `optics.left.tree`, `racks.left.tree` | List built-in and project items together in collapsible category/kind folders (`Sidebar`), showing child vendor items and the `Generic` item under each item type. |
-| `devices.left.header`, `optics.left.header`, `racks.left.header` | **Duplicate** (`⧉`) clones a built-in item type into the project (disabled on `Generic` items); **Delete** (`✕`) is disabled on built-in items with tooltip `Built-in items cannot be deleted`. |
-| `devices.right.source` | Displays `Source: Built-in` for built-in catalog items and for untouched synthesized `Generic` items whose parent is built-in. |
-| `devices.right.breakout-profiles` | Remains editable even on built-in devices, writing overrides to `project.builtinProfiles[deviceId]`. |
+| `optics.left.tree`, `racks.left.tree` | List built-in and project items together in collapsible category/kind folders (`Sidebar`), showing child vendor items and the `Generic` item under each item type. |
+| `optics.left.header`, `racks.left.header` | **Duplicate** (`⧉`) clones a built-in item type into the project (disabled on `Generic` items); **Delete** (`✕`) is disabled on built-in items with tooltip `Built-in items cannot be deleted`. |
+| `devices.right.source` | Displays `Source: Built-in` for built-in optics, cables, and rack frames (and for untouched synthesized `Generic` items whose parent is built-in). |
 | `racks.right.custom-properties` | Allows setting custom property values on built-in racks (stored in `project.builtinProperties`). |
 
 ## Decisions
 
 - **Static JSON files bundled via Vite `import.meta.glob`** (initial architecture, expanded in PR #3, #4): Keeps built-in hardware inspectable as plain JSON matching the exact project schema with zero runtime fetch latency and full static hosting compatibility on GitHub Pages.
+- **No built-in devices**: Equipment definitions vary by deployment and belong in each project's `devices/` folder rather than in the app bundle, while standards-based optics, cables, and rack frames stay built-in.
 - **Generic capability naming without vendor brands**: Keeps the public catalog vendor-neutral while letting users layer private vendor SKUs, pricing, lead times, and datasheet power/weight overrides via `dc-lab/item@1` variants in their own project folders.
 - **Undeletable built-ins with shadowing reconciliation** (PR #53): Preventing built-in deletion avoids broken references across shared example projects and topologies, while allowing project shadowing gives full override power with safe rollback on delete.
 - **Atomic catalog duplication with cloned variants** (PR #164): Duplicating a catalog item copies its vendor items in a single undoable store transaction so `Ctrl+Z` reverts cleanly.
@@ -154,23 +137,20 @@ All 82 built-in optics use `packaging: "module"` and carry placeholder `powerW: 
 ## Code & tests
 
 **Source**
-- `src/catalog/index.ts` — `BUILTIN_CATALOG` Vite glob loader
-- `src/catalog/devices/*.json` (`46` files), `src/catalog/optics/*.json` (`82` files), `src/catalog/cables/*.json` (`37` files), `src/catalog/racks/*.json` (`12` files)
+- `src/catalog/index.ts` — `BUILTIN_CATALOG` Vite glob loader (`devices: []`)
+- `src/catalog/optics/*.json` (`82` files), `src/catalog/cables/*.json` (`37` files), `src/catalog/racks/*.json` (`12` files)
 - `src/domain/library/library.ts` — `ItemCollection`, `CatalogSet`, `Library`
 - `src/domain/items/variants.ts` — `VariantIndex`, `Generic` synthesis, spec override helpers
 - `src/state/use-library.ts` — memoized `useLibrary()` hook
 - `src/state/file-slice.ts` — `selectItemSource` (`Built-in` & synthesized Generic resolution)
 
 **Tests**
+- `src/domain/__tests__/no-builtin-devices.test.tsx`
 - `src/domain/__tests__/builtin-delete.test.ts`
 - `src/domain/__tests__/builtin-profiles.test.ts`
 - `src/domain/__tests__/shadowed-builtin-delete-reconcile.test.ts`
 - `src/domain/__tests__/catalog-duplicate-atomic-undo.test.tsx`
 - `src/domain/__tests__/catalog-export-vendor-items-and-generic-lock.test.tsx`
-- `src/domain/__tests__/device-catalog-fixes.test.ts`
-- `src/domain/__tests__/gpu-catalog-generations.test.ts`
-- `src/domain/__tests__/gpu-reference-architectures.test.ts`
-- `src/domain/__tests__/server-catalog.test.ts`
 - `src/domain/__tests__/optics-catalog.test.ts`
 - `src/domain/__tests__/trunk-catalog.test.ts`
 - `src/domain/__tests__/network-rack-width.test.ts`

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { create } from 'zustand';
 import { BUILTIN_CATALOG } from '../../catalog';
+import { CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { createProjectSlice, type ProjectSlice } from '../../state/project-slice';
 import { Library } from '../library/library';
 import { newPortGroup, newProfile } from '../device/factory';
@@ -24,24 +25,24 @@ function makeLib(s: ProjectSlice): Library {
 }
 
 describe('Deleting project-shadowed built-in catalog items reconciles rackDesigns and DC layouts', () => {
-  it('prunes phantom cables, cross-rack marks, crossCables, and stale profile/mode overrides when reverting a shadowed built-in device', () => {
+  it('prunes phantom cables, cross-rack marks, crossCables, and stale profile/mode overrides when a device loses a port group or breakout profile', () => {
     const useStore = makeStore();
     const swId = 'switch-32x400g-qsfpdd';
-    const builtinSw = BUILTIN_CATALOG.devices.find((d) => d.id === swId)!;
+    const baseSw = CATALOG_DEVICE_FIXTURES.find((d) => d.id === swId)!;
 
-    // Shadow built-in 32x400G QSFP-DD Switch with an extra QSFP28 port group ('ports'), an extra mode ('16x25G'), and 'profile':
+    // Start with a 32x400G QSFP-DD Switch carrying an extra QSFP28 port group ('ports'), an extra mode ('16x25G'), and 'profile':
     const extraGroup = { ...newPortGroup('ports'), formFactor: 'QSFP28', speedGbps: 100, lanes: 4, count: 4 };
-    const shadowedSw = {
-      ...structuredClone(builtinSw),
+    const extendedSw = {
+      ...structuredClone(baseSw),
       ports: [
-        ...structuredClone(builtinSw.ports).map((g) =>
+        ...structuredClone(baseSw.ports).map((g) =>
           g.id === 'qsfpdd' ? { ...g, breakoutModes: [...g.breakoutModes, '16x25G'] } : g,
         ),
         extraGroup,
       ],
-      breakoutProfiles: [...structuredClone(builtinSw.breakoutProfiles), newProfile('profile', 'New profile')],
+      breakoutProfiles: [...structuredClone(baseSw.breakoutProfiles), newProfile('profile', 'New profile')],
     };
-    useStore.getState().upsert('devices', shadowedSw);
+    useStore.getState().upsert('devices', extendedSw);
 
     // Build Rack Design with SW1 & SW2 wired on 'ports/1' with 100G QSFP28 AOC and 'ports/2' marked cross-rack:
     const design = newDesign('rack-1', 'New rack design', 'network-42ru-600');
@@ -86,21 +87,21 @@ describe('Deleting project-shadowed built-in catalog items reconciles rackDesign
       ],
     });
 
-    // Baseline while shadowed: 0 design issues, 100G QSFP28 AOC present in Rack BOM and DC BOM:
+    // Baseline while extended: 0 design issues, 100G QSFP28 AOC present in Rack BOM and DC BOM:
     let lib = makeLib(useStore.getState());
     expect(designIssues(lib, useStore.getState().project.rackDesigns[0]).count).toBe(0);
     expect(buildRackBom(lib, useStore.getState().project.rackDesigns[0]).some((l) => l.itemTypeId === 'aoc-100g')).toBe(true);
     expect(useStore.getState().project.layouts[0].crossCables).toHaveLength(1);
 
-    // Delete shadowed override ('Delete ✕' in Devices sidebar) -> reverts to built-in 32x400G QSFP-DD Switch:
-    useStore.getState().remove('devices', swId);
+    // Replace switch definition with baseSw (removing 'ports', '16x25G', and 'profile'):
+    useStore.getState().upsert('devices', structuredClone(baseSw));
 
     lib = makeLib(useStore.getState());
     const revertedDesign = useStore.getState().project.rackDesigns[0];
     const revertedLayout = useStore.getState().project.layouts[0];
     const sw1 = revertedDesign.placements[0];
 
-    expect(lib.devices.sourceOf(swId)).toBe('builtin');
+    expect(lib.devices.sourceOf(swId)).toBe('project');
     expect(designIssues(lib, revertedDesign).count).toBe(0);
     expect(revertedDesign.cables).toEqual([]);
     expect(revertedDesign.crossRack).toEqual([]);
@@ -118,6 +119,8 @@ describe('Deleting project-shadowed built-in catalog items reconciles rackDesign
 
   it('reconciles connector legs, crossCables, and passive variant power when reverting shadowed optics and cableMedia', () => {
     const useStore = makeStore();
+    const sw64 = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'switch-64x800g-osfp')!;
+    useStore.getState().upsert('devices', structuredClone(sw64));
 
     // 1. Shadow built-in single-leg 'osfp-800g-dr8-ihs' (MPO-16) as a 2-leg '2x MPO-12' optic:
     const opticId = 'osfp-800g-dr8-ihs';

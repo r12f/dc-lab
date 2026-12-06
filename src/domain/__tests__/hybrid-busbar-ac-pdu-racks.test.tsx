@@ -29,7 +29,7 @@ import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { parseVirtual, type Topology } from '../topo/virtual';
 import { formatPower } from '../units';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 
 const noopEditor = {
   addRow: () => undefined,
@@ -165,7 +165,7 @@ function buildHybridReproDesigns() {
 
 describe('hybrid DC busbar + AC PDU racks across Rack Designer, Generate DC Layout, and DC Layout', () => {
   it('evaluates AC cord load against AC PDUs separately from DC busbar load and provisions 1 Power Sidecar (177.6 kW / 219.6 kW) with zero warnings', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
     const { hybridRack, torRack, powerSidecar, cduSidecar } = buildHybridReproDesigns();
     const rackDesigns = [hybridRack, torRack, powerSidecar, cduSidecar];
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
@@ -362,7 +362,7 @@ describe('hybrid DC busbar + AC PDU racks across Rack Designer, Generate DC Layo
   });
 
   it('still flags genuine AC PDU overloads and undersized in-rack busbar power shelves on hybrid racks, while billing only unserved busbar demand to Power Sidecars', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
     const { hybridRack, powerSidecar, cduSidecar } = buildHybridReproDesigns();
 
     // 1. Overloaded AC PDU: 4 × 8RU GPU Server (40.80 kW AC cord load > 34.60 kW AC PDU) + 8 × 1RU GPU Tray (59.20 kW busbar).
@@ -481,7 +481,7 @@ describe('hybrid DC busbar + AC PDU racks across Rack Designer, Generate DC Layo
       specs: { typicalW: 9 },
       properties: {},
     };
-    const basePdu = SHIPPED_CATALOG.devices.find((d) => d.id === 'pdu-vertical-3ph')!;
+    const basePdu = BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.id === 'pdu-vertical-3ph')!;
     // Tight AC PDU: 20,420 W (covers 2 × 10,200 W = 20,400 W AC servers alone, exceeded by +36 W of cross-rack AOC on SRV1).
     const tightAcPdu = {
       ...basePdu,
@@ -489,7 +489,7 @@ describe('hybrid DC busbar + AC PDU racks across Rack Designer, Generate DC Layo
       name: 'Tight 20.42kW PDU',
       power: { typicalW: 0, maxW: 0, capacityW: 20_420 },
     };
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       devices: [tightAcPdu],
       variants: [aecSku, aocSku],

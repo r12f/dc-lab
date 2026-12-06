@@ -14,12 +14,12 @@ import { newLayout } from '../layout/factory';
 import { addRowAfter } from '../layout/insert';
 import { Library } from '../library/library';
 import { parseOpenedFile } from '../project/serializer';
-import { emptyProject, type Project } from '../project/types';
+import { type Project } from '../project/types';
 import { newPropertyDef, nextPropertyName } from '../properties/properties';
 import type { PropertyDef } from '../properties/types';
 import { deviceBomToCsv, estimateTopoBom, topoBomColumns, unifiedTopoBomToCsv } from '../topo/bom';
 import { parseVirtual } from '../topo/virtual';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 
 class FakeIFrameElement {}
 
@@ -591,7 +591,7 @@ describe('Custom properties non-colliding Property N names and unique BOM column
     ]);
     resetStoreFn = () => {
       useAppStore.setState({
-        project: emptyProject(),
+        project: emptyProjectWithTestDevices(),
         past: [],
         future: [],
         tab: 'racks',
@@ -765,7 +765,7 @@ describe('Custom properties non-colliding Property N names and unique BOM column
     ]);
     resetStoreFn = () => {
       useAppStore.setState({
-        project: emptyProject(),
+        project: emptyProjectWithTestDevices(),
         past: [],
         future: [],
       });
@@ -792,7 +792,7 @@ describe('Custom properties non-colliding Property N names and unique BOM column
         (!c.speedGbps || c.speedGbps === 800),
     )!.id;
     const project: Project = {
-      ...emptyProject('Collision Test'),
+      ...emptyProjectWithTestDevices('Collision Test'),
       propertyDefs: collidingDefs,
       builtinProperties: {
         [genericVariantId(rackId)]: {
@@ -938,7 +938,7 @@ topo:
     // 3. Legacy standalone JSON with colliding humanized property IDs reconstructs unique names
     const legacyDeviceJson = JSON.stringify({
       schema: 'dc-lab/device@1',
-      ...SHIPPED_CATALOG.devices[0],
+      ...CATALOG_DEVICE_FIXTURES[0],
       id: 'custom-legacy-sw',
       properties: { 'property-1': 'One', property_1: 'Two' },
     });

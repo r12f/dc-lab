@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import type { DeviceDefinition } from '../device/types';
 import { compatibleCables, directAttachCables, reachOptions } from '../ports/optic-match';
 import { newDesign } from '../design/factory';
@@ -41,7 +41,7 @@ describe('Breakout DACs and backward-compatible cage DAC/AEC/AOC connections', (
     defaultProfileId: 'default',
   };
 
-  const lib = new Library(SHIPPED_CATALOG, {
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
     ...emptyProject(),
     devices: [srv2x200g],
   });

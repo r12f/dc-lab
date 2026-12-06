@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { isSelfInstanceLink, parseVirtual } from '../topo/virtual';
 import { expandVirtualLinks } from '../topo/expand';
 import { portUse } from '../topo/ports';
@@ -26,7 +26,7 @@ function decodeStreamedCsv(lib: Library, v: ReturnType<typeof parseVirtual>): st
 }
 
 describe('Topo Builder per-device link port demand on uneven sizes, map, and filtered links', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   it('Repro A: round-robin onto uneven sizes flags undersized tail spine pool and counts <= 4 ports/cages/optics when sized', () => {
     const makeUnevenRrYaml = (spinePool: string) => `schema: dc-lab/topology@1

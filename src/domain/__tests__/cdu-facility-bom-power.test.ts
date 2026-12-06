@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import type { DeviceDefinition } from '../device/types';
 import type { ItemVariant } from '../items/types';
 import { newDesign } from '../design/factory';
@@ -76,7 +76,7 @@ describe('CDU/Chiller pump power, repeatable cooling scaling, and DC floor facil
     specs: { typicalW: 1100, maxW: 2000 },
   };
 
-  const lib = new Library(SHIPPED_CATALOG, {
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
     ...emptyProject(),
     devices: [inRackCdu, inRowChiller, floorPdu],
     variants: [cduVendorSku, floorPduVendorSku],

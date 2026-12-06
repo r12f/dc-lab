@@ -2,9 +2,9 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS, CATALOG_DEVICE_FIXTURES, SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 import { Library } from '../library/library';
-import { emptyProject, type Project } from '../project/types';
+import { type Project } from '../project/types';
 import {
   parseOpenedFile,
   parseProjectFile,
@@ -379,7 +379,7 @@ afterEach(() => {
     activeRoot = undefined;
     act(() => r.unmount());
   }
-  useAppStore.getState().setProject(emptyProject());
+  useAppStore.getState().setProject(emptyProjectWithTestDevices());
   useTraces.getState().clear();
   for (const [k, v] of savedGlobals) {
     if (v === undefined) delete g[k];
@@ -428,7 +428,7 @@ function makeOpticalSwitchRack(id: string, name: string, abbr: string): RackDesi
       { placementId: 'sw1', portRef: 'osfp/1', connector: 1 },
       { placementId: 'sw1', portRef: 'osfp/2', connector: 1 },
     ],
-    new Library(SHIPPED_CATALOG, emptyProject()),
+    new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices()),
   );
   d = { ...d, crossRack: toggled.crossRack };
   d.cables.push({
@@ -445,7 +445,7 @@ function makeOpticalSwitchRack(id: string, name: string, abbr: string): RackDesi
 describe('DC Layout colos (dc-lab/layout@2): migration, multi-colo geometry/cabling/BOM/tracing, and UI', () => {
   it('migrates layout@1 files to one colo (colo-1 / C01 at 0,0) with identical rects, metrics, BOM, cross-cable lengths, and byte-stable round-trip', () => {
     const swRack = makeOpticalSwitchRack('net-rack', 'Net Rack', 'NET');
-    const floorPdu = SHIPPED_CATALOG.devices.find((d) => d.category === 'dc-pdu')!;
+    const floorPdu = CATALOG_DEVICE_FIXTURES.find((d) => d.category === 'dc-pdu')!;
     const smfMedia = SHIPPED_CATALOG.cableMedia.find(
       (c) => c.id === 'aoc-800g' || (c.type === 'aoc' && c.ends.a.connector === 'OSFP'),
     )!;
@@ -569,7 +569,7 @@ describe('DC Layout colos (dc-lab/layout@2): migration, multi-colo geometry/cabl
     expect(migratedLayout.bomSiAdjustable).toEqual(legacyLayoutV1.bomSiAdjustable);
 
     // 2. Identical floor-plan rects, facility loads, DC totals, DC BOM lines, and cross-cable lengths vs direct Colo evaluation
-    const lib = new Library(SHIPPED_CATALOG, migratedProject);
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, migratedProject);
     const designs = (id: string) => migratedProject.rackDesigns.find((d) => d.id === id);
     const directRoomColo: Colo = {
       id: 'colo-1',
@@ -642,9 +642,9 @@ describe('DC Layout colos (dc-lab/layout@2): migration, multi-colo geometry/cabl
   });
 
   it('computes cross-colo Manhattan cable length, sums DC totals/BOM across colos, warns on colo powerBudgetKw overflow, and traces across colos', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
     const swRack = makeOpticalSwitchRack('net-rack', 'Net Rack', 'NET');
-    const floorPdu = SHIPPED_CATALOG.devices.find((d) => d.category === 'dc-pdu')!;
+    const floorPdu = CATALOG_DEVICE_FIXTURES.find((d) => d.category === 'dc-pdu')!;
     const designs = (id: string) => (id === swRack.id ? swRack : undefined);
 
     // Format test for `rackLabel(coloName, rowName, startTile)`
@@ -790,7 +790,7 @@ describe('DC Layout colos (dc-lab/layout@2): migration, multi-colo geometry/cabl
       name: 'Short SMF Patch (max 30 m)',
       maxLengthM: 30,
     };
-    const libWithShort = new Library(SHIPPED_CATALOG, { ...emptyProject(), cableMedia: [shortAoc] });
+    const libWithShort = new Library(SHIPPED_CATALOG, { ...emptyProjectWithTestDevices(), cableMedia: [shortAoc] });
     const overLenDc: DcLayout = {
       ...dc,
       crossCables: [{ id: 'xc-over', ...crossColoPlan.cables[0]!, mediaId: shortAoc.id }],
@@ -907,7 +907,7 @@ describe('DC Layout colos (dc-lab/layout@2): migration, multi-colo geometry/cabl
     };
 
     const project: Project = {
-      ...emptyProject('Multi-Colo UI Project'),
+      ...emptyProjectWithTestDevices('Multi-Colo UI Project'),
       rackDesigns: [swRack],
       layouts: [layout],
     };

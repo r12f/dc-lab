@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { findProfile } from '../device/breakout';
 import { resolvePort } from '../device/port-settings';
 
 describe('2U Server', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
   const s = lib.devices.get('server-2u-2s')!;
   it('is named by size only; its QSFP28 data port is first on the front panel (100G DR4 by default)', () => {
     expect(s.name).toBe('2U Server');

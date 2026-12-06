@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { DEVICE_TEMPLATES } from '../device/templates';
 import { validateDevice } from '../device/validate';
 import { compatibleCables } from '../ports/optic-match';
@@ -17,7 +17,7 @@ import type { CableMedia } from '../optics/types';
 
 describe('CPO/NPO switch templates cableGender, Topo Builder ELSFP laser modules, and CPO/NPO reach fiber matching', () => {
   it('initializes valid cableGender on CPO switch and NPO switch templates with zero out-of-the-box validation errors', () => {
-    const baseLib = new Library(SHIPPED_CATALOG, emptyProject());
+    const baseLib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
     const cpoTpl = DEVICE_TEMPLATES.find((t) => t.id === 'switch-cpo')!;
     const npoTpl = DEVICE_TEMPLATES.find((t) => t.id === 'switch-npo')!;
 
@@ -50,7 +50,7 @@ describe('CPO/NPO switch templates cableGender, Topo Builder ELSFP laser modules
       },
     ];
 
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       devices: [cpo],
       variants: [
@@ -195,7 +195,7 @@ topo:
     cpoMixedUnset.id = 'cpo-mixed-unset';
     cpoMixedUnset.ports[0].reaches = ['DR8', 'SR8'];
 
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       devices: [cpoSmf, cpoMmf, cpoDefaultSmf, cpoMixedUnset],
       cableMedia: [mmcYOm4, mmcPatchMaleSmf, mmcPatchMaleOm4],

@@ -17,7 +17,7 @@ DC Lab organizes physical infrastructure across three integration levels. Every 
 
 ### L10 devices, optics, and cables
 
-Define chassis dimensions, power, weight, port groups, front and rear faceplates, transceivers, and cables, or start from the built-in catalog.
+Define device chassis dimensions, power, weight, port groups, and front and rear faceplates in your project folder, and pair them with built-in or custom transceivers and cables.
 
 ![L10 Devices module showing a 1RU liquid-cooled compute tray faceplate and properties](docs/images/l10-devices.png)
 
@@ -55,7 +55,7 @@ Projects use the `dc-lab/project@2` YAML folder layout so designs stay readable 
 ```text
 my-project/
 ├── main.dclab.yaml          # project metadata and entry manifest
-├── devices/                 # custom L10 device definitions
+├── devices/                 # L10 device definitions
 ├── optics/                  # custom L10 transceiver definitions
 ├── cables/                  # custom L10 cable definitions
 ├── rack_frames/             # custom L11 rack frame definitions

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { uniqueId, uniqueIdAllocator, uniqueName, uniqueNameAllocator } from '../ids';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
@@ -85,7 +85,7 @@ describe('Amortized O(1) ID/label allocators and multi-colo duplication scale', 
   });
 
   it('duplicates multiple colos, rows, and racks while preserving custom/auto names, serves scoping, and intra-colo cables', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
     const swBase = newDesign('sw-rack', 'Switch Rack', 'network-42ru-600', 'SWR');
     swBase.placements.push(
       newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 20, face: 'front' }),
@@ -101,16 +101,16 @@ describe('Amortized O(1) ID/label allocators and multi-colo duplication scale', 
         lib,
       ).crossRack,
     };
-    const cduDev = SHIPPED_CATALOG.devices.find((d) => d.category === 'cdu' && (d.cooling?.capacityKw ?? 0) > 0)!;
-    const cduTpl = SHIPPED_CATALOG.racks.find((r) => r.kind === 'cdu')!;
+    const cduDev = BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.category === 'cdu' && (d.cooling?.capacityKw ?? 0) > 0)!;
+    const cduTpl = BUILTIN_CATALOG_FOR_TESTS.racks.find((r) => r.kind === 'cdu')!;
     const cduRack = newDesign('cdu-rack', 'CDU Rack', cduTpl.id, 'CDU');
     cduRack.placements.push(newPlacement('cdu1', cduDev.id, 'CDU1', { kind: 'rack', position: 1, face: 'front' }));
     const designs: DesignLookup = (id) => (id === swRack.id ? swRack : id === cduRack.id ? cduRack : undefined);
-    const aocCable = SHIPPED_CATALOG.cableMedia.find(
+    const aocCable = BUILTIN_CATALOG_FOR_TESTS.cableMedia.find(
       (c) => c.id === 'aoc-800g' || (c.type === 'aoc' && c.ends.a.connector === 'OSFP'),
     )!;
 
-    const floorPdu = SHIPPED_CATALOG.devices.find((d) => d.category === 'dc-pdu')!;
+    const floorPdu = BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.category === 'dc-pdu')!;
     const c1: Colo = {
       ...newColo('colo-1', 'C01', 30_000, 1_500),
       powerBudgetKw: 120,
@@ -204,7 +204,7 @@ describe('Amortized O(1) ID/label allocators and multi-colo duplication scale', 
   it('duplicates 1 colo (624 racks), 6 colos (3,886 racks), and 20 rows on the 32-colo 20,992-rack generated cluster in sub-second linear time', async () => {
     const project = await loadExampleProject();
     const lib = new Library(
-      SHIPPED_CATALOG,
+      BUILTIN_CATALOG_FOR_TESTS,
       project,
       project.hiddenBuiltins,
       project.builtinProperties,

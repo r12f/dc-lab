@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { loadExampleProject } from './example-project';
 import { newDesign } from '../design/factory';
 import type { Placement, RackDesign } from '../design/types';
@@ -164,7 +164,7 @@ function buildNaiveTierRowMajorBaseline(
 }
 
 describe('synthesizeDcLayoutFromTopo', () => {
-  const lib = new Library(SHIPPED_CATALOG, {
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
     devices: [],
     racks: [],
     optics: [],
@@ -178,7 +178,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
   beforeAll(async () => {
     railProject = await loadExampleProject();
     railLib = new Library(
-      SHIPPED_CATALOG,
+      BUILTIN_CATALOG_FOR_TESTS,
       railProject,
       railProject.hiddenBuiltins,
       railProject.builtinProperties,
@@ -960,7 +960,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       power: { typicalW: 3000, maxW: 3500 },
       psus: { count: 2, inlet: 'Busbar' as const, ratedW: 0 },
     };
-    const busbarLib = new Library(SHIPPED_CATALOG, {
+    const busbarLib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       devices: [busbarServerDev],
       racks: [],
       optics: [],
@@ -1619,7 +1619,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       power: { typicalW: 3000, maxW: 3500 },
       psus: { count: 2, inlet: 'Busbar' as const, ratedW: 0 },
     };
-    const customLib = new Library(SHIPPED_CATALOG, {
+    const customLib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       devices: [highCapCduDev, busbarGpuDev],
       racks: [],
       optics: [],
@@ -1706,7 +1706,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       id: 'cdu-row-scale-150kw',
       cooling: { capacityKw: 150, pumpW: 0 },
     };
-    const lib2 = new Library(SHIPPED_CATALOG, {
+    const lib2 = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       devices: [cdu150Dev, busbarGpuDev],
       racks: [],
       optics: [],
@@ -2197,7 +2197,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       power: { typicalW: 3000, maxW: 3500 },
       psus: { count: 2, inlet: 'Busbar' as const, ratedW: 0 },
     };
-    const bbLib = new Library(SHIPPED_CATALOG, {
+    const bbLib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       devices: [busbarDev],
       racks: [],
       optics: [],
@@ -3160,7 +3160,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
   it('lays out the 512-SU reference topology onto the fixed 4 × 8 colo grid under 30,000 kW/colo in < 300 ms, beats both cross-colo baselines, and blocks on 4 × 6', async () => {
     const railProject = await loadExampleProject();
     const railLib = new Library(
-      SHIPPED_CATALOG,
+      BUILTIN_CATALOG_FOR_TESTS,
       railProject,
       railProject.hiddenBuiltins,
       railProject.builtinProperties,

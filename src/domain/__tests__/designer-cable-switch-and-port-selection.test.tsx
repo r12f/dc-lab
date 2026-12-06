@@ -1,7 +1,7 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import type { CableRun, RackDesign } from '../design/types';
@@ -14,7 +14,7 @@ import type { DesignEditor } from '../../features/designer/use-design-editor';
 
 describe('Rack Designer cable switching endpoint trimming, details collapse, and placement port bounds', () => {
   it('rejects out-of-range port indices in PortConfigEditor and resolvePort', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
     const sw32 = lib.devices.get('switch-32x800g-osfp')!;
     const p32 = newPlacement('p-sw2', sw32.id, 'SW2', { kind: 'rack', position: 5, face: 'front' });
 
@@ -252,7 +252,7 @@ describe('Rack Designer cable switching endpoint trimming, details collapse, and
     const root = createRoot(container as unknown as Element);
 
     try {
-      const lib = new Library(SHIPPED_CATALOG, emptyProject());
+      const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
       const sw1 = newPlacement('p-sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 1, face: 'front' });
       const sw2 = newPlacement('p-sw2', 'switch-32x800g-osfp', 'SW2', { kind: 'rack', position: 5, face: 'front' });
       let liveDesign: RackDesign = {

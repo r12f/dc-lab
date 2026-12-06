@@ -1,9 +1,8 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { newCable } from '../optics/factory';
 import type { CableMedia } from '../optics/types';
 import type { DeviceDefinition } from '../device/types';
@@ -453,7 +452,7 @@ afterEach(() => {
 
 describe('DC Layout Topo tracing with Port: any (`portRef: ""`) in-rack cable runs', () => {
   it('traces single-rack, whole-rack (`Row1-01 -> all`), and server-to-server (`Row1-01 SRV1 -> Row1-02 SRV1`) topologies across `Port: any` runs in `layout.right.trace-panel` and `layout.canvas.viewport`', async () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
 
     let computeRack = newDesign('compute-rack', 'Compute Rack', 'network-48ru-600', 'CMP');
     computeRack.placements.push(
@@ -571,10 +570,10 @@ describe('DC Layout Topo tracing with Port: any (`portRef: ""`) in-rack cable ru
       import('../../state/store'),
       import('../../features/layout/layout-module'),
     ]);
-    resetAppStore = () => useAppStore.getState().setProject(emptyProject());
+    resetAppStore = () => useAppStore.getState().setProject(emptyProjectWithTestDevices());
 
     useAppStore.getState().setProject({
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       rackDesigns: [computeRack],
       layouts: [cabledLayout],
     });
@@ -657,7 +656,7 @@ describe('DC Layout Topo tracing with Port: any (`portRef: ""`) in-rack cable ru
   });
 
   it('reserves cross-rack and port-bound legs before allocating Port: any runs, keeps multi-run allocations disjoint, and reconciles live edits cleanly', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
 
     // Mark the FIRST 4 ports (`osfp/1..4`) as cross-rack and bind `osfp/5` to `SRV2 be/1`, then wire `SRV1 any -> SW1 any x4` and `SRV2 any -> SW1 any x3`.
     let rack = newDesign('mix-rack', 'Mixed Compute Rack', 'network-48ru-600', 'MIX');
@@ -801,7 +800,7 @@ describe('DC Layout Topo tracing with Port: any (`portRef: ""`) in-rack cable ru
       },
     };
 
-    const baseTray = SHIPPED_CATALOG.devices.find((d) => d.id === 'gpu-tray-1ru-lc-4x800g')!;
+    const baseTray = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'gpu-tray-1ru-lc-4x800g')!;
     const repeatableTray: DeviceDefinition = {
       ...baseTray,
       id: 'vendora-rep-tray-4x800g',
@@ -831,8 +830,8 @@ describe('DC Layout Topo tracing with Port: any (`portRef: ""`) in-rack cable ru
     };
 
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
-      devices: [repeatableTray, qsfp28Tray],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, repeatableTray, qsfp28Tray],
       cableMedia: [breakoutAec4x100],
     });
 

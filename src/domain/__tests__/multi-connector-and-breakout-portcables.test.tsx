@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import type { CableMedia } from '../optics/types';
 import type { DeviceDefinition } from '../device/types';
 import { newDesign } from '../design/factory';
@@ -44,7 +44,7 @@ function assertBomTreeParity(lib: Library, design: RackDesign): void {
 
 describe('Multi-connector and breakout port-attached fiber/copper cable BOMs across Rack Designer and DC Layout', () => {
   it('bills Qty 1 for an 18x MMC-16F trunk and consolidates paired 1x MPO-12F -> 4x LC breakout ends to Qty 8 in Rack Designer and DC Layout', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
     const por = newDesign('por', 'Pod Optical Rack', 'network-42ru-600', 'POR');
     por.placements.push(
       {
@@ -143,7 +143,7 @@ describe('Multi-connector and breakout port-attached fiber/copper cable BOMs acr
   });
 
   it('deducts in-rack and cross-rack wired legs on their matched cable end before rounding across racks', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
     // 1. In-rack wiring of 1 breakout assembly reduces unwired Port-attached cables from 8 -> 7 (7 + 1 = 8 total)
     const inRack = newDesign('in-rack-por', 'In-Rack Breakout', 'network-42ru-600', 'IRB');
@@ -346,7 +346,7 @@ describe('Multi-connector and breakout port-attached fiber/copper cable BOMs acr
       defaultProfileId: 'default',
     };
 
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       cableMedia: [mmfBreakout4xLc],
       devices: [customAsyncMux],

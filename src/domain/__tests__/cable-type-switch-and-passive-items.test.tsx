@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 import { newCable } from '../optics/factory';
 import { normalizeCableForType } from '../optics/cable-types';
 import { cableAssemblyPowerW, cablePowerWPerEnd } from '../items/variants';
@@ -68,7 +67,7 @@ describe('Optics & Cables cable Type switching cleanup and passive cable ItemVar
   });
 
   it('hides Power per end W on passive cable vendor Items while keeping it on active AEC/AOC cable Items and Optic Items', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
     const noopCommands: ItemVariantCommands = {
       add: () => '',
       duplicate: () => '',
@@ -148,7 +147,7 @@ describe('Optics & Cables cable Type switching cleanup and passive cable ItemVar
     expect(cableAssemblyPowerW(staleVariant, stalePassiveCable)).toBe(0);
 
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       cableMedia: [stalePassiveCable],
       variants: [staleVariant],
     });

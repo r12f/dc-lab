@@ -1,17 +1,18 @@
+import { BUILTIN_CATALOG } from '../../catalog';
 import { DEVICE_SCHEMA, type DeviceDefinition } from '../device/types';
 import { withoutPassThroughTwins } from '../device/ports';
 import { RACK_SCHEMA, type RackTemplate } from '../rack/types';
 import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
 import { DESIGN_SCHEMA, LEGACY_DESIGN_SCHEMA } from '../design/types';
 import { LAYOUT_SCHEMA, LEGACY_LAYOUT_SCHEMA } from '../layout/types';
-import { isGenericVariant, ITEM_SCHEMA, type ItemVariant } from '../items/types';
+import { GENERIC_SUFFIX, genericVariantId, isGenericVariant, ITEM_SCHEMA, type ItemVariant } from '../items/types';
 import { uniqueName } from '../ids';
 import { isValidPropertyValue, normalizePropertyDef } from '../properties/properties';
 import type { PropertyDef, PropertyTarget, PropertyType, PropertyValue } from '../properties/types';
 import { TOPOLOGY_SCHEMA } from '../topo/virtual';
 import { normalizeTopology } from '../topo/diagram';
 import { migrateProjectJson } from './migrate';
-import { pruneProjectPropertyValues } from './property-cleanup';
+import { pruneProjectPropertyValues, type CatalogIdSet } from './property-cleanup';
 import { emptyProject, PROJECT_SCHEMA, type Project } from './types';
 
 const CATALOG_SCHEMA_TARGET: Partial<Record<string, PropertyTarget>> = {
@@ -217,6 +218,173 @@ export interface ParsedOpenedFile {
   project: Project;
   kind: OpenedFileKind;
   openedEntity?: OpenedEntityRef;
+  problems?: readonly string[];
+}
+
+export interface LegacyBuiltinDeviceMigration {
+  readonly mergedProfileDeviceIds: readonly string[];
+  readonly mergedPropertyDeviceIds: readonly string[];
+  readonly droppedProfileDeviceIds: readonly string[];
+  readonly droppedPropertyDeviceIds: readonly string[];
+}
+
+function migrateLegacyBuiltinDevices(
+  project: Project,
+  builtin: CatalogIdSet = BUILTIN_CATALOG,
+): { readonly project: Project; readonly migration: LegacyBuiltinDeviceMigration } {
+  const mergedProfileDeviceIds: string[] = [];
+  const mergedPropertyDeviceIds: string[] = [];
+  const droppedProfileDeviceIds: string[] = [];
+  const droppedPropertyDeviceIds: string[] = [];
+
+  const profileEntries = Object.entries(project.builtinProfiles);
+  const propertyEntries = Object.entries(project.builtinProperties);
+  if (profileEntries.length === 0 && propertyEntries.length === 0) {
+    return {
+      project,
+      migration: {
+        mergedProfileDeviceIds,
+        mergedPropertyDeviceIds,
+        droppedProfileDeviceIds,
+        droppedPropertyDeviceIds,
+      },
+    };
+  }
+
+  let devices = project.devices;
+  const deviceIndexById = new Map<string, number>(devices.map((d, i) => [d.id, i]));
+
+  if (profileEntries.length > 0) {
+    let devicesCloned = false;
+    for (const [deviceId, entry] of profileEntries) {
+      const idx = deviceIndexById.get(deviceId);
+      if (idx === undefined) {
+        droppedProfileDeviceIds.push(deviceId);
+        continue;
+      }
+      if (!devicesCloned) {
+        devices = [...devices];
+        devicesCloned = true;
+      }
+      const target = devices[idx]!;
+      const rawProfiles = Array.isArray(entry.breakoutProfiles) ? entry.breakoutProfiles : [];
+      const requestedDefault = entry.defaultProfileId ?? target.defaultProfileId;
+      const hasValidDefault = Boolean(requestedDefault && rawProfiles.some((bp) => bp.id === requestedDefault));
+      const breakoutProfiles = hasValidDefault
+        ? rawProfiles
+        : rawProfiles.some((bp) => bp.id === 'default')
+          ? rawProfiles
+          : [...rawProfiles, { id: 'default', name: 'Default', groupDefaults: {}, overrides: {} }];
+      const defaultProfileId = hasValidDefault ? requestedDefault : 'default';
+      devices[idx] = {
+        ...target,
+        breakoutProfiles,
+        defaultProfileId,
+      };
+      mergedProfileDeviceIds.push(deviceId);
+    }
+  }
+
+  let variants = project.variants;
+  let builtinProperties = project.builtinProperties;
+
+  if (propertyEntries.length > 0) {
+    const nonDeviceIds = new Set<string>([
+      ...builtin.racks.map((r) => r.id),
+      ...builtin.optics.map((o) => o.id),
+      ...builtin.cableMedia.map((c) => c.id),
+      ...project.racks.map((r) => r.id),
+      ...project.optics.map((o) => o.id),
+      ...project.cableMedia.map((c) => c.id),
+    ]);
+
+    const nextBuiltinProperties: Project['builtinProperties'] = {};
+    const pendingBareProps = new Map<string, Record<string, PropertyValue>>();
+    const pendingGenericProps = new Map<string, Record<string, PropertyValue>>();
+    const droppedSet = new Set<string>();
+    let builtinPropsChanged = false;
+
+    for (const [rawKey, rawProps] of propertyEntries) {
+      const isGeneric = rawKey.endsWith(GENERIC_SUFFIX);
+      const baseId = isGeneric ? rawKey.slice(0, -GENERIC_SUFFIX.length) : rawKey;
+      if (nonDeviceIds.has(baseId)) {
+        nextBuiltinProperties[rawKey] = rawProps;
+        continue;
+      }
+      builtinPropsChanged = true;
+      if (deviceIndexById.has(baseId)) {
+        if (isGeneric) {
+          pendingGenericProps.set(baseId, { ...(pendingGenericProps.get(baseId) ?? {}), ...rawProps });
+        } else {
+          pendingBareProps.set(baseId, { ...(pendingBareProps.get(baseId) ?? {}), ...rawProps });
+        }
+        if (!mergedPropertyDeviceIds.includes(baseId)) {
+          mergedPropertyDeviceIds.push(baseId);
+        }
+      } else if (!droppedSet.has(baseId)) {
+        droppedSet.add(baseId);
+        droppedPropertyDeviceIds.push(baseId);
+      }
+    }
+
+    if (builtinPropsChanged) {
+      builtinProperties = nextBuiltinProperties;
+    }
+
+    if (mergedPropertyDeviceIds.length > 0) {
+      let variantsCloned = false;
+      const variantIndexById = new Map<string, number>(variants.map((v, i) => [v.id, i]));
+      for (const deviceId of mergedPropertyDeviceIds) {
+        const mergedIncoming: Record<string, PropertyValue> = {
+          ...(pendingBareProps.get(deviceId) ?? {}),
+          ...(pendingGenericProps.get(deviceId) ?? {}),
+        };
+        if (Object.keys(mergedIncoming).length === 0) continue;
+        const dev = devices[deviceIndexById.get(deviceId)!]!;
+        const gid = genericVariantId(deviceId);
+        if (!variantsCloned) {
+          variants = [...variants];
+          variantsCloned = true;
+        }
+        const existingIdx = variantIndexById.get(gid);
+        if (existingIdx !== undefined) {
+          const existing = variants[existingIdx]!;
+          variants[existingIdx] = {
+            ...existing,
+            properties: { ...mergedIncoming, ...existing.properties },
+          };
+        } else {
+          variantIndexById.set(gid, variants.length);
+          variants.push({
+            schema: ITEM_SCHEMA,
+            id: gid,
+            name: `Generic ${dev.name}`,
+            target: 'device',
+            itemId: dev.id,
+            vendor: 'Generic',
+            model: dev.name,
+            properties: mergedIncoming,
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    project: {
+      ...project,
+      devices,
+      variants,
+      builtinProperties,
+      builtinProfiles: {},
+    },
+    migration: {
+      mergedProfileDeviceIds,
+      mergedPropertyDeviceIds,
+      droppedProfileDeviceIds,
+      droppedPropertyDeviceIds,
+    },
+  };
 }
 
 export function humanizePropertyId(id: string): string {
@@ -299,7 +467,18 @@ export function parseOpenedFile(text: string): ParsedOpenedFile {
   const data: unknown = JSON.parse(text);
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Not a JSON object');
   const obj = data as Record<string, unknown>;
-  if (obj.schema === PROJECT_SCHEMA) return { project: normalizeProject(obj), kind: 'project' };
+  if (obj.schema === PROJECT_SCHEMA) {
+    const { project, migration } = normalizeProjectWithReport(obj);
+    const problems: string[] = [
+      ...migration.droppedProfileDeviceIds.map(
+        (id) => `Dropped "builtinProfiles.${id}" because device "${id}" is not in the project`,
+      ),
+      ...migration.droppedPropertyDeviceIds.map(
+        (id) => `Dropped "builtinProperties" for unknown device "${id}"`,
+      ),
+    ];
+    return { project, kind: 'project', ...(problems.length > 0 ? { problems } : {}) };
+  }
   const key = typeof obj.schema === 'string' ? ITEM_SCHEMAS[obj.schema] : undefined;
   if (!key) throw new Error(`Unrecognised file schema "${String(obj.schema)}"`);
   const { propertyDefs: rawPropertyDefs, variants: rawVariants, ...restObj } = obj;
@@ -321,8 +500,11 @@ export function parseProjectFile(text: string): Project {
   return parseOpenedFile(text).project;
 }
 
-/** Builds a current-version Project from any (possibly older) project-shaped JSON. */
-export function normalizeProject(raw: Record<string, unknown>): Project {
+/** Builds a current-version Project from any (possibly older) project-shaped JSON, returning any legacy built-in device migration findings. */
+export function normalizeProjectWithReport(
+  raw: Record<string, unknown>,
+  builtin: CatalogIdSet = BUILTIN_CATALOG,
+): { readonly project: Project; readonly migration: LegacyBuiltinDeviceMigration } {
   const obj = migrateProjectJson(raw);
   const p = emptyProject(typeof obj.name === 'string' ? obj.name : undefined);
   for (const k of LIST_KEYS) if (Array.isArray(obj[k])) (p[k] as unknown[]) = obj[k] as unknown[];
@@ -332,7 +514,13 @@ export function normalizeProject(raw: Record<string, unknown>): Project {
   p.builtinProperties = (obj.builtinProperties as Project['builtinProperties']) ?? {};
   p.builtinProfiles = (obj.builtinProfiles as Project['builtinProfiles']) ?? {};
   p.topologies = p.topologies.map((t) => normalizeTopology(t));
-  return pruneProjectPropertyValues(p);
+  const { project: migrated, migration } = migrateLegacyBuiltinDevices(p, builtin);
+  return { project: pruneProjectPropertyValues(migrated, builtin), migration };
+}
+
+/** Builds a current-version Project from any (possibly older) project-shaped JSON. */
+export function normalizeProject(raw: Record<string, unknown>): Project {
+  return normalizeProjectWithReport(raw).project;
 }
 
 function mergeById<T extends { id: string }>(base: T[], incoming: T[]): T[] {

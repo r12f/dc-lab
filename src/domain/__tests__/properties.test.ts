@@ -36,9 +36,9 @@ describe('custom properties', () => {
     expect(csv.find((l) => l.startsWith('1U Compute'))).toContain(',8 weeks,,1,');
     expect(csv.join()).not.toContain('Internal');
   });
-  it('project round-trip keeps definitions and built-in values', () => {
-    const p = normalizeProject({ propertyDefs: [lead], builtinProperties: { x: { lead: 3 } } });
-    expect(p.propertyDefs).toEqual([lead]);
-    expect(p.builtinProperties).toEqual({ x: { lead: 3 } });
+  it('project round-trip keeps definitions and built-in rack/optic/cable values', () => {
+    const p = normalizeProject({ propertyDefs: [site], builtinProperties: { 'network-42ru-600': { site: 'B' } } });
+    expect(p.propertyDefs).toEqual([site]);
+    expect(p.builtinProperties).toEqual({ 'network-42ru-600': { site: 'B' } });
   });
 });

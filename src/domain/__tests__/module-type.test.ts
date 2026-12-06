@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { moduleType, modulesOfType, pickOptic, reachOptions } from '../ports/optic-match';
 
-const lib = new Library(SHIPPED_CATALOG, emptyProject());
+const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 const group = (deviceId: string, groupId: string) => lib.devices.get(deviceId)!.ports.find((g) => g.id === groupId)!;
 
 describe('module type -> modules', () => {

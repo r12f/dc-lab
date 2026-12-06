@@ -1,7 +1,8 @@
 import { act } from 'react';
+import { emptyProjectWithTestDevices } from './catalog-fixture';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
-import { emptyProject, type Project } from '../project/types';
+import { type Project } from '../project/types';
 import { serializeProject } from '../project/serializer';
 import { newDesign } from '../design/factory';
 import { newLayout, withColo } from '../layout/factory';
@@ -481,7 +482,7 @@ afterEach(() => {
   projectFiles.openFile = origGatewayOpenFile;
   useTraces.getState().clear();
   useTraces.getState().setHidePass(false);
-  useAppStore.getState().setProject(emptyProject());
+  useAppStore.getState().setProject(emptyProjectWithTestDevices());
   useAppStore.getState().bindFile(undefined, undefined);
 
   const g = globalThis as Record<string, unknown>;
@@ -532,7 +533,7 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
     const wiredLayout = buildWiredLayout('dc-layout', 'New DC layout');
 
     useAppStore.getState().setProject({
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       rackDesigns: [torRack, leafRack],
       layouts: [wiredLayout],
     });
@@ -621,7 +622,7 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
     const wiredLayout = buildWiredLayout('dc-layout', 'Campus A Floor');
 
     useAppStore.getState().setProject({
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       name: 'Campus A',
       rackDesigns: [torRack, leafRack],
       layouts: [wiredLayout],
@@ -663,7 +664,7 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
       assignments: [{ id: 'r', rowId: 'row-1', startTile: 0, designId: 'tor-rack', label: 'HallB-01' }],
     };
     const campusBProject: Project = {
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       name: 'Campus B',
       rackDesigns: [torRack],
       layouts: [campusBLayout],
@@ -706,7 +707,7 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
     const layout2 = buildWiredLayout('dc-layout-2', 'Hall 2');
 
     useAppStore.getState().setProject({
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       rackDesigns: [torRack, leafRack],
       layouts: [layout1, layout2],
     });
@@ -844,7 +845,7 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
     };
 
     useAppStore.getState().setProject({
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       rackDesigns: [
         {
           ...torRack,
@@ -955,7 +956,7 @@ describe('DC Layout session traces & A/B side lifecycle across New, Open, and De
     };
 
     useAppStore.getState().setProject({
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       rackDesigns: [torRack, leafRack],
       layouts: [initialLayout],
     });

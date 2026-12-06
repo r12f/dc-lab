@@ -1,10 +1,9 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { FakeElement, FakeNode, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { DEVICE_TEMPLATES } from '../device/templates';
 import type { CableRoute } from '../design/types';
 import type { DeviceDefinition, PortFace } from '../device/types';
@@ -336,8 +335,8 @@ describe('Rack Designer Elevation obstacle-free side bay & sidepod cable routing
   it('routes PDU and sidepod runs around intervening side bays, rails, and rail devices for both left and right channels', () => {
     const sidepodDef = makeSidepodPanelDef();
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
-      devices: [sidepodDef],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, sidepodDef],
     });
     const rack = lib.racks.items().find((r) => r.name === 'Network Rack 48RU (w/ Sidepods)')!;
     const srvDef = lib.devices.items().find((d) => d.name === '2U Server')!;
@@ -465,8 +464,8 @@ describe('Rack Designer Elevation obstacle-free side bay & sidepod cable routing
       ),
     };
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
-      devices: [sidepodDef],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, sidepodDef],
       racks: [multiSlotRack],
     });
     const rack = lib.racks.get(multiSlotRack.id)!;
@@ -703,7 +702,7 @@ describe('Rack Designer Elevation obstacle-free side bay & sidepod cable routing
       });
     };
 
-    useAppStore.getState().setProject(emptyProject());
+    useAppStore.getState().setProject(emptyProjectWithTestDevices());
     useAppStore.getState().setTab('devices');
     act(() => {
       root.render(<DevicesModule />);

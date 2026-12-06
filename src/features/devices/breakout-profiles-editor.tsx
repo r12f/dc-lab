@@ -14,12 +14,7 @@ import { ProfileOverridesList } from './profile-overrides-list';
 interface Props {
   lib: Library;
   device: DeviceDefinition;
-  readOnly: boolean;
   onChange(device: DeviceDefinition): void;
-  /** Built-in device: profiles are still editable, saved through this (only profile fields change). */
-  onProfilesChange?(device: DeviceDefinition): void;
-  /** Built-in device whose profiles were edited: puts the shipped ones back. */
-  onResetProfiles?(): void;
   profileId?: string;
   onProfileChange(id: string | undefined): void;
   selectedPorts: ReadonlySet<string>;
@@ -28,10 +23,7 @@ interface Props {
 
 /** Profile list + per-group defaults + per-port settings for the selected ports. */
 export function BreakoutProfilesEditor(props: Props) {
-  const { lib, device, profileId, onProfileChange, selectedPorts, onSelectPorts, onResetProfiles } = props;
-  // Profiles of a built-in device are editable even though the device itself is read-only.
-  const onChange = props.onProfilesChange ?? props.onChange;
-  const readOnly = props.readOnly && !props.onProfilesChange;
+  const { lib, device, onChange, profileId, onProfileChange, selectedPorts, onSelectPorts } = props;
   // No explicit pick = the device's default profile (what placements use when they pick none).
   const profile = findProfile(device, profileId);
   const isDefault = profile?.id === device.defaultProfileId;
@@ -73,16 +65,15 @@ export function BreakoutProfilesEditor(props: Props) {
   const applyToSelected = (setting: PortSetting) => applyToRefs(refs, setting);
 
   return (
-    <Section title="Breakout profiles" actions={!readOnly && <Button onClick={add}>+ Profile</Button>}>
+    <Section title="Breakout profiles" actions={<Button onClick={add}>+ Profile</Button>}>
       <SelectField label="Profile shown on canvas" value={profile?.id ?? ''}
         options={device.breakoutProfiles.map((p) => ({ value: p.id, label: `${p.name}${p.id === device.defaultProfileId ? ' (default)' : ''}` }))}
         onChange={(v) => onProfileChange(v || undefined)} />
-      {profile && !readOnly && !isDefault && (
+      {profile && !isDefault && (
         <Button onClick={() => onChange({ ...device, defaultProfileId: profile.id })}>Make default</Button>
       )}
-      {onResetProfiles && <Button onClick={onResetProfiles} title="Discard this project's profile edits">Reset to built-in profiles</Button>}
       {profile && (
-        <fieldset disabled={readOnly} className="plain">
+        <>
           <TextField label="Profile name" value={profile.name} onChange={(name) => setProfile({ ...profile, name })} />
           {refs.length > 0 && selGroup ? (
             <div className="card">
@@ -127,10 +118,10 @@ export function BreakoutProfilesEditor(props: Props) {
             lib={lib}
             profile={profile}
             onSelect={(r) => onSelectPorts([r])}
-            onRemove={!readOnly ? (r) => {
+            onRemove={(r) => {
               applyToRefs([r], {});
               if (selectedPorts.has(r)) onSelectPorts([...selectedPorts].filter((x) => x !== r));
-            } : undefined}
+            }}
           />
           {isDefault
             ? <p className="muted">Default profile: used by placements that pick none. Make another profile default to delete it.</p>
@@ -138,7 +129,7 @@ export function BreakoutProfilesEditor(props: Props) {
               onChange({ ...device, breakoutProfiles: device.breakoutProfiles.filter((x) => x.id !== profile.id) });
               onProfileChange(undefined);
             }}>Delete profile</Button>}
-        </fieldset>
+        </>
       )}
       <div className="chips">
         {['1x', '2x', '4x', '8x'].map((f) => (

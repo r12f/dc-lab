@@ -1,9 +1,8 @@
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import * as fromTopo from '../layout/from-topo';
@@ -91,7 +90,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       };
 
       useAppStore.getState().setProject({
-        ...emptyProject('Test Project'),
+        ...emptyProjectWithTestDevices('Test Project'),
         rackDesigns: [srvRack, torRack],
         topologies: [validTopo, emptyGroupsTopo, brokenYamlTopo],
       });
@@ -305,7 +304,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
 
     const rackDesigns = [compute18, sharedTorRack, cduSidecar];
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
 
     const topo: Topology = {
             id: 'mixed-topo',
@@ -736,7 +735,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     };
     const rackDesigns = [serverRack, switchRack];
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
 
     const acmeSource = [
       'schema: dc-lab/topology@1',
@@ -1064,7 +1063,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     };
     const rackDesigns = [srvRack, torRack];
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
 
     const makeSource = (rowPosLine: string) =>
       [
@@ -1174,7 +1173,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       ],
     };
     const rackDesigns = [switchRack, dualSwitchRack];
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
 
     // 1. `acme-torus-ring`: Topo BOM bills 32 MPO-12 cables across 8 single-switch racks (`16 × 2`);
     //    `GenerateLayoutDialog` Preview displays `Cross-rack cables = 32`, non-zero `Avg cable length`, and centers `R02-03..04`.
@@ -1544,7 +1543,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     };
     const rackDesigns = [acmeSwitchRack];
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
 
     const fabricSource = [
       'schema: dc-lab/topology@1',
@@ -1836,7 +1835,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
 
     const virtual = parseVirtual(source);
     expect(virtual.problems).toEqual([]);
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
 
     const html = renderToStaticMarkup(
       <GenerateLayoutDialog
@@ -2117,7 +2116,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     };
     const rackDesigns = [acmeSwitchRack];
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
 
     const prefilledSource = [
       'schema: dc-lab/topology@1',
@@ -2427,7 +2426,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
 
     const virtual = parseVirtual(source);
     expect(virtual.problems).toEqual([]);
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
 
     const html = renderToStaticMarkup(
       <GenerateLayoutDialog

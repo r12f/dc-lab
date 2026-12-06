@@ -8,8 +8,8 @@ import { buildRackBom } from '../bom/rack-bom';
 import type { DeviceDefinition } from '../device/types';
 import type { RackTemplate } from '../rack/types';
 import type { OpticDefinition } from '../optics/types';
-import sw from '../../catalog/devices/switch-64x800g-osfp.json';
-import pdu from '../../catalog/devices/pdu-vertical-3ph.json';
+import sw from './fixtures/catalog-devices/switch-64x800g-osfp.json';
+import pdu from './fixtures/catalog-devices/pdu-vertical-3ph.json';
 import rack from '../../catalog/racks/network-42ru-600-sidepods.json';
 import optic from '../../catalog/optics/osfp-800g-2xdr4-ihs.json';
 

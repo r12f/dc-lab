@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { layoutFace } from '../../features/devices/drawing/faceplate-layout';
 
-const dev = (id: string) => SHIPPED_CATALOG.devices.find((d) => d.id === id);
+const dev = (id: string) => CATALOG_DEVICE_FIXTURES.find((d) => d.id === id);
 
 describe('device catalog', () => {
   it('110kW power shelf draws its 6 PSUs in one row', () => {
@@ -42,7 +42,7 @@ describe('device catalog', () => {
     expect(d.ports.find((g) => g.formFactor === 'QSFP28')?.speedGbps).toBe(100);
   });
   it('every 64-port switch lays its data ports out in 4 rows', () => {
-    const sw = SHIPPED_CATALOG.devices.filter((d) => d.category === 'switch').flatMap((d) => d.ports).filter((g) => g.role === 'data' && g.count === 64);
+    const sw = CATALOG_DEVICE_FIXTURES.filter((d) => d.category === 'switch').flatMap((d) => d.ports).filter((g) => g.role === 'data' && g.count === 64);
     expect(sw.length).toBeGreaterThan(0);
     expect(sw.every((g) => g.rows === 4)).toBe(true);
   });
@@ -52,7 +52,7 @@ describe('device catalog', () => {
     expect(dev('power-shelf-controller-3u')).toBeUndefined();
   });
   it('CDUs have their own category: in-rack 7kW and an in-row sidecar that fills a rack', () => {
-    expect(SHIPPED_CATALOG.devices.filter((d) => d.category === 'cdu').map((d) => d.id).sort()).toEqual(['cdu-in-rack-7kw', 'cdu-in-row-sidecar-110kw']);
+    expect(CATALOG_DEVICE_FIXTURES.filter((d) => d.category === 'cdu').map((d) => d.id).sort()).toEqual(['cdu-in-rack-7kw', 'cdu-in-row-sidecar-110kw']);
     expect(dev('cdu-in-row-sidecar-110kw')!.height).toEqual({ units: 48, system: 'RU' });
   });
 });

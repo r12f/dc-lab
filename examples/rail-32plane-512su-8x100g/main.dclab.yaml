@@ -2,36 +2,6 @@ schema: dc-lab/project@2
 name: NVL72 800G Rail-Optimized 32-Plane 512-SU
 propertyDefs: []
 builtinProperties: {}
-builtinProfiles:
-  switch-64x800g-osfp:
-    breakoutProfiles:
-      - id: default
-        name: Default (max speed, no module)
-        groupDefaults: {}
-        overrides: {}
-      - id: all-2x400g
-        name: All 2x400G, 2xDR4
-        groupDefaults:
-          osfp: { mode: 2x400G, reach: 2xDR4 }
-        overrides: {}
-      - id: all-4x200g
-        name: All 4x200G, 2xDR4+
-        groupDefaults:
-          osfp: { mode: 4x200G, reach: 2xDR4+ }
-        overrides: {}
-      - id: mixed
-        name: Port 1 8x100G, port 2 4x200G
-        groupDefaults:
-          osfp: { reach: 2xDR4 }
-        overrides:
-          osfp/1: { mode: 8x100G }
-          osfp/2: { mode: 4x200G }
-      - id: all-8x100g
-        name: All 8x100G, 2xDR4+
-        groupDefaults:
-          osfp: { mode: 8x100G, reach: 2xDR4+ }
-        overrides: {}
-    defaultProfileId: default
 devices:
   - { schema: dc-lab/device@1, path: devices/default.yaml }
   - { schema: dc-lab/device@1, path: devices/*.yaml }

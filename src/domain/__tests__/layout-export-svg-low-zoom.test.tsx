@@ -1,4 +1,5 @@
 import { act } from 'react';
+import { emptyProjectWithTestDevices } from './catalog-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
 import { exportSvg } from '../../io/export-svg';
@@ -12,7 +13,6 @@ import { computeFloorPlan } from '../layout/floor-plan';
 import { addAisleAfter, addRowAfter, addTrayOver } from '../layout/insert';
 import { computeDcMetrics } from '../layout/metrics';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { planPointToClient } from '../../features/layout/plan-point';
 
 class FakeIFrameElement {}
@@ -671,7 +671,7 @@ describe('DC Layout Export SVG at low canvas zoom (<= 35%)', () => {
     };
 
     // Build `Acme Compute Rack` (`ACR`) with a cross-rack port so cross-rack traces & `[data-export="skip"]` hit lines are exercised too.
-    const baseLib = new Library(BUILTIN_CATALOG, emptyProject());
+    const baseLib = new Library(BUILTIN_CATALOG, emptyProjectWithTestDevices());
     let acrDesign = {
       ...newDesign('acme-compute-rack', 'Acme Compute Rack', 'network-42ru-600'),
       abbr: 'ACR',
@@ -698,7 +698,7 @@ describe('DC Layout Export SVG at low canvas zoom (<= 35%)', () => {
     layout = addTrayOver(layout, aisleAdded.id, 'colo-1').layout;
 
     const project = {
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       rackDesigns: [acrDesign],
     };
     const lib = new Library(BUILTIN_CATALOG, project);
