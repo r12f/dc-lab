@@ -223,4 +223,39 @@ describe('RackElevation', () => {
     expect(getPreviewRects()[0]!.getAttribute('height')).toBe(String(4 * ouGeo.unitPx));
     expect(getPreviewRects()[0]!.getAttribute('stroke')).toBe('var(--canvas-selection)');
   });
+
+  it('falls back to getBoundingClientRect and viewBox coordinates when svg.getScreenCTM returns null', async () => {
+    const sw = device({ id: 'sw-1u', name: '1U Switch', height: { units: 1, system: 'RU' } });
+    const lib = library({ devices: [sw] });
+    const design = rackDesign({
+      id: 'd-fallback',
+      templateId: 'network-42ru-600',
+      placements: [newPlacement('p1', sw.id, 'SW1', { kind: 'rack', position: 10, face: 'front' })],
+    });
+    const moved: unknown[] = [];
+    const view = await render(
+      <div className="canvas-zoom" style={{ zoom: 0.5 }}>
+        <RackElevation
+          lib={lib}
+          design={design}
+          onSelect={() => {}}
+          onSelectCable={() => {}}
+          onDropDevice={() => {}}
+          onMove={(_id, mount) => moved.push(mount)}
+        />
+      </div>,
+    );
+
+    const svg = view.container.queryAll((el) => el.tagName === 'svg' && el.classList.contains('drawing'))[0]!;
+    svg.getScreenCTM = () => null;
+    const swGroup = view.container.queryAll((el) => el.tagName === 'title' && el.textContent.startsWith('SW1 —'))[0]!
+      .parentElement!;
+
+    act(() => {
+      swGroup.dispatch('pointerdown', { bubbles: true, button: 0, pointerId: 1, clientX: 200, clientY: 400 });
+      svg.dispatch('pointermove', { bubbles: true, buttons: 1, pointerId: 1, clientX: 200, clientY: 200 });
+      svg.dispatch('pointerup', { bubbles: true, button: 0, pointerId: 1, clientX: 200, clientY: 200 });
+    });
+    expect(moved).toHaveLength(1);
+  });
 });

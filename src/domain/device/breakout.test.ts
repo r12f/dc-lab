@@ -66,4 +66,15 @@ describe('breakout profiles and modes', () => {
     });
     expect(modesOf(qsfp28)).toEqual(['1x100G', '2x50G', '4x25G', '4x10G', '1x40G']);
   });
+
+  it('offers native speeds of compatible older modules in modesOf', () => {
+    const qdd = portGroup({
+      id: 'qdd',
+      formFactor: 'QSFP-DD',
+      speedGbps: 800,
+      lanes: 8,
+      breakoutModes: ['2x400G', '4x200G', '8x100G'],
+    });
+    expect(modesOf(qdd)).toEqual(expect.arrayContaining(['1x800G', '2x400G', '1x400G', '1x200G', '1x100G', '1x40G']));
+  });
 });

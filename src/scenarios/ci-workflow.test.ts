@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-const workflows = import.meta.glob('../../../.github/workflows/*.yml', {
+const workflows = import.meta.glob('../../.github/workflows/*.yml', {
   query: '?raw',
   import: 'default',
   eager: true,
@@ -20,7 +20,9 @@ describe('GitHub Actions workflows', () => {
     expect(ci).toMatch(/\n\s+push:\s*\n\s+branches:\s*\[main\]/);
     expect(ci).toMatch(/\n\s+workflow_dispatch:/);
     expect(ci).toMatch(/\bpermissions:\s*\n\s+contents:\s*read\b/);
-    expect(ci).toMatch(/\bconcurrency:\s*\n\s+group:\s*\$\{\{\s*github\.workflow\s*\}\}-\$\{\{\s*github\.ref\s*\}\}\s*\n\s+cancel-in-progress:\s*true\b/);
+    expect(ci).toMatch(
+      /\bconcurrency:\s*\n\s+group:\s*\$\{\{\s*github\.workflow\s*\}\}-\$\{\{\s*github\.ref\s*\}\}\s*\n\s+cancel-in-progress:\s*true\b/,
+    );
     expect(ci).toContain('runs-on: ubuntu-latest');
     expect(ci).toContain('uses: actions/checkout@v4');
     expect(ci).toContain('uses: actions/setup-node@v4');
@@ -54,7 +56,9 @@ describe('GitHub Actions workflows', () => {
     expect(release).toMatch(/\bon:\s*\n\s+workflow_dispatch:/);
     expect(release).not.toMatch(/\n\s+push:/);
     expect(release).not.toMatch(/\n\s+pull_request:/);
-    expect(release).toMatch(/\bbump:\s*[\s\S]*?type:\s*choice[\s\S]*?- patch[\s\S]*?- minor[\s\S]*?- major[\s\S]*?default:\s*patch/);
+    expect(release).toMatch(
+      /\bbump:\s*[\s\S]*?type:\s*choice[\s\S]*?- patch[\s\S]*?- minor[\s\S]*?- major[\s\S]*?default:\s*patch/,
+    );
     expect(release).toMatch(/\bdry_run:\s*[\s\S]*?type:\s*boolean[\s\S]*?default:\s*false/);
     expect(release).toContain('refs/heads/main');
     expect(release).toContain('git tag --points-at HEAD --list');
