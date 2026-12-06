@@ -9,7 +9,7 @@ DC Lab is a client-side single-page application built with **Vite 8**, **React 1
 The codebase follows a strict downward dependency boundary:
 
 - **`src/domain/`** is pure TypeScript with zero React or DOM imports. All data models, validation rules, migrations, BOM computation, geometry, topology parsing, and layout synthesis live here and are unit-tested directly under Node.
-- **`src/catalog/`** bundles the read-only built-in JSON hardware catalog.
+- **`src/catalog/`** holds the read-only per-item JSON hardware catalog sources (`optics/`, `cables/`, `racks/`) merged into `catalog/*.json` by `scripts/builtin-catalog.mjs` and loaded at runtime by `src/catalog/loader.ts`.
 - **`src/state/`** holds Zustand stores managing the active `Project`, undo/redo history, UI selection, preferences, maximize state, session traces, and streaming export state.
 - **`src/theme/`** defines color tokens, CSS custom property generation, and WCAG contrast helpers.
 - **`src/io/`** wraps browser file/folder access (File System Access API + read-only fallback), IndexedDB recent handles, SVG export, and chunked CSV downloads.
