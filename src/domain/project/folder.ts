@@ -188,6 +188,13 @@ export interface FolderMatchedFile {
   readonly itemIds: readonly string[];
 }
 
+export interface FolderUnreadableFile {
+  readonly path: string;
+  readonly section: FolderSection;
+  readonly entryIndex: number;
+  readonly lastModified?: number;
+}
+
 interface ManifestBaseline {
   readonly name: string;
   readonly propertyDefsJson: string;
@@ -203,6 +210,8 @@ export interface ProjectFolder {
   readonly manifest: FolderManifest;
   readonly manifestText?: string;
   readonly files: readonly FolderMatchedFile[];
+  /** Matched data files on disk that failed to load during `loadProjectFolder`. */
+  readonly unreadableFiles?: readonly FolderUnreadableFile[];
   readonly itemFiles: Readonly<Record<FolderSection, Readonly<Record<string, string>>>>;
   /** Internal load-time snapshots used to avoid rewriting untouched files when another file is saved. */
   readonly _baseline?: {
@@ -1081,6 +1090,7 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
 
   const pendingFiles: PendingFile[] = [];
   const pendingFileByPath = new Map<string, PendingFile>();
+  const unreadableFiles: FolderUnreadableFile[] = [];
   const embeddedBundles: EmbeddedCatalogBundle[] = [];
   const seenIdBySection = new Map<FolderSection, Map<string, string>>(
     FOLDER_SECTIONS.map((s) => [s, new Map<string, string>()]),
@@ -1255,6 +1265,7 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
       const matched = matchGlobPaths(entry.path, unclaimed);
       for (const p of matched) claimedPaths.add(p);
 
+      const fileReadsByPath = new Map<string, FolderFileRead>();
       for (const filePath of matched) {
         const fmt = parseFileFormat(filePath);
         if (!fmt) {
@@ -1277,6 +1288,7 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
           });
           continue;
         }
+        fileReadsByPath.set(filePath, fileRead);
 
         const stem = fileStemOf(filePath, fmt.extLen);
 
@@ -1566,6 +1578,18 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
         const pending = addPendingFile(filePath, section, entryIndex, fileRead, fmt.format, form);
         loadItemArray(section, listKey, entry.schema, filePath, pending, seenIds, rawItems);
       }
+
+      for (const filePath of matched) {
+        if (!pendingFileByPath.has(filePath)) {
+          const read = fileReadsByPath.get(filePath);
+          unreadableFiles.push({
+            path: filePath,
+            section,
+            entryIndex,
+            ...(read !== undefined ? { lastModified: read.lastModified } : {}),
+          });
+        }
+      }
     }
   }
 
@@ -1712,6 +1736,7 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
     manifest,
     manifestText: manifestRead.text,
     files,
+    ...(unreadableFiles.length > 0 ? { unreadableFiles } : {}),
     itemFiles,
     _baseline: {
       manifest: buildManifestBaseline(
@@ -1736,10 +1761,18 @@ export async function loadProjectFolder(dir: ProjectDirectory): Promise<LoadedPr
   return { project: normalized, folder, problems };
 }
 
+function collectBlockedPaths(folder: ProjectFolder): ReadonlySet<string> {
+  const blocked = new Set<string>();
+  for (const f of folder.files) blocked.add(f.path);
+  for (const u of folder.unreadableFiles ?? []) blocked.add(u.path);
+  return blocked;
+}
+
 function resolveFirstMatchedOrDefaultPath(
   section: FolderSection,
   entries: readonly FolderSectionEntry[],
   sectionFiles: readonly FolderMatchedFile[],
+  blockedPaths: ReadonlySet<string>,
 ): string {
   const knownPaths = sectionFiles.map((f) => f.path);
   for (const entry of entries) {
@@ -1748,11 +1781,19 @@ function resolveFirstMatchedOrDefaultPath(
     if (matched.length > 0) return matched[0];
   }
   const ext = defaultFormatForSection(section);
+  let firstValidFallback: string | undefined;
   for (const entry of entries) {
     if (validateFolderGlob(entry.path) !== undefined) continue;
-    return defaultPathForGlob(entry.path, ext);
+    const base = defaultPathForGlob(entry.path, ext);
+    if (firstValidFallback === undefined) firstValidFallback = base;
+    if (!blockedPaths.has(base)) return base;
+    for (let n = 2; n <= blockedPaths.size + 2; n += 1) {
+      const candidate = defaultPathForGlob(entry.path, ext, `default-${n}`);
+      if (candidate === base || !matchFolderGlob(entry.path, candidate)) break;
+      if (!blockedPaths.has(candidate)) return candidate;
+    }
   }
-  return `${section}/default.${ext}`;
+  return firstValidFallback ?? `${section}/default.${ext}`;
 }
 
 function resolvePerDesignDir(
@@ -1796,7 +1837,7 @@ export function resolveNewFolderItemPath(
     return resolvePerDesignNewPath(section, entries, id);
   }
   const secFiles = folder.files.filter((f) => f.section === section);
-  return resolveFirstMatchedOrDefaultPath(section, entries, secFiles);
+  return resolveFirstMatchedOrDefaultPath(section, entries, secFiles, collectBlockedPaths(folder));
 }
 
 /**
@@ -1917,6 +1958,7 @@ function planSectionBuckets(
   for (const f of folder.files) {
     filesBySection.get(f.section)!.push(f);
   }
+  const blockedPaths = collectBlockedPaths(folder);
 
   const buckets: PlannedSectionBucket[] = [];
 
@@ -2063,7 +2105,7 @@ function planSectionBuckets(
 
     const newTargetPath =
       effectiveNewItems.length > 0
-        ? resolveFirstMatchedOrDefaultPath(section, entries, secFiles)
+        ? resolveFirstMatchedOrDefaultPath(section, entries, secFiles, blockedPaths)
         : undefined;
 
     const existingFiles = secFiles.map((f) => {
@@ -2336,6 +2378,9 @@ export function applyFolderWrites(
   const writes: readonly FolderWrite[] = Array.isArray(writesOrPlan)
     ? writesOrPlan
     : (writesOrPlan as FolderSavePlan).writes;
+  const deleteSet = new Set<string>(
+    Array.isArray(writesOrPlan) ? [] : (writesOrPlan as FolderSavePlan).deletes,
+  );
   const writeMap = new Map<string, string>(writes.map((w) => [w.path, w.text]));
   const { nextSections, buckets } = planSectionBuckets(folder, project);
 
@@ -2409,12 +2454,18 @@ export function applyFolderWrites(
   const entryPath = folder.entryPath || PROJECT_FOLDER_ENTRY;
   const nextManifest = buildManifest(project, nextSections);
   const nextManifestText = writeMap.get(entryPath) ?? folder.manifestText;
+  const remainingUnreadableFiles = folder.unreadableFiles?.filter(
+    (u) => !writeMap.has(u.path) && !deleteSet.has(u.path),
+  );
 
   return {
     entryPath,
     manifest: nextManifest,
     ...(nextManifestText !== undefined ? { manifestText: nextManifestText } : {}),
     files: nextFiles,
+    ...(remainingUnreadableFiles && remainingUnreadableFiles.length > 0
+      ? { unreadableFiles: remainingUnreadableFiles }
+      : {}),
     itemFiles: nextItemFiles,
     _baseline: {
       manifest: buildManifestBaseline(project, nextSections, true),

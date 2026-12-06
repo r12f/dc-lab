@@ -139,14 +139,18 @@ export function matchGlobPaths(pattern: string, candidates: readonly string[]): 
 
 /**
  * Derives the fallback target file path for a glob pattern when no existing file matches:
- * removes each `** /` segment and replaces `*` with `default` (`devices/*.json` -> `devices/default.json`).
+ * removes each `** /` segment and replaces `*` with `token` (default `'default'`, e.g. `devices/*.json` -> `devices/default.json`).
  */
-export function defaultPathForGlob(pattern: string, defaultExt: 'json' | 'yaml' = 'json'): string {
+export function defaultPathForGlob(
+  pattern: string,
+  defaultExt: 'json' | 'yaml' = 'json',
+  token = 'default',
+): string {
   const withoutGlobstar = pattern
     .replace(/\*\*\//g, '')
-    .replace(/\/\*\*$/g, `/default.${defaultExt}`)
-    .replace(/^\*\*$/g, `default.${defaultExt}`);
-  return withoutGlobstar.replace(/\*/g, 'default').replace(/\?/g, 'default');
+    .replace(/\/\*\*$/g, `/${token}.${defaultExt}`)
+    .replace(/^\*\*$/g, `${token}.${defaultExt}`);
+  return withoutGlobstar.replace(/\*/g, token).replace(/\?/g, token);
 }
 
 /**

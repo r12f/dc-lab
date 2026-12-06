@@ -75,15 +75,17 @@ export function FolderProblemsDialog({
 export interface SaveConflictDialogProps {
   folderName: string;
   files: readonly string[];
+  unreadableFiles?: readonly string[];
   onReload(): void;
   onOverwrite(): void;
   onCancel(): void;
 }
 
-/** Modal dialog shown before Save when target files about to be written or deleted changed on disk outside DC Lab. */
+/** Modal dialog shown before Save when target files changed on disk outside DC Lab or could not be read when the folder opened. */
 export function SaveConflictDialog({
   folderName,
   files,
+  unreadableFiles = [],
   onReload,
   onOverwrite,
   onCancel,
@@ -91,6 +93,21 @@ export function SaveConflictDialog({
   useEscapeLayer('dialog', true, () => {
     onCancel();
   });
+
+  const hasChanged = files.length > 0;
+  const hasUnreadable = unreadableFiles.length > 0;
+  const heading =
+    hasChanged && hasUnreadable
+      ? 'Files changed or unreadable on disk'
+      : hasUnreadable
+        ? 'Unreadable files on disk'
+        : 'Files changed on disk';
+  const note =
+    hasChanged && hasUnreadable
+      ? 'Reload re-opens the folder from disk. Overwrite applies your current project to disk, replacing or removing these files and discarding any unread content on disk.'
+      : hasUnreadable
+        ? `Reload re-opens the folder from disk. Overwrite replaces ${unreadableFiles.length === 1 ? 'this file' : 'these files'} with your current project, discarding any unread content on disk.`
+        : `Reload re-opens the folder from disk. Overwrite applies your current project to disk, replacing or removing ${files.length === 1 ? 'this file' : 'these files'}.`;
 
   return (
     <div
@@ -101,25 +118,42 @@ export function SaveConflictDialog({
     >
       <div className="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="save-conflict-title">
         <header className="modal-head">
-          <h2 id="save-conflict-title">Files changed on disk</h2>
+          <h2 id="save-conflict-title">{heading}</h2>
           <Button className="btn-icon" aria-label="Close" title="Close (Esc)" onClick={onCancel}>
             ✕
           </Button>
         </header>
         <div className="modal-body">
-          <p style={{ margin: 0 }}>
-            {`${files.length === 1 ? '1 file' : `${files.length} files`} about to be saved or removed in "${folderName}" changed outside DC Lab since this folder was loaded:`}
-          </p>
-          <ul className="warnings">
-            {files.map((path) => (
-              <li key={path}>
-                <code>{path}</code>
-              </li>
-            ))}
-          </ul>
+          {hasChanged && (
+            <>
+              <p style={{ margin: 0 }}>
+                {`${files.length === 1 ? '1 file' : `${files.length} files`} about to be saved or removed in "${folderName}" changed outside DC Lab since this folder was loaded:`}
+              </p>
+              <ul className="warnings">
+                {files.map((path) => (
+                  <li key={path}>
+                    <code>{path}</code>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {hasUnreadable && (
+            <>
+              <p style={{ margin: 0 }}>
+                {`${unreadableFiles.length === 1 ? '1 file' : `${unreadableFiles.length} files`} about to be saved in "${folderName}" could not be read when this folder was opened:`}
+              </p>
+              <ul className="warnings">
+                {unreadableFiles.map((path) => (
+                  <li key={path}>
+                    <code>{path}</code>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           <p className="muted" style={{ margin: 0 }}>
-            Reload re-opens the folder from disk. Overwrite applies your current project to disk, replacing or removing{' '}
-            {files.length === 1 ? 'this file' : 'these files'}.
+            {note}
           </p>
         </div>
         <footer className="modal-foot">
