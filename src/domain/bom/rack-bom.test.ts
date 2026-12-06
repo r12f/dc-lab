@@ -1,0 +1,519 @@
+import { describe, expect, it } from 'vitest';
+import { BUILTIN_CATALOG } from '../../catalog';
+import { device, library, portGroup, rackDesign, rackFrame } from '../../test/builders';
+import { computeRackMetrics } from '../design/metrics';
+import { portItemCounts } from '../design/optics';
+import { newPlacement, placementProblem } from '../design/placement';
+import type { Placement, RackDesign } from '../design/types';
+import type { ItemVariant } from '../items/types';
+import { buildDcBom, computeDcMetrics } from '../layout/metrics';
+import type { DcLayout } from '../layout/types';
+import { bomTreeToCsv } from './csv';
+import { buildRackBom } from './rack-bom';
+import { buildRackBomTree, treeLines } from './rack-bom-tree';
+import { lineTotalW } from './types';
+import { planCable } from '../design/cable-assign';
+import type { Library } from '../library/library';
+import type { CableMedia } from '../optics/types';
+
+const rackPlacement = (id: string, deviceId: string, label: string, position: number, repeat?: number): Placement => ({
+  ...newPlacement(id, deviceId, label, { kind: 'rack', position, face: 'front' }),
+  ...(repeat ? { repeat } : {}),
+});
+
+describe('rack BOM and power for direct-attach cables', () => {
+  it('counts active cable ends in power and BOM without creating optic lines', () => {
+    const frame = rackFrame({ id: 'rack-42', units: 42 });
+    const sw = device({
+      id: 'sw-osfp',
+      power: { typicalW: 600, maxW: 900 },
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 8, speedGbps: 800, lanes: 8 })],
+    });
+    const lib = library({ devices: [sw], racks: [frame] });
+
+    const placement = {
+      ...newPlacement('s', sw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+      groupSettings: { osfp: { reach: 'AEC', cableId: 'aec-800g' } },
+    };
+    const design = rackDesign({ id: 'd', templateId: frame.id, placements: [placement] });
+
+    const metrics = computeRackMetrics(lib, design);
+    const aec = lib.cableMedia.get('aec-800g')!;
+    expect(metrics.typicalW).toBe(sw.power.typicalW + 8 * aec.powerWPerEnd!);
+    expect(buildRackBom(lib, design).find((l) => l.item === aec.name)).toMatchObject({
+      qty: 8,
+      unitW: aec.powerWPerEnd,
+    });
+    expect(buildRackBom(lib, design).some((l) => l.kind === 'optic')).toBe(false);
+  });
+});
+
+describe('fillers and repeatable placements in rack BOM and metrics', () => {
+  const frame = rackFrame({ id: 'rack-42', units: 42 });
+
+  it('scales filler weight, units, and BOM quantity by repeat and excludes reserved space from BOM and weight', () => {
+    const blanking = device({
+      id: 'blanking-panel',
+      name: 'Blanking Panel',
+      category: 'blanking-panel',
+      height: { units: 1 },
+      weightKg: 0.5,
+    });
+    const brush = device({
+      id: 'brush-panel',
+      name: 'Brush Panel',
+      category: 'brush-panel',
+      height: { units: 1 },
+      weightKg: 0.3,
+    });
+    const reserved = device({
+      id: 'reserved',
+      name: 'Empty (Reserved)',
+      category: 'reserved',
+      height: { units: 1 },
+      weightKg: 0,
+    });
+    const fixedBlanking = device({
+      id: 'bp-fixed',
+      name: 'Fixed Blanking',
+      category: 'blanking-panel',
+      height: { units: 1 },
+      repeatable: false,
+    });
+    const repSwitch = device({
+      id: 'sw-rep',
+      name: 'Repeatable Switch',
+      category: 'switch',
+      height: { units: 1 },
+      weightKg: 8,
+      power: { typicalW: 120, maxW: 180 },
+      repeatable: true,
+    });
+    const fixedSwitch = device({
+      id: 'sw-fixed',
+      name: 'Fixed Switch',
+      category: 'switch',
+      height: { units: 1 },
+    });
+    const lib = library({
+      devices: [blanking, brush, reserved, fixedBlanking, repSwitch, fixedSwitch],
+      racks: [frame],
+    });
+
+    const dBlank = rackDesign({
+      id: 'd-blank',
+      templateId: frame.id,
+      placements: [rackPlacement('b', blanking.id, 'BP1', 1, 3)],
+    });
+    expect(computeRackMetrics(lib, dBlank)).toMatchObject({
+      usedUnits: 3,
+      deviceCount: 3,
+      typicalW: 0,
+      deviceWeightKg: 1.5,
+    });
+    expect(buildRackBom(lib, dBlank).find((l) => l.kind === 'device')).toMatchObject({
+      item: 'Blanking Panel',
+      category: 'Blanking Panel',
+      qty: 3,
+    });
+
+    const dBrush = rackDesign({
+      id: 'd-brush',
+      templateId: frame.id,
+      placements: [
+        rackPlacement('a', brush.id, 'BR1', 1),
+        rackPlacement('b', brush.id, 'BR2', 2, 2),
+        rackPlacement('c', brush.id, 'BR3', 4, 2),
+      ],
+    });
+    expect(
+      buildRackBom(lib, dBrush)
+        .filter((l) => l.kind === 'device')
+        .map((l) => [l.item, l.qty]),
+    ).toEqual([['Brush Panel', 5]]);
+
+    const dReserved = rackDesign({
+      id: 'd-rsv',
+      templateId: frame.id,
+      placements: [rackPlacement('r', reserved.id, 'RSV1', 10, 4)],
+    });
+    expect(computeRackMetrics(lib, dReserved)).toMatchObject({
+      usedUnits: 4,
+      deviceCount: 0,
+      typicalW: 0,
+      deviceWeightKg: 0,
+    });
+    expect(buildRackBom(lib, dReserved).filter((l) => l.kind === 'device')).toEqual([]);
+
+    const dOptIn = rackDesign({
+      id: 'd-optin',
+      templateId: frame.id,
+      placements: [rackPlacement('a', repSwitch.id, 'SW1', 1, 3), rackPlacement('b', fixedBlanking.id, 'BP1', 4, 3)],
+    });
+    expect(computeRackMetrics(lib, dOptIn).usedUnits).toBe(4);
+
+    const dRep = rackDesign({
+      id: 'd-rep',
+      templateId: frame.id,
+      placements: [rackPlacement('a', repSwitch.id, 'X1', 1, 6)],
+    });
+    expect(computeRackMetrics(lib, dRep)).toMatchObject({
+      usedUnits: 6,
+      deviceCount: 6,
+      typicalW: repSwitch.power.typicalW * 6,
+      deviceWeightKg: repSwitch.weightKg * 6,
+    });
+    expect(buildRackBom(lib, dRep).find((x) => x.kind === 'device')).toMatchObject({
+      item: repSwitch.name,
+      qty: 6,
+      unitW: repSwitch.power.typicalW,
+    });
+    expect(placementProblem(lib, dRep, fixedSwitch, { kind: 'rack', position: 6, face: 'front' })).toMatch(/Overlaps X1/);
+
+    const dNonRep = rackDesign({
+      id: 'd-nonrep',
+      templateId: frame.id,
+      placements: [rackPlacement('b', fixedSwitch.id, 'SW1', 1, 6)],
+    });
+    expect(computeRackMetrics(lib, dNonRep)).toMatchObject({ usedUnits: 1, deviceCount: 1 });
+  });
+
+  it('scales plugged optics and port-attached cables by Repeat across Rack BOM, BOM Tree CSV, RackMetrics, and DC Layout', () => {
+    const frame48 = rackFrame({ id: 'rack-48', units: 48 });
+    const fixedTray = device({
+      id: 'gpu-tray-fixed',
+      name: '1RU GPU Compute Tray',
+      category: 'server',
+      height: { units: 1 },
+      weightKg: 25,
+      power: { typicalW: 3000, maxW: 3600 },
+      ports: [portGroup({ id: 'be', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8 })],
+      repeatable: false,
+    });
+    const repeatableTray = device({
+      ...fixedTray,
+      id: 'gpu-tray-rep',
+      name: '1RU GPU Compute Tray (Repeatable)',
+      repeatable: true,
+    });
+    const dr8Sku: ItemVariant = {
+      id: 'dr8-8w',
+      name: 'DR8-800G-8W',
+      target: 'optic',
+      itemId: 'osfp-800g-dr8',
+      vendor: 'Acme',
+      model: 'DR8-800G-8W',
+      specs: { typicalW: 8 },
+      properties: {},
+    };
+    const aecSku: ItemVariant = {
+      id: 'aec-9w',
+      name: 'AEC-800G-9W',
+      target: 'cable',
+      itemId: 'aec-800g',
+      vendor: 'Acme',
+      model: 'AEC-800G-9W',
+      specs: { typicalW: 9 },
+      properties: {},
+    };
+    const opticWithWeight = {
+      ...BUILTIN_CATALOG.optics.find((o) => o.id === 'osfp-800g-dr8')!,
+      weightKg: 0.05,
+    };
+    const lib = library({
+      devices: [fixedTray, repeatableTray],
+      racks: [frame48],
+      optics: [opticWithWeight],
+      variants: [dr8Sku, aecSku],
+    });
+
+    const dOpt = rackDesign({
+      id: 'd-opt',
+      name: '8-Tray GPU Rack',
+      templateId: frame48.id,
+      placements: [
+        {
+          ...rackPlacement('srv1', repeatableTray.id, 'SRV1', 1, 8),
+          groupSettings: { be: { reach: 'DR8', opticId: 'osfp-800g-dr8' } },
+        },
+      ],
+      bomItems: { 'osfp-800g-dr8': dr8Sku.id },
+    });
+
+    const bom = buildRackBom(lib, dOpt);
+    expect(bom.find((l) => l.key === `device:${repeatableTray.id}`)).toMatchObject({
+      qty: 8,
+      unitW: repeatableTray.power.typicalW,
+      notes: ['SRV1 x8'],
+    });
+    const optLine = bom.find((l) => l.key === 'optic:osfp-800g-dr8')!;
+    expect(optLine).toMatchObject({ qty: 32, unitW: 8 });
+    expect(lineTotalW(optLine)).toBe(256);
+
+    const tree = buildRackBomTree(lib, dOpt)!;
+    expect(treeLines(tree).find((l) => l.kind === 'optic')).toMatchObject({ qty: 32, unitW: 8 });
+    expect(bomTreeToCsv(tree)).toContain('3,800G OSFP DR8 RHS,Optic,Acme DR8-800G-8W,32,,8,256,');
+
+    const rm = computeRackMetrics(lib, dOpt);
+    expect(rm.usedUnits).toBe(8);
+    expect(rm.typicalW).toBe(8 * repeatableTray.power.typicalW + 32 * 8);
+    expect(rm.maxW).toBe(8 * repeatableTray.power.maxW + 32 * 8);
+    expect(rm.deviceWeightKg).toBeCloseTo(8 * repeatableTray.weightKg + 32 * 0.05, 6);
+
+    const layout: DcLayout = {
+      id: 'dc1',
+      name: 'DC 1',
+      colos: [
+        {
+          id: 'colo-1',
+          name: 'C01',
+          x: 0,
+          y: 0,
+          room: { widthMm: 20000, depthMm: 20000 },
+          whitespace: { x: 1000, y: 1000, widthMm: 18000, depthMm: 18000 },
+          doors: [],
+          facilities: [],
+          aisles: [],
+          trays: [],
+          rows: [
+            {
+              id: 'r1',
+              name: 'Row 1',
+              tileCount: 10,
+              tileWidthMm: 600,
+              tileDepthMm: 1200,
+              powerBudgetKw: 200,
+              frontFacing: 'west',
+            },
+          ],
+          sequence: ['r1'],
+        },
+      ],
+      assignments: [
+        { id: 'a1', designId: dOpt.id, rowId: 'r1', startTile: 0, label: 'R1' },
+        { id: 'a2', designId: dOpt.id, rowId: 'r1', startTile: 1, label: 'R2' },
+      ],
+    };
+    const designs = (id: string) => (id === dOpt.id ? dOpt : undefined);
+    const dcBom = buildDcBom(lib, designs, layout);
+    expect(dcBom.find((l) => l.key === `device:${repeatableTray.id}`)).toMatchObject({ qty: 16 });
+    expect(dcBom.find((l) => l.key === 'optic:osfp-800g-dr8')).toMatchObject({ qty: 64, unitW: 8 });
+
+    const dcM = computeDcMetrics(lib, designs, layout);
+    expect(dcM.typicalW).toBe(16 * repeatableTray.power.typicalW + 64 * 8);
+    expect(dcM.maxW).toBe(16 * repeatableTray.power.maxW + 64 * 8);
+
+    const dAec = rackDesign({
+      id: 'd-aec',
+      name: '8-Tray AEC Rack',
+      templateId: frame48.id,
+      placements: [
+        {
+          ...rackPlacement('srv1', repeatableTray.id, 'SRV1', 1, 8),
+          groupSettings: { be: { reach: 'AEC', cableId: 'aec-800g' } },
+        },
+      ],
+      bomItems: { 'aec-800g': aecSku.id },
+    });
+    const aecLine = buildRackBom(lib, dAec).find((l) => l.key === 'portcable:aec-800g')!;
+    expect(aecLine).toMatchObject({ qty: 32, unitW: 9 });
+    expect(lineTotalW(aecLine)).toBe(288);
+
+    const aecMetrics = computeRackMetrics(lib, dAec);
+    expect(aecMetrics.typicalW).toBe(8 * repeatableTray.power.typicalW + 32 * 9);
+    expect(aecMetrics.maxW).toBe(8 * repeatableTray.power.maxW + 32 * 9);
+
+    const nonRepPlacement = { ...dAec.placements[0]!, deviceId: fixedTray.id, repeat: 8 };
+    expect(portItemCounts(lib, fixedTray, nonRepPlacement).cables.get('aec-800g')).toBe(4);
+  });
+});
+
+function assertBomTreeParity(lib: Library, design: RackDesign): void {
+  const flat = buildRackBom(lib, design);
+  const tree = buildRackBomTree(lib, design)!;
+  const lines = treeLines(tree);
+  const metrics = computeRackMetrics(lib, design);
+
+  for (const kind of ['rack', 'device', 'optic', 'cable'] as const) {
+    const flatQty = flat.filter((x) => x.kind === kind).reduce((s, x) => s + x.qty, 0);
+    const treeQty = lines.filter((x) => x.kind === kind).reduce((s, x) => s + x.qty, 0);
+    expect(treeQty, `qty parity for kind=${kind}`).toBe(flatQty);
+  }
+
+  const flatW = flat.reduce((s, x) => s + lineTotalW(x), 0);
+  const treeW = lines.reduce((s, x) => s + lineTotalW(x), 0);
+  expect(treeW).toBe(flatW);
+  expect(treeW).toBe(metrics.typicalW);
+}
+
+describe('buildRackBom', () => {
+  const optic = BUILTIN_CATALOG.optics.find((o) => o.id === 'osfp-800g-2xdr4-ihs')!;
+  const swOsfp = device({
+    id: 'sw-osfp',
+    name: '8x800G OSFP Switch',
+    ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', heatSink: 'IHS', count: 8, speedGbps: 800, lanes: 8, breakoutModes: ['1x800G', '2x400G', '4x200G'] })],
+  });
+  const swQsfpdd = device({
+    id: 'sw-qsfpdd',
+    name: '32x400G QSFP-DD Switch',
+    ports: [portGroup({ id: 'qsfpdd', formFactor: 'QSFP-DD', count: 32, speedGbps: 400, lanes: 8, breakoutModes: ['1x400G', '1x200G', '4x100G'] })],
+  });
+  const swSfp = device({
+    id: 'sw-sfp',
+    ports: [portGroup({ id: 'sfp28', formFactor: 'SFP28', count: 32, speedGbps: 25, lanes: 1, breakoutModes: ['1x25G', '1x10G'] })],
+  });
+  const swMgmt = device({
+    id: 'sw-mgmt',
+    ports: [portGroup({ id: 'rj45', formFactor: 'RJ45', count: 48, speedGbps: 1, lanes: 1 })],
+  });
+  const muxPanel = device({
+    id: 'mux-panel',
+    category: 'patch-panel',
+    ports: [portGroup({ id: 'p68', formFactor: 'RJ45', count: 16, speedGbps: 0, lanes: 1 })],
+  });
+  const mmcHousing = device({
+    id: 'fh-mmc',
+    category: 'patch-panel',
+    height: { units: 2 },
+    ports: [
+      portGroup({ id: 'ft1', formFactor: 'MMC-16', count: 18, speedGbps: 0, lanes: 16, cableGender: 'male', passThrough: { rearId: 'rt1', rearLabel: 'RT1', rearCableGender: 'female' } }),
+      portGroup({ id: 'ft2', formFactor: 'MMC-16', count: 18, speedGbps: 0, lanes: 16, cableGender: 'male', passThrough: { rearId: 'rt2', rearLabel: 'RT2', rearCableGender: 'female' } }),
+    ],
+  });
+  const mpo8Housing = device({
+    id: 'fh-mpo8',
+    category: 'patch-panel',
+    height: { units: 2 },
+    ports: [
+      portGroup({ id: 'fc1', formFactor: 'MPO-8', count: 36, speedGbps: 0, lanes: 8, cableGender: 'female', passThrough: { rearId: 'rc1', rearLabel: 'RC1', rearCableGender: 'male' } }),
+      portGroup({ id: 'fc2', formFactor: 'MPO-8', count: 36, speedGbps: 0, lanes: 8, cableGender: 'female' }),
+    ],
+  });
+  const pdu0u = device({ id: 'pdu-0u', category: 'pdu', height: { units: 0 } });
+  const mmfBreakout4xLc: CableMedia = {
+    schema: 'dc-lab/cable@1',
+    id: 'mpo12-4xlc-mmf-breakout',
+    name: 'MPO-12F to 4x LC MMF (OM4) breakout (8F, Type B)',
+    type: 'fiber-mm',
+    fiberCount: 8,
+    mapping: 'straight',
+    polarity: 'B',
+    color: '#22d3ee',
+    ends: {
+      a: { count: 1, connector: 'MPO-12', fibers: 8, gender: 'female' },
+      b: { count: 4, connector: 'LC', fibers: 2 },
+    },
+  };
+  const lib = library({
+    devices: [swOsfp, swQsfpdd, swSfp, swMgmt, muxPanel, mmcHousing, mpo8Housing, pdu0u],
+    cableMedia: [mmfBreakout4xLc],
+  });
+
+  it('includes devices and per-port optics in flat BOM totals', () => {
+    const d = rackDesign({
+      id: 'd',
+      templateId: 'network-42ru-600-sidepods',
+      placements: [
+        { ...newPlacement('p1', swOsfp.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }), groupSettings: { osfp: { mode: '2x400G', reach: '2xDR4', opticId: optic.id } } },
+        newPlacement('p2', pdu0u.id, 'PDU1', { kind: 'side', elementId: 'pdu-bay-l', slot: 1 }),
+      ],
+    });
+    const bom = buildRackBom(lib, d);
+    expect(bom.find((l) => l.kind === 'optic')?.qty).toBe(8);
+    expect(bom.filter((l) => l.kind === 'device')).toHaveLength(2);
+  });
+
+  it('consolidates paired breakout port-attached cables and deducts in-rack wired legs before rounding', () => {
+    const por = rackDesign({
+      id: 'por',
+      templateId: 'network-42ru-600',
+      placements: [
+        { ...newPlacement('pp1', mmcHousing.id, 'PP1', { kind: 'rack', position: 41, face: 'front' }), groupSettings: { rt1: { cableId: 'mmc16-288f-trunk-smf' } } },
+        { ...newPlacement('tg1', swOsfp.id, 'TG1', { kind: 'rack', position: 39, face: 'front' }), groupSettings: { osfp: { mode: '4x200G', reach: 'DR4', opticId: 'osfp-800g-dr4-ihs', cableId: 'mpo12-4xlc-smf-breakout' } } },
+        { ...newPlacement('sw1', swQsfpdd.id, 'SW1', { kind: 'rack', position: 37, face: 'front' }), groupSettings: { qsfpdd: { mode: '1x200G', reach: 'FR4', opticId: 'qsfp56-200g-fr4', cableId: 'mpo12-4xlc-smf-breakout' } } },
+      ],
+    });
+    assertBomTreeParity(lib, por);
+    const flat = buildRackBom(lib, por);
+    expect(flat.find((l) => l.key === 'portcable:mmc16-288f-trunk-smf')?.qty).toBe(1);
+    expect(flat.find((l) => l.key === 'portcable:mpo12-4xlc-smf-breakout')?.qty).toBe(8);
+
+    const planned = planCable(
+      lib,
+      por,
+      [{ placementId: 'tg1', portRef: 'osfp/1' }],
+      [1, 2, 3, 4].map((i) => ({ placementId: 'sw1', portRef: `qsfpdd/${i}` })),
+      'mpo12-4xlc-smf-breakout',
+      'left',
+    );
+    expect(planned.error).toBeUndefined();
+    const wired = { ...por, cables: [{ id: 'r1', ...planned.runs[0]! }] };
+    assertBomTreeParity(lib, wired);
+    const wiredFlat = buildRackBom(lib, wired);
+    expect(wiredFlat.find((l) => l.key === 'portcable:mpo12-4xlc-smf-breakout')?.qty).toBe(7);
+    expect(wiredFlat.find((l) => l.key.startsWith('cable:mpo12-4xlc-smf-breakout@'))?.qty).toBe(1);
+  });
+
+  it('divides and pairs multi-connector trunks, Y-cables, shuffles, MMF breakouts, and octal copper port-attached cables', () => {
+    const trunkShuffleRack = rackDesign({
+      id: 'ts-rack',
+      templateId: 'network-42ru-600',
+      placements: [
+        {
+          ...newPlacement('pp-mmc', mmcHousing.id, 'PP1', { kind: 'rack', position: 41, face: 'front' }),
+          groupSettings: {
+            rt1: { cableId: 'mmc16-144f-trunk-smf' },
+            rt2: { cableId: 'mmc16-mpo8-160f-trunk-smf' },
+            ft1: { cableId: 'mmc16-2xmpo8-y-smf' },
+            ft2: { cableId: 'mmc16-to-mpo8-smf' },
+          },
+        },
+        {
+          ...newPlacement('pp-mpo', mpo8Housing.id, 'PP2', { kind: 'rack', position: 39, face: 'front' }),
+          groupSettings: {
+            rc1: { cableId: 'mpo8-160f-trunk-smf' },
+            fc1: { cableId: 'mmc16-mpo8-160f-trunk-smf' },
+            fc2: { cableId: 'mmc16-2xmpo8-y-smf' },
+          },
+        },
+        {
+          ...newPlacement('sw-dr4', swQsfpdd.id, 'SW1', { kind: 'rack', position: 37, face: 'front' }),
+          groupSettings: { qsfpdd: { reach: 'DR4', cableId: 'mpo8-4x4-shuffle-smf' } },
+          portSettings: Object.fromEntries(Array.from({ length: 18 }, (_, i) => [`qsfpdd/${i + 1}`, { reach: 'DR4', cableId: 'mmc16-to-mpo8-smf' }])),
+        },
+      ],
+    });
+    assertBomTreeParity(lib, trunkShuffleRack);
+    const tsBom = buildRackBom(lib, trunkShuffleRack);
+    expect(tsBom.find((l) => l.key === 'portcable:mmc16-144f-trunk-smf')?.qty).toBe(2);
+    expect(tsBom.find((l) => l.key === 'portcable:mpo8-160f-trunk-smf')?.qty).toBe(2);
+    expect(tsBom.find((l) => l.key === 'portcable:mmc16-mpo8-160f-trunk-smf')?.qty).toBe(2);
+    expect(tsBom.find((l) => l.key === 'portcable:mmc16-2xmpo8-y-smf')?.qty).toBe(18);
+    expect(tsBom.find((l) => l.key === 'portcable:mmc16-to-mpo8-smf')?.qty).toBe(18);
+    expect(tsBom.find((l) => l.key === 'portcable:mpo8-4x4-shuffle-smf')?.qty).toBe(4);
+
+    const mixedMediaRack = rackDesign({
+      id: 'mm-rack',
+      templateId: 'network-42ru-600',
+      placements: [
+        { ...newPlacement('sw-spine', swOsfp.id, 'TG1', { kind: 'rack', position: 41, face: 'front' }), groupSettings: { osfp: { mode: '4x200G', reach: '2xDR4', cableId: 'mpo8-4x2-shuffle-smf' } } },
+        { ...newPlacement('sw-leaf', swQsfpdd.id, 'SW1', { kind: 'rack', position: 39, face: 'front' }), groupSettings: { qsfpdd: { mode: '1x200G', reach: 'DR4', cableId: 'mpo8-4x2-shuffle-smf' } } },
+        {
+          ...newPlacement('sw-mmf-a', swQsfpdd.id, 'SW2', { kind: 'rack', position: 37, face: 'front' }),
+          portSettings: Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`qsfpdd/${i + 1}`, { mode: '4x100G', reach: 'SR4', cableId: mmfBreakout4xLc.id }])),
+        },
+        {
+          ...newPlacement('sw-mmf-b', swSfp.id, 'SW3', { kind: 'rack', position: 35, face: 'front' }),
+          portSettings: Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`sfp28/${i + 1}`, { mode: '1x10G', reach: 'SR', cableId: mmfBreakout4xLc.id }])),
+        },
+        { ...newPlacement('sw-mgmt', swMgmt.id, 'MGMT1', { kind: 'rack', position: 33, face: 'front' }), groupSettings: { rj45: { cableId: 'async-octal-68pin-8xrj45' } } },
+        { ...newPlacement('mux1', muxPanel.id, 'MUX1', { kind: 'rack', position: 31, face: 'front' }), groupSettings: { p68: { cableId: 'async-octal-68pin-8xrj45' } } },
+      ],
+    });
+    assertBomTreeParity(lib, mixedMediaRack);
+    const mmBom = buildRackBom(lib, mixedMediaRack);
+    expect(mmBom.find((l) => l.key === 'portcable:mpo8-4x2-shuffle-smf')?.qty).toBe(8);
+    expect(mmBom.find((l) => l.key === `portcable:${mmfBreakout4xLc.id}`)?.qty).toBe(8);
+    expect(mmBom.find((l) => l.key === 'portcable:async-octal-68pin-8xrj45')?.qty).toBe(8);
+  });
+});

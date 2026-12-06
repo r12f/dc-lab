@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { BUILTIN_CATALOG } from '../../catalog';
 import { toggleCrossRack } from '../../domain/design/cross-rack';
 import { newPlacement } from '../../domain/design/placement';
 import type { RackDesign } from '../../domain/design/types';
@@ -14,6 +15,230 @@ import { device, library, portGroup, rackDesign, rackFrame } from '../../test/bu
 import { FakeElement } from '../../test/dom';
 import { click, render, setSelectValue } from '../../test/ui';
 import { CrossCablingPanel, type CrossSides } from './cross-cabling-panel';
+import { TracePanel } from './trace-panel';
+
+describe('CrossCablingPanel and TracePanel rendering', () => {
+  const swOsfp = device({
+    id: 'sw-osfp',
+    ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8 })],
+  });
+  const passPanel = device({
+    id: 'pp-pass',
+    category: 'patch-panel',
+    ports: [
+      portGroup({
+        id: 'mpo',
+        label: 'MPO',
+        formFactor: 'MPO-12',
+        count: 4,
+        speedGbps: 0,
+        lanes: 12,
+        cableGender: 'female',
+        passThrough: { rearId: 'mpo-r', rearLabel: 'MPO (rear)', rearCableGender: 'female' },
+      }),
+    ],
+  });
+  const sidepodPanel = device({ ...passPanel, id: 'spp-pass', category: 'sidepod-patch-panel' });
+
+  it('marks over-length cable options and surfaces over-length cross-rack warnings', () => {
+    const lib = library({ devices: [swOsfp] });
+    const rack = rackDesign({
+      id: 'net-42',
+      templateId: 'network-42ru-600',
+      placements: [newPlacement('sw1', swOsfp.id, 'SW1', { kind: 'rack', position: 20, face: 'front' })],
+    });
+    rack.crossRack = toggleCrossRack(rack, [{ placementId: 'sw1', portRef: 'osfp/3' }], lib).crossRack;
+    const designs = (id: string) => (id === rack.id ? rack : undefined);
+    const baseRow = addRowAfter(newLayout('dc-1', 'Hall 1'));
+    const rowId = baseRow.id!;
+    const layout: DcLayout = {
+      ...withColo(baseRow.layout, { rows: baseRow.layout.colos[0]!.rows.map((r) => (r.id === rowId ? { ...r, tileCount: 20 } : r)) }),
+      assignments: [
+        { id: 'r2', rowId, startTile: 1, designId: rack.id, label: 'Row1-02' },
+        { id: 'r16', rowId, startTile: 15, designId: rack.id, label: 'Row1-16' },
+      ],
+    };
+    const planned = planCrossCables(
+      lib,
+      designs,
+      layout,
+      [{ assignmentId: 'r2', placementId: 'sw1', portRef: 'osfp/3' }],
+      [{ assignmentId: 'r16', placementId: 'sw1', portRef: 'osfp/3' }],
+      'dac-800g',
+    );
+    const wired: DcLayout = { ...layout, crossCables: [{ id: 'xc-1', ...planned.cables[0]! }] };
+
+    const html = renderToStaticMarkup(
+      <CrossCablingPanel lib={lib} designs={designs} layout={wired} sides={{ a: 'r2', b: 'r16' }} onSides={() => {}} onChange={() => {}} />,
+    );
+    expect(html).toContain('13 m route');
+    expect(html).toContain('800G OSFP DAC (max 2 m &lt; 13 m)');
+    expect(html).toContain('Row1-02 ↔ Row1-16: 800G OSFP DAC length 13 m exceeds max 2 m');
+  });
+
+  it('renders explicit front and rear physical rack face labels in CrossCablingPanel and TracePanel', () => {
+    const base = BUILTIN_CATALOG.racks.find((r) => r.id === 'network-48ru-600-sidepods')!;
+    const splitRack = rackFrame({
+      ...structuredClone(base),
+      id: 'split-face',
+      sideElements: base.sideElements.map((el) => {
+        if (el.id === 'sidepod-l') return { ...el, faces: 'front' };
+        if (el.id === 'sidepod-r') return { ...el, faces: 'rear' };
+        return el;
+      }),
+    });
+    const lib = library({ devices: [passPanel, sidepodPanel], racks: [splitRack] });
+    const sfr = rackDesign({
+      id: 'sfr',
+      templateId: splitRack.id,
+      placements: [
+        newPlacement('spp1', sidepodPanel.id, 'SPP1', { kind: 'side', elementId: 'sidepod-l', slot: 1 }),
+        newPlacement('spp2', sidepodPanel.id, 'SPP2', { kind: 'side', elementId: 'sidepod-r', slot: 1 }),
+        newPlacement('pp1', passPanel.id, 'PP1', { kind: 'rack', position: 48, face: 'rear' }),
+      ],
+      crossRack: [
+        { placementId: 'spp1', portRef: 'mpo/1', connector: 1 },
+        { placementId: 'pp1', portRef: 'mpo-r/1', connector: 1 },
+        { placementId: 'pp1', portRef: 'mpo/1', connector: 1 },
+        { placementId: 'spp2', portRef: 'mpo/1', connector: 1 },
+      ],
+    });
+    const rowAdded = addRowAfter(newLayout('dc-sfr', 'Split-Face Hall'));
+    const dcLayout = assignTiles(lib, (id) => (id === sfr.id ? sfr : undefined), rowAdded.layout, [{ rowId: rowAdded.id!, tile: 0 }], sfr.id).layout;
+    const rackId = dcLayout.assignments[0]!.id;
+
+    const crossHtml = renderToStaticMarkup(
+      <CrossCablingPanel lib={lib} designs={(id) => (id === sfr.id ? sfr : undefined)} layout={dcLayout} sides={{ a: rackId }} onSides={() => {}} onChange={() => {}} />,
+    );
+    expect(crossHtml).toContain('<div class="muted cross-face-name">front</div>');
+    expect(crossHtml).toContain('<div class="muted cross-face-name">rear</div>');
+
+    const oneFace = { ...sfr, crossRack: [{ placementId: 'pp1', portRef: 'mpo-r/1', connector: 1 }] };
+    const oneFaceHtml = renderToStaticMarkup(
+      <CrossCablingPanel
+        lib={lib}
+        designs={(id) => (id === oneFace.id ? oneFace : undefined)}
+        layout={{ ...dcLayout, assignments: [{ ...dcLayout.assignments[0]!, designId: oneFace.id }] }}
+        sides={{ a: rackId }}
+        onSides={() => {}}
+        onChange={() => {}}
+      />,
+    );
+    expect(oneFaceHtml).toContain('<div class="cross-device-name">PP1</div><div class="cross-face"><div class="muted cross-face-name">front</div>');
+    expect(oneFaceHtml).not.toContain('<div class="muted cross-face-name">rear</div>');
+
+    const traceHtml = renderToStaticMarkup(
+      <TracePanel lib={lib} designs={(id) => (id === sfr.id ? sfr : undefined)} layout={dcLayout} sides={{ a: { assignmentId: rackId } }} onSides={() => {}} />,
+    );
+    expect(traceHtml).toContain('PP1</button><div class="cross-face"><div class="muted cross-face-name">front</div><div class="cross-face-groups"><div class="cross-group"><div class="muted">MPO (rear)</div>');
+    expect(traceHtml).toContain('SPP1</button><div class="cross-face"><div class="muted cross-face-name">front</div>');
+    expect(traceHtml).toContain('SPP2</button><div class="cross-face"><div class="muted cross-face-name">rear</div>');
+  });
+});
+
+describe('CrossCablingPanel interactive sweep and port warnings', () => {
+  it('keeps compatible cables selectable and reports mismatch and occupied-port warnings during interactive sweeps', async () => {
+    const frame = rackFrame({ id: 'rack-42', units: 42 });
+    const qsfp28Switch = device({
+      id: 'sw-q28',
+      ports: [portGroup({ id: 'qsfp28', formFactor: 'QSFP28', count: 8, speedGbps: 100, lanes: 4 })],
+    });
+    const lib = library({ devices: [qsfp28Switch], racks: [frame] });
+
+    const design = rackDesign({
+      id: 'd-repro',
+      templateId: frame.id,
+      placements: [newPlacement('sw2', qsfp28Switch.id, 'SW2', { kind: 'rack', position: 2, face: 'front' })],
+      crossRack: [5, 6, 7, 8].map((i) => ({ placementId: 'sw2', portRef: `qsfp28/${i}` })),
+    });
+    const designs = (id: string) => (id === design.id ? design : undefined);
+    const rowAdded = addRowAfter(newLayout('dc-repro', 'New layout'));
+    let liveLayout: DcLayout = assignTiles(
+      lib,
+      designs,
+      rowAdded.layout,
+      [
+        { rowId: rowAdded.id!, tile: 0 },
+        { rowId: rowAdded.id!, tile: 3 },
+      ],
+      design.id,
+    ).layout;
+    let sides: CrossSides = {
+      a: liveLayout.assignments[0]!.id,
+      b: liveLayout.assignments[1]!.id,
+    };
+
+    const makePanel = () => (
+      <CrossCablingPanel
+        lib={lib}
+        designs={designs}
+        layout={liveLayout}
+        sides={sides}
+        onSides={(next) => {
+          sides = next;
+          view.rerender(makePanel());
+        }}
+        onChange={(crossCables: CrossRackCable[]) => {
+          liveLayout = { ...liveLayout, crossCables };
+          view.rerender(makePanel());
+        }}
+      />
+    );
+
+    const view = await render(makePanel());
+    const { doc, container } = view;
+
+    const sideCols = () => container.queryAll((el) => el.classList.contains('cross-side'));
+    const findCrossPort = (sideIdx: 0 | 1, labelText: string) => {
+      const btn = sideCols()[sideIdx]!.queryAll(
+        (el) => el.tagName === 'BUTTON' && el.classList.contains('cross-port') && el.textContent === labelText,
+      )[0];
+      expect(btn, `missing cross-port button ${labelText} on side ${sideIdx}`).toBeDefined();
+      return btn!;
+    };
+    const clickCrossPort = (sideIdx: 0 | 1, labelText: string) => {
+      const btn = findCrossPort(sideIdx, labelText);
+      const neighbour = findCrossPort(sideIdx, labelText === '5' ? '6' : '5');
+      act(() => {
+        btn.dispatch('pointerdown', { button: 0, pointerId: 1, clientX: 100, clientY: 200 });
+        neighbour.dispatch('pointerover', { pointerId: 1, clientX: 100, clientY: 200 });
+        doc.defaultView.dispatch('pointerup', { pointerId: 1, clientX: 100, clientY: 200 });
+      });
+    };
+
+    clickCrossPort(0, '5');
+    clickCrossPort(0, '6');
+    clickCrossPort(1, '5');
+
+    const crossSelect = () => container.queryAll((el) => el.tagName === 'SELECT')[0]!;
+    const crossLabels = () => container.queryAll((el) => el.tagName === 'LABEL').map((el) => el.textContent);
+    const crossWarns = () =>
+      container.queryAll((el) => el.classList.contains('warn')).map((el) => el.textContent);
+    const crossButtons = () => container.queryAll((el) => el.tagName === 'BUTTON');
+
+    expect(crossLabels()[0]).toContain('Cable (2 fit · 6.5 m route)');
+    expect(crossSelect().disabled).toBe(false);
+    expect(crossSelect().options.map((o) => o.textContent)).toEqual([
+      '100G QSFP28 AOC',
+      '100G QSFP28 DAC (max 3 m < 6.5 m)',
+    ]);
+    expect(crossWarns()).toEqual(['2 cable(s) on A but 1 on B']);
+    expect(crossButtons().find((b) => b.textContent.startsWith('Assign'))!.disabled).toBe(true);
+
+    clickCrossPort(1, '6');
+    expect(crossWarns()).toEqual([]);
+    const assign2Btn = crossButtons().find((b) => b.textContent === 'Assign 2 cables')!;
+    expect(assign2Btn.disabled).toBe(false);
+    click(assign2Btn);
+    expect(liveLayout.crossCables).toHaveLength(2);
+
+    clickCrossPort(0, '5');
+    clickCrossPort(1, '7');
+    expect(crossLabels()[0]).toContain('Cable (2 fit · 6.5 m route)');
+    expect(crossWarns()).toEqual(['qsfp28/5 already has a cable']);
+    expect(crossButtons().find((b) => b.textContent.startsWith('Assign'))!.disabled).toBe(true);
+  });
+});
 
 function makeCrossDevices() {
   const sw1600 = device({
