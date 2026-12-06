@@ -319,8 +319,32 @@ describe('rack placement', () => {
     });
     expect(defaultMount(lib, d, pdu0u)).toEqual({ kind: 'side', elementId: 'pdu-bay-r', slot: 1 });
     expect(placementProblem(lib, d, sw2u, { kind: 'side', elementId: 'pdu-bay-l', slot: 1 })).toMatch(/does not accept/);
+    expect(placementProblem(lib, d, sw2u, { kind: 'side', elementId: 'sidepod-r', slot: 1 })).toBeUndefined();
     expect(placementProblem(lib, d, pdu0u, { kind: 'side', elementId: 'pdu-bay-l', slot: 1 })).toMatch(/occupied/);
     expect(placementProblem(lib, d, sw2u, { kind: 'side', elementId: 'sidepod-r', slot: 2 })).toMatch(/no slot/);
+
+    const cmRack = rackFrame({
+      id: 'rack-cm',
+      units: 42,
+      sideElements: [
+        {
+          id: 'cm',
+          name: 'Cable manager',
+          side: 'right',
+          widthMm: 150,
+          depthMm: 1000,
+          slots: [],
+          weightKg: 0,
+          accepts: [],
+          faces: 'front',
+        },
+      ],
+    });
+    const cmLib = library({ devices: [sw2u], racks: [cmRack] });
+    const cmDesign = rackDesign({ id: 'd-cm', templateId: cmRack.id });
+    expect(placementProblem(cmLib, cmDesign, sw2u, { kind: 'side', elementId: 'cm', slot: 1 })).toMatch(
+      /does not accept|no slot/,
+    );
   });
 
   it('enforces RU and OU compatibility while allowing size-adjustable fillers in both unit systems', () => {

@@ -791,3 +791,384 @@ describe('DesignerModule elevation interactions', () => {
     });
   });
 });
+
+describe('DesignerModule Cabling view and Cables selection shortcuts', () => {
+  const osfpSwitch = device({
+    id: 'sw-osfp',
+    name: 'OSFP 800G Switch',
+    category: 'switch',
+    ports: [portGroup({ id: 'osfp', label: 'OSFP', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8, heatSink: 'IHS' })],
+  });
+
+  const getButtonByAriaLabel = (container: FakeElement, label: string): FakeElement => {
+    const btn = container.queryAll((el) => el.tagName === 'BUTTON' && el.getAttribute('aria-label') === label)[0];
+    expect(btn, `expected button aria-label="${label}"`).toBeDefined();
+    return btn!;
+  };
+
+  const getToolbarButton = (container: FakeElement, text: string): FakeElement => {
+    const btn = container.queryAll(
+      (el) => el.tagName === 'BUTTON' && el.closest('.canvas-toolbar') !== null && el.textContent.trim() === text,
+    )[0];
+    expect(btn, `expected toolbar button "${text}"`).toBeDefined();
+    return btn!;
+  };
+
+  const createDesignWithTwoSwitches = async (container: FakeElement, name: string, inCablingView = false) => {
+    clickButton(container, (el) => el.closest('.sidebar-head') !== null && el.textContent.trim() === '+ New');
+    const nameInput = container.queryAll(
+      (el) => el.tagName === 'INPUT' && el.closest('.sidebar') !== null && el.value === 'New rack design',
+    )[0]!;
+    setInputValue(nameInput, name);
+    clickButton(container, 'Create');
+    if (inCablingView) click(getToolbarButton(container, 'Cabling'));
+    for (let i = 0; i < 2; i++) {
+      const paletteSwitch = container.queryAll(
+        (el) => el.classList.contains('palette-item') && el.textContent.includes(osfpSwitch.name),
+      )[0]!;
+      expect(paletteSwitch).toBeDefined();
+      act(() => {
+        paletteSwitch.dispatch('dblclick', { bubbles: true });
+      });
+    }
+  };
+
+  const portRect = (container: FakeElement, placementId: string, portRef: string): FakeElement => {
+    const el = container.queryAll(
+      (n) => n.tagName === 'rect' && (n.getAttribute('data-k') ?? '').startsWith(`${placementId}|${portRef}|`),
+    )[0];
+    expect(el, `expected port rect ${placementId}|${portRef}`).toBeDefined();
+    return el!;
+  };
+
+  it('disables device Duplicate/Delete in Cabling view, clears device selection on Cables pick, and deletes only the selected cable run', async () => {
+    const view = await renderModule(<DesignerModule />, {
+      project: project({ devices: [osfpSwitch] }),
+      tab: 'designer',
+    });
+    const { doc, container, getState } = view;
+    const win = doc.defaultView;
+
+    await createDesignWithTwoSwitches(container, 'Core Switch Rack');
+    expect(getState().project.rackDesigns[0]!.placements.map((p) => p.label)).toEqual(['SW1', 'SW2']);
+    expect(getButtonByAriaLabel(container, 'Duplicate device').disabled).toBe(false);
+    expect(getButtonByAriaLabel(container, 'Duplicate device').getAttribute('title')).toBe('Duplicate SW2 (Ctrl+D)');
+    expect(getButtonByAriaLabel(container, 'Delete device').disabled).toBe(false);
+    expect(getButtonByAriaLabel(container, 'Delete device').getAttribute('title')).toBe('Delete SW2 (Del)');
+
+    click(getToolbarButton(container, 'Cabling'));
+    const cablingBg = container.queryAll(
+      (el) => el.tagName === 'rect' && el.closest('svg.drawing') !== null && !el.getAttribute('data-k'),
+    )[0]!;
+    act(() => {
+      cablingBg.dispatch('pointerdown', { bubbles: true, button: 0 });
+      win.dispatch('keydown', { key: 'Escape' });
+    });
+
+    expect(getButtonByAriaLabel(container, 'Duplicate device').disabled).toBe(true);
+    expect(getButtonByAriaLabel(container, 'Duplicate device').getAttribute('title')).not.toContain('SW2');
+    expect(getButtonByAriaLabel(container, 'Delete device').disabled).toBe(true);
+    expect(getButtonByAriaLabel(container, 'Delete device').getAttribute('title')).not.toContain('SW2');
+
+    act(() => {
+      win.dispatch('keydown', { key: 'd', ctrlKey: true });
+      win.dispatch('keydown', { key: 'd', metaKey: true });
+      win.dispatch('keydown', { key: 'Delete' });
+      win.dispatch('keydown', { key: 'Backspace' });
+    });
+    expect(getState().project.rackDesigns[0]!.placements.map((p) => p.label)).toEqual(['SW1', 'SW2']);
+
+    const [sw1, sw2] = getState().project.rackDesigns[0]!.placements;
+    act(() => {
+      portRect(container, sw1!.id, 'osfp/1').dispatch('pointerdown', { bubbles: true, button: 0 });
+      win.dispatch('pointerup', { bubbles: true });
+    });
+    act(() => {
+      portRect(container, sw2!.id, 'osfp/1').dispatch('pointerdown', { bubbles: true, button: 0 });
+      win.dispatch('pointerup', { bubbles: true });
+    });
+    clickButton(container, 'Assign 1 cable');
+    expect(getState().project.rackDesigns[0]!.cables).toHaveLength(1);
+
+    click(getToolbarButton(container, 'Elevation'));
+    const selectSw2 = () => {
+      const gEl = container.queryAll((el) => el.tagName === 'title' && el.textContent.startsWith('SW2 —'))[0]!
+        .parentNode as FakeElement;
+      act(() => {
+        gEl.dispatch('pointerdown', { bubbles: true, button: 0 });
+        gEl.closest('svg.drawing')!.dispatch('pointerup', { bubbles: true, button: 0 });
+      });
+    };
+    selectSw2();
+    expect(getButtonByAriaLabel(container, 'Delete device').disabled).toBe(false);
+    expect(getButtonByAriaLabel(container, 'Delete device').getAttribute('title')).toBe('Delete SW2 (Del)');
+
+    clickButton(container, 'Cables (1)');
+    const cableDetails = container.queryAll((el) => el.tagName === 'DETAILS')[0]!;
+    expect(cableDetails.open).toBe(false);
+    const summaryEl = cableDetails.querySelector('summary')!;
+    expect(summaryEl.textContent).toContain('SW1 osfp/1 → SW2 osfp/1');
+
+    act(() => {
+      summaryEl.focus();
+      cableDetails.open = true;
+      cableDetails.dispatch('toggle', { bubbles: false });
+    });
+    expect(cableDetails.open).toBe(true);
+    expect(getButtonByAriaLabel(container, 'Duplicate device').disabled).toBe(true);
+    expect(getButtonByAriaLabel(container, 'Delete device').disabled).toBe(true);
+
+    const designNameInput = container.queryAll(
+      (el) => el.tagName === 'INPUT' && el.closest('.inspector-inner') !== null && el.value === 'Core Switch Rack',
+    )[0]!;
+    act(() => {
+      designNameInput.focus();
+      designNameInput.dispatch('keydown', { key: 'Backspace', bubbles: true });
+      designNameInput.dispatch('keydown', { key: 'Delete', bubbles: true });
+      win.dispatch('keydown', { key: 'Delete' });
+      designNameInput.blur();
+    });
+    expect(getState().project.rackDesigns[0]!.cables).toHaveLength(1);
+
+    act(() => {
+      summaryEl.focus();
+      summaryEl.dispatch('keydown', { key: 'Delete', bubbles: true });
+    });
+    expect(getState().project.rackDesigns[0]!.cables).toHaveLength(0);
+    expect(getState().project.rackDesigns[0]!.placements.map((p) => p.label)).toEqual(['SW1', 'SW2']);
+
+    act(() => {
+      win.dispatch('keydown', { key: 'Delete' });
+    });
+    expect(getState().project.rackDesigns[0]!.placements.map((p) => p.label)).toEqual(['SW1', 'SW2']);
+
+    act(() => {
+      doc.body.focus();
+    });
+    selectSw2();
+    clickButton(container, '+ Cable');
+    expect(getState().project.rackDesigns[0]!.cables[0]!.from[0]?.placementId).toBe(sw2!.id);
+    expect(getButtonByAriaLabel(container, 'Delete device').disabled).toBe(true);
+
+    act(() => {
+      win.dispatch('keydown', { key: 'Backspace' });
+    });
+    expect(getState().project.rackDesigns[0]!.cables).toHaveLength(0);
+    expect(getState().project.rackDesigns[0]!.placements.map((p) => p.label)).toEqual(['SW1', 'SW2']);
+
+    selectSw2();
+    act(() => {
+      win.dispatch('keydown', { key: 'd', ctrlKey: true });
+    });
+    expect(getState().project.rackDesigns[0]!.placements.map((p) => p.label)).toEqual(['SW1', 'SW2', 'SW3']);
+    expect(getButtonByAriaLabel(container, 'Delete device').getAttribute('title')).toBe('Delete SW3 (Del)');
+
+    act(() => {
+      win.dispatch('keydown', { key: 'Delete' });
+    });
+    expect(getState().project.rackDesigns[0]!.placements.map((p) => p.label)).toEqual(['SW1', 'SW2']);
+
+    click(getToolbarButton(container, 'Cabling'));
+    clickButton(container, (el) => el.textContent.trim().startsWith('Devices '));
+    const swCheckbox = container.queryAll((el) => el.tagName === 'INPUT' && el.type === 'checkbox')[0]!;
+    act(() => {
+      swCheckbox.checked = false;
+      swCheckbox.dispatch('click', { bubbles: true });
+      swCheckbox.dispatch('change', { bubbles: true });
+    });
+    expect(
+      container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim().startsWith('Devices '))[0]!.textContent,
+    ).toContain('1/2');
+    clickButton(
+      container,
+      (el) => el.closest('.sidebar-head') !== null && el.getAttribute('aria-label') === 'Delete',
+    );
+    expect(getState().project.rackDesigns).toHaveLength(0);
+  });
+
+  it('deletes a highlighted cable run in Cabling view on Delete, keeps palette adds inert, and resets selection on design duplicate', async () => {
+    const view = await renderModule(<DesignerModule />, {
+      project: project({ devices: [osfpSwitch] }),
+      tab: 'designer',
+    });
+    const { doc, container, getState } = view;
+    const win = doc.defaultView;
+
+    await createDesignWithTwoSwitches(container, 'Leaf Rack', true);
+    expect(getState().project.rackDesigns[0]!.placements.map((p) => p.label)).toEqual(['SW1', 'SW2']);
+    expect(getButtonByAriaLabel(container, 'Duplicate device').disabled).toBe(true);
+    expect(getButtonByAriaLabel(container, 'Delete device').disabled).toBe(true);
+
+    const [sw1, sw2] = getState().project.rackDesigns[0]!.placements;
+    for (const portIdx of [1, 2]) {
+      act(() => {
+        portRect(container, sw1!.id, `osfp/${portIdx}`).dispatch('pointerdown', { bubbles: true, button: 0 });
+        win.dispatch('pointerup', { bubbles: true });
+      });
+      act(() => {
+        portRect(container, sw2!.id, `osfp/${portIdx}`).dispatch('pointerdown', { bubbles: true, button: 0 });
+        win.dispatch('pointerup', { bubbles: true });
+      });
+      clickButton(container, 'Assign 1 cable');
+    }
+    expect(getState().project.rackDesigns[0]!.cables).toHaveLength(2);
+
+    const [firstRun, secondRun] = getState().project.rackDesigns[0]!.cables;
+    const firstRunLine = container.queryAll(
+      (el) => el.tagName === 'polyline' && el.getAttribute('data-run') === firstRun!.id,
+    )[0]!;
+    act(() => {
+      firstRunLine.dispatch('pointerdown', { bubbles: true, button: 0 });
+    });
+    act(() => {
+      win.dispatch('keydown', { key: 'Delete' });
+    });
+    expect(getState().project.rackDesigns[0]!.cables.map((c) => c.id)).toEqual([secondRun!.id]);
+    expect(getState().project.rackDesigns[0]!.placements.map((p) => p.label)).toEqual(['SW1', 'SW2']);
+
+    click(getToolbarButton(container, 'Elevation'));
+    const sw1Group = container.queryAll((el) => el.tagName === 'title' && el.textContent.startsWith('SW1 —'))[0]!
+      .parentNode as FakeElement;
+    act(() => {
+      sw1Group.dispatch('pointerdown', { bubbles: true, button: 0 });
+      sw1Group.closest('svg.drawing')!.dispatch('pointerup', { bubbles: true, button: 0 });
+    });
+    expect(getButtonByAriaLabel(container, 'Delete device').getAttribute('title')).toBe('Delete SW1 (Del)');
+
+    clickButton(
+      container,
+      (el) => el.closest('.sidebar-head') !== null && el.getAttribute('aria-label') === 'Duplicate',
+    );
+    expect(getState().project.rackDesigns).toHaveLength(2);
+    expect(getButtonByAriaLabel(container, 'Duplicate device').disabled).toBe(true);
+    expect(getButtonByAriaLabel(container, 'Delete device').disabled).toBe(true);
+  });
+
+  it('clears the active cable-run highlight, focus veil, and open Cables card when selecting free ports in Cabling view', async () => {
+    const view = await renderModule(<DesignerModule />, {
+      project: project({ devices: [osfpSwitch] }),
+      tab: 'designer',
+    });
+    const { doc, container, getState } = view;
+    const win = doc.defaultView;
+
+    const focusVeils = () =>
+      container.queryAll((el) => el.tagName === 'rect' && el.getAttribute('fill-opacity') === '0.6');
+    const highlightedPolylines = () =>
+      container.queryAll((el) => el.tagName === 'polyline' && el.getAttribute('stroke-width') === '3.5');
+    const openCableCards = () => container.queryAll((el) => el.tagName === 'DETAILS' && el.open);
+    const barText = () => container.queryAll((el) => el.classList.contains('cabling-bar'))[0]?.textContent ?? '';
+
+    await createDesignWithTwoSwitches(container, 'Leaf Rack');
+    click(getToolbarButton(container, 'Cabling'));
+    const [sw1, sw2] = getState().project.rackDesigns[0]!.placements;
+
+    act(() => {
+      portRect(container, sw1!.id, 'osfp/1').dispatch('pointerdown', { bubbles: true, button: 0 });
+      win.dispatch('pointerup', { bubbles: true });
+    });
+    act(() => {
+      portRect(container, sw2!.id, 'osfp/1').dispatch('pointerdown', { bubbles: true, button: 0 });
+      win.dispatch('pointerup', { bubbles: true });
+    });
+
+    const cableSelect = container.queryAll(
+      (el) => el.tagName === 'SELECT' && el.closest('.cabling-bar') !== null,
+    )[0]!;
+    const dacOpt = cableSelect.options.find((o) => o.textContent.includes('800G OSFP DAC'))!;
+    expect(dacOpt).toBeDefined();
+    setSelectValue(cableSelect, dacOpt.value);
+    clickButton(container, 'Assign 1 cable');
+
+    expect(getState().project.rackDesigns[0]!.cables).toHaveLength(1);
+    expect(focusVeils()).toHaveLength(1);
+    expect(highlightedPolylines()).toHaveLength(1);
+    expect(openCableCards()).toHaveLength(1);
+
+    act(() => {
+      portRect(container, sw1!.id, 'osfp/2').dispatch('pointerdown', { bubbles: true, button: 0 });
+      win.dispatch('pointerup', { bubbles: true });
+    });
+    expect(focusVeils()).toHaveLength(0);
+    expect(highlightedPolylines()).toHaveLength(0);
+    expect(openCableCards()).toHaveLength(0);
+
+    act(() => {
+      portRect(container, sw2!.id, 'osfp/2').dispatch('pointerdown', { bubbles: true, button: 0 });
+      win.dispatch('pointerup', { bubbles: true });
+    });
+    expect(barText()).toContain('A 1 · B 1');
+    expect(focusVeils()).toHaveLength(0);
+    expect(highlightedPolylines()).toHaveLength(0);
+    expect(openCableCards()).toHaveLength(0);
+
+    act(() => {
+      win.dispatch('keydown', { key: 'Delete' });
+    });
+    expect(getState().project.rackDesigns[0]!.cables).toHaveLength(1);
+
+    clickButton(container, 'Clear');
+    const runId = getState().project.rackDesigns[0]!.cables[0]!.id;
+    const runLine = container.queryAll(
+      (el) => el.tagName === 'polyline' && el.getAttribute('data-run') === runId,
+    )[0]!;
+    act(() => {
+      runLine.dispatch('pointerdown', { bubbles: true, button: 0 });
+    });
+    expect(focusVeils()).toHaveLength(1);
+    expect(highlightedPolylines()).toHaveLength(1);
+    expect(openCableCards()).toHaveLength(1);
+
+    act(() => {
+      portRect(container, sw1!.id, 'osfp/3').dispatch('pointerdown', { bubbles: true, button: 0 });
+      win.dispatch('pointerup', { bubbles: true });
+    });
+    expect(focusVeils()).toHaveLength(0);
+    expect(highlightedPolylines()).toHaveLength(0);
+    expect(openCableCards()).toHaveLength(0);
+
+    clickButton(container, 'Clear');
+    const detailsEl = container.queryAll((el) => el.tagName === 'DETAILS')[0]!;
+    act(() => {
+      detailsEl.open = true;
+      detailsEl.dispatch('toggle', { bubbles: false });
+    });
+    expect(focusVeils()).toHaveLength(1);
+    expect(openCableCards()).toHaveLength(1);
+
+    act(() => {
+      portRect(container, sw1!.id, 'osfp/3').dispatch('pointerdown', { bubbles: true, button: 0 });
+      win.dispatch('pointerup', { bubbles: true });
+    });
+    expect(focusVeils()).toHaveLength(0);
+    expect(openCableCards()).toHaveLength(0);
+
+    act(() => {
+      portRect(container, sw1!.id, 'osfp/1').dispatch('pointerdown', { bubbles: true, button: 0 });
+      win.dispatch('pointerup', { bubbles: true });
+    });
+    expect(focusVeils()).toHaveLength(1);
+    expect(openCableCards()).toHaveLength(1);
+    expect(barText()).toContain('SW1 osfp/1 is already connected');
+
+    act(() => {
+      portRect(container, sw1!.id, 'osfp/3').dispatch('pointerdown', { bubbles: true, button: 0 });
+      portRect(container, sw1!.id, 'osfp/1').dispatch('pointerover', { bubbles: true });
+      win.dispatch('pointerup', { bubbles: true });
+    });
+    expect(focusVeils()).toHaveLength(0);
+    expect(highlightedPolylines()).toHaveLength(0);
+    expect(openCableCards()).toHaveLength(0);
+
+    act(() => {
+      portRect(container, sw1!.id, 'osfp/1').dispatch('pointerdown', { bubbles: true, button: 0 });
+      win.dispatch('pointerup', { bubbles: true });
+    });
+    expect(focusVeils()).toHaveLength(1);
+    expect(openCableCards()).toHaveLength(1);
+    clickButton(container, 'Clear');
+    expect(focusVeils()).toHaveLength(0);
+    expect(highlightedPolylines()).toHaveLength(0);
+    expect(openCableCards()).toHaveLength(0);
+  });
+});

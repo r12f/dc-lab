@@ -6,8 +6,8 @@ import type { DeviceCategory } from '../device/types';
 import { synthesizeDcLayoutFromTopo } from '../layout/from-topo';
 import type { Library } from '../library/library';
 import { isDirectAttach } from '../optics/cable-types';
-import { newOptic } from '../optics/factory';
-import { cablesPerPort } from '../ports/optic-match';
+import { newOptic, withOpticReach, withPigtail } from '../optics/factory';
+import { cablesPerPort, compatibleCables } from '../ports/optic-match';
 import { estimateTopoBom } from './bom';
 import { setGroupField } from './edit';
 import { expandVirtualLink, expandVirtualLinks, type RawPortPair } from './expand';
@@ -869,5 +869,49 @@ topo:
       expect(estimateTopoBom(lib, v, {}, hw)).toEqual(estimateTopoBom(lib, v, {}));
       expect(hardwareProblems(lib, v, hw)).toEqual(hardwareProblems(lib, v));
     }
+  });
+
+  it('accepts matching MMF SR8 pigtails and flags SMF fiber contradictions on topology links', () => {
+    const sw = device({
+      id: 'sw-osfp',
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8, heatSink: 'IHS' })],
+    });
+    const base = { ...newOptic('pt-ihs', 'pigtail'), heatSink: 'IHS' as const };
+    const sr8Good = withPigtail(withOpticReach(base, 'SR8'), {
+      count: 1,
+      connector: 'MPO-16',
+      fiberType: 'fiber-mm',
+      lengthM: 1,
+      gender: 'male',
+    });
+    const sr8BadFiber = withPigtail(sr8Good, { ...sr8Good.pigtail!, fiberType: 'fiber-sm' });
+
+    const goodLib = library({ devices: [sw], optics: [sr8Good] });
+    const badLib = library({ devices: [sw], optics: [sr8BadFiber] });
+    const sr8Topo = parseVirtual(`device_set_groups:
+  a:
+    role: tor
+    count: 1
+    device_type: ${sw.id}
+    ports:
+      p: { ports: osfp1, optic: pt-ihs }
+  b:
+    role: spine
+    count: 1
+    device_type: ${sw.id}
+    ports:
+      p: { ports: osfp1, optic: pt-ihs }
+topo:
+  - { name: a-b, from: { group: a, ports: p }, to: { group: b, ports: p }, pattern: { type: mesh, per_pair: 1 } }
+`);
+
+    expect(hardwareProblems(goodLib, sr8Topo)).toEqual([]);
+    expect(compatibleLinkCables(goodLib, sr8Topo, sr8Topo.links[0]!).map((c) => c.id)).toContain('mpo16-mmf');
+
+    expect(compatibleCables(badLib, sw.ports[0]!, sr8BadFiber)).toEqual([]);
+    expect(compatibleLinkCables(badLib, sr8Topo, sr8Topo.links[0]!)).toEqual([]);
+    expect(hardwareProblems(badLib, sr8Topo).map((p) => p.message)).toContain(
+      'group a: pool p: New pigtail optic: SR8 uses Multimode (MMF) fiber, not Single-mode (SMF)',
+    );
   });
 });

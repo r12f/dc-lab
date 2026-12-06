@@ -1651,3 +1651,550 @@ describe('LayoutModule', () => {
     expect(errSpy).not.toHaveBeenCalled();
   }, 20_000);
 });
+
+describe('LayoutModule DC overview colo double-click and trace lifecycle', () => {
+  const qsfpddSwitch = device({
+    id: 'sw-qsfpdd',
+    name: 'QSFP-DD Switch',
+    category: 'switch',
+    ports: [portGroup({ id: 'qsfpdd', formFactor: 'QSFP-DD', count: 4, speedGbps: 400, lanes: 8 })],
+  });
+
+  const buildSwitchRack = (id: string, name: string, abbr: string): RackDesign =>
+    rackDesign({
+      id,
+      name,
+      abbr,
+      templateId: 'network-42ru-600',
+      placements: [newPlacement('sw-1', qsfpddSwitch.id, 'SW1', { kind: 'rack', position: 40, face: 'front' })],
+      crossRack: [{ placementId: 'sw-1', portRef: 'qsfpdd/1', connector: 1 }],
+    });
+
+  const buildWiredLayout = (id: string, name: string): DcLayout => ({
+    ...withColo(newLayout(id, name), {
+      rows: [
+        {
+          id: 'row-1',
+          name: 'Row 1',
+          tileCount: 12,
+          tileWidthMm: 600,
+          tileDepthMm: 1200,
+          powerBudgetKw: 400,
+          frontFacing: 'west',
+        },
+      ],
+      sequence: ['row-1'],
+    }),
+    assignments: [
+      { id: 'r', rowId: 'row-1', startTile: 0, designId: 'tor-rack', label: 'Row1-01' },
+      { id: 'r-2', rowId: 'row-1', startTile: 1, designId: 'leaf-rack', label: 'Row1-02' },
+    ],
+    crossCables: [
+      {
+        id: 'xc-1',
+        mediaId: 'dac-400g-qsfpdd',
+        from: [{ assignmentId: 'r', placementId: 'sw-1', portRef: 'qsfpdd/1', connector: 1 }],
+        to: [{ assignmentId: 'r-2', placementId: 'sw-1', portRef: 'qsfpdd/1', connector: 1 }],
+      },
+    ],
+  });
+
+  const selectRackOnPlan = (container: FakeElement, label: string) => {
+    clickRackOnCanvas(container, label);
+  };
+
+  const getCanvasTitle = (container: FakeElement): string | undefined =>
+    container.querySelector('.canvas-toolbar')?.querySelector('h2')?.textContent;
+
+  const getSidebarTraceNames = (container: FakeElement): string[] => {
+    const palette = container.queryAll((el) => el.classList.contains('palette'))[0];
+    if (!palette) return [];
+    return palette
+      .queryAll((el) => el.classList.contains('palette-item'))
+      .map((item) => item.queryAll((c) => c.classList.contains('sidebar-item-name'))[0]?.textContent ?? '');
+  };
+
+  it('opens a colo floor plan on real browser double-click with pointer capture and jitter while suppressing post-drag and modifier double-clicks', async () => {
+    const view = await mountLayoutModule({ project: project(), tab: 'layout' });
+    const { doc, container, getState } = view;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const findToolbarBtn = (label: string): FakeElement | undefined =>
+      container
+        .querySelector('.canvas-toolbar')
+        ?.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === label)[0];
+
+    const clickTopDcRow = (name: string) => {
+      const row = container.queryAll(
+        (el) =>
+          el.classList.contains('sidebar-item') &&
+          !el.classList.contains('sidebar-subitem') &&
+          el.textContent.includes(name),
+      )[0]!;
+      click(row);
+    };
+
+    const getColoHitRect = (coloId: string): FakeElement => {
+      const group = container.querySelector(`[data-colo-id="${coloId}"]`);
+      expect(group).not.toBeNull();
+      const rect = group!.querySelector('rect');
+      expect(rect).not.toBeNull();
+      return rect!;
+    };
+
+    try {
+      clickButton(container, (el) => el.closest('.sidebar') !== null && el.textContent.trim() === '+ New');
+      click(findToolbarBtn('+ Colo')!);
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+      expect(getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual(['C01', 'C02']);
+
+      let click1Result!: { upTarget: FakeElement; clickTarget: FakeElement | null };
+      let click2Result!: { upTarget: FakeElement; clickTarget: FakeElement | null };
+      act(() => {
+        click1Result = doc.browserPointerClickSequence(getColoHitRect('colo-1'), {
+          clickCount: 1,
+          fromX: 240,
+          fromY: 220,
+        });
+      });
+      expect(click1Result.clickTarget?.closest('[data-colo-id="colo-1"]')).not.toBeNull();
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+
+      act(() => {
+        click2Result = doc.browserPointerClickSequence(getColoHitRect('colo-1'), {
+          clickCount: 2,
+          fromX: 240,
+          fromY: 220,
+        });
+      });
+      expect(click2Result.clickTarget?.closest('[data-colo-id="colo-1"]')).not.toBeNull();
+      expect(container.querySelector('[data-dc-plan]')).toBeNull();
+      expect(getCanvasTitle(container)).toBe('New DC layout › C01');
+      expect(findToolbarBtn('+ Colo')).toBeUndefined();
+
+      clickTopDcRow('New DC layout');
+      while (!findToolbarBtn('−')?.disabled) {
+        click(findToolbarBtn('−')!);
+      }
+      expect(container.querySelector('.zoom-level')?.textContent).toBe('25%');
+
+      const c2Before = structuredClone(getState().project.layouts[0]!.colos.find((c) => c.id === 'colo-2')!);
+      const pastLenBefore = getState().past.length;
+      getState().bindFile({ name: 'campus.dclab.json' }, getState().project);
+
+      act(() => {
+        doc.browserPointerClickSequence(getColoHitRect('colo-2'), {
+          clickCount: 1,
+          fromX: 400,
+          fromY: 220,
+          moves: [{ x: 403, y: 222 }],
+        });
+      });
+      expect(getState().project).toBe(getState().savedProject);
+      expect(getState().past).toHaveLength(pastLenBefore);
+
+      act(() => {
+        doc.browserPointerClickSequence(getColoHitRect('colo-2'), {
+          clickCount: 2,
+          fromX: 403,
+          fromY: 222,
+          moves: [{ x: 401, y: 220 }],
+        });
+      });
+      expect(container.querySelector('[data-dc-plan]')).toBeNull();
+      expect(getCanvasTitle(container)).toBe('New DC layout › C02');
+      expect(getState().project).toBe(getState().savedProject);
+      expect(getState().past).toHaveLength(pastLenBefore);
+      expect(getState().project.layouts[0]!.colos.find((c) => c.id === 'colo-2')).toEqual(c2Before);
+
+      clickTopDcRow('New DC layout');
+      click(findToolbarBtn('⟳ 90°')!);
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+
+      act(() => {
+        doc.browserPointerClickSequence(getColoHitRect('colo-1'), { clickCount: 1, ctrlKey: true });
+      });
+      act(() => {
+        doc.browserPointerClickSequence(getColoHitRect('colo-1'), { clickCount: 2, ctrlKey: true });
+      });
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+
+      act(() => {
+        doc.browserPointerClickSequence(getColoHitRect('colo-1'), { clickCount: 1 });
+      });
+      act(() => {
+        doc.browserPointerClickSequence(getColoHitRect('colo-1'), { clickCount: 2 });
+      });
+      expect(container.querySelector('[data-dc-plan]')).toBeNull();
+      expect(getCanvasTitle(container)).toBe('New DC layout › C01');
+
+      clickTopDcRow('New DC layout');
+      for (let i = 0; i < 3; i++) click(findToolbarBtn('⟳ 90°')!);
+      expect(getState().project.layouts[0]!.viewRotation ?? 0).toBe(0);
+      click(container.querySelector('.zoom-level')!);
+
+      const xBeforeCancel = getState().project.layouts[0]!.colos.find((c) => c.id === 'colo-1')!.x;
+      act(() => {
+        const hitRect = getColoHitRect('colo-1');
+        hitRect.dispatch('pointerdown', { pointerId: 7, button: 0, buttons: 1, clientX: 100, clientY: 100 });
+        const captured = doc.pointerCaptures.get(7) ?? hitRect;
+        captured.dispatch('pointermove', { pointerId: 7, buttons: 1, clientX: 220, clientY: 100 });
+        captured.dispatch('pointercancel', { pointerId: 7, clientX: 220, clientY: 100 });
+      });
+      expect(getState().project.layouts[0]!.colos.find((c) => c.id === 'colo-1')!.x).toBe(xBeforeCancel);
+
+      act(() => {
+        doc.browserPointerClickSequence(getColoHitRect('colo-1'), { clickCount: 1, fromX: 100, fromY: 100 });
+      });
+      act(() => {
+        doc.browserPointerClickSequence(getColoHitRect('colo-1'), {
+          clickCount: 2,
+          fromX: 100,
+          fromY: 100,
+          moves: [{ x: 220, y: 100 }],
+        });
+      });
+      expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+      expect(getState().project.layouts[0]!.colos.find((c) => c.id === 'colo-1')!.x).toBeGreaterThan(xBeforeCancel);
+
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      act(() => {
+        doc.browserPointerClickSequence(getColoHitRect('colo-1'), { clickCount: 1, fromX: 220, fromY: 100 });
+      });
+      act(() => {
+        doc.browserPointerClickSequence(getColoHitRect('colo-1'), { clickCount: 2, fromX: 220, fromY: 100 });
+      });
+      expect(container.querySelector('[data-dc-plan]')).toBeNull();
+      expect(getCanvasTitle(container)).toBe('New DC layout › C01');
+      expect(errSpy).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('purges deleted layout traces on Sidebar Delete -> + New while preserving other layout traces and pruning deleted racks', async () => {
+    const torRack = buildSwitchRack('tor-rack', 'Tor Rack', 'TOR');
+    const leafRack = buildSwitchRack('leaf-rack', 'Leaf Rack', 'LEAF');
+    const layout1 = buildWiredLayout('dc-layout', 'New DC layout');
+    const layout2 = buildWiredLayout('dc-layout-2', 'Hall 2');
+
+    const view = await mountLayoutModule({
+      project: project({ devices: [qsfpddSwitch], rackDesigns: [torRack, leafRack], layouts: [layout1, layout2] }),
+      tab: 'layout',
+      selected: { layout: 'dc-layout-2' },
+    });
+    const { container, getState } = view;
+
+    clickButton(container, 'Tracing');
+    selectRackOnPlan(container, 'Row1-01');
+    clickButton(container, 'Set A = Row1-01');
+    clickButton(container, '⌖ Trace');
+    expect(getCanvasTitle(container)).toBe('Hall 2 — Row1-01 → all');
+
+    const findLayoutItem = (title: string) =>
+      container.queryAll(
+        (el) =>
+          el.classList.contains('sidebar-item') &&
+          !el.classList.contains('sidebar-subitem') &&
+          el.textContent.includes(title),
+      )[0]!;
+
+    click(findLayoutItem('New DC layout'));
+    expect(getCanvasTitle(container)).toBe('New DC layout');
+    expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+    clickButton(container, 'Tracing');
+    expect(getSidebarTraceNames(container)).toEqual([]);
+
+    selectRackOnPlan(container, 'Row1-01');
+    clickButton(container, 'Set A = Row1-01');
+    clickButton(container, '⌖ Trace');
+    expect(useTraces.getState().traces).toHaveLength(2);
+    expect(getCanvasTitle(container)).toBe('New DC layout — Row1-01 → all');
+
+    click(findLayoutItem('New DC layout'));
+    clickButton(container, (el) => el.getAttribute('aria-label') === 'Delete');
+    expect(useTraces.getState().traces.map((t) => t.layoutId)).toEqual(['dc-layout-2']);
+    expect(useTraces.getState().openId).toBeUndefined();
+
+    clickButton(container, '+ New');
+    expect(getState().selected.layout).toBe('dc-layout');
+    expect(getCanvasTitle(container)).toBe('New DC layout');
+    clickButton(container, 'Tracing');
+    expect(getSidebarTraceNames(container)).toEqual([]);
+    expect(container.textContent).not.toContain('0 devices · 0 cables · 0 ports');
+
+    const hall2Colo = findLayoutItem('Hall 2').nextSibling as FakeElement;
+    click(hall2Colo);
+    expect(getSidebarTraceNames(container)).toEqual(['Row1-01 → all']);
+    expect(getCanvasTitle(container)).toBe('Hall 2');
+
+    selectRackOnPlan(container, 'Row1-01');
+    clickButton(container, 'Set A = Row1-01');
+    expect(container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.includes('⌖ Trace'))[0]!.disabled).toBe(
+      false,
+    );
+
+    act(() => {
+      getState().update('layouts', 'dc-layout-2', (l) => ({
+        ...l,
+        assignments: l.assignments.filter((a) => a.id !== 'r'),
+      }));
+    });
+    expect(container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.includes('⌖ Trace'))[0]!.disabled).toBe(
+      true,
+    );
+    expect(container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '⇄')[0]!.disabled).toBe(true);
+  });
+
+  it('reconciles saved traces on cable removal, rack relabeling, and peer rack deletion without leaving 0-cable traces', async () => {
+    const torRack = buildSwitchRack('tor-rack', 'Tor Rack', 'TOR');
+    const leafRack = buildSwitchRack('leaf-rack', 'Leaf Rack', 'LEAF');
+    const base = buildWiredLayout('dc-layout', 'New DC layout');
+    const twoPeerLayout: DcLayout = {
+      ...withColo(base, {
+        rows: base.colos[0]!.rows.map((r) => ({ ...r, tileCount: 4 })),
+      }),
+      assignments: [
+        ...base.assignments,
+        { id: 'r-3', rowId: 'row-1', startTile: 2, designId: 'leaf-rack', label: 'Row1-03' },
+      ],
+      crossCables: [
+        ...(base.crossCables ?? []),
+        {
+          id: 'xc-2',
+          mediaId: 'dac-400g-qsfpdd',
+          from: [{ assignmentId: 'r', placementId: 'sw-1', portRef: 'qsfpdd/2', connector: 1 }],
+          to: [{ assignmentId: 'r-3', placementId: 'sw-1', portRef: 'qsfpdd/1', connector: 1 }],
+        },
+      ],
+    };
+
+    const view = await mountLayoutModule({
+      project: project({
+        devices: [qsfpddSwitch],
+        rackDesigns: [
+          {
+            ...torRack,
+            crossRack: [
+              ...(torRack.crossRack ?? []),
+              { placementId: 'sw-1', portRef: 'qsfpdd/2', connector: 1 },
+            ],
+          },
+          leafRack,
+        ],
+        layouts: [twoPeerLayout],
+      }),
+      tab: 'layout',
+      selected: { layout: 'dc-layout' },
+    });
+    const { container, getState } = view;
+
+    clickButton(container, 'Tracing');
+    selectRackOnPlan(container, 'Row1-01');
+    clickButton(container, 'Set A = Row1-01');
+    clickButton(container, '⌖ Trace');
+    act(() => {
+      useTraces.getState().setOffset('trace', 'r@0', { dx: 25, dy: 15 });
+    });
+
+    const getSidebarTraceBadges = () =>
+      container
+        .queryAll((el) => el.classList.contains('palette'))[0]
+        ?.queryAll((el) => el.classList.contains('palette-item'))
+        .map((item) => item.queryAll((c) => c.classList.contains('badge'))[0]?.textContent ?? '') ?? [];
+
+    expect(getSidebarTraceNames(container)).toEqual(['Row1-01 → all']);
+    expect(getSidebarTraceBadges()).toEqual(['2']);
+    expect(getCanvasTitle(container)).toBe('New DC layout — Row1-01 → all');
+    expect(container.textContent).toContain('Row1-01 → all · 3 devices · 2 cables · 2 ports');
+
+    act(() => {
+      getState().update('layouts', 'dc-layout', (l) => ({
+        ...l,
+        crossCables: (l.crossCables ?? []).filter((c) => c.id !== 'xc-1'),
+        assignments: l.assignments.map((a) => (a.id === 'r' ? { ...a, label: 'Core-01' } : a)),
+      }));
+    });
+    expect(getSidebarTraceNames(container)).toEqual(['Core-01 → all']);
+    expect(getSidebarTraceBadges()).toEqual(['1']);
+    expect(getCanvasTitle(container)).toBe('New DC layout — Core-01 → all');
+    expect(container.textContent).toContain('Core-01 → all · 2 devices · 1 cables · 1 ports');
+    expect(container.textContent).not.toContain('Row1-02');
+
+    act(() => {
+      getState().update('layouts', 'dc-layout', (l) => ({
+        ...l,
+        assignments: l.assignments.filter((a) => a.id !== 'r-3'),
+      }));
+    });
+    expect(useTraces.getState().traces).toEqual([]);
+    expect(useTraces.getState().openId).toBeUndefined();
+    expect(useTraces.getState().offsets).toEqual({});
+    expect(getSidebarTraceNames(container)).toEqual([]);
+    expect(getCanvasTitle(container)).toBe('New DC layout');
+    expect(container.textContent).not.toContain('0 devices · 0 cables · 0 ports');
+  });
+
+  it('hides floor-plan edit and view controls and blocks floor-plan shortcuts while a Topo tracing diagram is open', async () => {
+    const torRack = buildSwitchRack('tor-rack', 'Tor Rack', 'TOR');
+    const leafRack = buildSwitchRack('leaf-rack', 'Leaf Rack', 'LEAF');
+    const initialLayout: DcLayout = {
+      ...withColo(newLayout('dc-layout', 'New DC layout'), {
+        rows: [
+          {
+            id: 'row-1',
+            name: 'Row1',
+            tileCount: 12,
+            tileWidthMm: 600,
+            tileDepthMm: 1200,
+            powerBudgetKw: 400,
+            frontFacing: 'west',
+          },
+        ],
+        sequence: ['row-1'],
+      }),
+      assignments: [
+        { id: 'r-1', rowId: 'row-1', startTile: 0, designId: 'tor-rack', label: 'C01-Row1-01' },
+        { id: 'r-3', rowId: 'row-1', startTile: 2, designId: 'leaf-rack', label: 'C01-Row1-03' },
+      ],
+    };
+
+    const view = await mountLayoutModule({
+      project: project({ devices: [qsfpddSwitch], rackDesigns: [torRack, leafRack], layouts: [initialLayout] }),
+      tab: 'layout',
+      selected: { layout: 'dc-layout' },
+    });
+    const { doc, container, getState } = view;
+    act(() => {
+      getState().update('layouts', 'dc-layout', (l) => ({
+        ...l,
+        crossCables: [
+          {
+            id: 'xc-1',
+            mediaId: 'dac-400g-qsfpdd',
+            from: [{ assignmentId: 'r-1', placementId: 'sw-1', portRef: 'qsfpdd/1', connector: 1 }],
+            to: [{ assignmentId: 'r-3', placementId: 'sw-1', portRef: 'qsfpdd/1', connector: 1 }],
+          },
+        ],
+      }));
+    });
+
+    const getToolbarButtons = () => {
+      const toolbar = container.queryAll((el) => el.classList.contains('canvas-toolbar'))[0];
+      return (toolbar?.queryAll((el) => el.tagName === 'BUTTON') ?? []).map((b) => [b.textContent.trim(), b.disabled] as const);
+    };
+
+    clickButton(container, 'Tracing');
+    selectRackOnPlan(container, 'C01-Row1-01');
+    clickButton(container, 'Set A = C01-Row1-01');
+    selectRackOnPlan(container, 'C01-Row1-03');
+    clickButton(container, 'Set B = C01-Row1-03');
+
+    expect(getToolbarButtons()).toEqual([
+      ['+ Add ▾', false],
+      ['Duplicate', false],
+      ['Delete', false],
+      ['Undo', false],
+      ['Export SVG', false],
+      ['Layout', false],
+      ['Cabling', false],
+      ['Tracing', false],
+      ['View 4/4 ▾', false],
+      ['⟲', false],
+      ['⟳ 90°', false],
+      ['−', false],
+      ['100%', false],
+      ['+', false],
+      ['⤢', false],
+    ]);
+
+    clickButton(container, '⌖ Trace');
+    expect(getCanvasTitle(container)).toBe('New DC layout — C01-Row1-01 → C01-Row1-03');
+    expect(getSidebarTraceNames(container)).toEqual(['C01-Row1-01 → C01-Row1-03']);
+    expect(getToolbarButtons()).toEqual([
+      ['Export SVG', false],
+      ['Hide pass-through', false],
+      ['↺ Reset layout', true],
+      ['Layout', false],
+      ['Cabling', false],
+      ['Tracing', false],
+      ['−', false],
+      ['100%', false],
+      ['+', false],
+      ['⤢', false],
+    ]);
+
+    const setABtn = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim().startsWith('Set A'))[0]!;
+    const setBBtn = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim().startsWith('Set B'))[0]!;
+    const swapBtn = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '⇄')[0]!;
+    const traceBtn = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '⌖ Trace')[0]!;
+    expect(setABtn.textContent.trim()).toBe('Set A');
+    expect(setABtn.disabled).toBe(true);
+    expect(setBBtn.textContent.trim()).toBe('Set B');
+    expect(setBBtn.disabled).toBe(true);
+    expect(swapBtn.disabled).toBe(false);
+    expect(traceBtn.disabled).toBe(false);
+
+    act(() => {
+      useTraces.getState().setOffset('trace', 'r-1@0', { dx: 48, dy: 24 });
+    });
+    expect(
+      container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === '↺ Reset layout')[0]?.disabled,
+    ).toBe(false);
+
+    const pastBeforeKeys = getState().past.length;
+    act(() => {
+      doc.defaultView.dispatch('keydown', { key: 'Delete' });
+      doc.defaultView.dispatch('keydown', { key: 'd', ctrlKey: true });
+      doc.defaultView.dispatch('keydown', { key: 'd', metaKey: true });
+      doc.defaultView.dispatch('keydown', { key: 'z', ctrlKey: true });
+      doc.defaultView.dispatch('keydown', { key: 'y', ctrlKey: true });
+    });
+
+    const liveLayoutDuringTrace = getState().project.layouts[0]!;
+    expect(liveLayoutDuringTrace.assignments.map((a) => a.label)).toEqual(['C01-Row1-01', 'C01-Row1-03']);
+    expect(liveLayoutDuringTrace.crossCables).toHaveLength(1);
+    expect(getState().past.length).toBe(pastBeforeKeys);
+    expect(useTraces.getState().offsets.trace).toEqual({ 'r-1@0': { dx: 48, dy: 24 } });
+
+    clickButton(container, '↺ Reset layout');
+    expect(useTraces.getState().offsets.trace).toEqual({});
+
+    click(container.queryAll((el) => el.classList.contains('palette-item'))[0]!);
+    expect(useTraces.getState().openId).toBeUndefined();
+    expect(getCanvasTitle(container)).toBe('New DC layout');
+    expect(getToolbarButtons()).toEqual([
+      ['+ Add ▾', false],
+      ['Duplicate', false],
+      ['Delete', false],
+      ['Undo', false],
+      ['Export SVG', false],
+      ['Layout', false],
+      ['Cabling', false],
+      ['Tracing', false],
+      ['View 4/4 ▾', false],
+      ['⟲', false],
+      ['⟳ 90°', false],
+      ['−', false],
+      ['35%', false],
+      ['+', false],
+      ['⤢', false],
+    ]);
+
+    act(() => {
+      doc.defaultView.dispatch('keydown', { key: 'd', ctrlKey: true });
+    });
+    expect(getState().project.layouts[0]!.assignments.map((a) => a.label)).toEqual([
+      'C01-Row1-01',
+      'C01-Row1-03',
+      'C01-Row1-04',
+    ]);
+    act(() => {
+      doc.defaultView.dispatch('keydown', { key: 'Delete' });
+    });
+    expect(getState().project.layouts[0]!.assignments.map((a) => a.label)).toEqual(['C01-Row1-01', 'C01-Row1-03']);
+    expect(getSidebarTraceNames(container)).toEqual(['C01-Row1-01 → C01-Row1-03']);
+  });
+});

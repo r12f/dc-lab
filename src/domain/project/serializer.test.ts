@@ -2,13 +2,23 @@ import { describe, expect, it } from 'vitest';
 import { device, library, portGroup, rackDesign, rackFrame } from '../../test/builders';
 import { toggleCrossRack } from '../design/cross-rack';
 import { newPlacement } from '../design/placement';
+import { findProfile } from '../device/breakout';
 import { crossPairLengths, estimateRackPairLengthM } from '../layout/cross-cables';
 import { computeFacilityLoads } from '../layout/facility-load';
 import { newAisle } from '../layout/factory';
 import { computeFloorPlan } from '../layout/floor-plan';
 import { buildDcBom, computeDcMetrics } from '../layout/metrics';
 import { LAYOUT_SCHEMA, type Colo } from '../layout/types';
-import { normalizeProject, parseOpenedFile, parseProjectFile, serializeProject } from './serializer';
+import type { PropertyDef } from '../properties/types';
+import { footprintTiles } from '../rack/side-elements';
+import { parseVirtual } from '../topo/virtual';
+import {
+  normalizeProject,
+  normalizeProjectWithReport,
+  parseOpenedFile,
+  parseProjectFile,
+  serializeProject,
+} from './serializer';
 
 describe('project serializer migrations', () => {
   it('normalizes legacy aisleId tray references to overId', () => {
@@ -520,5 +530,366 @@ describe('legacy layout migration', () => {
       ],
     });
     expect(p.layouts[0]!.colos[0]!.doors).toEqual([]);
+  });
+});
+
+describe('legacy schema, catalog, and profile migrations', () => {
+  it('clears hidden built-in ids from older project versions on load', () => {
+    const p = normalizeProject({
+      schema: 'dc-lab/project@1',
+      hiddenBuiltins: ['network-42ru-600', 'sw-legacy'],
+    });
+    expect(p.hiddenBuiltins).toEqual([]);
+  });
+
+  it('upgrades string profile settings, legacy port roles, and placement configs', () => {
+    const p = normalizeProject({
+      schema: 'dc-lab/project@1',
+      devices: [
+        {
+          id: 'x',
+          ports: [{ id: 'mgmt', label: 'MGMT', connector: 'RJ45' }],
+          breakoutProfiles: [{ id: 'a', groupDefaults: { g: '2x400G' }, overrides: { 'g/1': '4x200G' } }],
+        },
+      ],
+      rackDesigns: [
+        {
+          id: 'd',
+          placements: [{ id: 'p', portConfig: { 'g/1': { breakout: '2x400G', opticId: 'o' } }, groupOptics: { g: 'o2' } }],
+        },
+      ],
+    });
+    expect(p.devices[0]!.ports[0]!.role).toBe('mgmt');
+    expect(p.devices[0]!.breakoutProfiles[0]!.groupDefaults.g).toEqual({ mode: '2x400G' });
+    expect(p.rackDesigns[0]!.placements[0]!.portSettings['g/1']).toEqual({ mode: '2x400G', opticId: 'o' });
+    expect(p.rackDesigns[0]!.placements[0]!.groupSettings.g).toEqual({ opticId: 'o2' });
+    expect(p.hiddenBuiltins).toEqual([]);
+  });
+
+  it('moves project DAC and AOC optics into cableMedia and re-points port and group settings', () => {
+    const p = normalizeProject({
+      schema: 'dc-lab/project@1',
+      optics: [
+        {
+          id: 'my-dac',
+          name: 'My DAC',
+          packaging: 'module',
+          formFactor: 'OSFP',
+          speedGbps: 800,
+          reach: 'DAC',
+          fiberConnector: '',
+          reachM: 2,
+          powerW: 0,
+        },
+        {
+          id: 'my-aoc',
+          name: 'My AOC',
+          packaging: 'module',
+          formFactor: 'QSFP-DD',
+          speedGbps: 400,
+          reach: 'AOC',
+          fiberConnector: '',
+          reachM: 30,
+          powerW: 6,
+        },
+        {
+          id: 'dr8',
+          name: 'DR8',
+          packaging: 'module',
+          formFactor: 'OSFP',
+          speedGbps: 800,
+          reach: 'DR8',
+          fiberConnector: 'MPO-16',
+          reachM: 500,
+          powerW: 15,
+        },
+      ],
+      rackDesigns: [
+        {
+          id: 'd',
+          placements: [
+            {
+              id: 'p',
+              portSettings: { 'g/1': { mode: '1x800G', opticId: 'my-dac' } },
+              groupSettings: { g: { opticId: 'my-aoc' } },
+            },
+          ],
+        },
+      ],
+    });
+    expect(p.optics.map((o) => o.id)).toEqual(['dr8']);
+    const dac = p.cableMedia.find((c) => c.id === 'my-dac')!;
+    expect(dac.type).toBe('copper-dac');
+    expect(dac.ends.a.connector).toBe('OSFP');
+    expect(dac.speedGbps).toBe(800);
+    expect(p.cableMedia.find((c) => c.id === 'my-aoc')).toMatchObject({ type: 'aoc', powerWPerEnd: 6 });
+    expect(p.rackDesigns[0]!.placements[0]!.portSettings['g/1']).toEqual({
+      mode: '1x800G',
+      reach: 'DAC',
+      cableId: 'my-dac',
+    });
+    expect(p.rackDesigns[0]!.placements[0]!.groupSettings.g).toEqual({ reach: 'AOC', cableId: 'my-aoc' });
+  });
+
+  it('migrates legacy pool-level cable definitions in topology source onto links and collapses plain pools', () => {
+    const legacySource = `topology: legacy
+version: 1
+device_set_groups:
+  s:
+    role: server
+    count: 4
+    ports:
+      nic: { ports: "fe{1-2}", optic: qsfp112-400g-dr4, cable: mpo12-smf }
+      dac_p:
+        ports: p{1-2}
+        cable: dac-800g
+  t:
+    role: tor
+    count: 2
+    ports:
+      down: { ports: "etp{1-4}", optic: osfp-800g-2xdr4-ihs, cable: mpo12-smf }
+      dac_q: { ports: "etp{5-8}" }
+      conflict_a: { ports: "etp9", cable: dac-800g }
+  u:
+    role: peer
+    count: 1
+    ports:
+      conflict_b: { ports: "etp{1-2}", cable: aoc-800g }
+topo:
+  - name: s-t
+    from: { group: s, ports: nic }
+    to:   { group: t, ports: down }
+    pattern: { type: mesh, per_pair: 1 }
+  - { name: one-sided, from: { group: s, ports: dac_p }, to: { group: t, ports: dac_q }, pattern: { type: mesh, per_pair: 1 } }
+  - { name: conflicting, from: { group: t, ports: conflict_a }, to: { group: u, ports: conflict_b }, pattern: { type: mesh, per_pair: 1 } }
+`;
+    const p = normalizeProject({
+      schema: 'dc-lab/project@1',
+      topologies: [{ id: 't1', name: 'Legacy', source: legacySource }],
+    });
+    const migrated = p.topologies[0]!.source;
+    const v = parseVirtual(migrated);
+    expect(v.problems).toEqual([]);
+    expect(v.links.map((l) => [l.name, l.cable])).toEqual([
+      ['s-t', 'mpo12-smf'],
+      ['one-sided', 'dac-800g'],
+      ['conflicting', undefined],
+    ]);
+    expect(migrated).toContain('dac_p: p{1-2}');
+    expect(migrated).toContain('conflict_a: etp9');
+    expect(migrated).toContain('nic: { ports: "fe{1-2}", optic: qsfp112-400g-dr4 }');
+  });
+
+  it('merges legacy builtinProfiles into matching project devices and reports dropped ids', () => {
+    const sw = device({
+      id: 'sw-qsfpdd',
+      ports: [portGroup({ id: 'qsfpdd', formFactor: 'QSFP-DD', count: 4, speedGbps: 400, lanes: 8 })],
+    });
+    const { project, migration } = normalizeProjectWithReport({
+      devices: [sw],
+      builtinProfiles: {
+        [sw.id]: {
+          breakoutProfiles: [
+            { id: 'default', name: 'Default', groupDefaults: {}, overrides: {} },
+            { id: 'p4', name: '4x100G', groupDefaults: { qsfpdd: { mode: '4x100G' } }, overrides: {} },
+          ],
+          defaultProfileId: 'p4',
+        },
+        'missing-device': {
+          breakoutProfiles: [{ id: 'a', name: 'A', groupDefaults: {}, overrides: {} }],
+          defaultProfileId: 'a',
+        },
+      },
+    });
+    expect(project.builtinProfiles).toEqual({});
+    expect(migration.mergedProfileDeviceIds).toEqual([sw.id]);
+    expect(migration.droppedProfileDeviceIds).toEqual(['missing-device']);
+    const migrated = project.devices.find((x) => x.id === sw.id)!;
+    expect(migrated.breakoutProfiles.map((p) => p.id)).toEqual(['default', 'p4']);
+    expect(findProfile(migrated)?.id).toBe('p4');
+    expect(normalizeProject({}).builtinProfiles).toEqual({});
+  });
+
+  it('migrates legacy DR reach to DR1 while preserving PSM4', () => {
+    const p = normalizeProject({
+      rackDesigns: [
+        {
+          id: 'd',
+          name: 'D',
+          templateId: 'x',
+          placements: [
+            {
+              id: 'p',
+              deviceId: 'sw-qsfp28',
+              label: 'S',
+              mount: { kind: 'rack', position: 1, face: 'front' },
+              portSettings: { 'qsfp28/1': { reach: 'DR' } },
+              groupSettings: { qsfp28: { reach: 'PSM4' } },
+            },
+          ],
+          cables: [],
+        },
+      ],
+    });
+    const pl = p.rackDesigns[0]!.placements[0]!;
+    expect([pl.portSettings['qsfp28/1']!.reach, pl.groupSettings.qsfp28!.reach]).toEqual(['DR1', 'PSM4']);
+  });
+
+  it('migrates legacy 48RU 800 mm templates to 600 mm and sidepod mounts to the sidepods template', () => {
+    const widthMigrated = normalizeProject({
+      rackDesigns: [{ id: 'd', name: 'D', templateId: 'network-48ru-800', placements: [], cables: [] }],
+    });
+    expect(widthMigrated.rackDesigns[0]!.templateId).toBe('network-48ru-600');
+
+    const pl = (id: string, elementId: string) => ({
+      id,
+      deviceId: 'x',
+      label: id,
+      mount: { kind: 'side', elementId, slot: 1 },
+      portSettings: {},
+      groupSettings: {},
+    });
+    const sidepodMigrated = normalizeProject({
+      rackDesigns: [
+        { id: 'a', name: 'A', templateId: 'network-42ru-600', placements: [pl('s', 'sidepod-l')], cables: [] },
+        { id: 'b', name: 'B', templateId: 'network-48ru-600', placements: [pl('p', 'pdu-bay-l')], cables: [] },
+      ],
+    });
+    expect(sidepodMigrated.rackDesigns.map((d) => d.templateId)).toEqual([
+      'network-42ru-600-sidepods',
+      'network-48ru-600',
+    ]);
+  });
+
+  it('migrates placement variantId, variant isDefault, and device vendor/model/properties to generic items', () => {
+    const acme = {
+      id: 'a1',
+      name: 'Acme X',
+      target: 'device' as const,
+      itemId: 'sw-osfp',
+      vendor: 'Acme',
+      model: 'SW-6400',
+      properties: { lead: 12 },
+    };
+    const p1 = normalizeProject({
+      variants: [
+        acme,
+        { id: 'o1', name: 'o', target: 'optic', itemId: 'osfp-800g-2xdr4', vendor: 'V', model: 'O', isDefault: true },
+      ],
+      rackDesigns: [
+        {
+          id: 'd',
+          name: 'D',
+          templateId: 'network-42ru-600',
+          cables: [],
+          placements: [
+            { ...newPlacement('p1', 'sw-osfp', 'SW1', { kind: 'rack', position: 1, face: 'front' }), variantId: 'a1' },
+          ],
+        },
+      ],
+    });
+    expect(p1.rackDesigns[0]!.bomItems).toEqual({ 'osfp-800g-2xdr4': 'o1', 'sw-osfp': 'a1' });
+    expect(p1.rackDesigns[0]!.placements[0]).not.toHaveProperty('variantId');
+    expect(p1.variants.find((v) => v.id === 'o1')).not.toHaveProperty('isDefault');
+
+    const p2 = normalizeProject({
+      devices: [
+        { id: 'my-sw', name: 'My SW', vendor: 'Acme', model: 'X1', properties: { lead: 4 }, ports: [], breakoutProfiles: [] },
+      ],
+    });
+    expect(p2.devices[0]).not.toHaveProperty('vendor');
+    expect(p2.variants).toEqual([
+      { id: 'my-sw--generic', name: 'X1', target: 'device', itemId: 'my-sw', vendor: 'Acme', model: 'X1', properties: { lead: 4 } },
+    ]);
+    const lib = library(p2);
+    expect(lib.variants.of('my-sw')).toHaveLength(1);
+    expect(lib.variants.defaultOf('my-sw')?.vendor).toBe('Acme');
+  });
+
+  it('migrates legacy optic packaging, connector/media fields, QSFP-DD800 ids, and preserves custom property definitions', () => {
+    const legacyOptic = normalizeProject({
+      optics: [{ id: 'o', formFactor: 'OSFP', reach: 'DR8', speedGbps: 800 }],
+    });
+    expect(legacyOptic.optics[0]!.packaging).toBe('module');
+
+    const legacyPortAndOptic = normalizeProject({
+      devices: [{ id: 'x', ports: [{ id: 'q', label: 'Q', connector: 'QSFP28' }], breakoutProfiles: [] }],
+      optics: [{ id: 'o', connector: 'OSFP', media: '2xDR4', speedGbps: 800 }],
+    });
+    expect(legacyPortAndOptic.devices[0]!.ports[0]!.formFactor).toBe('QSFP28');
+    expect(legacyPortAndOptic.optics[0]).toMatchObject({
+      formFactor: 'OSFP',
+      reach: '2xDR4',
+      fiberConnector: '2x MPO-12',
+    });
+
+    const qdd800 = normalizeProject({
+      devices: [
+        { id: 'x', ports: [{ id: 'q', label: 'QSFP-DD800', formFactor: 'QSFP-DD800', role: 'data' }], breakoutProfiles: [] },
+        { id: 'switch-32x800g-qsfpdd', name: '32x800G', ports: [], breakoutProfiles: [] },
+      ],
+      optics: [{ id: 'o', formFactor: 'QSFP-DD800', packaging: 'module' }],
+      rackDesigns: [{ id: 'd', placements: [{ id: 'p', deviceId: 'switch-32x800g-qsfpdd800' }], cables: [] }],
+      hiddenBuiltins: ['switch-32x800g-qsfpdd800'],
+      builtinProperties: { 'switch-32x800g-qsfpdd800': { a: 1 }, 'network-48ru-800': { b: 2 } },
+    });
+    expect(qdd800.devices[0]!.ports[0]).toMatchObject({ formFactor: 'QSFP-DD', label: 'QSFP-DD' });
+    expect(qdd800.optics[0]!.formFactor).toBe('QSFP-DD');
+    expect(qdd800.rackDesigns[0]!.placements[0]!.deviceId).toBe('switch-32x800g-qsfpdd');
+    expect(qdd800.hiddenBuiltins).toEqual([]);
+    expect(qdd800.builtinProperties).toEqual({ 'network-48ru-600': { b: 2 } });
+    expect(qdd800.variants.find((v) => v.id === 'switch-32x800g-qsfpdd--generic')?.properties).toEqual({ a: 1 });
+
+    const site: PropertyDef = { id: 'site', name: 'Site', appliesTo: ['rack'], type: 'select', options: ['A', 'B'], showInBom: true };
+    const withProps = normalizeProject({
+      propertyDefs: [site],
+      builtinProperties: { 'network-42ru-600': { site: 'B' } },
+    });
+    expect(withProps.propertyDefs).toEqual([site]);
+    expect(withProps.builtinProperties).toEqual({ 'network-42ru-600': { site: 'B' } });
+  });
+
+  it('migrates legacy sideElement kinds, sidePods counts, and side mounts', () => {
+    const byKind = normalizeProject({
+      racks: [
+        {
+          id: 'x',
+          depthMm: 1000,
+          units: 42,
+          sideElements: [
+            { id: 'b', name: 'B', kind: 'pdu-bay', side: 'left', widthMm: 100, depthMm: 1000, slots: 1, weightKg: 0 },
+            { id: 'c', name: 'C', kind: 'cable-manager', side: 'right', widthMm: 150, depthMm: 1000, slots: 0, weightKg: 0 },
+            { id: 's', name: 'S', kind: 'sidepod', side: 'right', widthMm: 300, depthMm: 1000, slots: 1, weightKg: 0 },
+          ],
+        },
+      ],
+    });
+    const [b, c, sp] = byKind.racks[0]!.sideElements;
+    expect(b).toMatchObject({ faces: 'rear', inside: true, accepts: ['pdu'] });
+    expect(c).toMatchObject({ faces: 'front', accepts: [] });
+    expect(sp).toMatchObject({ faces: 'both' });
+    expect(sp).not.toHaveProperty('accepts');
+    for (const e of byKind.racks[0]!.sideElements) expect(e).not.toHaveProperty('kind');
+    expect(footprintTiles({ widthMm: 600, depthMm: 1000, sideElements: byKind.racks[0]!.sideElements }).wide).toBe(2);
+
+    const byPods = normalizeProject({
+      racks: [{ id: 'x', depthMm: 1000, units: 42, sidePods: { left: 2, right: 0 } }],
+      rackDesigns: [
+        {
+          id: 'd',
+          placements: [{ id: 'p', mount: { kind: 'side', side: 'left', slot: 2 }, portSettings: {}, groupSettings: {} }],
+        },
+      ],
+    });
+    expect(byPods.racks[0]!.sideElements).toHaveLength(1);
+    expect(byPods.racks[0]!.sideElements[0]).toMatchObject({
+      id: 'sidepod-left',
+      slots: [
+        { position: 22, units: 21 },
+        { position: 1, units: 21 },
+      ],
+      side: 'left',
+    });
+    expect(byPods.rackDesigns[0]!.placements[0]!.mount).toEqual({ kind: 'side', elementId: 'sidepod-left', slot: 2 });
   });
 });

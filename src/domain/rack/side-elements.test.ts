@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { BUILTIN_CATALOG } from '../../catalog';
 import { device, library, rackDesign, rackFrame } from '../../test/builders';
 import { placementProblem } from '../design/placement';
 import { migrateRack } from '../project/migrate';
 import { normalizeProject } from '../project/serializer';
 import {
+  defaultSideElements,
   equalSideSlots,
+  footprintTiles,
   isInternal,
+  newSideElement,
   nextFreeSideSlot,
   normalizeSideElement,
+  onFace,
   overallWidthMm,
   sideSlotProblem,
   type SideSlot,
@@ -160,5 +165,42 @@ describe('side elements and explicit unit-range slots', () => {
     expect(placementProblem(lib, design, panel, { kind: 'side', elementId: 'sidepod-l', slot: 3 })).toMatch(
       /overlaps slot 4/,
     );
+  });
+
+  it('builds default side elements by rack kind, matches built-in rack templates, and checks face visibility and tile footprint', () => {
+    const sides = (els: { side: string; inside?: boolean }[]) =>
+      els.map((e) => `${e.side}:${e.inside ? 'pdu-bay' : 'sidepod'}`);
+
+    const host = { depthMm: 1200, units: 48 };
+    expect(sides(defaultSideElements('network', host))).toEqual(['left:pdu-bay', 'right:pdu-bay']);
+    const withPods = defaultSideElements('network', host, true);
+    expect(sides(withPods)).toEqual(['left:pdu-bay', 'left:sidepod', 'right:pdu-bay', 'right:sidepod']);
+    for (const e of withPods) expect(e.slots).toEqual([{ position: 1, units: 48 }]);
+    for (const k of ['server', 'mgx', 'orv3', 'orw']) expect(defaultSideElements(k, host)).toEqual([]);
+
+    for (const r of BUILTIN_CATALOG.racks) {
+      const pods = /\(PDU\+SidePods\)|\(w\/ Sidepods\)/.test(r.name);
+      const pduBays = /\bw\/ PDU Bays\)/.test(r.name);
+      const kind = pods || pduBays ? 'network' : r.kind;
+      expect(sides(r.sideElements), r.id).toEqual(sides(defaultSideElements(kind, r, pods)));
+      for (const e of r.sideElements) expect(e.slots, `${r.id} ${e.id}`).toEqual([{ position: 1, units: r.units }]);
+    }
+
+    const frame = rackFrame({ widthMm: 600, depthMm: 1200, units: 42 });
+    expect(onFace(newSideElement('b', 'pdu-bay', 'left', frame), 'front')).toBe(false);
+    expect(onFace(newSideElement('h', 'patch-panel-holder', 'left', frame), 'rear')).toBe(false);
+    expect(onFace(newSideElement('s', 'sidepod', 'left', frame), 'rear')).toBe(true);
+    const cm = newSideElement('cm', 'cable-manager', 'right', frame);
+    expect(cm.slots).toEqual([]);
+    expect(cm.accepts).toEqual([]);
+    expect(onFace(cm, 'front')).toBe(true);
+
+    expect(
+      footprintTiles({
+        widthMm: 600,
+        depthMm: 1200,
+        sideElements: defaultSideElements('network', host, true),
+      }),
+    ).toEqual({ wide: 2, deep: 2 });
   });
 });
