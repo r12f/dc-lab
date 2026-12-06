@@ -7,7 +7,7 @@ import { hardwareProblems, topoHardware } from '../../domain/topo/hardware';
 import { SAMPLE_TOPOLOGY } from '../../domain/topo/sample';
 import { parseVirtual } from '../../domain/topo/virtual';
 import { device, library, portGroup, rackDesign, rackFrame } from '../../test/builders';
-import type { FakeElement } from '../../test/dom';
+import { installFakeDom, type FakeElement } from '../../test/dom';
 import { render } from '../../test/ui';
 import { TopoEditor } from './topo-editor';
 
@@ -115,6 +115,89 @@ describe('TopoEditor problem list', () => {
   });
 });
 
+function gutterVerticalOffset(gutter: FakeElement): number {
+  let offset = gutter.scrollTop;
+  const track = gutter.querySelector('.topo-gutter-lines');
+  const transform = typeof track?.style.transform === 'string' ? track.style.transform : '';
+  const match = /translateY\((-?\d+(?:\.\d+)?)px\)/.exec(transform);
+  if (match) offset -= Number(match[1]);
+  return offset;
+}
+
+describe('TopoEditor gutter scroll sync', () => {
+  it('keeps gutter lines aligned when textarea scrolls past the gutter maxScrollTop due to a horizontal scrollbar', async () => {
+    const view = await render(<TopoEditor value={SAMPLE_TOPOLOGY} problems={[]} onChange={() => {}} />);
+    const textarea = view.container.querySelector('textarea')!;
+    const gutter = view.container.querySelector('.topo-gutter')!;
+
+    let clampedGutterScroll = 0;
+    Object.defineProperty(gutter, 'scrollTop', {
+      configurable: true,
+      get: () => clampedGutterScroll,
+      set: (v: number) => {
+        clampedGutterScroll = Math.max(0, Math.min(364, v));
+      },
+    });
+
+    for (const targetScroll of [0, 180, 379]) {
+      act(() => {
+        textarea.scrollTop = targetScroll;
+        textarea.dispatch('scroll', { bubbles: false });
+      });
+      expect(gutterVerticalOffset(gutter)).toBe(targetScroll);
+    }
+
+    textarea.scrollTop = 0;
+    view.rerender(<TopoEditor value={'schema: dc-lab/topology@1\nname: short\n'} problems={[]} onChange={() => {}} />);
+    expect(gutterVerticalOffset(gutter)).toBe(0);
+  });
+
+  it('re-syncs gutter alignment when textarea resizes without firing a scroll event', async () => {
+    const callbacks: Array<() => void> = [];
+    const dom = installFakeDom();
+    try {
+      const g = globalThis as Record<string, unknown>;
+      g.ResizeObserver = class {
+        private cb: () => void;
+        constructor(cb: () => void) {
+          this.cb = cb;
+        }
+        observe() {
+          callbacks.push(this.cb);
+        }
+        unobserve() {}
+        disconnect() {}
+      };
+      const { createRoot } = await import('react-dom/client');
+      const root = createRoot(dom.container as unknown as Element);
+      act(() => {
+        root.render(<TopoEditor value={SAMPLE_TOPOLOGY} problems={[]} onChange={() => {}} />);
+      });
+      const textarea = dom.container.querySelector('textarea')!;
+      const gutter = dom.container.querySelector('.topo-gutter')!;
+
+      act(() => {
+        textarea.scrollTop = 379;
+        textarea.dispatch('scroll', { bubbles: false });
+      });
+      expect(gutterVerticalOffset(gutter)).toBe(379);
+
+      textarea.scrollTop = 364;
+      act(() => {
+        for (const cb of callbacks) cb();
+      });
+      expect(gutterVerticalOffset(gutter)).toBe(364);
+
+      act(() => {
+        root.unmount();
+      });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    } finally {
+      dom.restore();
+    }
+  });
+});
+
 describe('TopoEditor caret preservation across synchronous source rewrites', () => {
   it('keeps caret and scroll position when onChange removes or rewrites a trailing block', async () => {
     function Harness() {
@@ -150,7 +233,7 @@ describe('TopoEditor caret preservation across synchronous source rewrites', () 
     expect(ta.selectionEnd).toBe(pos + 2);
     expect(ta.scrollTop).toBe(140);
     expect(ta.scrollLeft).toBe(24);
-    expect(gutter.scrollTop).toBe(140);
+    expect(gutterVerticalOffset(gutter)).toBe(140);
   });
 
   it('shifts caret by the leading delta when a block above the caret shrinks or grows', async () => {
