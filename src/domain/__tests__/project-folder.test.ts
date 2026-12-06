@@ -41,7 +41,7 @@ import {
   type FolderWrite,
   type ProjectDirectory,
 } from '../project/folder';
-import { parseYamlData, stringifyYamlData } from '../yaml';
+import { stringifyYamlData } from '../yaml';
 import {
   normalizeProject,
   parseOpenedFile,
@@ -234,7 +234,7 @@ describe('project-folder glob matching, validation, sorting, and default path de
     ['devices/default.json', 'devices/default.json'],
     ['devices/sw-*.json', 'devices/sw-default.json'],
     ['*.json', 'default.json'],
-    ['devices/**', 'devices/default.yaml'],
+    ['devices/**', 'devices/default.json'],
   ])('defaultPathForGlob(%j) -> %j', (pattern, expected) => {
     expect(defaultPathForGlob(pattern)).toBe(expected);
   });
@@ -872,20 +872,22 @@ describe('planFolderSave per-file save planning and renameItemInFolder', () => {
 });
 
 describe('newProjectFolder and projectToFolder conversion (including rail-32plane-512su-8x100g)', () => {
-  it('creates a new YAML project folder with multi-item default.yaml + *.yaml and per-design *.yaml entries', async () => {
+  it('creates a new JSON project folder with multi-item default.json + *.json, per-design *.json, and topologies/*.yaml entries', async () => {
     const { project, folder, writes } = newProjectFolder('Fresh DC');
     expect(project).toEqual(emptyProject('Fresh DC'));
-    expect(folder.entryPath).toBe(PROJECT_FOLDER_ENTRY_YAML);
-    expect(writes.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY_YAML]);
+    expect(folder.entryPath).toBe(PROJECT_FOLDER_ENTRY_JSON);
+    expect(writes.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY_JSON]);
     expect(planFolderSave(folder, project)).toEqual({ writes: [], deletes: [] });
 
     for (const sec of FOLDER_SECTIONS) {
-      if (isPerDesignSection(sec)) {
-        expect(folder.manifest[sec].map((e) => e.path)).toEqual([`${sec}/*.yaml`]);
+      if (sec === 'topologies') {
+        expect(folder.manifest[sec].map((e) => e.path)).toEqual(['topologies/*.yaml']);
+      } else if (isPerDesignSection(sec)) {
+        expect(folder.manifest[sec].map((e) => e.path)).toEqual([`${sec}/*.json`]);
       } else {
         expect(folder.manifest[sec].map((e) => e.path)).toEqual([
-          `${sec}/default.yaml`,
-          `${sec}/*.yaml`,
+          `${sec}/default.json`,
+          `${sec}/*.json`,
         ]);
       }
     }
@@ -942,21 +944,21 @@ describe('newProjectFolder and projectToFolder conversion (including rail-32plan
     };
     const { folder, writes } = projectToFolder(inMemoryNoSchema);
     expect(writes.map((w) => w.path)).toEqual([
-      PROJECT_FOLDER_ENTRY_YAML,
-      'devices/default.yaml',
-      'optics/default.yaml',
-      'cables/default.yaml',
-      'rack_frames/default.yaml',
-      'racks/custom-design.yaml',
-      'items/default.yaml',
-      'layouts/custom-layout.yaml',
+      PROJECT_FOLDER_ENTRY_JSON,
+      'devices/default.json',
+      'optics/default.json',
+      'cables/default.json',
+      'rack_frames/default.json',
+      'racks/custom-design.json',
+      'items/default.json',
+      'layouts/custom-layout.json',
       'topologies/custom-topo.yaml',
     ]);
     expect(planFolderSave(folder, inMemoryNoSchema)).toEqual({ writes: [], deletes: [] });
 
     // Verify file-level schema & omitted per-item schema / per-design id
     for (const sec of ['devices', 'optics', 'cables', 'rack_frames', 'items'] as const) {
-      const doc = parseYamlData(writes.find((w) => w.path === `${sec}/default.yaml`)!.text) as {
+      const doc = JSON.parse(writes.find((w) => w.path === `${sec}/default.json`)!.text) as {
         schema: string;
         items: Record<string, unknown>[];
       };
@@ -964,13 +966,13 @@ describe('newProjectFolder and projectToFolder conversion (including rail-32plan
       expect(doc.items).toHaveLength(1);
       expect(doc.items[0]).not.toHaveProperty('schema');
     }
-    const designDoc = parseYamlData(writes.find((w) => w.path === 'racks/custom-design.yaml')!.text) as Record<
+    const designDoc = JSON.parse(writes.find((w) => w.path === 'racks/custom-design.json')!.text) as Record<
       string,
       unknown
     >;
     expect(designDoc.schema).toBe(SECTION_SCHEMAS.racks);
     expect(designDoc).not.toHaveProperty('id');
-    const layoutDoc = parseYamlData(writes.find((w) => w.path === 'layouts/custom-layout.yaml')!.text) as Record<
+    const layoutDoc = JSON.parse(writes.find((w) => w.path === 'layouts/custom-layout.json')!.text) as Record<
       string,
       unknown
     >;
@@ -985,7 +987,7 @@ describe('newProjectFolder and projectToFolder conversion (including rail-32plan
     expect(planFolderSave(loaded.folder, loaded.project)).toEqual({ writes: [], deletes: [] });
   });
 
-  it('opens legacy-project.dclab.json (dc-lab/project@1 copy of rail-32plane-512su-8x100g.dclab.json) via parseOpenedFile and converts to a YAML folder that loads back deep-equal', async () => {
+  it('opens legacy-project.dclab.json (dc-lab/project@1 copy of rail-32plane-512su-8x100g.dclab.json) via parseOpenedFile and converts to a JSON folder (with YAML topology) that loads back deep-equal', async () => {
     const rawOriginal = JSON.parse(LEGACY_PROJECT_RAW) as Record<string, unknown>;
     expect(rawOriginal.schema).toBe(PROJECT_SCHEMA);
     const expected = normalizeProject(rawOriginal);
@@ -997,12 +999,12 @@ describe('newProjectFolder and projectToFolder conversion (including rail-32plan
 
     const { folder, writes } = projectToFolder(opened.project);
     expect(writes.map((w) => w.path)).toEqual([
-      PROJECT_FOLDER_ENTRY_YAML,
-      'devices/default.yaml',
-      'racks/nvl72-800g-compute-rack.yaml',
-      'racks/t0-leaf-rack-8x64x800g.yaml',
-      'racks/t1-spine-rack-8x64x800g.yaml',
-      'racks/cdu-sidecar-110kw.yaml',
+      PROJECT_FOLDER_ENTRY_JSON,
+      'devices/default.json',
+      'racks/nvl72-800g-compute-rack.json',
+      'racks/t0-leaf-rack-8x64x800g.json',
+      'racks/t1-spine-rack-8x64x800g.json',
+      'racks/cdu-sidecar-110kw.json',
       'topologies/rail-32plane-512su-8x100g.yaml',
     ]);
     expect(planFolderSave(folder, opened.project)).toEqual({ writes: [], deletes: [] });
@@ -1467,39 +1469,39 @@ describe('planFolderOverwrite stale project data-file cleanup', () => {
     const oldSwitch = { ...newDevice('new-switch'), schema: DEVICE_SCHEMA, name: 'Acme Spine Switch' };
     const oldRackDesign = newDesign('old-rack', 'Old Rack', 'rack-42u-600x1200', 'OR');
     const dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
+      [PROJECT_FOLDER_ENTRY_YAML]: stringifyYamlData({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Cluster V1',
         devices: [
-          { schema: DEVICE_SCHEMA, path: 'devices/*.json' },
-          { schema: DEVICE_SCHEMA, path: 'custom-hw/**/*.json' },
+          { schema: DEVICE_SCHEMA, path: 'devices/*.yaml' },
+          { schema: DEVICE_SCHEMA, path: 'custom-hw/**/*.yaml' },
         ],
-        racks: [{ schema: 'dc-lab/rack-design@1', path: 'racks/*.json' }],
+        racks: [{ schema: 'dc-lab/rack-design@1', path: 'racks/*.yaml' }],
       }),
-      'devices/default.json': jsonText([oldSwitch]),
-      'custom-hw/switches/spine.json': jsonText([oldSwitch]),
-      'racks/default.json': jsonText([oldRackDesign]),
+      'devices/default.yaml': stringifyYamlData([oldSwitch]),
+      'custom-hw/switches/spine.yaml': stringifyYamlData([oldSwitch]),
+      'racks/default.yaml': stringifyYamlData([oldRackDesign]),
       'README.md': '# Cluster Notes\n',
       'docs/diagram.svg': '<svg/>\n',
       '.git/HEAD': 'ref: refs/heads/main\n',
     });
 
-    // Overwriting with an empty Cluster V2 (YAML) removes all old matched data files AND superseded main.dclab.json, keeping README.md, docs/diagram.svg, and .git/*
+    // Overwriting with an empty Cluster V2 (JSON) removes all old matched data files AND superseded main.dclab.yaml, keeping README.md, docs/diagram.svg, and .git/*
     const { folder: v2Folder, writes: v2Writes } = newProjectFolder('Cluster V2');
     const planEmpty = await planFolderOverwrite(dir, v2Folder.manifest, v2Writes);
     expect(planEmpty.matchedPaths).toEqual([
-      'custom-hw/switches/spine.json',
-      'devices/default.json',
-      'racks/default.json',
+      'custom-hw/switches/spine.yaml',
+      'devices/default.yaml',
+      'racks/default.yaml',
     ]);
     expect(planEmpty.removePaths).toEqual([
-      'custom-hw/switches/spine.json',
-      'devices/default.json',
-      'main.dclab.json',
-      'racks/default.json',
+      'custom-hw/switches/spine.yaml',
+      'devices/default.yaml',
+      'main.dclab.yaml',
+      'racks/default.yaml',
     ]);
 
-    // When the new YAML project writes `racks/v2-rack.yaml`, old `racks/default.json` and `main.dclab.json` are still removed
+    // When the new JSON project writes `racks/v2-rack.json`, old `racks/default.yaml` and `main.dclab.yaml` are still removed
     const v2WithRack = {
       ...emptyProject('Cluster V2'),
       rackDesigns: [newDesign('v2-rack', 'V2 Rack', 'rack-42u-600x1200', 'V2')],
@@ -1511,10 +1513,10 @@ describe('planFolderOverwrite stale project data-file cleanup', () => {
       convertedWithRack.writes,
     );
     expect(planWithRack.removePaths).toEqual([
-      'custom-hw/switches/spine.json',
-      'devices/default.json',
-      'main.dclab.json',
-      'racks/default.json',
+      'custom-hw/switches/spine.yaml',
+      'devices/default.yaml',
+      'main.dclab.yaml',
+      'racks/default.yaml',
     ]);
   });
 
@@ -1650,8 +1652,8 @@ describe('YAML default layout, per-design files, file-level schema, and deletes/
     };
     const editPlan = planFolderSave(loaded.folder, editedRackProject);
     expect(editPlan.deletes).toEqual([]);
-    expect(editPlan.writes.map((w) => w.path)).toEqual(['racks/rack-a.yaml']);
-    const editedRackDoc = parseYamlData(editPlan.writes[0].text) as Record<string, unknown>;
+    expect(editPlan.writes.map((w) => w.path)).toEqual(['racks/rack-a.json']);
+    const editedRackDoc = JSON.parse(editPlan.writes[0].text) as Record<string, unknown>;
     expect(Object.keys(editedRackDoc)[0]).toBe('schema');
     expect(editedRackDoc.schema).toBe(SECTION_SCHEMAS.racks);
     expect(editedRackDoc.name).toBe('Rack A Updated');
@@ -1661,7 +1663,7 @@ describe('YAML default layout, per-design files, file-level schema, and deletes/
     const folderAfterEdit = applyFolderWrites(loaded.folder, editedRackProject, editPlan);
     expect(planFolderSave(folderAfterEdit, editedRackProject)).toEqual({ writes: [], deletes: [] });
 
-    // 3. New design in each per-design section -> creates `<dir>/<id>.yaml` (topology byte-identical)
+    // 3. New design in each per-design section -> creates `<dir>/<id>.json` for racks/layouts and `<dir>/<id>.yaml` for topologies
     const rackC = newDesign('rack-c', 'Rack C', 'network-42ru-600', 'RC');
     const layoutB = newLayout('layout-b', 'Hall B');
     const topoBSource = '# New topology without trailing newline\nschema: dc-lab/topology@1\nname: Fabric B';
@@ -1675,8 +1677,8 @@ describe('YAML default layout, per-design files, file-level schema, and deletes/
     const newPlan = planFolderSave(folderAfterEdit, withNewProject);
     expect(newPlan.deletes).toEqual([]);
     expect(newPlan.writes.map((w) => w.path)).toEqual([
-      'racks/rack-c.yaml',
-      'layouts/layout-b.yaml',
+      'racks/rack-c.json',
+      'layouts/layout-b.json',
       'topologies/fabric-b.yaml',
     ]);
     expect(newPlan.writes.find((w) => w.path === 'topologies/fabric-b.yaml')!.text).toBe(topoBSource);
@@ -1695,8 +1697,8 @@ describe('YAML default layout, per-design files, file-level schema, and deletes/
     const delPlan = planFolderSave(folderAfterNew, deletedProject);
     expect(delPlan.writes).toEqual([]);
     expect(delPlan.deletes).toEqual([
-      'layouts/layout-a.yaml',
-      'racks/rack-b.yaml',
+      'layouts/layout-a.json',
+      'racks/rack-b.json',
       'topologies/fabric-a.yaml',
     ]);
 
@@ -1730,13 +1732,13 @@ describe('YAML default layout, per-design files, file-level schema, and deletes/
     );
     const renamePlan = planFolderSave(folderAfterRenameCall, renamedProject);
     expect(renamePlan.writes.map((w) => w.path)).toEqual([
-      'racks/rack-alpha.yaml',
-      'layouts/layout-beta.yaml',
+      'racks/rack-alpha.json',
+      'layouts/layout-beta.json',
       'topologies/fabric-beta.yaml',
     ]);
     expect(renamePlan.deletes).toEqual([
-      'layouts/layout-b.yaml',
-      'racks/rack-a.yaml',
+      'layouts/layout-b.json',
+      'racks/rack-a.json',
       'topologies/fabric-b.yaml',
     ]);
     expect(renamePlan.writes.find((w) => w.path === 'topologies/fabric-beta.yaml')!.text).toBe(topoBSource);
@@ -1750,7 +1752,7 @@ describe('YAML default layout, per-design files, file-level schema, and deletes/
     expect(planFolderSave(reloaded.folder, reloaded.project)).toEqual({ writes: [], deletes: [] });
   });
 
-  it('migrates legacy racks/default.json with 4 designs and legacy JSON-wrapped topology to per-design .yaml files and deletes legacy files', async () => {
+  it('migrates legacy racks/default.json with 4 designs and legacy JSON-wrapped topology to per-design .json racks and .yaml topology and deletes legacy files', async () => {
     const r1 = newDesign('rack-1', 'Rack 1', 'network-42ru-600', 'R1');
     const r2 = newDesign('rack-2', 'Rack 2', 'network-42ru-600', 'R2');
     const r3 = newDesign('rack-3', 'Rack 3', 'network-42ru-600', 'R3');
@@ -1784,10 +1786,10 @@ describe('YAML default layout, per-design files, file-level schema, and deletes/
     const plan = planFolderSave(loaded.folder, loaded.project);
     expect(plan.writes.map((w) => w.path)).toEqual([
       PROJECT_FOLDER_ENTRY_JSON,
-      'racks/rack-1.yaml',
-      'racks/rack-2.yaml',
-      'racks/rack-3.yaml',
-      'racks/rack-4.yaml',
+      'racks/rack-1.json',
+      'racks/rack-2.json',
+      'racks/rack-3.json',
+      'racks/rack-4.json',
       'topologies/legacy-topo.yaml',
     ]);
     expect(plan.deletes).toEqual(['racks/default.json', 'topologies/default.json']);
@@ -1871,12 +1873,12 @@ describe('YAML default layout, per-design files, file-level schema, and deletes/
     expect(planFolderSave(folder, project)).toEqual({ writes: [], deletes: [] });
   });
 
-  it('writes new designs to <directory of first entry>/<id>.yaml for custom nested directories', async () => {
+  it('writes new designs to <directory of first entry>/<id>.json for custom nested directories', async () => {
     const dir = new MemoryDirectory({
-      [PROJECT_FOLDER_ENTRY_YAML]: stringifyYamlData({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText({
         schema: PROJECT_FOLDER_SCHEMA,
         name: 'Custom Dir',
-        racks: [{ schema: SECTION_SCHEMAS.racks, path: 'hw/designs/**/*.yaml' }],
+        racks: [{ schema: SECTION_SCHEMAS.racks, path: 'hw/designs/**/*.json' }],
       }),
     });
 
@@ -1888,6 +1890,78 @@ describe('YAML default layout, per-design files, file-level schema, and deletes/
     };
     const plan = planFolderSave(loaded.folder, nextProject);
     expect(plan.deletes).toEqual([]);
-    expect(plan.writes.map((w) => w.path)).toEqual(['hw/designs/pod-rack.yaml']);
+    expect(plan.writes.map((w) => w.path)).toEqual(['hw/designs/pod-rack.json']);
+  });
+
+  it('loads a YAML project folder and saves edited manifest, catalog, rack, layout, and topology files back as YAML without rewriting to JSON', async () => {
+    const dev = { ...newDevice('yaml-sw'), name: 'YAML Switch' };
+    const { schema: _ds, ...devBody } = dev;
+    void _ds;
+    const rack = newDesign('yaml-rack', 'YAML Rack', 'network-42ru-600', 'YR');
+    const { id: _rid, ...rackBody } = rack;
+    void _rid;
+    const layout = newLayout('yaml-layout', 'YAML Hall');
+    const { id: _lid, ...layoutBody } = layout;
+    void _lid;
+    const topoSource = 'schema: dc-lab/topology@1\nname: YAML Topo\ndevice_set_groups: {}\ntopo: []\n';
+
+    const dir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY_YAML]: stringifyYamlData({
+        schema: PROJECT_FOLDER_SCHEMA,
+        name: 'Existing YAML Project',
+        propertyDefs: [],
+        builtinProperties: {},
+        devices: [
+          { schema: DEVICE_SCHEMA, path: 'devices/default.yaml' },
+          { schema: DEVICE_SCHEMA, path: 'devices/*.yaml' },
+        ],
+        racks: [{ schema: SECTION_SCHEMAS.racks, path: 'racks/*.yaml' }],
+        layouts: [{ schema: LAYOUT_SCHEMA, path: 'layouts/*.yaml' }],
+        topologies: [{ schema: TOPOLOGY_SCHEMA, path: 'topologies/*.yaml' }],
+      }),
+      'devices/default.yaml': stringifyYamlData({ schema: DEVICE_SCHEMA, items: [devBody] }),
+      'racks/yaml-rack.yaml': stringifyYamlData(rackBody),
+      'layouts/yaml-layout.yaml': stringifyYamlData(layoutBody),
+      'topologies/yaml-topo.yaml': topoSource,
+    });
+
+    const loaded = await loadProjectFolder(dir);
+    expect(loaded.problems).toEqual([]);
+    expect(loaded.folder.entryPath).toBe(PROJECT_FOLDER_ENTRY_YAML);
+    expect(planFolderSave(loaded.folder, loaded.project)).toEqual({ writes: [], deletes: [] });
+
+    const edited: Project = {
+      ...loaded.project,
+      name: 'Existing YAML Project v2',
+      devices: loaded.project.devices.map((d) => ({ ...d, name: 'YAML Switch v2' })),
+      rackDesigns: loaded.project.rackDesigns.map((r) => ({ ...r, name: 'YAML Rack v2' })),
+      layouts: loaded.project.layouts.map((l) => ({ ...l, name: 'YAML Hall v2' })),
+      topologies: loaded.project.topologies.map((t) => ({
+        ...t,
+        source: t.source.replace('YAML Topo', 'YAML Topo v2'),
+      })),
+    };
+
+    const plan = planFolderSave(loaded.folder, edited);
+    expect(plan.deletes).toEqual([]);
+    expect(plan.writes.map((w) => w.path)).toEqual([
+      'main.dclab.yaml',
+      'devices/default.yaml',
+      'racks/yaml-rack.yaml',
+      'layouts/yaml-layout.yaml',
+      'topologies/yaml-topo.yaml',
+    ]);
+    for (const write of plan.writes) {
+      expect(write.path.endsWith('.yaml')).toBe(true);
+      expect(write.text).toContain('schema: dc-lab/');
+      expect(() => JSON.parse(write.text)).toThrow();
+    }
+
+    dir.applyPlan(plan);
+    const reloaded = await loadProjectFolder(dir);
+    expect(reloaded.problems).toEqual([]);
+    expect(reloaded.folder.entryPath).toBe(PROJECT_FOLDER_ENTRY_YAML);
+    expect(reloaded.project).toEqual(edited);
+    expect(planFolderSave(reloaded.folder, reloaded.project)).toEqual({ writes: [], deletes: [] });
   });
 });

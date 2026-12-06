@@ -8,7 +8,6 @@ import {
   newProjectFolder,
   planFolderOverwrite,
   planFolderSave,
-  PROJECT_FOLDER_ENTRY,
   PROJECT_FOLDER_ENTRY_JSON,
   PROJECT_FOLDER_ENTRY_YAML,
   PROJECT_FOLDER_SCHEMA,
@@ -166,7 +165,7 @@ export function useProjectFile() {
       throw new Error(
         listedManifest
           ? missingManifest.message
-          : `No ${PROJECT_FOLDER_ENTRY} or ${PROJECT_FOLDER_ENTRY_JSON} found in "${ref.name}".`,
+          : `No ${PROJECT_FOLDER_ENTRY_JSON} or ${PROJECT_FOLDER_ENTRY_YAML} found in "${ref.name}".`,
       );
     }
     if (hasManifestProblem(result.problems)) {
@@ -339,13 +338,13 @@ export function useProjectFile() {
             };
           })();
 
-      const existingYamlMtime = await projectFiles.lastModified(picked, PROJECT_FOLDER_ENTRY_YAML);
       const existingJsonMtime = await projectFiles.lastModified(picked, PROJECT_FOLDER_ENTRY_JSON);
+      const existingYamlMtime = await projectFiles.lastModified(picked, PROJECT_FOLDER_ENTRY_YAML);
       const existingEntryPath =
-        existingYamlMtime !== undefined
-          ? PROJECT_FOLDER_ENTRY_YAML
-          : existingJsonMtime !== undefined
-            ? PROJECT_FOLDER_ENTRY_JSON
+        existingJsonMtime !== undefined
+          ? PROJECT_FOLDER_ENTRY_JSON
+          : existingYamlMtime !== undefined
+            ? PROJECT_FOLDER_ENTRY_YAML
             : undefined;
       if (
         existingEntryPath !== undefined &&

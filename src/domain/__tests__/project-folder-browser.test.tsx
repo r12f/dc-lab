@@ -26,7 +26,6 @@ import {
   PROJECT_FOLDER_SCHEMA,
   projectToFolder,
 } from '../project/folder';
-import { parseYamlData, stringifyYamlData } from '../yaml';
 import { serializeDevice } from '../project/serializer';
 import { emptyProject } from '../project/types';
 import { newPropertyDef } from '../properties/properties';
@@ -867,10 +866,10 @@ function buildMultiFileFolder(name = 'campus-pod'): FakeFsDirectoryHandle {
     return rest;
   };
   return new FakeFsDirectoryHandle(name, {
-    [PROJECT_FOLDER_ENTRY]: stringifyYamlData(base.manifest),
-    'devices/default.yaml': stringifyYamlData({ schema: DEVICE_SCHEMA, items: [stripSchema(sw1 as unknown as Record<string, unknown>)] }),
-    'devices/leaf-switches.yaml': stringifyYamlData({ schema: DEVICE_SCHEMA, items: [stripSchema(sw2 as unknown as Record<string, unknown>)] }),
-    'devices/servers.yaml': stringifyYamlData({ schema: DEVICE_SCHEMA, items: [stripSchema(srv1 as unknown as Record<string, unknown>)] }),
+    [PROJECT_FOLDER_ENTRY]: jsonText(base.manifest),
+    'devices/default.json': jsonText({ schema: DEVICE_SCHEMA, items: [stripSchema(sw1 as unknown as Record<string, unknown>)] }),
+    'devices/leaf-switches.json': jsonText({ schema: DEVICE_SCHEMA, items: [stripSchema(sw2 as unknown as Record<string, unknown>)] }),
+    'devices/servers.json': jsonText({ schema: DEVICE_SCHEMA, items: [stripSchema(srv1 as unknown as Record<string, unknown>)] }),
     '.git/HEAD': 'ref: refs/heads/main\n',
     '.git/config': '[core]\n\trepositoryformatversion = 0\n',
   });
@@ -923,9 +922,9 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       clickButton(env.container, 'Save');
     });
 
-    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.yaml']);
+    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.json']);
     expect(
-      (parseYamlData(dir.readTextSync('devices/leaf-switches.yaml')!) as { schema: string; items: unknown[] }).items,
+      (JSON.parse(dir.readTextSync('devices/leaf-switches.json')!) as { schema: string; items: unknown[] }).items,
     ).toEqual([expect.objectContaining({ id: 'leaf-sw-1', name: 'Leaf Switch 1 (Updated)' })]);
     expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(0);
 
@@ -951,7 +950,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       clickButton(env.container, 'Open');
     });
 
-    // Edit `leaf-sw-1` in memory AND modify `devices/leaf-switches.yaml` externally on disk.
+    // Edit `leaf-sw-1` in memory AND modify `devices/leaf-switches.json` externally on disk.
     act(() => {
       useAppStore.getState().update('devices', 'leaf-sw-1', (d) => ({ ...d, name: 'In-App Leaf Edit' }));
     });
@@ -961,20 +960,20 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     };
     void _extS;
     dir.seedFile(
-      'devices/leaf-switches.yaml',
-      stringifyYamlData({ schema: DEVICE_SCHEMA, items: [externalLeafNoSchema] }),
+      'devices/leaf-switches.json',
+      jsonText({ schema: DEVICE_SCHEMA, items: [externalLeafNoSchema] }),
       99_000,
     );
 
-    // 1. Save opens `shell.topbar.conflict-dialog` listing `devices/leaf-switches.yaml` and writes NOTHING.
+    // 1. Save opens `shell.topbar.conflict-dialog` listing `devices/leaf-switches.json` and writes NOTHING.
     await act(async () => {
       clickButton(env.container, 'Save');
     });
     expect(dir.writeEvents).toEqual([]);
     const dialogTitle = env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')[0];
     expect(dialogTitle?.textContent).toBe('Files changed on disk');
-    expect(env.container.textContent).toContain('devices/leaf-switches.yaml');
-    expect(env.container.textContent).not.toContain('devices/servers.yaml');
+    expect(env.container.textContent).toContain('devices/leaf-switches.json');
+    expect(env.container.textContent).not.toContain('devices/servers.json');
 
     // 2. Cancel closes the dialog without writing or discarding in-app state.
     act(() => {
@@ -995,9 +994,9 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       clickButton(env.container, 'Overwrite');
     });
     expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
-    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.yaml']);
+    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.json']);
     expect(
-      (parseYamlData(dir.readTextSync('devices/leaf-switches.yaml')!) as { items: { name: string }[] }).items[0]!.name,
+      (JSON.parse(dir.readTextSync('devices/leaf-switches.json')!) as { items: { name: string }[] }).items[0]!.name,
     ).toBe('In-App Leaf Edit');
 
     // Follow-up edit + Save now succeeds cleanly with zero conflict dialog because `lastModified` was updated.
@@ -1009,7 +1008,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       clickButton(env.container, 'Save');
     });
     expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
-    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.yaml']);
+    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.json']);
 
     // 4. External edit + in-app edit -> Save -> Reload re-opens the folder from disk (including newly added files).
     dir.writeEvents.length = 0;
@@ -1022,13 +1021,13 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     };
     void _addS;
     dir.seedFile(
-      'devices/leaf-switches.yaml',
-      stringifyYamlData({ schema: DEVICE_SCHEMA, items: [externalLeafNoSchema] }),
+      'devices/leaf-switches.json',
+      jsonText({ schema: DEVICE_SCHEMA, items: [externalLeafNoSchema] }),
       120_000,
     );
     dir.seedFile(
-      'devices/added.yaml',
-      stringifyYamlData({ schema: DEVICE_SCHEMA, items: [addedExternalNoSchema] }),
+      'devices/added.json',
+      jsonText({ schema: DEVICE_SCHEMA, items: [addedExternalNoSchema] }),
       120_010,
     );
 
@@ -1076,15 +1075,15 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     expect(useAppStore.getState().project.name).toBe('Campus Pod');
     expect(useAppStore.getState().file?.name).toBe('valid-pod');
 
-    // 2. Folder with `main.dclab.yaml` + broken/duplicate files opens valid items and shows one problems dialog (file + message).
+    // 2. Folder with `main.dclab.json` + broken/duplicate files opens valid items and shows one problems dialog (file + message).
     const { folder: base } = newProjectFolder('Partial Cluster');
     const { schema: _gS, ...goodDevNoSchema } = { ...newDevice('good-sw'), name: 'Good Switch' };
     void _gS;
     const partialDir = new FakeFsDirectoryHandle('partial-cluster', {
-      [PROJECT_FOLDER_ENTRY]: stringifyYamlData(base.manifest),
-      'devices/good.yaml': stringifyYamlData({ schema: DEVICE_SCHEMA, items: [goodDevNoSchema] }),
-      'devices/broken.yaml': 'schema: [unclosed',
-      'devices/dup.yaml': stringifyYamlData({ schema: DEVICE_SCHEMA, items: [goodDevNoSchema] }),
+      [PROJECT_FOLDER_ENTRY]: jsonText(base.manifest),
+      'devices/good.json': jsonText({ schema: DEVICE_SCHEMA, items: [goodDevNoSchema] }),
+      'devices/broken.json': '{ invalid json',
+      'devices/dup.json': jsonText({ schema: DEVICE_SCHEMA, items: [goodDevNoSchema] }),
     });
     env.setNextDirectory(partialDir);
 
@@ -1096,8 +1095,8 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     expect(useAppStore.getState().project.devices.map((d) => d.id)).toEqual(['good-sw']);
     const problemsHeading = env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')[0];
     expect(problemsHeading?.textContent).toBe('Project load problems');
-    expect(env.container.textContent).toContain('devices/broken.yaml');
-    expect(env.container.textContent).toContain('devices/dup.yaml');
+    expect(env.container.textContent).toContain('devices/broken.json');
+    expect(env.container.textContent).toContain('devices/dup.json');
     expect(env.container.textContent).toContain('Duplicate id "good-sw"');
 
     act(() => {
@@ -1326,7 +1325,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
 
     const existingTarget = new FakeFsDirectoryHandle('existing-target', {
-      [PROJECT_FOLDER_ENTRY]: stringifyYamlData({ schema: PROJECT_FOLDER_SCHEMA, name: 'Old Target' }),
+      [PROJECT_FOLDER_ENTRY]: jsonText({ schema: PROJECT_FOLDER_SCHEMA, name: 'Old Target' }),
     });
     existingTarget.writeEvents.length = 0;
     env.setNextDirectory(existingTarget);
@@ -1349,9 +1348,9 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     expect(env.confirms).toHaveLength(2);
     expect(existingTarget.writeEvents.map((w) => w.path)).toEqual([
       PROJECT_FOLDER_ENTRY,
-      'devices/default.yaml',
-      'devices/leaf-switches.yaml',
-      'devices/servers.yaml',
+      'devices/default.json',
+      'devices/leaf-switches.json',
+      'devices/servers.json',
     ]);
     expect(useAppStore.getState().file?.name).toBe('existing-target');
   });
@@ -1387,29 +1386,29 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       '.git/HEAD',
       'README.md',
       'custom-hw/notes.txt',
-      'devices/default.yaml',
+      'devices/default.json',
       PROJECT_FOLDER_ENTRY,
     ]);
 
     // Also seed a custom-glob file declared on the old manifest to verify custom multi-file globs are cleaned too.
-    const oldManifest = parseYamlData(clusterDraft.readTextSync(PROJECT_FOLDER_ENTRY)!) as Record<
+    const oldManifest = JSON.parse(clusterDraft.readTextSync(PROJECT_FOLDER_ENTRY)!) as Record<
       string,
       unknown
     >;
     clusterDraft.seedFile(
       PROJECT_FOLDER_ENTRY,
-      stringifyYamlData({
+      jsonText({
         ...oldManifest,
         devices: [
-          { schema: DEVICE_SCHEMA, path: 'devices/default.yaml' },
-          { schema: DEVICE_SCHEMA, path: 'devices/*.yaml' },
-          { schema: DEVICE_SCHEMA, path: 'custom-hw/switches/*.yaml' },
+          { schema: DEVICE_SCHEMA, path: 'devices/default.json' },
+          { schema: DEVICE_SCHEMA, path: 'devices/*.json' },
+          { schema: DEVICE_SCHEMA, path: 'custom-hw/switches/*.json' },
         ],
       }),
     );
     clusterDraft.seedFile(
-      'custom-hw/switches/extra.yaml',
-      stringifyYamlData({
+      'custom-hw/switches/extra.json',
+      jsonText({
         schema: DEVICE_SCHEMA,
         items: [{ ...newDevice('extra-switch'), name: 'Extra Switch' }],
       }),
@@ -1427,15 +1426,15 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     await act(async () => {
       clickButton(env.container, 'Save As');
     });
-    expect(clusterDraft.readTextSync('devices/default.yaml')).toBeDefined();
-    expect(clusterDraft.readTextSync('custom-hw/switches/extra.yaml')).toBeDefined();
+    expect(clusterDraft.readTextSync('devices/default.json')).toBeDefined();
+    expect(clusterDraft.readTextSync('custom-hw/switches/extra.json')).toBeDefined();
 
     env.setConfirmResult(true);
     await act(async () => {
       clickButton(env.container, 'Save As');
     });
 
-    // Old `devices/default.yaml` and `custom-hw/switches/extra.yaml` (plus emptied dirs) are removed; `.git/HEAD`, `README.md`, and `custom-hw/notes.txt` stay untouched.
+    // Old `devices/default.json` and `custom-hw/switches/extra.json` (plus emptied dirs) are removed; `.git/HEAD`, `README.md`, and `custom-hw/notes.txt` stay untouched.
     expect(Object.keys(clusterDraft.snapshotFiles()).sort()).toEqual([
       '.git/HEAD',
       'README.md',
@@ -1460,10 +1459,10 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
 
     expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
-    expect(clusterDraft.writeEvents.map((w) => w.path)).toEqual(['devices/default.yaml']);
+    expect(clusterDraft.writeEvents.map((w) => w.path)).toEqual(['devices/default.json']);
     expect(
       (
-        parseYamlData(clusterDraft.readTextSync('devices/default.yaml')!) as {
+        JSON.parse(clusterDraft.readTextSync('devices/default.json')!) as {
           items: { id: string; name: string }[];
         }
       ).items.map((d) => ({ id: d.id, name: d.name })),
@@ -1530,7 +1529,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
     expect(env.confirms).toHaveLength(2);
     expect(Object.keys(leftoverDir.snapshotFiles()).sort()).toEqual([
-      'devices/default.yaml',
+      'devices/default.json',
       PROJECT_FOLDER_ENTRY,
     ]);
     expect(leftoverDir.hasDirectory('racks')).toBe(false);
@@ -1572,7 +1571,7 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
 
     expect(useAppStore.getState().file?.name).toBe('rail-converted');
     expect(convertedFolder.writeEvents.some((w) => w.path === PROJECT_FOLDER_ENTRY)).toBe(true);
-    expect(convertedFolder.writeEvents.some((w) => w.path === 'devices/default.yaml')).toBe(true);
+    expect(convertedFolder.writeEvents.some((w) => w.path === 'devices/default.json')).toBe(true);
     expect(convertedFolder.writeEvents.some((w) => w.path === 'topologies/rail-32plane-512su-8x100g.yaml')).toBe(true);
 
     // Loading the written folder back via `loadProjectFolder` produces a deep-equal `Project` (with per-design files sorted by id) and 0 problems.
@@ -1624,10 +1623,10 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       clickButton(env.container, 'Save');
     });
     expect(env.pickerCalls).toHaveLength(1);
-    expect(newTarget.writeEvents.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY, 'devices/default.yaml']);
+    expect(newTarget.writeEvents.map((w) => w.path)).toEqual([PROJECT_FOLDER_ENTRY, 'devices/default.json']);
     expect(useAppStore.getState().file?.name).toBe('fresh-project');
 
-    // 2. Open a multi-file folder, rename an item ID in `devices/leaf-switches.yaml`, and Save -> stays in `devices/leaf-switches.yaml`.
+    // 2. Open a multi-file folder, rename an item ID in `devices/leaf-switches.json`, and Save -> stays in `devices/leaf-switches.json`.
     const multiDir = buildMultiFileFolder('rename-pod');
     env.setNextDirectory(multiDir);
     await act(async () => {
@@ -1637,27 +1636,27 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     act(() => {
       useAppStore.getState().renameItem('devices', 'leaf-sw-1', 'leaf-sw-renamed');
     });
-    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-renamed']).toBe('devices/leaf-switches.yaml');
+    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-renamed']).toBe('devices/leaf-switches.json');
 
     // Undo / Redo also preserves `itemFiles` mapping.
     act(() => {
       useAppStore.getState().undo();
     });
-    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-1']).toBe('devices/leaf-switches.yaml');
+    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-1']).toBe('devices/leaf-switches.json');
     act(() => {
       useAppStore.getState().redo();
     });
-    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-renamed']).toBe('devices/leaf-switches.yaml');
+    expect(useAppStore.getState().folder?.itemFiles.devices['leaf-sw-renamed']).toBe('devices/leaf-switches.json');
 
     await act(async () => {
       clickButton(env.container, 'Save');
     });
-    expect(multiDir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.yaml']);
+    expect(multiDir.writeEvents.map((w) => w.path)).toEqual(['devices/leaf-switches.json']);
     expect(
-      (parseYamlData(multiDir.readTextSync('devices/leaf-switches.yaml')!) as { items: unknown[] }).items,
+      (JSON.parse(multiDir.readTextSync('devices/leaf-switches.json')!) as { items: unknown[] }).items,
     ).toEqual([expect.objectContaining({ id: 'leaf-sw-renamed' })]);
     expect(
-      (parseYamlData(multiDir.readTextSync('devices/default.yaml')!) as { items: { id: string }[] }).items.map(
+      (JSON.parse(multiDir.readTextSync('devices/default.json')!) as { items: { id: string }[] }).items.map(
         (d) => d.id,
       ),
     ).toEqual(['spine-sw-1']);
@@ -1666,8 +1665,8 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     const { schema: _hS, ...hotAddedNoSchema } = { ...newDevice('hot-added-tor'), name: 'Hot Added ToR' };
     void _hS;
     multiDir.seedFile(
-      'devices/tor-extra.yaml',
-      stringifyYamlData({ schema: DEVICE_SCHEMA, items: [hotAddedNoSchema] }),
+      'devices/tor-extra.json',
+      jsonText({ schema: DEVICE_SCHEMA, items: [hotAddedNoSchema] }),
       88_000,
     );
 
@@ -1708,13 +1707,13 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
             name: PROJECT_FOLDER_ENTRY,
             webkitRelativePath: `ff-folder/${PROJECT_FOLDER_ENTRY}`,
             lastModified: 1000,
-            text: async () => stringifyYamlData(base.manifest),
+            text: async () => jsonText(base.manifest),
           } as unknown as File,
           {
-            name: 'default.yaml',
-            webkitRelativePath: 'ff-folder/devices/default.yaml',
+            name: 'default.json',
+            webkitRelativePath: 'ff-folder/devices/default.json',
             lastModified: 1010,
-            text: async () => stringifyYamlData({ schema: DEVICE_SCHEMA, items: [ffDevNoSchema] }),
+            text: async () => jsonText({ schema: DEVICE_SCHEMA, items: [ffDevNoSchema] }),
           } as unknown as File,
         ];
         input.onchange?.();
@@ -1969,17 +1968,17 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
 
     expect(Object.keys(acmeDir.snapshotFiles()).sort()).toEqual([
-      'devices/default.yaml',
+      'devices/default.json',
       PROJECT_FOLDER_ENTRY,
-      'rack_frames/default.yaml',
+      'rack_frames/default.json',
     ]);
     expect(useAppStore.getState().project === useAppStore.getState().savedProject).toBe(true);
     expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(0);
 
-    // Both `Generic Acme Leaf Switch` and `Generic Acme 48RU Rack` display their saved catalog source (never `items/default.yaml (new)`):
+    // Both `Generic Acme Leaf Switch` and `Generic Acme 48RU Rack` display their saved catalog source (never `items/default.json (new)`):
     expect(sourceLines()).toEqual([
-      'Source: devices/default.yaml',
-      'Source: rack_frames/default.yaml',
+      'Source: devices/default.json',
+      'Source: rack_frames/default.json',
     ]);
 
     // Clicking `Save` again emits 0 writes and leaves disk + Source lines clean:
@@ -1989,13 +1988,13 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
     expect(acmeDir.writeEvents).toEqual([]);
     expect(Object.keys(acmeDir.snapshotFiles()).sort()).toEqual([
-      'devices/default.yaml',
+      'devices/default.json',
       PROJECT_FOLDER_ENTRY,
-      'rack_frames/default.yaml',
+      'rack_frames/default.json',
     ]);
     expect(sourceLines()).toEqual([
-      'Source: devices/default.yaml',
-      'Source: rack_frames/default.yaml',
+      'Source: devices/default.json',
+      'Source: rack_frames/default.json',
     ]);
   });
 
@@ -2048,10 +2047,10 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       clickButton(env.container, 'Open');
     });
     expect(Object.keys(dir.snapshotFiles()).sort()).toEqual([
-      'layouts/dc1-hall.yaml',
+      'layouts/dc1-hall.json',
       PROJECT_FOLDER_ENTRY,
-      'racks/t0-leaf-rack-8x64x800g.yaml',
-      'racks/t1-spine-rack-8x64x800g.yaml',
+      'racks/t0-leaf-rack-8x64x800g.json',
+      'racks/t1-spine-rack-8x64x800g.json',
       'topologies/spine-leaf.yaml',
     ]);
 
@@ -2064,12 +2063,12 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     // 1. If writing the new file fails, writes-first ensures the old file is NOT deleted.
     dir.writeEvents.length = 0;
     dir.operations.length = 0;
-    dir.failWritesFor('racks/t1-spine-rack.yaml');
+    dir.failWritesFor('racks/t1-spine-rack.json');
     await act(async () => {
       clickButton(env.container, 'Save');
     });
     expect(env.alerts.some((a) => a.includes('Simulated write failure'))).toBe(true);
-    expect(dir.readTextSync('racks/t1-spine-rack-8x64x800g.yaml')).toBeDefined();
+    expect(dir.readTextSync('racks/t1-spine-rack-8x64x800g.json')).toBeDefined();
     expect(dir.operations.filter((op) => op.kind === 'remove')).toEqual([]);
     dir.clearFailWrites();
 
@@ -2083,40 +2082,40 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     const writeOps = dir.operations.filter((op) => op.kind === 'write');
     const removeOps = dir.operations.filter((op) => op.kind === 'remove');
     expect(writeOps.map((op) => op.path).sort()).toEqual([
-      'layouts/dc1-hall.yaml',
-      'racks/t1-spine-rack.yaml',
+      'layouts/dc1-hall.json',
+      'racks/t1-spine-rack.json',
       'topologies/spine-leaf.yaml',
     ]);
-    expect(removeOps).toEqual([{ kind: 'remove', path: 'racks/t1-spine-rack-8x64x800g.yaml' }]);
+    expect(removeOps).toEqual([{ kind: 'remove', path: 'racks/t1-spine-rack-8x64x800g.json' }]);
     const lastWriteIdx = dir.operations.map((op) => op.kind).lastIndexOf('write');
     const firstRemoveIdx = dir.operations.findIndex((op) => op.kind === 'remove');
     expect(lastWriteIdx).toBeLessThan(firstRemoveIdx);
 
     // Disk reflects renamed file and cascaded references in layout & topology.
     expect(Object.keys(dir.snapshotFiles()).sort()).toEqual([
-      'layouts/dc1-hall.yaml',
+      'layouts/dc1-hall.json',
       PROJECT_FOLDER_ENTRY,
-      'racks/t0-leaf-rack-8x64x800g.yaml',
-      'racks/t1-spine-rack.yaml',
+      'racks/t0-leaf-rack-8x64x800g.json',
+      'racks/t1-spine-rack.json',
       'topologies/spine-leaf.yaml',
     ]);
-    expect(dir.readTextSync('racks/t1-spine-rack-8x64x800g.yaml')).toBeUndefined();
-    expect(dir.readTextSync('layouts/dc1-hall.yaml')).toContain('t1-spine-rack');
-    expect(dir.readTextSync('layouts/dc1-hall.yaml')).not.toContain('t1-spine-rack-8x64x800g');
+    expect(dir.readTextSync('racks/t1-spine-rack-8x64x800g.json')).toBeUndefined();
+    expect(dir.readTextSync('layouts/dc1-hall.json')).toContain('t1-spine-rack');
+    expect(dir.readTextSync('layouts/dc1-hall.json')).not.toContain('t1-spine-rack-8x64x800g');
     expect(dir.readTextSync('topologies/spine-leaf.yaml')).toContain('rack_design: t1-spine-rack');
     expect(dir.readTextSync('topologies/spine-leaf.yaml')).not.toContain('t1-spine-rack-8x64x800g');
 
     // Bound folder reflects the new file set and clears dirty state.
     const boundFolder = useAppStore.getState().folder!;
     expect(boundFolder.files.map((f) => f.path).sort()).toEqual([
-      'layouts/dc1-hall.yaml',
-      'racks/t0-leaf-rack-8x64x800g.yaml',
-      'racks/t1-spine-rack.yaml',
+      'layouts/dc1-hall.json',
+      'racks/t0-leaf-rack-8x64x800g.json',
+      'racks/t1-spine-rack.json',
       'topologies/spine-leaf.yaml',
     ]);
     expect(boundFolder.itemFiles.racks).toEqual({
-      't0-leaf-rack-8x64x800g': 'racks/t0-leaf-rack-8x64x800g.yaml',
-      't1-spine-rack': 'racks/t1-spine-rack.yaml',
+      't0-leaf-rack-8x64x800g': 'racks/t0-leaf-rack-8x64x800g.json',
+      't1-spine-rack': 'racks/t1-spine-rack.json',
     });
     expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(0);
 
@@ -2160,9 +2159,9 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     await act(async () => {
       clickButton(env.container, 'Open');
     });
-    expect(dir.readTextSync('layouts/dc1-hall.yaml')).toBeDefined();
+    expect(dir.readTextSync('layouts/dc1-hall.json')).toBeDefined();
 
-    // Delete `dc1-hall` in memory -> delete-only Save plan (`writes: []`, `deletes: ['layouts/dc1-hall.yaml']`).
+    // Delete `dc1-hall` in memory -> delete-only Save plan (`writes: []`, `deletes: ['layouts/dc1-hall.json']`).
     act(() => {
       useAppStore.getState().remove('layouts', 'dc1-hall');
     });
@@ -2176,16 +2175,16 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
 
     expect(dir.writeEvents).toEqual([]);
     expect(dir.operations).toEqual([
-      { kind: 'remove', path: 'layouts/dc1-hall.yaml' },
+      { kind: 'remove', path: 'layouts/dc1-hall.json' },
       { kind: 'remove', path: 'layouts' },
     ]);
-    expect(dir.readTextSync('layouts/dc1-hall.yaml')).toBeUndefined();
+    expect(dir.readTextSync('layouts/dc1-hall.json')).toBeUndefined();
     expect(dir.hasDirectory('layouts')).toBe(false);
-    expect(Object.keys(dir.snapshotFiles()).sort()).toEqual([PROJECT_FOLDER_ENTRY, 'racks/rack-a.yaml']);
+    expect(Object.keys(dir.snapshotFiles()).sort()).toEqual([PROJECT_FOLDER_ENTRY, 'racks/rack-a.json']);
 
     // Bound folder reflects removal and dirty state clears.
     const boundFolder = useAppStore.getState().folder!;
-    expect(boundFolder.files.map((f) => f.path)).toEqual(['racks/rack-a.yaml']);
+    expect(boundFolder.files.map((f) => f.path)).toEqual(['racks/rack-a.json']);
     expect(boundFolder.itemFiles.layouts).toEqual({});
     expect(env.container.queryAll((el) => el.classList.contains('file-dirty'))).toHaveLength(0);
 
@@ -2226,12 +2225,12 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       clickButton(env.container, 'Open');
     });
 
-    // 1. Delete `dc1-hall` in memory AND modify `layouts/dc1-hall.yaml` externally on disk.
+    // 1. Delete `dc1-hall` in memory AND modify `layouts/dc1-hall.json` externally on disk.
     act(() => {
       useAppStore.getState().remove('layouts', 'dc1-hall');
     });
-    const externalLayoutText = dir.readTextSync('layouts/dc1-hall.yaml')!.replace('DC1 Hall', 'DC1 Hall (External)');
-    dir.seedFile('layouts/dc1-hall.yaml', externalLayoutText, 95_000);
+    const externalLayoutText = dir.readTextSync('layouts/dc1-hall.json')!.replace('DC1 Hall', 'DC1 Hall (External)');
+    dir.seedFile('layouts/dc1-hall.json', externalLayoutText, 95_000);
 
     dir.operations.length = 0;
     await act(async () => {
@@ -2239,14 +2238,14 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
     expect(dir.operations).toEqual([]);
     expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(1);
-    expect(env.container.textContent).toContain('layouts/dc1-hall.yaml');
+    expect(env.container.textContent).toContain('layouts/dc1-hall.json');
 
     // Cancel keeps the file on disk and keeps local deletion in memory.
     act(() => {
       clickButton(env.container, 'Cancel');
     });
     expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
-    expect(dir.readTextSync('layouts/dc1-hall.yaml')).toBe(externalLayoutText);
+    expect(dir.readTextSync('layouts/dc1-hall.json')).toBe(externalLayoutText);
     expect(useAppStore.getState().project.layouts).toEqual([]);
 
     // Save -> Reload brings back the externally modified layout from disk.
@@ -2259,12 +2258,12 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
     expect(useAppStore.getState().project.layouts.map((l) => l.name)).toEqual(['DC1 Hall (External)']);
 
-    // 2. Rename `rack-a` -> `rack-b` AND externally modify `racks/rack-a.yaml` (the file to be deleted).
+    // 2. Rename `rack-a` -> `rack-b` AND externally modify `racks/rack-a.json` (the file to be deleted).
     act(() => {
       useAppStore.getState().renameItem('rackDesigns', 'rack-a', 'rack-b');
     });
-    const externalRackText = dir.readTextSync('racks/rack-a.yaml')!.replace('Rack A', 'Rack A (External)');
-    dir.seedFile('racks/rack-a.yaml', externalRackText, 99_000);
+    const externalRackText = dir.readTextSync('racks/rack-a.json')!.replace('Rack A', 'Rack A (External)');
+    dir.seedFile('racks/rack-a.json', externalRackText, 99_000);
 
     dir.operations.length = 0;
     await act(async () => {
@@ -2272,22 +2271,22 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     });
     expect(dir.operations).toEqual([]);
     expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(1);
-    expect(env.container.textContent).toContain('racks/rack-a.yaml');
-    expect(dir.readTextSync('racks/rack-b.yaml')).toBeUndefined();
-    expect(dir.readTextSync('racks/rack-a.yaml')).toBe(externalRackText);
+    expect(env.container.textContent).toContain('racks/rack-a.json');
+    expect(dir.readTextSync('racks/rack-b.json')).toBeUndefined();
+    expect(dir.readTextSync('racks/rack-a.json')).toBe(externalRackText);
 
-    // Overwrite writes `racks/rack-b.yaml` FIRST, then removes `racks/rack-a.yaml`.
+    // Overwrite writes `racks/rack-b.json` FIRST, then removes `racks/rack-a.json`.
     await act(async () => {
       clickButton(env.container, 'Overwrite');
     });
     expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
     expect(dir.operations).toEqual([
-      { kind: 'write', path: 'racks/rack-b.yaml' },
-      { kind: 'remove', path: 'racks/rack-a.yaml' },
+      { kind: 'write', path: 'racks/rack-b.json' },
+      { kind: 'remove', path: 'racks/rack-a.json' },
     ]);
-    expect(dir.readTextSync('racks/rack-a.yaml')).toBeUndefined();
-    expect(dir.readTextSync('racks/rack-b.yaml')).toBeDefined();
-    expect(useAppStore.getState().folder?.itemFiles.racks).toEqual({ 'rack-b': 'racks/rack-b.yaml' });
+    expect(dir.readTextSync('racks/rack-a.json')).toBeUndefined();
+    expect(dir.readTextSync('racks/rack-b.json')).toBeDefined();
+    expect(useAppStore.getState().folder?.itemFiles.racks).toEqual({ 'rack-b': 'racks/rack-b.json' });
   });
 
   it('Save As writes the whole folder to a fresh target with zero deletes even after renames and deletes in the source folder', async () => {
@@ -2333,17 +2332,17 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
     expect(targetDir.operations.filter((op) => op.kind === 'remove')).toEqual([]);
     expect(targetDir.operations.map((op) => op.path).sort()).toEqual([
       PROJECT_FOLDER_ENTRY,
-      'racks/rack-b.yaml',
+      'racks/rack-b.json',
     ]);
     expect(Object.keys(targetDir.snapshotFiles()).sort()).toEqual([
       'README.md',
       PROJECT_FOLDER_ENTRY,
-      'racks/rack-b.yaml',
+      'racks/rack-b.json',
     ]);
     expect(Object.keys(sourceDir.snapshotFiles()).sort()).toEqual([
-      'layouts/dc1-hall.yaml',
+      'layouts/dc1-hall.json',
       PROJECT_FOLDER_ENTRY,
-      'racks/rack-a.yaml',
+      'racks/rack-a.json',
     ]);
     expect(useAppStore.getState().file?.name).toBe('target-copy');
 

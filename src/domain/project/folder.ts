@@ -290,8 +290,12 @@ function parseFileFormat(path: string): { readonly format: FolderFileFormat; rea
   return undefined;
 }
 
-function formatForPath(path: string): FolderFileFormat {
-  return parseFileFormat(path)?.format ?? 'yaml';
+export function defaultFormatForSection(section: FolderSection): FolderFileFormat {
+  return section === 'topologies' ? 'yaml' : 'json';
+}
+
+function formatForPath(path: string, fallback: FolderFileFormat = 'json'): FolderFileFormat {
+  return parseFileFormat(path)?.format ?? fallback;
 }
 
 function fileStemOf(path: string, extLen: number): string {
@@ -328,20 +332,23 @@ function parseDocumentByFormat(
 
 export function defaultSectionEntries(section: FolderSection): FolderSectionEntry[] {
   const schema = SECTION_SCHEMAS[section];
+  const ext = defaultFormatForSection(section);
   if (isPerDesignSection(section)) {
-    return [{ schema, path: `${section}/*.yaml` }];
+    return [{ schema, path: `${section}/*.${ext}` }];
   }
   return [
-    { schema, path: `${section}/default.yaml` },
-    { schema, path: `${section}/*.yaml` },
+    { schema, path: `${section}/default.${ext}` },
+    { schema, path: `${section}/*.${ext}` },
   ];
 }
 
-function legacyJsonSectionEntries(section: FolderSection): FolderSectionEntry[] {
+function fallbackOverwriteSectionEntries(section: FolderSection): FolderSectionEntry[] {
   const schema = SECTION_SCHEMAS[section];
   return [
     { schema, path: `${section}/default.json` },
     { schema, path: `${section}/*.json` },
+    { schema, path: `${section}/default.yaml` },
+    { schema, path: `${section}/*.yaml` },
   ];
 }
 
@@ -1740,11 +1747,12 @@ function resolveFirstMatchedOrDefaultPath(
     const matched = knownPaths.filter((p) => matchFolderGlob(entry.path, p)).sort(compareFolderPaths);
     if (matched.length > 0) return matched[0];
   }
+  const ext = defaultFormatForSection(section);
   for (const entry of entries) {
     if (validateFolderGlob(entry.path) !== undefined) continue;
-    return defaultPathForGlob(entry.path);
+    return defaultPathForGlob(entry.path, ext);
   }
-  return `${section}/default.yaml`;
+  return `${section}/default.${ext}`;
 }
 
 function resolvePerDesignDir(
@@ -1764,7 +1772,8 @@ function resolvePerDesignNewPath(
   itemId: string,
 ): string {
   const dir = resolvePerDesignDir(section, entries);
-  return dir ? `${dir}/${itemId}.yaml` : `${itemId}.yaml`;
+  const ext = defaultFormatForSection(section);
+  return dir ? `${dir}/${itemId}.${ext}` : `${itemId}.${ext}`;
 }
 
 export interface ResolvedFolderItemFile {
@@ -1822,8 +1831,8 @@ function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
  * Updates `folder` after an item is renamed from `oldId` to `newId` in `section`:
  * - for multi-item sections, keeps the item in its original file and slot;
  * - for per-design sections (`racks`, `layouts`, `topologies`), the file name IS the id, so `folder`
- *   is left unchanged — on Save the old file is deleted and `<dir>/<newId>.yaml` is written (and Undo
- *   restores the original file binding).
+ *   is left unchanged — on Save the old file is deleted and `<dir>/<newId>.json` (or `.yaml` for
+ *   topologies) is written (and Undo restores the original file binding).
  */
 export function renameItemInFolder(
   folder: ProjectFolder,
@@ -1970,28 +1979,31 @@ function planSectionBuckets(
       }
 
       const targetDir = resolvePerDesignDir(section, entries);
+      const createdFormat = defaultFormatForSection(section);
       const createdForm: FolderFileForm = section === 'topologies' ? 'topology' : 'design';
       const createdFiles: PlannedCreatedFile[] = [];
 
       if (newOrMigratedItems.length > 0) {
         const firstNewPath = targetDir
-          ? `${targetDir}/${newOrMigratedItems[0]!.id}.yaml`
-          : `${newOrMigratedItems[0]!.id}.yaml`;
+          ? `${targetDir}/${newOrMigratedItems[0]!.id}.${createdFormat}`
+          : `${newOrMigratedItems[0]!.id}.${createdFormat}`;
         if (!entries.some((e) => matchFolderGlob(e.path, firstNewPath))) {
-          const yamlGlob = targetDir ? `${targetDir}/*.yaml` : '*.yaml';
-          entries = [...entries, { schema: SECTION_SCHEMAS[section], path: yamlGlob }];
+          const fallbackGlob = targetDir ? `${targetDir}/*.${createdFormat}` : `*.${createdFormat}`;
+          entries = [...entries, { schema: SECTION_SCHEMAS[section], path: fallbackGlob }];
           nextSections[section] = entries;
         }
 
         for (const item of newOrMigratedItems) {
-          const targetPath = targetDir ? `${targetDir}/${item.id}.yaml` : `${item.id}.yaml`;
+          const targetPath = targetDir
+            ? `${targetDir}/${item.id}.${createdFormat}`
+            : `${item.id}.${createdFormat}`;
           createdFiles.push({
             path: targetPath,
             entryIndex: Math.max(
               0,
               entries.findIndex((e) => matchFolderGlob(e.path, targetPath)),
             ),
-            format: 'yaml',
+            format: createdFormat,
             form: createdForm,
             items: [item],
           });
@@ -2133,9 +2145,9 @@ function formatPlannedFileText(
  *   are rewritten with `items: []` (never deleted);
  * - per-design sections (`racks`, `layouts`, `topologies`):
  *   one design per file with `id` = file stem (`id` not written, `schema` once at top; topologies written as
- *   their raw YAML source byte-for-byte), new designs written to `<dir of first entry>/<id>.yaml`, deleted or
- *   renamed designs delete their old file, and legacy multi-design / JSON-wrapped files migrate to per-design
- *   `.yaml` files and are deleted;
+ *   their raw YAML source byte-for-byte), new designs written to `<dir of first entry>/<id>.json` (or `.yaml`
+ *   for topologies), deleted or renamed designs delete their old file, and legacy multi-design / JSON-wrapped
+ *   files migrate to per-design files and are deleted;
  * - untouched files in the current layout produce 0 writes and 0 deletes;
  * - entry manifest (`main.dclab.yaml` or `main.dclab.json`) is written in its existing format only when changed.
  */
@@ -2204,11 +2216,12 @@ export function planFolderSave(folder: ProjectFolder, project: Project): FolderS
 }
 
 /**
- * Converts a `Project` (such as a `dc-lab/project@1` file) into a YAML project folder (`main.dclab.yaml`):
- * - multi-item sections (`devices`, `optics`, `cables`, `rack_frames`, `items`): `<s>/default.yaml` + `<s>/*.yaml`,
- *   non-empty sections written to `<s>/default.yaml` as `{ schema, items }` without per-item `schema`;
- * - per-design sections (`racks`, `layouts`, `topologies`): one entry `<s>/*.yaml`, each design written to
- *   `<s>/<id>.yaml` (topologies written as their raw YAML DSL source byte-for-byte).
+ * Converts a `Project` (such as a `dc-lab/project@1` file) into a JSON project folder (`main.dclab.json`),
+ * keeping topologies in YAML:
+ * - multi-item sections (`devices`, `optics`, `cables`, `rack_frames`, `items`): `<s>/default.json` + `<s>/*.json`,
+ *   non-empty sections written to `<s>/default.json` as `{ schema, items }` without per-item `schema`;
+ * - per-design sections (`racks`, `layouts`): one entry `<s>/*.json`, each design written to `<s>/<id>.json`;
+ * - `topologies`: one entry `topologies/*.yaml`, each topology written to `topologies/<id>.yaml` as raw YAML DSL.
  */
 export function projectToFolder(project: Project): {
   folder: ProjectFolder;
@@ -2216,8 +2229,9 @@ export function projectToFolder(project: Project): {
 } {
   const sections: FolderSectionsMap = defaultSectionsMap();
   const entryPath = PROJECT_FOLDER_ENTRY;
+  const entryFormat = formatForPath(entryPath);
   const manifest = buildManifest(project, sections);
-  const manifestText = stringifyYamlData(manifest);
+  const manifestText = formatDocument(manifest, entryFormat);
   const writes: FolderWrite[] = [{ path: entryPath, text: manifestText }];
   const files: FolderMatchedFile[] = [];
   const itemFiles = emptyItemFiles();
@@ -2236,11 +2250,13 @@ export function projectToFolder(project: Project): {
       deduped.push(item);
     }
 
+    const sectionFormat = defaultFormatForSection(section);
+
     if (isPerDesignSection(section)) {
       const form: FolderFileForm = section === 'topologies' ? 'topology' : 'design';
       for (const item of deduped) {
-        const path = `${section}/${item.id}.yaml`;
-        const text = formatPlannedFileText(section, [item], 'yaml');
+        const path = `${section}/${item.id}.${sectionFormat}`;
+        const text = formatPlannedFileText(section, [item], sectionFormat);
         writes.push({ path, text });
         files.push({
           path,
@@ -2248,7 +2264,7 @@ export function projectToFolder(project: Project): {
           entryIndex: 0,
           text,
           lastModified: 0,
-          format: 'yaml',
+          format: sectionFormat,
           form,
           itemIds: [item.id],
         });
@@ -2258,8 +2274,8 @@ export function projectToFolder(project: Project): {
       continue;
     }
 
-    const path = `${section}/default.yaml`;
-    const text = formatPlannedFileText(section, deduped, 'yaml');
+    const path = `${section}/default.${sectionFormat}`;
+    const text = formatPlannedFileText(section, deduped, sectionFormat);
     const itemIds = deduped.map((item) => item.id);
 
     writes.push({ path, text });
@@ -2269,7 +2285,7 @@ export function projectToFolder(project: Project): {
       entryIndex: 0,
       text,
       lastModified: 0,
-      format: 'yaml',
+      format: sectionFormat,
       form: 'items',
       itemIds,
     });
@@ -2295,7 +2311,7 @@ export function projectToFolder(project: Project): {
 }
 
 /**
- * Creates a brand-new empty YAML project folder (`main.dclab.yaml` with no data files until sections become non-empty).
+ * Creates a brand-new empty JSON project folder (`main.dclab.json` with no data files until sections become non-empty).
  */
 export function newProjectFolder(name = 'Untitled project'): {
   project: Project;
@@ -2467,8 +2483,8 @@ export async function planFolderOverwrite(
       }
     }
     if (!readExistingManifest) {
-      for (const legacyEntry of legacyJsonSectionEntries(section)) {
-        globs.add(legacyEntry.path);
+      for (const fallbackEntry of fallbackOverwriteSectionEntries(section)) {
+        globs.add(fallbackEntry.path);
       }
     }
   }

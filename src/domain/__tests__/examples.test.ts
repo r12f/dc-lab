@@ -7,7 +7,7 @@ import {
   compareFolderPaths,
   isProjectFolderEntry,
   planFolderSave,
-  PROJECT_FOLDER_ENTRY,
+  PROJECT_FOLDER_ENTRY_YAML,
   PROJECT_FOLDER_SCHEMA,
 } from '../project/folder';
 import { estimateTopoBom, topologyBom } from '../topo/bom';
@@ -63,7 +63,7 @@ describe('examples/*/main.dclab.yaml', () => {
     it(`examples/${folderName} loads with zero problems, plans 0 writes and 0 deletes on an unedited save, and validates every rack design and topology`, async () => {
       const { project, folder, problems } = await loadExampleFolder(folderName);
       expect(problems).toEqual([]);
-      expect(folder.entryPath).toBe(PROJECT_FOLDER_ENTRY);
+      expect(folder.entryPath).toBe(PROJECT_FOLDER_ENTRY_YAML);
       expect(folder.manifest.schema).toBe(PROJECT_FOLDER_SCHEMA);
 
       expect(planFolderSave(folder, project)).toEqual({ writes: [], deletes: [] });
@@ -121,7 +121,7 @@ describe('examples/*/main.dclab.yaml', () => {
 
   it('validates NVL72 800G rack designs and 32-plane 512-SU 8x100G rail topology in examples/rail-32plane-512su-8x100g', async () => {
     const { project, folder } = await loadExampleFolder(RAIL_EXAMPLE_FOLDER);
-    expect(folder.entryPath).toBe(PROJECT_FOLDER_ENTRY);
+    expect(folder.entryPath).toBe(PROJECT_FOLDER_ENTRY_YAML);
     expect(folder.files.map((f) => f.path)).toEqual([
       'devices/default.yaml',
       'racks/cdu-sidecar-110kw.yaml',

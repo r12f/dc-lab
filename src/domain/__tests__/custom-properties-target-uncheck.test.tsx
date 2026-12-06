@@ -18,7 +18,6 @@ import { parseOpenedFile, serializeCatalogItem, serializeDevice, serializeProjec
 import { PROJECT_SCHEMA, type Project } from '../project/types';
 import { defsFor, newPropertyDef } from '../properties/properties';
 import { RACK_SCHEMA } from '../rack/types';
-import { parseYamlData } from '../yaml';
 import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 
 class FakeIFrameElement {}
@@ -887,12 +886,12 @@ describe('Custom properties target unchecking: stored value cleanup, standalone 
       findButton('Save As', topbarMenu)!.dispatch('click');
     });
     expect(folderWrites).toHaveLength(1);
-    const savedManifest = parseYamlData(
-      folderWrites[0]!.find((w) => w.path === 'main.dclab.yaml')!.text,
-    ) as unknown as { propertyDefs: Project['propertyDefs'] };
-    const savedItemsDoc = parseYamlData(
-      folderWrites[0]!.find((w) => w.path === 'items/default.yaml')!.text,
-    ) as unknown as { schema: string; items: Project['variants'] };
+    const savedManifest = JSON.parse(
+      folderWrites[0]!.find((w) => w.path === 'main.dclab.json')!.text,
+    ) as { propertyDefs: Project['propertyDefs'] };
+    const savedItemsDoc = JSON.parse(
+      folderWrites[0]!.find((w) => w.path === 'items/default.json')!.text,
+    ) as { schema: string; items: Project['variants'] };
     const savedItems = savedItemsDoc.items;
     expect(savedManifest.propertyDefs).toEqual([
       { id: 'property-1', name: 'Coolant Loop', appliesTo: ['device'], type: 'text', showInBom: true },

@@ -381,7 +381,7 @@ describe('Project item Id and Name editing, reference cascading, validation, und
       expect(useAppStore.getState().renameItem('rackDesigns', 'srv-rack', 'compute-rack')).toBeUndefined();
       expect(useAppStore.getState().past).toHaveLength(1);
       expect(useAppStore.getState().selected.designer).toBe('compute-rack');
-      expect(selectItemSource(useAppStore.getState(), 'racks', 'compute-rack')).toBe('racks/compute-rack.yaml (new)');
+      expect(selectItemSource(useAppStore.getState(), 'racks', 'compute-rack')).toBe('racks/compute-rack.json (new)');
       expect(useAppStore.getState().project.layouts[0]!.assignments[0]!.designId).toBe('compute-rack');
       expect(useAppStore.getState().project.topologies[0]!.source).toContain('rack_design: compute-rack');
 
@@ -389,7 +389,7 @@ describe('Project item Id and Name editing, reference cascading, validation, und
       expect(useAppStore.getState().renameItem('layouts', 'dc-alpha', 'dc-prime')).toBeUndefined();
       expect(useAppStore.getState().past).toHaveLength(2);
       expect(useAppStore.getState().selected.layout).toBe('dc-prime');
-      expect(selectItemSource(useAppStore.getState(), 'layouts', 'dc-prime')).toBe('layouts/dc-prime.yaml (new)');
+      expect(selectItemSource(useAppStore.getState(), 'layouts', 'dc-prime')).toBe('layouts/dc-prime.json (new)');
       expect(useAppStore.getState().layoutEpochs).toEqual({ 'dc-prime': 2, 'dc-beta': 1 });
       expect(useTraces.getState().traces.map((t) => ({ id: t.id, layoutId: t.layoutId }))).toEqual([
         { id: sampleTrace.id, layoutId: 'dc-prime' },
@@ -409,8 +409,8 @@ describe('Project item Id and Name editing, reference cascading, validation, und
       const renamePlan = planFolderSave(useAppStore.getState().folder!, useAppStore.getState().project);
       expect(renamePlan.writes.map((w) => w.path)).toEqual(
         expect.arrayContaining([
-          'racks/compute-rack.yaml',
-          'layouts/dc-prime.yaml',
+          'racks/compute-rack.json',
+          'layouts/dc-prime.json',
           'topologies/spine-leaf-v2.yaml',
         ]),
       );
