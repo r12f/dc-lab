@@ -10,6 +10,89 @@ import { bodyX, sideBox, unitTopY, type RackGeometry } from '../../drawing/rack-
 import { categoryStyle, paint } from '../../theme/paint';
 import { traitsOf } from '../../domain/device/categories';
 
+function svgCharEmWidth(ch: string): number {
+  const code = ch.codePointAt(0) ?? 0;
+  if (code >= 0x2e80 || (code >= 0x1100 && code <= 0x11ff) || code > 0xffff) return 1.05;
+  if (ch === '⚠' || ch === '—' || ch === 'W') return 1.05;
+  if (ch === 'M' || ch === 'm' || ch === '@' || ch === '%' || ch === '→' || ch === '↔' || ch === '…') {
+    return 0.98;
+  }
+  if ('wOQGDHNURC'.includes(ch)) return 0.84;
+  if (code >= 65 && code <= 90) return 0.74;
+  if ((code >= 48 && code <= 57) || ch === '+' || ch === '×' || ch === '=') return 0.65;
+  if (" .,:;'|!ilI·".includes(ch)) return 0.35;
+  if ('rtfj/()-[]"'.includes(ch)) return 0.43;
+  return 0.62;
+}
+
+/** Conservative pixel width upper bound for SVG sans-serif `<text>` so cards, device boxes, and `viewBox` never clip labels. */
+export function estimateElevationTextWidth(text: string, fontSize: number, fontWeight = 400): number {
+  let em = 0;
+  for (const ch of text) em += svgCharEmWidth(ch);
+  const weightScale = fontWeight >= 600 ? 1.08 : 1.04;
+  return Math.ceil(em * fontSize * weightScale + 6);
+}
+
+const TRAILING_SEP_RE = /[\s·\-+(/,]+$/u;
+
+function truncateToWidth(
+  prefix: string,
+  body: string,
+  suffix: string,
+  maxWidth: number,
+  fontSize: number,
+  fontWeight: number,
+  minBodyChars: number,
+): string | undefined {
+  const chars = Array.from(body);
+  for (let len = chars.length - 1; len >= minBodyChars; len--) {
+    const raw = chars.slice(0, len).join('').replace(TRAILING_SEP_RE, '');
+    if (Array.from(raw).length < minBodyChars) continue;
+    if (estimateElevationTextWidth(`${prefix}${raw}…${suffix}`, fontSize, fontWeight) > maxWidth) continue;
+    const nextChar = chars[len];
+    if (nextChar && !/\s/u.test(nextChar)) {
+      const lastSpace = raw.lastIndexOf(' ');
+      if (lastSpace >= Math.ceil(raw.length * 0.6)) {
+        const snapped = raw.slice(0, lastSpace).replace(TRAILING_SEP_RE, '');
+        if (Array.from(snapped).length >= minBodyChars) {
+          return `${prefix}${snapped}…${suffix}`;
+        }
+      }
+    }
+    return `${prefix}${raw}…${suffix}`;
+  }
+  return undefined;
+}
+
+function fitPlacedDeviceLabel(
+  label: string,
+  deviceName: string,
+  repeat: number,
+  maxWidth: number,
+  fontSize: number,
+  fontWeight: number,
+  vertical: boolean,
+): string {
+  if (maxWidth <= 0) return '';
+  const suffix = !vertical && repeat > 1 ? ` ×${repeat}` : '';
+  const short = `${label}${suffix}`;
+  if (!vertical && deviceName) {
+    const full = `${label} · ${deviceName}${suffix}`;
+    if (estimateElevationTextWidth(full, fontSize, fontWeight) <= maxWidth) return full;
+    const withName = truncateToWidth(`${label} · `, deviceName, suffix, maxWidth, fontSize, fontWeight, 4);
+    if (withName) return withName;
+  }
+  if (estimateElevationTextWidth(short, fontSize, fontWeight) <= maxWidth) return short;
+  if (suffix) {
+    const withSuffix = truncateToWidth('', label, suffix, maxWidth, fontSize, fontWeight, 1);
+    if (withSuffix) return withSuffix;
+  }
+  const truncatedLabel = truncateToWidth('', label, '', maxWidth, fontSize, fontWeight, 1);
+  if (truncatedLabel) return truncatedLabel;
+  const first = Array.from(label)[0] ?? '';
+  return first && estimateElevationTextWidth(first, fontSize, fontWeight) <= maxWidth ? first : '';
+}
+
 interface Props {
   placement: Placement;
   device: DeviceDefinition;
@@ -64,10 +147,13 @@ export function PlacedDevice({ placement, device, rack, geo, selected, ghost, dr
   const cx = r.x + r.w / 2;
   const cy = r.y + r.h / 2;
   const fontSize = side ? 9 : 10;
+  const fontWeight = filler && !reserved ? 400 : 600;
   const n = repeatCount(device, placement.repeat, placement.mount);
-  const full = `${placement.label} · ${device.name}${n > 1 ? ` ×${n}` : ''}`;
-  // A side box is narrow: the name only when it fits, else just the label.
-  const text = vertical || (side && full.length * fontSize * 0.6 > r.w - 6) ? placement.label : full;
+  const hasIssues = !!(issues && issues.length > 0);
+  const badgePad = hasIssues && !vertical && r.h <= 36 ? 15 : 0;
+  const textCx = vertical ? cx : r.x + (r.w - badgePad) / 2;
+  const maxSpan = (vertical ? r.h : r.w - badgePad) - 2;
+  const text = fitPlacedDeviceLabel(placement.label, device.name, n, maxSpan, fontSize, fontWeight, vertical);
   return (
     <g onPointerDown={onPointerDown} style={{ cursor: 'grab' }} opacity={dragging ? 0.4 : filteredOut ? 0.3 : 1}>
       <title>{[`${placement.label} — ${device.name}`, ...(issues ?? []).map((i) => `⚠ ${i}`)].join('\n')}</title>
@@ -76,8 +162,8 @@ export function PlacedDevice({ placement, device, rack, geo, selected, ghost, dr
         fill={cs.fill} fillOpacity={ghost ? 0.35 : 1}
         stroke={selected ? paint.selection : cs.stroke} strokeWidth={selected ? 3 : 1.1}
         strokeDasharray={ghost || reserved ? '4 2' : undefined} />
-      <text x={cx} y={cy + 4} fontSize={fontSize} textAnchor="middle" fill={cs.text} fillOpacity={ghost ? 0.7 : 1}
-        fontWeight={filler && !reserved ? 400 : 600} transform={vertical ? `rotate(-90 ${cx} ${cy})` : undefined} pointerEvents="none">
+      <text x={textCx} y={cy + 4} fontSize={fontSize} textAnchor="middle" fill={cs.text} fillOpacity={ghost ? 0.7 : 1}
+        fontWeight={fontWeight} transform={vertical ? `rotate(-90 ${cx} ${cy})` : undefined} pointerEvents="none">
         {text}
       </text>
       {/* Error: red outline over the device and a red badge; the selection outline stays inside it. */}

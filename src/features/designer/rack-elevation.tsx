@@ -11,7 +11,8 @@ import { bodyX, rackGeometry, sideBox, sideSlotAt, sideSlotRect, unitTopY } from
 import { toSvgPoint } from '../../io/svg-point';
 import { DEVICE_DRAG_TYPE } from './device-palette';
 import { designIssues } from '../../domain/design/issues';
-import { PlacedDevice, placementRect } from './placed-device';
+import { estimateElevationTextWidth, PlacedDevice, placementRect } from './placed-device';
+export { estimateElevationTextWidth };
 import { mountAt } from './mount-at';
 import { paint } from '../../theme/paint';
 import { cableGutter, elevationBypassPadding, routeCables } from './cable-routes';
@@ -64,29 +65,6 @@ const FACES: PortFace[] = ['front', 'rear'];
 const CABLE_GUTTER = 34;
 /** Viewport pointer movement threshold (px) before a press becomes a drag, so small click jitter only selects. */
 const DRAG_START_PX = 4;
-
-function svgCharEmWidth(ch: string): number {
-  const code = ch.codePointAt(0) ?? 0;
-  if (code >= 0x2e80 || (code >= 0x1100 && code <= 0x11ff) || code > 0xffff) return 1.05;
-  if (ch === '⚠' || ch === '—') return 1.05;
-  if (ch === 'W' || ch === 'M' || ch === 'm' || ch === '@' || ch === '%' || ch === '→' || ch === '↔' || ch === '…') {
-    return 0.98;
-  }
-  if ('wOQGDHNURC'.includes(ch)) return 0.84;
-  if (code >= 65 && code <= 90) return 0.74;
-  if ((code >= 48 && code <= 57) || ch === '+' || ch === '×' || ch === '=') return 0.65;
-  if (" .,:;'|!ilI·".includes(ch)) return 0.35;
-  if ('rtfj/()-[]"'.includes(ch)) return 0.43;
-  return 0.62;
-}
-
-/** Conservative pixel width upper bound for SVG sans-serif `<text>` so cards and `viewBox` never clip labels. */
-export function estimateElevationTextWidth(text: string, fontSize: number, fontWeight = 400): number {
-  let em = 0;
-  for (const ch of text) em += svgCharEmWidth(ch);
-  const weightScale = fontWeight >= 600 ? 1.08 : 1.04;
-  return Math.ceil(em * fontSize * weightScale + 6);
-}
 
 function resolveElevationSvgPoint(svg: SVGSVGElement, clientX: number, clientY: number): { x: number; y: number } {
   if (typeof svg.getScreenCTM === 'function' && svg.getScreenCTM()) {
