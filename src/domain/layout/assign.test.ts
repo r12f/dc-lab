@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { library, rackDesign, rackFrame } from '../../test/builders';
-import { assignTiles, duplicateRacks, nextSequentialLabel, sequentialLabelAllocator } from './assign';
+import { assignTiles, duplicateRacks, nextSequentialLabel, rackLabel, sequentialLabelAllocator } from './assign';
 import { newLayout, withColo } from './factory';
 import type { DcLayout, Row } from './types';
 
@@ -78,5 +78,10 @@ describe('sequential label allocator', () => {
       expect(allocSeq(base)).toBe(expected);
     }
     expect(usedLabels).toEqual(oracleLabels);
+  });
+
+  it('falls back to Row when rowName is empty or whitespace', () => {
+    expect(rackLabel('', 0)).toBe('Row-01');
+    expect(rackLabel('   ', 1)).toBe('Row-02');
   });
 });
