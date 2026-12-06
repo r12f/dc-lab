@@ -526,6 +526,7 @@ export function LayoutModule() {
 
   return (
     <ModuleLayout
+      module="layout"
       sidebar={
         <Sidebar
           title="DC layouts"
