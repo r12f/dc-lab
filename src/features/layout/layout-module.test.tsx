@@ -1,0 +1,708 @@
+import { act } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BUILTIN_CATALOG } from '../../catalog';
+import { toggleCrossRack } from '../../domain/design/cross-rack';
+import { newPlacement } from '../../domain/design/placement';
+import type { RackDesign } from '../../domain/design/types';
+import type { ItemVariant } from '../../domain/items/types';
+import { assignTiles } from '../../domain/layout/assign';
+import { COLO_GAP_MM } from '../../domain/layout/colos';
+import { coloPairTraces, estimateRackPairLengthM, planCrossCables } from '../../domain/layout/cross-cables';
+import { newColo, newFacility, newLayout, newRow, withColo } from '../../domain/layout/factory';
+import { buildDcBomGroups, computeDcMetrics } from '../../domain/layout/metrics';
+import type { Colo, DcLayout } from '../../domain/layout/types';
+import { Library } from '../../domain/library/library';
+import { useTraces } from '../../state/traces';
+import { device, library, portGroup, project, rackDesign, rackFrame } from '../../test/builders';
+import type { FakeElement } from '../../test/dom';
+import { cleanup, click, clickButton, findButtonByText, renderModule, setInputValue, setSelectValue } from '../../test/ui';
+import { LayoutModule } from './layout-module';
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  useTraces.getState().clear();
+});
+
+function makeOpticalRackFixture() {
+  const frame = rackFrame({ id: 'net-42ru', units: 42, widthMm: 600, depthMm: 1200, heightMm: 2000 });
+  const sw = device({
+    id: 'sw-800',
+    category: 'switch',
+    power: { typicalW: 1000, maxW: 1400 },
+    ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 12, speedGbps: 800, lanes: 8 })],
+  });
+  const srv = device({
+    id: 'srv-800',
+    category: 'server',
+    power: { typicalW: 6800, maxW: 8000 },
+    ports: [portGroup({ id: 'be', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8 })],
+  });
+  const lib = library({ devices: [sw, srv], racks: [frame] });
+
+  let swRack: RackDesign = rackDesign({
+    id: 'net-rack',
+    name: 'Net Rack',
+    templateId: frame.id,
+    abbr: 'NET',
+    placements: [
+      newPlacement('sw1', sw.id, 'SW1', { kind: 'rack', position: 20, face: 'front' }),
+      {
+        ...newPlacement('srv1', srv.id, 'SRV1', { kind: 'rack', position: 2, face: 'front' }),
+        groupSettings: { be: { mode: '1x800G', reach: 'DAC', cableId: 'dac-800g' } },
+      },
+    ],
+    cables: [
+      {
+        id: 'c-inrack',
+        mediaId: 'dac-800g',
+        from: [{ placementId: 'srv1', portRef: 'be/1' }],
+        to: [{ placementId: 'sw1', portRef: 'osfp/5' }],
+        route: 'left',
+        quantity: 1,
+      },
+    ],
+  });
+  swRack = {
+    ...swRack,
+    crossRack: toggleCrossRack(
+      swRack,
+      [1, 2, 3, 4].map((idx) => ({ placementId: 'sw1', portRef: `osfp/${idx}`, connector: 1 })),
+      lib,
+    ).crossRack,
+  };
+  const designs = (id: string) => (id === swRack.id ? swRack : undefined);
+  return { frame, sw, srv, lib, swRack, designs };
+}
+
+function clickRackOnCanvas(container: FakeElement, label: string): void {
+  const zoomBtn = container.querySelector('.zoom-level');
+  if (zoomBtn && zoomBtn.textContent.trim() !== '100%') {
+    click(zoomBtn);
+  }
+  const tile = container.queryAll((el) => el.tagName === 'text' && el.textContent === label)[0];
+  expect(tile, `Expected canvas rack "${label}"`).toBeDefined();
+  const svg = tile!.closest('svg')!;
+  act(() => {
+    tile!.dispatch('pointerdown', { button: 0, clientX: 10, clientY: 10 });
+  });
+  act(() => {
+    svg.dispatch('pointerup', { button: 0, clientX: 10, clientY: 10 });
+  });
+}
+
+function clickColoInSidebar(container: FakeElement, coloName: string): void {
+  const subItem = container.queryAll(
+    (el) => el.classList.contains('sidebar-subitem') && el.textContent.includes(coloName),
+  )[0];
+  expect(subItem, `Expected colo sidebar item "${coloName}"`).toBeDefined();
+  click(subItem!);
+}
+
+function clickTopDcInSidebar(container: FakeElement, dcName: string): void {
+  const row = container.queryAll(
+    (el) =>
+      el.classList.contains('sidebar-item') &&
+      !el.classList.contains('sidebar-subitem') &&
+      el.textContent.includes(dcName),
+  )[0];
+  expect(row, `Expected DC sidebar row "${dcName}"`).toBeDefined();
+  click(row!);
+}
+
+function getCanvasTitle(container: FakeElement): string | undefined {
+  const toolbar = container.queryAll((el) => el.classList.contains('canvas-toolbar'))[0];
+  return toolbar?.queryAll((el) => el.tagName === 'H2')[0]?.textContent;
+}
+
+function getActiveSidebarLabels(container: FakeElement): string[] {
+  return container
+    .queryAll((el) => el.classList.contains('sidebar-item') && el.classList.contains('active'))
+    .map((el) => {
+      const name = el.queryAll((c) => c.classList.contains('sidebar-item-name'))[0]?.textContent ?? '';
+      return el.classList.contains('sidebar-subitem') ? `sub:${name}` : `dc:${name}`;
+    });
+}
+
+function findInspectorInput(container: FakeElement, labelText: string): FakeElement {
+  const lbl = container.queryAll(
+    (el) => el.tagName === 'LABEL' && (el.firstChild?.textContent ?? '') === labelText,
+  )[0];
+  expect(lbl, `Expected inspector field "${labelText}"`).toBeDefined();
+  return lbl!.queryAll((el) => el.tagName === 'INPUT')[0]!;
+}
+
+describe('LayoutModule interactive workflows', () => {
+  it('reverts DC totals, DC BOM, and Export CSV in lockstep when undoing, redoing, or resetting a Facility SKU pick', async () => {
+    const capturedBlobs: Blob[] = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      if (obj instanceof Blob) capturedBlobs.push(obj);
+      return 'blob:dc-bom-csv';
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const floorPdu = device({
+      id: 'dc-pdu-floor',
+      name: 'DC Floor PDU',
+      category: 'dc-pdu',
+      weightKg: 0,
+      power: { typicalW: 0, maxW: 0, capacityW: 300_000 },
+    });
+    const pduSku: ItemVariant = {
+      id: 'acme-pdu-500',
+      name: 'Acme PDU-500',
+      target: 'device',
+      itemId: floorPdu.id,
+      vendor: 'Acme',
+      model: 'PDU-500',
+      properties: {},
+      specs: { typicalW: 8000, maxW: 12000, weightKg: 950 },
+    };
+    const layoutInit = withColo(newLayout('dc-layout', 'New DC layout'), {
+      facilities: [{ ...newFacility('facility-1', 'pdu', 500, 500, 'PDU 1'), deviceId: floorPdu.id }],
+    });
+
+    const { doc, container, getState } = await renderModule(<LayoutModule />, {
+      project: project({ devices: [floorPdu], variants: [pduSku], layouts: [layoutInit] }),
+      tab: 'layout',
+      selected: { layout: layoutInit.id },
+    });
+
+    clickColoInSidebar(container, 'C01');
+
+    const readStats = (): Record<string, string> => {
+      const out: Record<string, string> = {};
+      for (const stat of container.queryAll((el) => el.classList.contains('stat'))) {
+        const label = stat.queryAll((el) => el.classList.contains('stat-label'))[0]?.textContent.trim();
+        const val = stat.queryAll((el) => el.classList.contains('stat-value'))[0]?.textContent.trim();
+        if (label && val !== undefined) out[label] = val;
+      }
+      return out;
+    };
+
+    const findPduBomRow = (): FakeElement => {
+      const row = container.queryAll(
+        (el) => el.tagName === 'TR' && el.textContent.includes('DC Floor PDU') && el.querySelector('select') !== null,
+      )[0];
+      expect(row, 'Expected DC Floor PDU row in DC BOM').toBeDefined();
+      return row!;
+    };
+
+    const readPduTotalW = (): string => {
+      const cells = findPduBomRow().queryAll((el) => el.tagName === 'TD');
+      const table = container.queryAll((el) => el.classList.contains('bom-tree'))[0]!;
+      const headers = table.queryAll((el) => el.tagName === 'TH').map((th) => th.textContent.trim());
+      const totalWIdx = headers.indexOf('Total W');
+      expect(totalWIdx).toBeGreaterThan(0);
+      return cells[totalWIdx]!.textContent.trim();
+    };
+
+    const pickBomOption = (optionText: string) => {
+      const sel = findPduBomRow().querySelector('select')!;
+      const opt = sel.options.find((o) => o.textContent.trim() === optionText);
+      expect(opt, `Expected option "${optionText}"`).toBeDefined();
+      setSelectValue(sel, opt!.value);
+    };
+
+    const exportCsvText = async (): Promise<string> => {
+      capturedBlobs.length = 0;
+      clickButton(container, 'Export CSV');
+      expect(capturedBlobs).toHaveLength(1);
+      return capturedBlobs[0]!.text();
+    };
+
+    expect(readStats()).toEqual({ Racks: '0', 'Typical power': '0 W', 'Max power': '0 W', Weight: '0.0 kg' });
+    expect(readPduTotalW()).toBe('');
+
+    pickBomOption('Acme PDU-500');
+    expect(getState().project.layouts[0]!.bomItems).toEqual({ [floorPdu.id]: pduSku.id });
+    expect(readStats()).toEqual({ Racks: '0', 'Typical power': '8.00 kW', 'Max power': '12.00 kW', Weight: '950.0 kg' });
+    expect(readPduTotalW()).toBe('8.00 kW');
+    expect(
+      buildDcBomGroups(new Library(BUILTIN_CATALOG, getState().project), () => undefined, getState().project.layouts[0]!)
+        .dc.facilities[0]?.unitW,
+    ).toBe(8000);
+
+    clickButton(container, 'Undo');
+    expect(getState().project.layouts[0]!.bomItems).toBeUndefined();
+    expect(findPduBomRow().querySelector('select')!.value).toBe(`${floorPdu.id}--generic`);
+    expect(readPduTotalW()).toBe('');
+    expect(readStats()).toEqual({ Racks: '0', 'Typical power': '0 W', 'Max power': '0 W', Weight: '0.0 kg' });
+    expect(await exportCsvText()).toContain('3,DC Floor PDU,PDU (room-level),Generic DC Floor PDU,1,,0,0,dc-floor PDU 1');
+
+    act(() => {
+      doc.defaultView.dispatch('keydown', { key: 'y', ctrlKey: true, bubbles: true });
+    });
+    expect(readStats()).toEqual({ Racks: '0', 'Typical power': '8.00 kW', 'Max power': '12.00 kW', Weight: '950.0 kg' });
+    expect(readPduTotalW()).toBe('8.00 kW');
+
+    act(() => {
+      doc.defaultView.dispatch('keydown', { key: 'z', ctrlKey: true, bubbles: true });
+    });
+    expect(readStats()).toEqual({ Racks: '0', 'Typical power': '0 W', 'Max power': '0 W', Weight: '0.0 kg' });
+    expect(readPduTotalW()).toBe('');
+
+    pickBomOption('Acme PDU-500');
+    expect(readStats()['Typical power']).toBe('8.00 kW');
+    pickBomOption('Generic');
+    expect(getState().project.layouts[0]!.bomItems).toBeUndefined();
+    expect(readStats()).toEqual({ Racks: '0', 'Typical power': '0 W', 'Max power': '0 W', Weight: '0.0 kg' });
+
+    clickTopDcInSidebar(container, 'New DC layout');
+    pickBomOption('Acme PDU-500');
+    expect(readStats()).toEqual({ Racks: '0', 'Typical power': '8.00 kW', 'Max power': '12.00 kW', Weight: '950.0 kg' });
+    act(() => {
+      doc.defaultView.dispatch('keydown', { key: 'z', ctrlKey: true, bubbles: true });
+    });
+    expect(getState().project.layouts[0]!.bomItems).toBeUndefined();
+    expect(readStats()).toEqual({ Racks: '0', 'Typical power': '0 W', 'Max power': '0 W', Weight: '0.0 kg' });
+  });
+
+  it('renders DC and colo sidebar tree and preserves Cabling and Tracing A/B picks while switching colos', async () => {
+    const { frame, sw, srv, swRack } = makeOpticalRackFixture();
+    const layout: DcLayout = {
+      ...newLayout('dc-campus', 'Campus West'),
+      colos: [
+        { ...newColo('colo-1', 'C01', 0, 0), rows: [{ ...newRow('r1', 'R01'), tileCount: 6 }], sequence: ['r1'] },
+        { ...newColo('colo-2', 'C02', 25_000, 0), rows: [{ ...newRow('r2', 'R01'), tileCount: 6 }], sequence: ['r2'] },
+      ],
+      assignments: [
+        { id: 'rk-c1', rowId: 'r1', startTile: 0, designId: swRack.id, label: 'C01-R01-01' },
+        { id: 'rk-c2', rowId: 'r2', startTile: 0, designId: swRack.id, label: 'C02-R01-01' },
+      ],
+    };
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { container, getState } = await renderModule(<LayoutModule />, {
+      project: project({ name: 'Multi-Colo UI Project', devices: [sw, srv], racks: [frame], rackDesigns: [swRack], layouts: [layout] }),
+      tab: 'layout',
+      selected: { layout: layout.id },
+    });
+
+    const subItems = container.queryAll((el) => el.classList.contains('sidebar-subitem'));
+    expect(subItems.map((el) => el.textContent)).toEqual(['C011 racks', 'C021 racks']);
+    expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+    clickColoInSidebar(container, 'C01');
+    expect(container.textContent).toContain('Campus West › C01');
+
+    clickButton(container, 'Cabling');
+    clickRackOnCanvas(container, 'C01-R01-01');
+    clickButton(container, 'Set A = C01-R01-01');
+    const sideAPort1 = container.queryAll(
+      (el) => el.tagName === 'BUTTON' && el.classList.contains('cross-port') && el.textContent.trim() === '1',
+    )[0]!;
+    act(() => {
+      sideAPort1.dispatch('pointerdown', { button: 0, clientX: 5, clientY: 5 });
+    });
+
+    clickColoInSidebar(container, 'C02');
+    expect(container.textContent).toContain('Campus West › C02');
+    expect(container.textContent).toContain('C01-R01-01 · Net Rack');
+
+    clickRackOnCanvas(container, 'C02-R01-01');
+    clickButton(container, 'Set B = C02-R01-01');
+    const sideBPorts = container.queryAll(
+      (el) => el.tagName === 'BUTTON' && el.classList.contains('cross-port') && el.textContent.trim() === '1',
+    );
+    expect(sideBPorts).toHaveLength(2);
+    act(() => {
+      sideBPorts[1]!.dispatch('pointerdown', { button: 0, clientX: 5, clientY: 5 });
+    });
+
+    clickButton(container, 'Assign 1 cable');
+    expect(getState().project.layouts[0]!.crossCables).toHaveLength(1);
+
+    clickButton(container, 'Tracing');
+    clickRackOnCanvas(container, 'C02-R01-01');
+    clickButton(container, 'Set A = C02-R01-01');
+    clickColoInSidebar(container, 'C01');
+    expect(container.textContent).toContain('C02-R01-01 · Net Rack');
+    clickRackOnCanvas(container, 'C01-R01-01');
+    clickButton(container, 'Set B = C01-R01-01');
+    clickButton(container, '⌖ Trace');
+
+    expect(useTraces.getState().traces).toHaveLength(1);
+    expect(container.textContent).toContain('C02-R01-01 → C01-R01-01');
+    expect(errSpy).not.toHaveBeenCalled();
+  });
+
+  it('renders 3-colo DC overview stats, badges, obstacle-free polylines, drag/inspector moves, add/duplicate/delete + undo, and double-click open', async () => {
+    const { frame, sw, srv, lib, swRack, designs } = makeOpticalRackFixture();
+
+    const c1: Colo = {
+      ...newColo('colo-1', 'C01', 0, 0),
+      powerBudgetKw: 20,
+      rows: [{ ...newRow('r1', 'R01'), tileCount: 10 }],
+      sequence: ['r1'],
+    };
+    const c2: Colo = {
+      ...newColo('colo-2', 'C02', 23_000, 0),
+      powerBudgetKw: 10,
+      rows: [{ ...newRow('r2', 'R01'), tileCount: 10 }],
+      sequence: ['r2'],
+    };
+    const c3: Colo = {
+      ...newColo('colo-3', 'C03', 46_000, 0),
+      powerBudgetKw: 25,
+      rows: [
+        { ...newRow('r3a', 'R01'), tileCount: 8 },
+        { ...newRow('r3b', 'R02'), tileCount: 8 },
+      ],
+      sequence: ['r3a', 'r3b'],
+    };
+
+    let dc: DcLayout = { ...newLayout('dc-three', 'Metro Campus'), colos: [c1, c2, c3] };
+    dc = assignTiles(lib, designs, dc, [{ rowId: 'r1', tile: 0 }], swRack.id).layout;
+    dc = assignTiles(
+      lib,
+      designs,
+      dc,
+      [
+        { rowId: 'r2', tile: 0 },
+        { rowId: 'r2', tile: 2 },
+      ],
+      swRack.id,
+    ).layout;
+    dc = assignTiles(lib, designs, dc, [{ rowId: 'r3a', tile: 0 }], swRack.id).layout;
+
+    const rC1 = dc.assignments.find((a) => a.rowId === 'r1')!;
+    const [rC2a, rC2b] = dc.assignments.filter((a) => a.rowId === 'r2');
+    const rC3 = dc.assignments.find((a) => a.rowId === 'r3a')!;
+
+    const plan12 = planCrossCables(
+      lib,
+      designs,
+      dc,
+      [
+        { assignmentId: rC1.id, placementId: 'sw1', portRef: 'osfp/1' },
+        { assignmentId: rC1.id, placementId: 'sw1', portRef: 'osfp/2' },
+      ],
+      [
+        { assignmentId: rC2a!.id, placementId: 'sw1', portRef: 'osfp/1' },
+        { assignmentId: rC2a!.id, placementId: 'sw1', portRef: 'osfp/2' },
+      ],
+      'aoc-800g',
+    );
+    const plan23 = planCrossCables(
+      lib,
+      designs,
+      dc,
+      [{ assignmentId: rC2b!.id, placementId: 'sw1', portRef: 'osfp/1' }],
+      [{ assignmentId: rC3.id, placementId: 'sw1', portRef: 'osfp/1' }],
+      'aoc-800g',
+    );
+    const plan13 = planCrossCables(
+      lib,
+      designs,
+      dc,
+      [{ assignmentId: rC1.id, placementId: 'sw1', portRef: 'osfp/3' }],
+      [{ assignmentId: rC3.id, placementId: 'sw1', portRef: 'osfp/2' }],
+      'aoc-800g',
+    );
+    dc = {
+      ...dc,
+      crossCables: [
+        ...plan12.cables.map((c, i) => ({ id: `xc-12-${i + 1}`, ...c })),
+        { id: 'xc-23', ...plan23.cables[0]! },
+        { id: 'xc-13', ...plan13.cables[0]! },
+      ],
+    };
+
+    const initialPairs = coloPairTraces(lib, designs, dc);
+    expect(initialPairs.map((p) => [p.key, p.cables])).toEqual([
+      ['colo-1|colo-2', 2],
+      ['colo-2|colo-3', 1],
+      ['colo-1|colo-3', 1],
+    ]);
+    expect(initialPairs.find((p) => p.key === 'colo-1|colo-3')!.points.some((pt) => pt.y < 0)).toBe(true);
+    const initialLen12 = estimateRackPairLengthM(lib, designs, dc, rC1.id, rC2a!.id)!;
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { doc, container, getState } = await renderModule(<LayoutModule />, {
+      project: project({ name: 'Three-Colo Project', devices: [sw, srv], racks: [frame], rackDesigns: [swRack], layouts: [dc] }),
+      tab: 'layout',
+      selected: { layout: dc.id },
+    });
+
+    const dcSvg = container.querySelector('[data-dc-plan]')!;
+    const c1Group = container.querySelector('[data-colo-id="colo-1"]')!;
+    const c2Group = container.querySelector('[data-colo-id="colo-2"]')!;
+    const c3Group = container.querySelector('[data-colo-id="colo-3"]')!;
+    expect(c1Group.getAttribute('data-colo-alert')).toBeNull();
+    expect(c2Group.getAttribute('data-colo-alert')).toBe('true');
+    expect(c3Group.getAttribute('data-colo-alert')).toBeNull();
+    expect(c1Group.textContent).toContain('1 rack · 1/10 tiles');
+    expect(c2Group.textContent).toContain('⚠ C02');
+    expect(c2Group.textContent).toContain('2 racks · 2/10 tiles');
+    expect(c3Group.textContent).toContain('1 rack · 1/16 tiles');
+
+    expect(container.querySelector('[data-colo-cable-badge="colo-1|colo-2"]')?.textContent).toBe('2');
+    expect(container.querySelector('[data-colo-cable-badge="colo-1|colo-3"]')?.textContent).toBe('1');
+    expect(container.querySelector('[data-colo-cable-badge="colo-2|colo-3"]')?.textContent).toBe('1');
+
+    const renderedPolylines = container
+      .querySelector('[data-dc-cables]')!
+      .queryAll((el) => el.tagName === 'polyline' && el.getAttribute('data-export') !== 'skip')
+      .map((el) => el.getAttribute('points') ?? '');
+    expect(renderedPolylines.length).toBeGreaterThanOrEqual(initialPairs.length);
+    const expected13Attr = initialPairs.find((p) => p.key === 'colo-1|colo-3')!.points.map((p) => `${p.x},${p.y}`).join(' ');
+    expect(renderedPolylines).toContain(expected13Attr);
+
+    const perColoTable = container.querySelector('[data-per-colo-table]')!;
+    expect(perColoTable.queryAll((el) => el.tagName === 'TH').map((th) => th.textContent)).toEqual([
+      'Colo',
+      'Racks',
+      'IT kW',
+      'Budget kW',
+      'Spare kW',
+      'Tiles',
+      'Empty rows',
+    ]);
+    const rows = perColoTable
+      .queryAll((el) => el.tagName === 'TR')
+      .slice(1)
+      .map((tr) => ({
+        cls: tr.className,
+        cells: tr.queryAll((td) => td.tagName === 'TD').map((td) => td.textContent),
+      }));
+    expect(rows[0]!.cls).toBe('');
+    expect(rows[0]!.cells[0]).toBe('C01');
+    expect(rows[0]!.cells[5]).toBe('1 / 10');
+    expect(rows[1]!.cls).toContain('warn');
+    expect(rows[1]!.cells[0]).toBe('C02');
+    expect(Number(rows[1]!.cells[4])).toBeLessThan(0);
+    expect(rows[2]!.cells[6]).toBe('1');
+    expect(computeDcMetrics(lib, designs, dc).warnings.some((w) => w.includes('exceeds 10 kW budget'))).toBe(true);
+    expect(container.textContent).toContain('exceeds 10 kW budget');
+
+    act(() => {
+      c2Group.dispatch('pointerdown', { button: 0, clientX: 0, clientY: 0 });
+      dcSvg.dispatch('pointerup', { button: 0, clientX: 0, clientY: 0 });
+    });
+    const yInput = findInspectorInput(container, 'Y mm');
+    expect(yInput.value).toBe('0');
+    act(() => {
+      yInput.focus();
+    });
+    setInputValue(yInput, '10000');
+    act(() => {
+      yInput.dispatch('change');
+      yInput.blur();
+    });
+
+    const afterMove = getState().project.layouts[0]!;
+    expect(afterMove.colos.find((c) => c.id === 'colo-2')?.y).toBe(10_000);
+    const movedLen12 = estimateRackPairLengthM(lib, designs, afterMove, rC1.id, rC2a!.id)!;
+    expect(movedLen12).toBe(initialLen12 + 10);
+    expect(buildDcBomGroups(lib, designs, afterMove).dc.crossRack.some((l) => l.item.endsWith(` ${movedLen12} m`) && l.qty === 2)).toBe(true);
+
+    const prevX = afterMove.colos.find((c) => c.id === 'colo-2')!.x;
+    act(() => {
+      c2Group.dispatch('pointerdown', { button: 0, clientX: 0, clientY: 0 });
+      dcSvg.dispatch('pointermove', { buttons: 1, clientX: 60, clientY: 0 });
+      dcSvg.dispatch('pointerup', { button: 0, clientX: 60, clientY: 0 });
+    });
+    const draggedX = getState().project.layouts[0]!.colos.find((c) => c.id === 'colo-2')!.x;
+    expect(draggedX).toBeGreaterThan(prevX);
+    expect(draggedX % 100).toBe(0);
+    clickButton(container, 'Undo');
+    expect(getState().project.layouts[0]!.colos.find((c) => c.id === 'colo-2')!.x).toBe(prevX);
+
+    clickButton(container, '+ Colo');
+    expect(getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual(['C01', 'C02', 'C03', 'C04']);
+    act(() => {
+      doc.defaultView.dispatch('keydown', { key: 'z', ctrlKey: true });
+    });
+    expect(getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual(['C01', 'C02', 'C03']);
+
+    act(() => {
+      container.querySelector('[data-colo-id="colo-1"]')!.dispatch('pointerdown', { button: 0, clientX: 0, clientY: 0 });
+      container.querySelector('[data-dc-plan]')!.dispatch('pointerup', { button: 0, clientX: 0, clientY: 0 });
+    });
+    clickButton(container, 'Duplicate');
+    expect(getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual(['C01', 'C02', 'C03', 'C04']);
+    expect(getState().project.layouts[0]!.assignments).toHaveLength(5);
+
+    clickButton(container, 'Delete');
+    expect(getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual(['C01', 'C02', 'C03']);
+    expect(getState().project.layouts[0]!.assignments).toHaveLength(4);
+
+    act(() => {
+      doc.defaultView.dispatch('keydown', { key: 'z', ctrlKey: true });
+    });
+    expect(getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual(['C01', 'C02', 'C03', 'C04']);
+    expect(getState().project.layouts[0]!.assignments).toHaveLength(5);
+
+    act(() => {
+      container.querySelector('[data-colo-id="colo-3"]')!.dispatch('dblclick', { button: 0 });
+    });
+    expect(container.querySelector('[data-dc-plan]')).toBeNull();
+    expect(container.textContent).toContain('Metro Campus › C03');
+
+    clickTopDcInSidebar(container, 'Metro Campus');
+    expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+    expect(errSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps toolbar, mode switcher, + Colo, and Ctrl+Z/Ctrl+Y active on a 0-colo layout across Cabling and Tracing', async () => {
+    const dc = newLayout('dc-layout', 'New DC layout');
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { doc, container, getState } = await renderModule(<LayoutModule />, {
+      project: project({ name: 'Zero-Colo Project', layouts: [dc] }),
+      tab: 'layout',
+      selected: { layout: dc.id },
+    });
+
+    const c1Group = container.querySelector('[data-colo-id="colo-1"]')!;
+    const dcSvg = container.querySelector('[data-dc-plan]')!;
+    act(() => {
+      c1Group.dispatch('pointerdown', { button: 0, clientX: 0, clientY: 0 });
+      dcSvg.dispatch('pointerup', { button: 0, clientX: 0, clientY: 0 });
+    });
+    const inspectorDelete = container
+      .queryAll((el) => el.tagName === 'BUTTON' && el.textContent.trim() === 'Delete')
+      .at(-1)!;
+    click(inspectorDelete);
+
+    expect(getState().project.layouts[0]!.colos).toHaveLength(0);
+    expect(container.textContent).toContain('No colos yet — click + Colo to add one.');
+    expect(findButtonByText(container, '+ Colo')).toBeDefined();
+    expect(findButtonByText(container, 'Undo')?.disabled).toBe(false);
+
+    clickButton(container, 'Cabling');
+    expect(container.textContent).not.toContain('Select or create a DC layout.');
+    expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+    expect(container.textContent).toContain('Cross-rack cabling');
+    expect(findButtonByText(container, '+ Colo')?.disabled).toBe(false);
+    expect(findButtonByText(container, 'Undo')?.disabled).toBe(false);
+
+    clickButton(container, 'Tracing');
+    expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+    expect(container.textContent).toContain('Topo tracing');
+
+    act(() => {
+      doc.defaultView.dispatch('keydown', { key: 'z', ctrlKey: true });
+    });
+    expect(getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual(['C01']);
+    expect(container.querySelector('[data-dc-plan]')).toBeNull();
+
+    clickButton(container, 'Layout');
+    expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+    expect(container.querySelector('[data-colo-id="colo-1"]')).not.toBeNull();
+
+    act(() => {
+      doc.defaultView.dispatch('keydown', { key: 'y', ctrlKey: true });
+    });
+    expect(getState().project.layouts[0]!.colos).toHaveLength(0);
+    clickButton(container, 'Cabling');
+    clickButton(container, '+ Colo');
+    expect(getState().project.layouts[0]!.colos.map((c) => c.name)).toEqual(['C01']);
+    expect(container.querySelector('[data-dc-plan]')).toBeNull();
+
+    act(() => {
+      getState().select('layout', undefined);
+    });
+    expect(container.textContent).toContain('Select or create a DC layout.');
+    expect(errSpy).not.toHaveBeenCalled();
+  });
+
+  it('opens the selected colo on overview-to-Cabling/Tracing switch and returns cleanly via the sidebar without dual-active rows', async () => {
+    const { frame, sw, srv, lib, swRack, designs } = makeOpticalRackFixture();
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { container, getState } = await renderModule(<LayoutModule />, {
+      project: project({ name: 'Mode Switch Project', devices: [sw, srv], racks: [frame], rackDesigns: [swRack], layouts: [] }),
+      tab: 'layout',
+    });
+
+    clickButton(container, '+ New');
+    expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+    expect(getCanvasTitle(container)).toBe('New DC layout');
+    expect(getActiveSidebarLabels(container)).toEqual(['dc:New DC layout']);
+
+    clickButton(container, '+ Colo');
+    expect(findInspectorInput(container, 'Colo name').value).toBe('C02');
+    expect(getActiveSidebarLabels(container)).toEqual(['dc:New DC layout']);
+
+    clickButton(container, 'Cabling');
+    expect(container.querySelector('[data-dc-plan]')).toBeNull();
+    expect(getCanvasTitle(container)).toBe('New DC layout › C02');
+    expect(getActiveSidebarLabels(container)).toEqual(['sub:C02']);
+
+    clickTopDcInSidebar(container, 'New DC layout');
+    expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+    expect(getCanvasTitle(container)).toBe('New DC layout');
+    expect(findInspectorInput(container, 'Colo name').value).toBe('C02');
+    expect(getActiveSidebarLabels(container)).toEqual(['dc:New DC layout']);
+
+    let wiredDc: DcLayout = {
+      ...newLayout('dc-layout', 'New DC layout'),
+      colos: [
+        { ...newColo('colo-1', 'C01', 0, 0), rows: [{ ...newRow('r1', 'R01'), tileCount: 6 }], sequence: ['r1'] },
+        { ...newColo('colo-2', 'C02', 20_000 + COLO_GAP_MM, 0), rows: [{ ...newRow('r2', 'R01'), tileCount: 6 }], sequence: ['r2'] },
+        { ...newColo('colo-3', 'C03', 2 * (20_000 + COLO_GAP_MM), 0), rows: [{ ...newRow('r3', 'R01'), tileCount: 6 }], sequence: ['r3'] },
+      ],
+    };
+    wiredDc = assignTiles(lib, designs, wiredDc, [{ rowId: 'r1', tile: 0 }], swRack.id).layout;
+    wiredDc = assignTiles(lib, designs, wiredDc, [{ rowId: 'r2', tile: 0 }], swRack.id).layout;
+    wiredDc = assignTiles(lib, designs, wiredDc, [{ rowId: 'r3', tile: 0 }], swRack.id).layout;
+    const rkC2 = wiredDc.assignments.find((a) => a.rowId === 'r2')!;
+    const rkC3 = wiredDc.assignments.find((a) => a.rowId === 'r3')!;
+    const planned = planCrossCables(
+      lib,
+      designs,
+      wiredDc,
+      [{ assignmentId: rkC2.id, placementId: 'sw1', portRef: 'osfp/1' }],
+      [{ assignmentId: rkC3.id, placementId: 'sw1', portRef: 'osfp/1' }],
+      'aoc-800g',
+    );
+    wiredDc = { ...wiredDc, crossCables: [{ id: 'xc-23', ...planned.cables[0]! }] };
+
+    act(() => {
+      getState().update('layouts', 'dc-layout', () => wiredDc);
+    });
+
+    act(() => {
+      container.querySelector('[data-colo-id="colo-3"]')!.dispatch('pointerdown', { button: 0, clientX: 0, clientY: 0 });
+      container.querySelector('[data-dc-plan]')!.dispatch('pointerup', { button: 0, clientX: 0, clientY: 0 });
+    });
+    expect(findInspectorInput(container, 'Colo name').value).toBe('C03');
+
+    clickButton(container, 'Tracing');
+    expect(getCanvasTitle(container)).toBe('New DC layout › C03');
+    expect(getActiveSidebarLabels(container)).toEqual(['sub:C03']);
+
+    clickRackOnCanvas(container, 'C03-R01-01');
+    clickButton(container, 'Set A = C03-R01-01');
+    clickButton(container, '⌖ Trace');
+    expect(getCanvasTitle(container)).toBe('New DC layout — C03-R01-01 → all');
+
+    clickTopDcInSidebar(container, 'New DC layout');
+    expect(useTraces.getState().openId).toBeUndefined();
+    expect(container.querySelector('[data-dc-plan]')).not.toBeNull();
+    expect(getActiveSidebarLabels(container)).toEqual(['dc:New DC layout']);
+
+    clickColoInSidebar(container, 'C01');
+    expect(getCanvasTitle(container)).toBe('New DC layout › C01');
+    clickButton(container, 'Cabling');
+    expect(getCanvasTitle(container)).toBe('New DC layout › C01');
+
+    clickRackOnCanvas(container, 'C01-R01-01');
+    clickButton(container, 'Set A = C01-R01-01');
+    expect(container.textContent).toContain('C01-R01-01 · Net Rack');
+
+    clickTopDcInSidebar(container, 'New DC layout');
+    const c2SummaryRow = container
+      .querySelector('[data-per-colo-table]')!
+      .queryAll((el) => el.tagName === 'TR')
+      .find((tr) => tr.textContent.startsWith('C02'))!;
+    click(c2SummaryRow);
+    expect(findInspectorInput(container, 'Colo name').value).toBe('C02');
+
+    clickButton(container, 'Cabling');
+    expect(container.querySelector('[data-dc-plan]')).toBeNull();
+    expect(getCanvasTitle(container)).toBe('New DC layout › C02');
+    expect(getActiveSidebarLabels(container)).toEqual(['sub:C02']);
+    expect(container.textContent).toContain('C01-R01-01 · Net Rack');
+    expect(errSpy).not.toHaveBeenCalled();
+  });
+});

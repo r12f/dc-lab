@@ -1,12 +1,10 @@
 # Legacy test files in src/domain/__tests__/ pending migration to colocated unit tests or src/scenarios/.
 # Do not add new entries; remove each entry when migrating or deleting its file.
-src/domain/__tests__/active-cable-bom-power.test.ts
 src/domain/__tests__/autosave-merge.test.ts
 src/domain/__tests__/bom-run-item-si.test.ts
 src/domain/__tests__/bom-tree-csv.test.ts
 src/domain/__tests__/brand-assets.test.ts
 src/domain/__tests__/breakout-and-compat-dac.test.ts
-src/domain/__tests__/breakout-portcable-dc-bom-qty-and-watts.test.tsx
 src/domain/__tests__/breakout-profile-cleanup-and-unrated-rack-stats.test.tsx
 src/domain/__tests__/breakout.test.ts
 src/domain/__tests__/builtin-catalog-runtime.test.tsx
@@ -47,16 +45,11 @@ src/domain/__tests__/cross-cable-counts-and-swapped-ends.test.tsx
 src/domain/__tests__/cross-cables.test.ts
 src/domain/__tests__/cross-cabling-panel.test.tsx
 src/domain/__tests__/cross-rack.test.ts
-src/domain/__tests__/cross-trunk-partial.test.ts
 src/domain/__tests__/custom-properties-editing-and-cleanup.test.tsx
 src/domain/__tests__/custom-properties-target-uncheck.test.tsx
 src/domain/__tests__/custom-properties-unique-names-and-bom-keys.test.tsx
-src/domain/__tests__/dc-bom-facility-sku-undo.test.tsx
 src/domain/__tests__/dc-bom-multi-design-variants.test.ts
-src/domain/__tests__/dc-colos.test.tsx
 src/domain/__tests__/dc-overview-colo-double-click.test.tsx
-src/domain/__tests__/dc-overview-colos.test.tsx
-src/domain/__tests__/delete-custom-catalog-cleanup.test.ts
 src/domain/__tests__/delete-vendor-item-cleanup.test.ts
 src/domain/__tests__/deleted-rack-template-recovery-and-no-hijack.test.tsx
 src/domain/__tests__/design-abbr.test.ts
@@ -91,11 +84,8 @@ src/domain/__tests__/escape-layer-precedence.test.tsx
 src/domain/__tests__/examples.test.ts
 src/domain/__tests__/face-rows.test.ts
 src/domain/__tests__/facility-item-empty-hint.test.tsx
-src/domain/__tests__/facility-item-selector.test.tsx
 src/domain/__tests__/facility-kind-switch.test.tsx
 src/domain/__tests__/facility-load.test.ts
-src/domain/__tests__/facility-sequential-names-and-warnings.test.tsx
-src/domain/__tests__/facility-unknown-device.test.tsx
 src/domain/__tests__/feed-lines-south-row-labels-and-rotation.test.tsx
 src/domain/__tests__/fiber-cable-names.test.ts
 src/domain/__tests__/filler.test.ts
@@ -116,15 +106,10 @@ src/domain/__tests__/internal-side-elements.test.ts
 src/domain/__tests__/item-power-override.test.ts
 src/domain/__tests__/item-variants.test.ts
 src/domain/__tests__/layout-batch-number-and-add-tray.test.tsx
-src/domain/__tests__/layout-blocks.test.ts
 src/domain/__tests__/layout-cabling-trace-rack-faces.test.tsx
-src/domain/__tests__/layout-drop-perf.test.tsx
-src/domain/__tests__/layout-duplicate-racks.test.ts
 src/domain/__tests__/layout-duplicate.test.ts
 src/domain/__tests__/layout-export-svg-low-zoom.test.tsx
 src/domain/__tests__/layout-from-topo.test.ts
-src/domain/__tests__/layout-insert.test.ts
-src/domain/__tests__/layout-multi-assign.test.ts
 src/domain/__tests__/layout-multiselect-plain-click-narrow.test.tsx
 src/domain/__tests__/layout-rack-design-delete-and-rotated-cursors.test.tsx
 src/domain/__tests__/layout-room-resize-bounds-and-warnings.test.tsx
@@ -183,7 +168,6 @@ src/domain/__tests__/reach-connector.test.ts
 src/domain/__tests__/rear-mirror.test.ts
 src/domain/__tests__/recent-files.test.ts
 src/domain/__tests__/release-version.test.ts
-src/domain/__tests__/repeatable-placements-metrics-topo-trace.test.tsx
 src/domain/__tests__/repeatable-port-items.test.ts
 src/domain/__tests__/reverse-asymmetric-inrack-cables.test.tsx
 src/domain/__tests__/segmented.test.tsx
@@ -239,11 +223,8 @@ src/domain/__tests__/topo-sidepod-patch-panels.test.tsx
 src/domain/__tests__/topo-single-device-sets-and-captions.test.tsx
 src/domain/__tests__/topo-spec-example.test.ts
 src/domain/__tests__/topo-trace-breakout-passthrough.test.tsx
-src/domain/__tests__/topo-trace-collapsed-counts-and-bounds.test.tsx
 src/domain/__tests__/topo-trace-drag-bracket-lanes.test.tsx
 src/domain/__tests__/topo-trace-header-click-jitter.test.tsx
-src/domain/__tests__/topo-trace-left-drag-bounds.test.tsx
-src/domain/__tests__/topo-trace-port-any.test.tsx
 src/domain/__tests__/topo-trace-same-device-cables.test.tsx
 src/domain/__tests__/topo-trace-scale-memo.test.tsx
 src/domain/__tests__/topo-trace.test.tsx
