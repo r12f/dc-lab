@@ -7,7 +7,7 @@ import { expandPlacements, newPlacement, nextLabel } from '../../domain/design/p
 import { placedDevice } from '../../domain/design/sizing';
 import { onFace } from '../../domain/rack/side-elements';
 import { bodyX, rackGeometry, sideBox, sideSlotRect, unitTopY } from '../../drawing/rack-geometry';
-import { device, library, portGroup, project, rackDesign } from '../../test/builders';
+import { device, library, portGroup, project, rackDesign, rackFrame } from '../../test/builders';
 import { FakeElement } from '../../test/dom';
 import { click, clickButton, renderModule, setInputValue, setSelectValue } from '../../test/ui';
 import { DesignerModule } from './designer-module';
@@ -789,5 +789,244 @@ describe('DesignerModule elevation interactions', () => {
       position: 35,
       face: 'front',
     });
+  });
+
+  it('wires redundant PDU1/PDU2 power cords in Cabling view and renders detoured polylines for opposite-channel PDU2', async () => {
+    const srv = device({
+      id: 'srv-2u-pdu',
+      name: '2U Server',
+      category: 'server',
+      height: { units: 2 },
+      psus: { count: 2, inlet: 'C14', ratedW: 1200 },
+      ports: [portGroup({ id: 'qsfp28', formFactor: 'QSFP28', count: 2, speedGbps: 100, lanes: 4, face: 'rear' })],
+    });
+    const pdu = device({
+      id: 'pdu-1ph-ui',
+      name: '0U Single-Phase PDU 9kW 240V',
+      category: 'pdu',
+      height: { units: 0 },
+      ports: [
+        portGroup({ id: 'bank-a-c13', role: 'outlet', formFactor: 'C13', count: 12, bank: 'A', phase: 'L1', breakerA: 20 }),
+      ],
+    });
+    const view = await renderModule(<DesignerModule />, {
+      project: project({ devices: [srv, pdu] }),
+      tab: 'designer',
+    });
+
+    clickButton(view.container.querySelector('.sidebar-head')!, '+ New');
+    selectOptionByText(view.container.querySelector('.sidebar')!, 'Rack template', (o) =>
+      o.textContent.includes('MGX Rack 48RU (PDU+SidePods)'),
+    );
+    clickButton(view.container, 'Create');
+
+    for (let i = 0; i < 3; i++) {
+      act(() => {
+        view.container
+          .queryAll((el) => el.classList.contains('palette-item') && el.textContent.includes(srv.name))[0]!
+          .dispatch('dblclick', { bubbles: true });
+      });
+    }
+    for (let i = 0; i < 2; i++) {
+      act(() => {
+        view.container
+          .queryAll((el) => el.classList.contains('palette-item') && el.textContent.includes(pdu.name))[0]!
+          .dispatch('dblclick', { bubbles: true });
+      });
+    }
+
+    clickButton(view.container.querySelector('.canvas-toolbar')!, 'Cabling');
+    const routeSelect = view.container.queryAll(
+      (el) => el.tagName === 'SELECT' && el.closest('.cabling-bar') !== null && el.options.some((o) => o.value === 'left'),
+    )[0]!;
+    setSelectValue(routeSelect, 'left');
+
+    const d0 = view.getState().project.rackDesigns[0]!;
+    const byLabel = new Map(d0.placements.map((p) => [p.label, p.id]));
+    const clickLeg = (label: string, portRef: string) => {
+      const key = `${byLabel.get(label)!}|${portRef}|`;
+      const rect = view.container.queryAll((el) => el.tagName === 'rect' && el.getAttribute('data-k') === key)[0]!;
+      expect(rect, key).toBeDefined();
+      act(() => {
+        rect.dispatch('pointerdown', { bubbles: true, button: 0 });
+        view.doc.defaultView.dispatch('pointerup', { bubbles: true });
+      });
+    };
+
+    clickLeg('PDU1', 'bank-a-c13/1');
+    clickLeg('PDU1', 'bank-a-c13/3');
+    clickLeg('PDU1', 'bank-a-c13/5');
+    clickLeg('SRV3', 'psu/1');
+    clickLeg('SRV2', 'psu/1');
+    clickLeg('SRV1', 'psu/1');
+    clickButton(view.container, 'Assign 3 cables');
+
+    clickLeg('PDU2', 'bank-a-c13/1');
+    clickLeg('PDU2', 'bank-a-c13/3');
+    clickLeg('PDU2', 'bank-a-c13/5');
+    clickLeg('SRV3', 'psu/2');
+    clickLeg('SRV2', 'psu/2');
+    clickLeg('SRV1', 'psu/2');
+    clickButton(view.container, 'Assign 3 cables');
+
+    act(() => {
+      view.doc.defaultView.dispatch('keydown', { key: 'Escape', bubbles: true });
+    });
+
+    const liveDesign = view.getState().project.rackDesigns[0]!;
+    expect(liveDesign.cables).toHaveLength(6);
+    const pdu2Id = byLabel.get('PDU2')!;
+    const pdu2RunIds = liveDesign.cables
+      .filter((c) => [...c.from, ...c.to].some((e) => e.placementId === pdu2Id))
+      .map((c) => c.id);
+    expect(pdu2RunIds).toHaveLength(3);
+
+    const polylines = view.container.queryAll((el) => el.tagName === 'polyline' && el.hasAttribute('data-run'));
+    expect(polylines).toHaveLength(6);
+    for (const id of pdu2RunIds) {
+      const poly = polylines.find((el) => el.getAttribute('data-run') === id)!;
+      const pts = (poly.getAttribute('points') ?? '')
+        .trim()
+        .split(/\s+/)
+        .map((pair) => pair.split(',').map(Number) as [number, number]);
+      expect(pts).toHaveLength(8);
+    }
+  });
+
+  it('keeps single-face side devices and cables visible and interactive across Views toggles in Cabling view', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const rearOob = device({
+        id: 'acme-rear-oob-ui',
+        category: 'sidepod-patch-panel',
+        height: { units: 2 },
+        ports: [portGroup({ id: 'mpo', label: 'RJ45', formFactor: 'RJ45', count: 4, speedGbps: 0, lanes: 1 })],
+      });
+      const passThrough = device({
+        id: 'acme-pt-ui',
+        category: 'sidepod-patch-panel',
+        height: { units: 2 },
+        ports: [
+          portGroup({
+            id: 'mpo',
+            label: 'MPO',
+            formFactor: 'MPO-12',
+            count: 4,
+            speedGbps: 0,
+            lanes: 12,
+            cableGender: 'female',
+            passThrough: { rearId: 'mpo-r', rearLabel: 'MPO (rear)', rearCableGender: 'female' },
+          }),
+        ],
+      });
+      const srv = device({
+        id: 'srv-sf-ui',
+        category: 'server',
+        height: { units: 2 },
+        psus: { count: 2, inlet: 'C14', ratedW: 1200 },
+        ports: [
+          portGroup({ id: 'qsfp28', formFactor: 'QSFP28', count: 2, speedGbps: 100, lanes: 4, face: 'front' }),
+          portGroup({ id: 'lom', role: 'mgmt', formFactor: 'RJ45', count: 2, speedGbps: 1, lanes: 1, face: 'front' }),
+        ],
+        breakoutProfiles: [
+          { id: 'default', name: 'Default', groupDefaults: { qsfp28: { opticId: 'qsfp28-100g-psm4' } }, overrides: {} },
+        ],
+      });
+      const pdu = device({
+        id: 'pdu-sf-ui',
+        category: 'pdu',
+        height: { units: 0 },
+        ports: [
+          portGroup({ id: 'bank-a-c13', role: 'outlet', formFactor: 'C13', count: 12, bank: 'A', phase: 'L1', breakerA: 20 }),
+        ],
+      });
+      const rack = rackFrame({
+        id: 'rk-sf-ui',
+        units: 48,
+        sideElements: [
+          { id: 'pdu-bay-l', name: 'PDU bay L', side: 'left', widthMm: 100, depthMm: 1200, slots: [{ position: 1, units: 48 }], weightKg: 5, accepts: ['pdu'], faces: 'front', inside: true },
+          { id: 'sidepod-l', name: 'Sidepod L', side: 'left', widthMm: 300, depthMm: 1200, slots: [{ position: 47, units: 2 }], weightKg: 40, faces: 'rear' },
+          { id: 'sidepod-r', name: 'Sidepod R', side: 'right', widthMm: 300, depthMm: 1200, slots: [{ position: 47, units: 2 }], weightKg: 40, faces: 'front' },
+        ],
+      });
+      const design = rackDesign({
+        id: 'single-face-ui',
+        templateId: rack.id,
+        placements: [
+          newPlacement('pdu1', pdu.id, 'PDU1', { kind: 'side', elementId: 'pdu-bay-l', slot: 1 }),
+          newPlacement('spp1', rearOob.id, 'SPP1', { kind: 'side', elementId: 'sidepod-l', slot: 1 }),
+          newPlacement('spp2', passThrough.id, 'SPP2', { kind: 'side', elementId: 'sidepod-r', slot: 1 }),
+          newPlacement('srv1', srv.id, 'SRV1', { kind: 'rack', position: 47, face: 'front' }),
+          newPlacement('srv2', srv.id, 'SRV2', { kind: 'rack', position: 45, face: 'rear' }),
+        ],
+      });
+
+      const view = await renderModule(<DesignerModule />, {
+        project: project({ devices: [srv, pdu, rearOob, passThrough], racks: [rack], rackDesigns: [design] }),
+        tab: 'designer',
+        selected: { designer: design.id },
+      });
+
+      clickButton(view.container.querySelector('.canvas-toolbar')!, 'Cabling');
+
+      const clickLeg = (key: string) => {
+        const rect = view.container.queryAll((el) => el.tagName === 'rect' && el.getAttribute('data-k') === key)[0];
+        expect(rect, `Expected connector rect ${key}`).toBeDefined();
+        act(() => {
+          rect!.dispatch('pointerdown', { bubbles: true, button: 0 });
+          view.doc.defaultView.dispatch('pointerup', { bubbles: true });
+        });
+      };
+
+      const assignRun = (keyA: string, keyB: string, routeVal: 'left' | 'right') => {
+        const routeSel = view.container.queryAll(
+          (el) => el.tagName === 'SELECT' && el.closest('.cabling-bar') !== null && el.options.some((o) => o.value === 'left'),
+        )[0]!;
+        setSelectValue(routeSel, routeVal);
+        clickLeg(keyA);
+        clickLeg(keyB);
+        clickButton(view.container, 'Assign 1 cable');
+      };
+
+      assignRun('pdu1|bank-a-c13/1|', 'srv2|psu/1|', 'left');
+      assignRun('spp1|mpo/1|', 'srv2|lom/1|', 'left');
+      assignRun('spp2|mpo-r/1|1', 'srv1|qsfp28/1|1', 'right');
+
+      act(() => {
+        view.doc.defaultView.dispatch('keydown', { key: 'Escape', bubbles: true });
+      });
+
+      const basePolylines = () =>
+        view.container.queryAll((el) => el.tagName === 'polyline' && el.hasAttribute('data-run'));
+      expect(basePolylines()).toHaveLength(3);
+
+      const toggleViewFace = (faceLabel: 'Front' | 'Rear') => {
+        const viewsBtn = view.container.queryAll(
+          (el) => el.tagName === 'BUTTON' && el.textContent.trim().startsWith('Views '),
+        )[0]!;
+        click(viewsBtn);
+        const menu = view.container.querySelector('.dropdown-menu')!;
+        const lbl = menu.queryAll((el) => el.tagName === 'LABEL' && el.textContent.trim() === faceLabel)[0]!;
+        click(lbl.querySelector('input')!);
+        click(viewsBtn);
+      };
+
+      toggleViewFace('Rear');
+      expect(basePolylines()).toHaveLength(2);
+      expect(view.container.queryAll((el) => el.tagName === 'rect' && el.getAttribute('data-k') === 'pdu1|bank-a-c13/1|')).toHaveLength(1);
+      expect(view.container.queryAll((el) => el.tagName === 'rect' && el.getAttribute('data-k') === 'spp2|mpo-r/1|1')).toHaveLength(1);
+      expect(view.container.queryAll((el) => el.tagName === 'rect' && el.getAttribute('data-k') === 'spp1|mpo/1|')).toHaveLength(0);
+
+      toggleViewFace('Rear');
+      toggleViewFace('Front');
+      expect(basePolylines()).toHaveLength(1);
+      expect(view.container.queryAll((el) => el.tagName === 'rect' && el.getAttribute('data-k') === 'spp1|mpo/1|')).toHaveLength(1);
+      expect(view.container.queryAll((el) => el.tagName === 'rect' && el.getAttribute('data-k') === 'pdu1|bank-a-c13/1|')).toHaveLength(0);
+      expect(view.container.queryAll((el) => el.tagName === 'rect' && el.getAttribute('data-k') === 'spp2|mpo-r/1|1')).toHaveLength(0);
+
+      expect(errSpy).not.toHaveBeenCalled();
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

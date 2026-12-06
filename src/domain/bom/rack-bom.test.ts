@@ -5,13 +5,13 @@ import { planCable } from '../design/cable-assign';
 import { computeRackMetrics } from '../design/metrics';
 import { portItemCounts } from '../design/optics';
 import { newPlacement, placementProblem } from '../design/placement';
-import type { Placement, RackDesign } from '../design/types';
+import type { CableRun, Placement, RackDesign } from '../design/types';
 import type { ItemVariant } from '../items/types';
 import { buildDcBom, computeDcMetrics } from '../layout/metrics';
 import type { DcLayout } from '../layout/types';
 import type { Library } from '../library/library';
 import type { CableMedia } from '../optics/types';
-import { bomColumns } from './columns';
+import { bomColumns, SI_HEADER } from './columns';
 import { bomTreeToCsv } from './csv';
 import { buildRackBom } from './rack-bom';
 import { buildRackBomTree, treeLines } from './rack-bom-tree';
@@ -777,5 +777,209 @@ describe('buildRackBom', () => {
     expect(mmBom.find((l) => l.key === 'portcable:mpo8-4x2-shuffle-smf')?.qty).toBe(8);
     expect(mmBom.find((l) => l.key === `portcable:${mmfBreakout4xLc.id}`)?.qty).toBe(8);
     expect(mmBom.find((l) => l.key === 'portcable:async-octal-68pin-8xrj45')?.qty).toBe(8);
+  });
+
+  it('uses a picked rack template vendor item on the rack frame line in flat and tree BOMs', () => {
+    const frame = rackFrame({ id: 'rk-42', name: '42RU Frame', units: 42 });
+    const base = library({ racks: [frame] });
+    expect(base.variants.of(frame.id)[0]?.target).toBe('rack');
+
+    const item: ItemVariant = {
+      id: 'r1',
+      name: 'Acme RK-48',
+      target: 'rack',
+      itemId: frame.id,
+      vendor: 'Acme',
+      model: 'RK-48',
+      properties: { pn: 'P-1' },
+    };
+    const libWithItem = library({ racks: [frame], variants: [item] });
+    const d = rackDesign({ id: 'd', name: 'D', templateId: frame.id, bomItems: { [frame.id]: item.id } });
+    const flat = buildRackBom(libWithItem, d).find((l) => l.kind === 'rack')!;
+    expect([flat.vendorModel, flat.properties?.pn]).toEqual(['Acme RK-48', 'P-1']);
+    const frameNode = buildRackBomTree(libWithItem, d)!.children[0]!.line!;
+    expect([frameNode.vendorModel, frameNode.properties?.pn]).toEqual(['Acme RK-48', 'P-1']);
+  });
+
+  it('separates cable runs with fixed itemId from BOM-picked lines and exposes SI-adjustable flags', () => {
+    const frame = rackFrame({ id: 'rk-42', units: 42 });
+    const cord = (id: string, model: string): ItemVariant => ({
+      id,
+      name: model,
+      target: 'cable',
+      itemId: 'mpo8-smf',
+      vendor: 'V',
+      model,
+      properties: {},
+    });
+    const run = (id: string, itemId?: string): CableRun => ({
+      id,
+      from: [],
+      to: [],
+      route: 'left',
+      mediaId: 'mpo8-smf',
+      lengthM: 2,
+      quantity: 1,
+      ...(itemId ? { itemId } : {}),
+    });
+    const libWithCords = library({ racks: [frame], variants: [cord('red', 'RED'), cord('blue', 'BLUE')] });
+    const baseDesign = rackDesign({
+      id: 'd',
+      name: 'D',
+      templateId: frame.id,
+      cables: [run('a', 'red'), run('b'), run('c')],
+      bomItems: { 'mpo8-smf@2': 'blue' },
+    });
+
+    const lines = buildRackBom(libWithCords, baseDesign)
+      .filter((l) => l.kind === 'cable')
+      .map((l) => [l.vendorModel, l.qty, !!l.itemFixed, l.pickKey]);
+    expect(lines).toEqual([
+      ['V RED', 1, true, undefined],
+      ['V BLUE', 2, false, 'mpo8-smf@2'],
+    ]);
+    expect(
+      treeLines(buildRackBomTree(libWithCords, baseDesign))
+        .filter((l) => l.kind === 'cable')
+        .map((l) => l.vendorModel)
+        .sort(),
+    ).toEqual(['V BLUE', 'V RED']);
+
+    const withSi = { ...baseDesign, bomSiAdjustable: { 'mpo8-smf@2': true } };
+    const siLines = buildRackBom(libWithCords, withSi).filter((l) => l.kind === 'cable');
+    expect(siLines.map((l) => [l.vendorModel, !!l.siAdjustable])).toEqual([
+      ['V RED', false],
+      ['V BLUE', true],
+    ]);
+    const col = bomColumns([]).find((c) => c.header === SI_HEADER)!;
+    expect(siLines.map((l) => col.cell(l))).toEqual(['', 'Yes']);
+  });
+});
+
+describe('CDU and Chiller pump power and repeatable cooling scaling', () => {
+  const frame48 = rackFrame({ id: 'rk-48', units: 48 });
+  const chillerFrame = rackFrame({ id: 'rk-chiller', units: 48 });
+  const gpuServer = device({
+    id: 'gpu-srv',
+    name: '8RU GPU Server',
+    category: 'server',
+    height: { units: 8 },
+    power: { typicalW: 8500, maxW: 10200 },
+    ports: [],
+  });
+  const inRackCdu = device({
+    id: 'cdu-in-rack-70kw-1200w',
+    name: 'In-Rack CDU 70kW (1.2kW Pump)',
+    category: 'cdu',
+    height: { units: 4 },
+    depthMm: 800,
+    weightKg: 65,
+    repeatable: true,
+    power: { typicalW: 0, maxW: 0 },
+    cooling: { capacityKw: 70, pumpW: 1200 },
+  });
+  const inRowChiller = device({
+    id: 'chiller-40kw-pump',
+    name: 'In-Row Chiller 40kW (500W + 800W Pump)',
+    category: 'chiller',
+    height: { units: 48 },
+    depthMm: 1000,
+    weightKg: 180,
+    power: { typicalW: 500, maxW: 700 },
+    cooling: { capacityKw: 40, pumpW: 800 },
+  });
+  const cduVendorSku: ItemVariant = {
+    id: 'cdu-sku-1500w',
+    name: 'CoolCorp CDU-70',
+    target: 'device',
+    itemId: inRackCdu.id,
+    vendor: 'CoolCorp',
+    model: 'CDU-70-PRO',
+    properties: {},
+    specs: { typicalW: 1500, maxW: 1800 },
+  };
+  const lib = library({
+    racks: [frame48, chillerFrame],
+    devices: [gpuServer, inRackCdu, inRowChiller],
+    variants: [cduVendorSku],
+  });
+
+  it('includes CDU and Chiller pumpW in Rack BOM, Rack BOM Tree, and CSV exports, matching computeRackMetrics', () => {
+    const d = rackDesign({
+      id: 'lgrk',
+      name: 'Liquid GPU Rack',
+      abbr: 'LGRK',
+      templateId: frame48.id,
+      placements: [
+        rackPlacement('srv1', gpuServer.id, 'SRV1', 1),
+        rackPlacement('cdu1', inRackCdu.id, 'CDU1', 9),
+      ],
+    });
+
+    const m = computeRackMetrics(lib, d);
+    expect(m.typicalW).toBe(8500 + 1200);
+    expect(m.coolingCapacityKw).toBe(70);
+
+    const bom = buildRackBom(lib, d);
+    const cduLine = bom.find((l) => l.itemTypeId === inRackCdu.id)!;
+    expect(cduLine).toMatchObject({ category: 'CDU', qty: 1, unitW: 1200 });
+    expect(lineTotalW(cduLine)).toBe(1200);
+    expect(bom.reduce((sum, l) => sum + lineTotalW(l), 0)).toBe(m.typicalW);
+
+    const tree = buildRackBomTree(lib, d)!;
+    const treeCdu = treeLines(tree).find((l) => l.itemTypeId === inRackCdu.id)!;
+    expect(treeCdu.unitW).toBe(1200);
+    expect(lineTotalW(treeCdu)).toBe(1200);
+    expect(bomTreeToCsv(tree)).toContain(
+      '2,In-Rack CDU 70kW (1.2kW Pump),CDU,Generic In-Rack CDU 70kW (1.2kW Pump),1,,1200,1200,CDU1',
+    );
+
+    const chillerRack = rackDesign({
+      id: 'chrk',
+      name: 'Chiller Rack',
+      templateId: chillerFrame.id,
+      placements: [rackPlacement('ch1', inRowChiller.id, 'CH1', 1)],
+    });
+    const chMetrics = computeRackMetrics(lib, chillerRack);
+    expect(chMetrics.typicalW).toBe(1300);
+    expect(chMetrics.maxW).toBe(1500);
+    expect(chMetrics.coolingCapacityKw).toBe(40);
+    expect(buildRackBom(lib, chillerRack).find((l) => l.itemTypeId === inRowChiller.id)).toMatchObject({
+      category: 'Chiller',
+      qty: 1,
+      unitW: 1300,
+    });
+  });
+
+  it('scales cooling capacity and pump power on repeatable CDUs and honors vendor SKU power overrides without double-counting pumpW', () => {
+    const repeated = rackDesign({
+      id: 'lgrk2',
+      name: 'Liquid GPU Rack x2 CDU',
+      templateId: frame48.id,
+      placements: [
+        rackPlacement('srv1', gpuServer.id, 'SRV1', 1),
+        rackPlacement('cdu1', inRackCdu.id, 'CDU1', 9, 2),
+      ],
+    });
+
+    const m = computeRackMetrics(lib, repeated);
+    expect(m.usedUnits).toBe(8 + 8);
+    expect(m.coolingCapacityKw).toBe(140);
+    expect(m.typicalW).toBe(8500 + 2 * 1200);
+
+    const bom = buildRackBom(lib, repeated);
+    const cduLine = bom.find((l) => l.itemTypeId === inRackCdu.id)!;
+    expect(cduLine).toMatchObject({ qty: 2, unitW: 1200 });
+    expect(lineTotalW(cduLine)).toBe(2400);
+    expect(bom.reduce((sum, l) => sum + lineTotalW(l), 0)).toBe(m.typicalW);
+
+    const withSku = { ...repeated, bomItems: { [inRackCdu.id]: cduVendorSku.id } };
+    const skuMetrics = computeRackMetrics(lib, withSku);
+    expect(skuMetrics.coolingCapacityKw).toBe(140);
+    expect(skuMetrics.typicalW).toBe(8500 + 2 * 1500);
+    expect(skuMetrics.maxW).toBe(10200 + 2 * 1800);
+    const skuLine = buildRackBom(lib, withSku).find((l) => l.itemTypeId === inRackCdu.id)!;
+    expect(skuLine).toMatchObject({ vendorModel: 'CoolCorp CDU-70-PRO', qty: 2, unitW: 1500 });
+    expect(lineTotalW(skuLine)).toBe(3000);
   });
 });
