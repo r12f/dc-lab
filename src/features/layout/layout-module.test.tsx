@@ -18,6 +18,7 @@ import * as topoTraceMod from '../../domain/layout/topo-trace';
 import type { Colo, DcLayout } from '../../domain/layout/types';
 import { Library } from '../../domain/library/library';
 import { parseVirtual } from '../../domain/topo/virtual';
+import { usePreferences } from '../../state/preferences';
 import { useTraces } from '../../state/traces';
 import { device, library, portGroup, project, rackDesign, rackFrame } from '../../test/builders';
 import { FakeElement } from '../../test/dom';
@@ -38,6 +39,7 @@ const mountLayoutModule = (options: Parameters<typeof renderModule>[1]) =>
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  usePreferences.getState().resetPanes();
   useTraces.getState().clear();
   useTraces.getState().setHidePass(false);
 });
@@ -2197,5 +2199,43 @@ describe('LayoutModule DC overview colo double-click and trace lifecycle', () =>
     });
     expect(getState().project.layouts[0]!.assignments.map((a) => a.label)).toEqual(['C01-Row1-01', 'C01-Row1-03']);
     expect(getSidebarTraceNames(container)).toEqual(['C01-Row1-01 → C01-Row1-03']);
+  });
+
+  it('opens the DC Layout inspector at 640 px with its own resizable and resettable width', async () => {
+    const layout = newLayout('dc-1', 'DC 1');
+    const { container } = await mountLayoutModule({
+      project: project({ layouts: [layout] }),
+      selected: { layout: layout.id },
+    });
+
+    const moduleEl = container.querySelector('.module')!;
+    expect(Boolean(moduleEl)).toBe(true);
+    expect(moduleEl.style.gridTemplateColumns).toBe('minmax(0, 260px) 0 minmax(240px, 1fr) 0 minmax(0, 640px)');
+
+    const inspectorSplitter = container.queryAll(
+      (el) => el.getAttribute('role') === 'separator' && el.getAttribute('aria-label') === 'Inspector width',
+    )[0]!;
+    expect(Boolean(inspectorSplitter)).toBe(true);
+
+    act(() => {
+      inspectorSplitter.dispatch('pointerdown', { button: 0, clientX: 800, pointerId: 1 });
+    });
+    act(() => {
+      inspectorSplitter.dispatch('pointermove', { clientX: 700, pointerId: 1 });
+    });
+    act(() => {
+      inspectorSplitter.dispatch('pointerup', { clientX: 700, pointerId: 1 });
+    });
+
+    expect(usePreferences.getState().inspectorWidths.layout).toBe(740);
+    expect(usePreferences.getState().panes.inspector).toBe(360);
+    expect(moduleEl.style.gridTemplateColumns).toBe('minmax(0, 260px) 0 minmax(240px, 1fr) 0 minmax(0, 740px)');
+
+    act(() => {
+      inspectorSplitter.dispatch('dblclick', {});
+    });
+
+    expect(usePreferences.getState().inspectorWidths.layout).toBeUndefined();
+    expect(moduleEl.style.gridTemplateColumns).toBe('minmax(0, 260px) 0 minmax(240px, 1fr) 0 minmax(0, 640px)');
   });
 });

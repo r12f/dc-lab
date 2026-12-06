@@ -7,7 +7,7 @@ interface Props {
   sidebar: ReactNode;
   canvas: ReactNode;
   inspector?: ReactNode;
-  /** Module id: lets a module keep its own inspector width (Rack Designer defaults wider for its BOM). */
+  /** Module id: lets a module keep its own inspector width (Rack Designer and DC Layout default wider for their BOMs). */
   module?: string;
 }
 

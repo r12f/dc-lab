@@ -61,7 +61,7 @@ src/
 | `optics` | `Optics & Cables` | `L10` | `OpticsModule` | 3-pane (`ModuleLayout`) |
 | `racks` | `Racks` | `L11` | `RacksModule` | 3-pane (`ModuleLayout`) |
 | `designer` | `Rack Designer` | `L11` | `DesignerModule` | 3-pane (`ModuleLayout`, inspector default `640 px`) |
-| `layout` | `DC Layout` | `L12` | `LayoutModule` | 3-pane (`ModuleLayout`) |
+| `layout` | `DC Layout` | `L12` | `LayoutModule` | 3-pane (`ModuleLayout`, inspector default `640 px`) |
 | `topo` | `Topo Builder` | `L12` | `TopoModule` | Multi-zone (`left-top`, `left-bottom`, collapsible `right` YAML/problems, `canvas`, `bottom`) |
 
 ### Zustand stores and persistence (`src/state/`)
@@ -79,7 +79,7 @@ src/
 | Constant / Type | Value | Meaning |
 |---|---|---|
 | `DEFAULT_PANES` | `{ sidebar: 260, inspector: 360 }` | Default pane widths (`px`). |
-| `DEFAULT_INSPECTOR_WIDTHS` | `{ designer: 640 }` | Per-module inspector override so the Rack Designer BOM fits. |
+| `DEFAULT_INSPECTOR_WIDTHS` | `{ designer: 640, layout: 640 }` | Per-module inspector overrides so Rack Designer and DC Layout BOMs fit. |
 | `PANE_LIMITS` | `{ min: 180, max: 1600 }` | Draggable splitter bounds (`px`); canvas always keeps `minmax(240px, 1fr)`. |
 | `DEFAULT_SIDEBAR_LIST_HEIGHT` | `180` (`min: 60, max: 1200`) | Upper list height (`px`) in split sidebars (above `Device palette` / `Rack palette` / `Traces`). |
 | `RAIL` | `28` (`px`) | Width of a collapsed sidebar or inspector rail. |

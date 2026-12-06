@@ -9,7 +9,7 @@ export interface Preferences {
   /** Pane widths in px, shared by every module. */
   panes: PaneWidths;
   setPaneWidth(pane: keyof PaneWidths, px: number): void;
-  /** Inspector width per module, overriding the shared one (e.g. Rack Designer is wider for its BOM). */
+  /** Inspector width per module, overriding the shared one (Rack Designer and DC Layout are wider for their BOMs). */
   inspectorWidths: Record<string, number>;
   setInspectorWidth(module: string, px: number | undefined): void;
   /** Height (px) of the item list above a sidebar's lower pane (Rack Designer: designs above the palette). */
@@ -35,7 +35,7 @@ export interface PaneWidths {
 
 export const DEFAULT_PANES: PaneWidths = { sidebar: 260, inspector: 360 };
 /** Default inspector width per module where the shared default is too narrow. */
-export const DEFAULT_INSPECTOR_WIDTHS: Record<string, number> = { designer: 640 };
+export const DEFAULT_INSPECTOR_WIDTHS: Record<string, number> = { designer: 640, layout: 640 };
 export const DEFAULT_SIDEBAR_LIST_HEIGHT = 180;
 export const NO_COLLAPSE: PaneCollapse = { sidebar: false, inspector: false, topoCode: false };
 export const LIST_HEIGHT_LIMITS = { min: 60, max: 1200 };
