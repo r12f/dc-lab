@@ -9,8 +9,9 @@
     "preview": "vite preview",
     "lint": "eslint . --max-warnings 0",
     "typecheck": "tsc -b",
+    "check:test-layout": "node scripts/check-test-layout.mjs",
     "test": "vitest run",
-    "check": "npm run lint && npm run typecheck && npm test",
+    "check": "npm run check:test-layout && npm run lint && npm run typecheck && npm test",
     "prepare": "node -e \"if (require('node:fs').existsSync('.git')) try { require('node:child_process').execFileSync('git', ['config', 'core.hooksPath', '.githooks'], { stdio: 'ignore' }); } catch {}\""
   },
   "dependencies": {
