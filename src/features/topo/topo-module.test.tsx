@@ -5,9 +5,17 @@ import { serializeProject } from '../../domain/project/serializer';
 import { estimateTopoBom, linkPickKey, setTopologyBom, unifiedTopoBomToCsv } from '../../domain/topo/bom';
 import { addGroup, addLink, newGroupName, setDcField, setGroupField } from '../../domain/topo/edit';
 import { SAMPLE_TOPOLOGY } from '../../domain/topo/sample';
-import { parseVirtual, setTopologyView, topologyBom, topologyName, topologyView, setTopologyName, type Topology } from '../../domain/topo/virtual';
+import {
+  parseVirtual,
+  setTopologyName,
+  setTopologyView,
+  topologyBom,
+  topologyName,
+  topologyView,
+  type Topology,
+} from '../../domain/topo/virtual';
 import { device, library, portGroup, project, rackDesign } from '../../test/builders';
-import type { FakeElement } from '../../test/dom';
+import { FakeElement } from '../../test/dom';
 import { click, clickButton, findButtonByText, renderModule, setInputValue, setSelectValue } from '../../test/ui';
 import { TopoModule, BOM_HEIGHT_DEFAULT, BOM_HEIGHT_MAX, BOM_HEIGHT_MIN, CODE_WIDTH_DEFAULT, CODE_WIDTH_MAX, CODE_WIDTH_MIN, TopoDiagramPane, applyGeneratedLayoutToStore, clampBomHeight, clampCodeWidth } from './topo-module';
 import { DEVICE_TEMPLATES } from '../../domain/device/templates';
@@ -389,6 +397,256 @@ describe('TopoModule source sync, deleted group cleanup, and validation gates', 
     expect(view.container.textContent).toContain('link: map requires from.key and to.key');
     const genBtn = view.container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent === 'Generate Layout')[0]!;
     expect(genBtn.disabled).toBe(true);
+  });
+
+  it('selects/toggles group headers and collapsed boxes at low zoom across 1-4px jitter without moving boxes, dirtying, or pushing undo', async () => {
+    const view = await renderModule(<TopoModule />, {
+      project: project({
+        name: 'Fabric Topo',
+        topologies: [{ id: 'topology', source: SAMPLE_TOPOLOGY }],
+      }),
+      tab: 'topo',
+      selected: { topo: 'topology' },
+    });
+    const { doc, container, getState } = view;
+
+    const savedSnapshot = getState().project;
+    act(() => {
+      getState().bindFile({ name: 'fabric-topo.dclab.json' }, savedSnapshot);
+    });
+    const baselinePastLen = getState().past.length;
+    const isDirty = () => getState().project !== getState().savedProject;
+
+    const zoomBtn = container.queryAll(
+      (el) => el.tagName === 'BUTTON' && el.getAttribute('aria-label') === 'Reset zoom',
+    )[0]!;
+    expect(zoomBtn.textContent).toBe('39%');
+
+    const findGroupBox = (groupName: string): FakeElement => {
+      const drawing = container.queryAll((el) => el.tagName === 'svg' && el.classList.contains('drawing'))[0]!;
+      const hit = drawing.childNodes.find(
+        (c): c is FakeElement =>
+          c instanceof FakeElement &&
+          c.tagName === 'g' &&
+          c.childNodes.some(
+            (t) => t instanceof FakeElement && t.tagName === 'text' && t.textContent.startsWith(`${groupName} · `),
+          ),
+      );
+      expect(hit).toBeDefined();
+      return hit!;
+    };
+
+    const findDragRect = (boxG: FakeElement): FakeElement =>
+      boxG.childNodes.find(
+        (c): c is FakeElement => c instanceof FakeElement && c.tagName === 'rect' && c.textContent.includes('Drag to move'),
+      )!;
+
+    const findCollapseToggle = (boxG: FakeElement): FakeElement =>
+      boxG.childNodes.find(
+        (c): c is FakeElement =>
+          c instanceof FakeElement &&
+          c.tagName === 'g' &&
+          (c.textContent.includes('Collapse') || c.textContent.includes('Expand')),
+      )!;
+
+    const hasResetBoxPositionsInGroupsMenu = (): boolean => {
+      const groupsBtn = container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent === 'Groups ▾')[0]!;
+      click(groupsBtn);
+      const present =
+        container.queryAll((el) => el.tagName === 'BUTTON' && el.textContent === 'Reset box positions').length > 0;
+      click(groupsBtn);
+      return present;
+    };
+
+    const isInspectorShowingGroup = (groupName: string): boolean =>
+      container.queryAll(
+        (el) => el.tagName === 'BUTTON' && el.getAttribute('title') === `Delete group ${groupName}`,
+      ).length === 1;
+
+    const isInspectorShowingDcSpec = (): boolean =>
+      container.queryAll((el) => el.tagName === 'H3' && el.textContent === 'DC spec').length === 1;
+
+    const clickHeaderWithJitter = (
+      groupName: string,
+      x0: number,
+      y0: number,
+      x1: number,
+      y1: number,
+      pointerId = 1,
+    ) => {
+      act(() => {
+        const dragRect = findDragRect(findGroupBox(groupName));
+        dragRect.dispatch('pointerdown', { button: 0, pointerId, clientX: x0, clientY: y0 });
+        doc.defaultView.dispatch('pointermove', { buttons: 1, pointerId, clientX: x1, clientY: y1 });
+        doc.defaultView.dispatch('pointerup', { button: 0, pointerId, clientX: x1, clientY: y1 });
+        dragRect.dispatch('click', { bubbles: true, button: 0, clientX: x1, clientY: y1 });
+      });
+    };
+
+    const t0InitialTransform = findGroupBox('t0').getAttribute('transform');
+    expect(isDirty()).toBe(false);
+    expect(isInspectorShowingDcSpec()).toBe(true);
+    expect(hasResetBoxPositionsInGroupsMenu()).toBe(false);
+
+    clickHeaderWithJitter('t0', 860, 303, 861, 303, 11);
+    expect(isInspectorShowingGroup('t0')).toBe(true);
+    expect(findGroupBox('t0').getAttribute('transform')).toBe(t0InitialTransform);
+    expect(findGroupBox('t0').getAttribute('opacity')).toBe('1');
+    expect(getState().project).toBe(savedSnapshot);
+    expect(topologyView(getState().project.topologies[0]!.source)).toBeUndefined();
+    expect(isDirty()).toBe(false);
+    expect(getState().past).toHaveLength(baselinePastLen);
+    expect(hasResetBoxPositionsInGroupsMenu()).toBe(false);
+
+    clickHeaderWithJitter('t0', 860, 303, 860, 304, 12);
+    expect(isInspectorShowingGroup('t0')).toBe(false);
+    expect(isInspectorShowingDcSpec()).toBe(true);
+    expect(getState().project).toBe(savedSnapshot);
+
+    clickHeaderWithJitter('t0', 860, 303, 864, 303, 13);
+    expect(isInspectorShowingGroup('t0')).toBe(true);
+    expect(findGroupBox('t0').getAttribute('transform')).toBe(t0InitialTransform);
+    expect(isDirty()).toBe(false);
+
+    click(findCollapseToggle(findGroupBox('t1')));
+    expect(findGroupBox('t1').textContent).toContain('▸');
+    expect(zoomBtn.textContent).toBe('39%');
+    act(() => {
+      const paperRect = container
+        .queryAll((el) => el.tagName === 'svg' && el.classList.contains('drawing'))[0]!
+        .childNodes.find((c): c is FakeElement => c instanceof FakeElement && c.tagName === 'rect')!;
+      paperRect.click();
+    });
+    expect(isInspectorShowingDcSpec()).toBe(true);
+
+    const collapsedT1Saved = getState().project;
+    expect(topologyView(collapsedT1Saved.topologies[0]!.source)).toEqual({ collapsed: ['t1'] });
+    act(() => {
+      getState().bindFile({ name: 'fabric-topo.dclab.json' }, collapsedT1Saved);
+    });
+    const collapsedT1PastLen = getState().past.length;
+    const collapsedT1Transform = findGroupBox('t1').getAttribute('transform');
+
+    clickHeaderWithJitter('t1', 880, 210, 881, 210, 14);
+    expect(isInspectorShowingGroup('t1')).toBe(true);
+    expect(findGroupBox('t1').getAttribute('transform')).toBe(collapsedT1Transform);
+    expect(getState().project).toBe(collapsedT1Saved);
+    expect(getState().past).toHaveLength(collapsedT1PastLen);
+
+    clickHeaderWithJitter('t1', 880, 210, 884, 210, 15);
+    expect(isInspectorShowingDcSpec()).toBe(true);
+    expect(getState().project).toBe(collapsedT1Saved);
+
+    click(findCollapseToggle(findGroupBox('t0')));
+    expect(findGroupBox('t0').textContent).toContain('▸');
+    while (zoomBtn.textContent !== '25%') {
+      clickButton(container, (el) => el.getAttribute('aria-label') === 'Zoom out');
+    }
+
+    const collapsedSavedSnapshot = getState().project;
+    expect(topologyView(collapsedSavedSnapshot.topologies[0]!.source)).toEqual({ collapsed: ['t1', 't0'] });
+    act(() => {
+      getState().bindFile({ name: 'fabric-topo.dclab.json' }, collapsedSavedSnapshot);
+    });
+    const collapsedPastLen = getState().past.length;
+    const collapsedTransform = findGroupBox('t0').getAttribute('transform');
+
+    clickHeaderWithJitter('t0', 880, 310, 881, 310, 16);
+    expect(isInspectorShowingGroup('t0')).toBe(true);
+    expect(getState().project).toBe(collapsedSavedSnapshot);
+    expect(topologyView(JSON.parse(serializeProject(getState().project)).topologies[0].source)).toEqual({
+      collapsed: ['t1', 't0'],
+    });
+
+    act(() => {
+      const dragRect = findDragRect(findGroupBox('t0'));
+      dragRect.dispatch('pointerdown', { button: 0, pointerId: 17, clientX: 880, clientY: 310 });
+      doc.defaultView.dispatch('pointermove', { buttons: 1, pointerId: 17, clientX: 930, clientY: 310 });
+    });
+    expect(findGroupBox('t0').getAttribute('opacity')).toBe('0.85');
+    expect(findGroupBox('t0').getAttribute('transform')).not.toBe(collapsedTransform);
+
+    act(() => {
+      const dragRect = findDragRect(findGroupBox('t0'));
+      doc.defaultView.dispatch('pointermove', { buttons: 1, pointerId: 17, clientX: 880, clientY: 310 });
+      doc.defaultView.dispatch('pointerup', { button: 0, pointerId: 17, clientX: 880, clientY: 310 });
+      dragRect.dispatch('click', { bubbles: true, button: 0, clientX: 880, clientY: 310 });
+    });
+    expect(findGroupBox('t0').getAttribute('opacity')).toBe('1');
+    expect(findGroupBox('t0').getAttribute('transform')).toBe(collapsedTransform);
+    expect(isInspectorShowingGroup('t0')).toBe(true);
+    expect(getState().project).toBe(collapsedSavedSnapshot);
+    expect(getState().past).toHaveLength(collapsedPastLen);
+
+    act(() => {
+      const dragRect = findDragRect(findGroupBox('t0'));
+      dragRect.dispatch('pointerdown', { button: 0, pointerId: 18, clientX: 880, clientY: 310 });
+      doc.defaultView.dispatch('pointermove', { buttons: 1, pointerId: 18, clientX: 940, clientY: 340 });
+    });
+    expect(findGroupBox('t0').getAttribute('opacity')).toBe('0.85');
+    act(() => {
+      doc.defaultView.dispatch('pointercancel', { pointerId: 18 });
+    });
+    expect(findGroupBox('t0').getAttribute('opacity')).toBe('1');
+    expect(getState().project).toBe(collapsedSavedSnapshot);
+
+    act(() => {
+      const dragRect = findDragRect(findGroupBox('t0'));
+      dragRect.dispatch('pointerdown', { button: 0, pointerId: 19, clientX: 880, clientY: 310 });
+      doc.defaultView.dispatch('pointermove', { buttons: 1, pointerId: 19, clientX: 930, clientY: 335 });
+      doc.defaultView.dispatch('pointerup', { button: 0, pointerId: 19, clientX: 930, clientY: 335 });
+      dragRect.dispatch('click', { bubbles: true, button: 0, clientX: 930, clientY: 335 });
+    });
+    expect(isInspectorShowingGroup('t0')).toBe(true);
+    expect(topologyView(getState().project.topologies[0]!.source)).toEqual({
+      collapsed: ['t1', 't0'],
+      offsets: { t0: { dx: 200, dy: 100 } },
+    });
+    expect(isDirty()).toBe(true);
+    expect(getState().past).toHaveLength(collapsedPastLen + 1);
+
+    act(() => {
+      getState().undo();
+    });
+    expect(getState().project).toBe(collapsedSavedSnapshot);
+    expect(isDirty()).toBe(false);
+
+    act(() => {
+      const dragRect = findDragRect(findGroupBox('t2'));
+      dragRect.dispatch('pointerdown', { button: 0, pointerId: 20, clientX: 500, clientY: 100 });
+      doc.defaultView.dispatch('pointermove', { buttons: 1, pointerId: 20, clientX: 500, clientY: 40 });
+      doc.defaultView.dispatch('pointerup', { button: 0, pointerId: 20, clientX: 500, clientY: 40 });
+    });
+    expect(topologyView(getState().project.topologies[0]!.source)).toEqual({
+      collapsed: ['t1', 't0'],
+      offsets: { t2: { dx: 0, dy: -20 } },
+    });
+    const wallSavedSnapshot = getState().project;
+    act(() => {
+      getState().bindFile({ name: 'fabric-topo.dclab.json' }, wallSavedSnapshot);
+    });
+    const wallPastLen = getState().past.length;
+
+    act(() => {
+      const dragRect = findDragRect(findGroupBox('t2'));
+      dragRect.dispatch('pointerdown', { button: 0, pointerId: 21, clientX: 500, clientY: 100 });
+      doc.defaultView.dispatch('pointermove', { buttons: 1, pointerId: 21, clientX: 500, clientY: 30 });
+      doc.defaultView.dispatch('pointerup', { button: 0, pointerId: 21, clientX: 500, clientY: 30 });
+    });
+    expect(getState().project).toBe(wallSavedSnapshot);
+    expect(isDirty()).toBe(false);
+    expect(getState().past).toHaveLength(wallPastLen);
+
+    act(() => {
+      const dragRect = findDragRect(findGroupBox('t2'));
+      dragRect.dispatch('pointerdown', { button: 0, pointerId: 22, clientX: 500, clientY: 100 });
+      doc.defaultView.dispatch('pointermove', { buttons: 1, pointerId: 22, clientX: 500, clientY: 125 });
+      doc.defaultView.dispatch('pointerup', { button: 0, pointerId: 22, clientX: 500, clientY: 125 });
+    });
+    expect(topologyView(getState().project.topologies[0]!.source)).toEqual({
+      collapsed: ['t1', 't0'],
+      offsets: { t2: { dx: 0, dy: 80 } },
+    });
   });
 });
 

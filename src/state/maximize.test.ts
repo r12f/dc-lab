@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { useMaximize } from '../../state/maximize';
+import { useMaximize } from './maximize';
 
-describe('canvas maximize', () => {
-  it('starts restored and toggles', () => {
+describe('useMaximize', () => {
+  it('starts restored and toggles maximized state', () => {
     expect(useMaximize.getState().maximized).toBe(false);
     useMaximize.getState().setMaximized(true);
     expect(useMaximize.getState().maximized).toBe(true);

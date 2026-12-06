@@ -578,4 +578,34 @@ describe('Port: any in-rack cable deduction from port-attached cables and active
     });
     expect(buildRackBom(lib, nonInterfering).find((l) => l.key === 'portcable:aec-800g')?.qty).toBe(8);
   });
+
+  it('counts two MPO-12 trunks per port for a 2xDR4 module in portItemCounts', () => {
+    const sw = device({
+      id: 'sw-osfp',
+      ports: [
+        portGroup({
+          id: 'osfp',
+          formFactor: 'OSFP',
+          count: 8,
+          speedGbps: 800,
+          lanes: 8,
+          heatSink: 'IHS',
+          breakoutModes: ['2x400G'],
+        }),
+      ],
+      breakoutProfiles: [
+        { id: 'default', name: 'Default', groupDefaults: {}, overrides: {} },
+        { id: 'all-2x400g', name: 'All 2x400G', groupDefaults: { osfp: { mode: '2x400G', reach: '2xDR4' } }, overrides: {} },
+      ],
+    });
+    const lib = library({ devices: [sw] });
+    const placement = {
+      ...newPlacement('p', sw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+      breakoutProfileId: 'all-2x400g',
+      groupSettings: { osfp: { cableId: 'mpo12-smf' } },
+    };
+    const counts = portItemCounts(lib, sw, placement);
+    expect(counts.optics.get('osfp-800g-2xdr4-ihs')).toBe(8);
+    expect(counts.cables.get('mpo12-smf')).toBe(16);
+  });
 });

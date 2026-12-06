@@ -1,16 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { MODULES } from '../../app/modules';
+import { MODULES } from '../app/modules';
 
 const rawRepoFiles = import.meta.glob(
-  ['../../../README.md', '../../../spec/**/*.md', '../../../AGENT.md', '../../**/*.{ts,tsx}', '../../../src/styles/*.css'],
+  ['../../README.md', '../../spec/**/*.md', '../../AGENT.md', '../**/*.{ts,tsx}', '../../src/styles/*.css'],
   { query: '?raw', import: 'default', eager: true },
 ) as Record<string, string>;
 
-/** Normalize Vite glob keys (`../../../spec/app/ui-map.md` or `../../app/top-bar.tsx`) to repo-relative paths (`spec/app/ui-map.md`, `src/app/top-bar.tsx`). */
 const REPO_FILES = new Map<string, string>(
   Object.entries(rawRepoFiles).map(([k, content]) => {
-    if (k.startsWith('../../../')) return [k.slice('../../../'.length), content];
-    if (k.startsWith('../../')) return [`src/${k.slice('../../'.length)}`, content];
+    if (k.startsWith('../../')) return [k.slice('../../'.length), content];
+    if (k.startsWith('../')) return [`src/${k.slice('../'.length)}`, content];
     return [k, content];
   }),
 );
@@ -62,9 +61,9 @@ const MODULE_ALIASES: Readonly<Record<string, string>> = {
 function expectedTwoSegmentDefault(shorthand: string): string | undefined {
   const parts = shorthand.trim().toLowerCase().split('.');
   if (parts.length !== 2) return undefined;
-  const mod = MODULE_ALIASES[parts[0]];
+  const mod = MODULE_ALIASES[parts[0]!];
   if (!mod) return undefined;
-  const zone = parts[1];
+  const zone = parts[1]!;
   if (['左栏', '左侧栏', 'sidebar', 'left'].includes(zone) && mod !== 'topo') {
     return `${mod}.left.tree`;
   }
@@ -105,7 +104,7 @@ export interface CheatSheetRow {
 }
 
 function extractBackticks(cell: string): string[] {
-  return [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+  return [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1]!);
 }
 
 function parseSingleBacktickCell(cell: string, columnLabel: string, lineNumber: number): string {
@@ -115,7 +114,7 @@ function parseSingleBacktickCell(cell: string, columnLabel: string, lineNumber: 
       `Malformed ${columnLabel} cell at line ${lineNumber}: expected a single backticked token, got "${cell}"`,
     );
   }
-  return match[1];
+  return match[1]!;
 }
 
 function isSeparatorRow(cells: readonly string[]): boolean {
@@ -129,7 +128,6 @@ function splitMarkdownRow(line: string): string[] {
   return withoutTrailing.split('|').map((c) => c.trim());
 }
 
-/** Parse Section 4 ("Master Canonical Path Table") rows from `spec/app/ui-map.md`. */
 export function parseMasterCanonicalTable(markdown: string): UiMapRow[] {
   const lines = markdown.split(/\r?\n/);
   const headingIdx = lines.findIndex((l) => /^##\s+4\.\s+Master Canonical Path Table\b/.test(l));
@@ -142,7 +140,7 @@ export function parseMasterCanonicalTable(markdown: string): UiMapRow[] {
 
   for (let i = headingIdx + 1; i < lines.length; i += 1) {
     const lineNo = i + 1;
-    const line = lines[i].trim();
+    const line = lines[i]!.trim();
     if (line.startsWith('## ')) break;
     if (!line.startsWith('|')) {
       if (inTable) break;
@@ -161,12 +159,12 @@ export function parseMasterCanonicalTable(markdown: string): UiMapRow[] {
     }
     inTable = true;
 
-    const canonicalPath = parseSingleBacktickCell(cells[0], 'Canonical Path', lineNo);
-    const shorthands = extractBackticks(cells[1]);
-    const componentFiles = extractBackticks(cells[2]);
+    const canonicalPath = parseSingleBacktickCell(cells[0]!, 'Canonical Path', lineNo);
+    const shorthands = extractBackticks(cells[1]!);
+    const componentFiles = extractBackticks(cells[2]!);
     const primaryComponentFile = componentFiles[0] ?? '';
-    const domAnchorRaw = cells[3];
-    const hookSnippets = extractBackticks(cells[3]);
+    const domAnchorRaw = cells[3]!;
+    const hookSnippets = extractBackticks(cells[3]!);
 
     rows.push({
       lineNumber: lineNo,
@@ -176,14 +174,13 @@ export function parseMasterCanonicalTable(markdown: string): UiMapRow[] {
       componentFiles,
       domAnchorRaw,
       hookSnippets,
-      description: cells[4],
+      description: cells[4]!,
     });
   }
 
   return rows;
 }
 
-/** Parse Section 3.3 ("Quick Translation Cheat-Sheet") rows from `spec/app/ui-map.md`. */
 export function parseCheatSheetTable(markdown: string): CheatSheetRow[] {
   const lines = markdown.split(/\r?\n/);
   const headingIdx = lines.findIndex((l) => /^###\s+3\.3\s+Quick Translation Cheat-Sheet\b/.test(l));
@@ -195,7 +192,7 @@ export function parseCheatSheetTable(markdown: string): CheatSheetRow[] {
   let inTable = false;
   for (let i = headingIdx + 1; i < lines.length; i += 1) {
     const lineNo = i + 1;
-    const line = lines[i].trim();
+    const line = lines[i]!.trim();
     if (line.startsWith('## ') || line.startsWith('### ')) break;
     if (!line.startsWith('|')) {
       if (inTable) break;
@@ -205,7 +202,7 @@ export function parseCheatSheetTable(markdown: string): CheatSheetRow[] {
     if (cells.length !== 3) {
       throw new Error(`Malformed Quick Translation Cheat-Sheet row at line ${lineNo}: expected 3 columns, got ${cells.length}`);
     }
-    if (!inTable && cells[0].startsWith('Chat Shorthand')) {
+    if (!inTable && cells[0]!.startsWith('Chat Shorthand')) {
       inTable = true;
       continue;
     }
@@ -214,22 +211,21 @@ export function parseCheatSheetTable(markdown: string): CheatSheetRow[] {
     }
     inTable = true;
 
-    const shorthands = extractBackticks(cells[0]);
+    const shorthands = extractBackticks(cells[0]!);
     if (shorthands.length === 0) {
       throw new Error(`Malformed Quick Translation Cheat-Sheet row at line ${lineNo}: missing backticked shorthand(s)`);
     }
-    const canonicalPath = parseSingleBacktickCell(cells[1], 'Canonical Path', lineNo);
+    const canonicalPath = parseSingleBacktickCell(cells[1]!, 'Canonical Path', lineNo);
     rows.push({
       lineNumber: lineNo,
       shorthands,
       canonicalPath,
-      targetDescription: cells[2],
+      targetDescription: cells[2]!,
     });
   }
   return rows;
 }
 
-/** Parse Section 3.3 ("Quick Translation Cheat-Sheet") target canonical paths. */
 export function parseCheatSheetCanonicalPaths(markdown: string): string[] {
   return parseCheatSheetTable(markdown).map((r) => r.canonicalPath);
 }
@@ -297,11 +293,10 @@ export function validateUiMapRows(
   for (const row of rows) {
     const loc = `line ${row.lineNumber} (${row.canonicalPath})`;
 
-    // 1. Uniform canonical path style & <= 3 segments
     if (!CANONICAL_PATH_RE.test(row.canonicalPath)) {
       errors.push(`${loc}: canonical path "${row.canonicalPath}" does not match ${CANONICAL_PATH_RE}`);
     } else {
-      const [scope, zone] = row.canonicalPath.split('.');
+      const [scope, zone] = row.canonicalPath.split('.') as [string, string];
       coveredScopes.add(scope);
       const allowedZones = ALLOWED_ZONES[scope] ?? [];
       if (!allowedZones.includes(zone)) {
@@ -309,7 +304,6 @@ export function validateUiMapRows(
       }
     }
 
-    // 2. Unique canonical path expression
     const prevLine = seenPaths.get(row.canonicalPath);
     if (prevLine !== undefined) {
       errors.push(`${loc}: duplicate canonical path "${row.canonicalPath}" (first seen at line ${prevLine})`);
@@ -317,7 +311,6 @@ export function validateUiMapRows(
       seenPaths.set(row.canonicalPath, row.lineNumber);
     }
 
-    // 3. Disjoint chat shorthands across rows & 2-segment default consistency
     if (row.shorthands.length === 0) {
       errors.push(`${loc}: missing backticked chat shorthand example(s)`);
     }
@@ -334,7 +327,6 @@ export function validateUiMapRows(
       }
     }
 
-    // 4. Valid src/... component files + unique (primaryComponentFile, normalized hookSnippets) target pair
     if (!row.primaryComponentFile || row.componentFiles.length === 0) {
       errors.push(`${loc}: missing src/... component file`);
       continue;
@@ -363,26 +355,21 @@ export function validateUiMapRows(
       seenTargets.set(targetKey, row.canonicalPath);
     }
 
-    // 5. Zero drift: every backticked hook snippet must exist verbatim in at least one referenced src/... file of the row
     const existingFiles = row.componentFiles.filter((rel) => rel.startsWith('src/') && fileExists(rel));
     if (existingFiles.length > 0) {
       const contents = existingFiles.map((rel) => readSource(rel));
       for (const snippet of row.hookSnippets) {
         if (!contents.some((srcContent) => srcContent.includes(snippet))) {
-          errors.push(
-            `${loc}: hook snippet \`${snippet}\` not found in [${existingFiles.join(', ')}]`,
-          );
+          errors.push(`${loc}: hook snippet \`${snippet}\` not found in [${existingFiles.join(', ')}]`);
         }
       }
     }
 
-    // 6. Bilingual description check (contains both ASCII letters and CJK characters)
     if (!/[A-Za-z]/.test(row.description) || !/[\u4e00-\u9fff]/.test(row.description)) {
       errors.push(`${loc}: UI Element description must be bilingual (English + 中文)`);
     }
   }
 
-  // 7. Every module registered in src/app/modules.ts must be covered
   for (const modId of moduleIds) {
     if (!coveredScopes.has(modId)) {
       errors.push(`Module "${modId}" from src/app/modules.ts has no canonical paths in spec/app/ui-map.md`);
@@ -404,7 +391,6 @@ describe('spec/app/ui-map.md canonical path bijection, module coverage, and sour
     expect(validateUiMapRows(rows)).toEqual([]);
     expect(rows.length).toBeGreaterThanOrEqual(60);
 
-    // Spot-check key canonical paths across shell and all 6 modules
     const paths = new Set(rows.map((r) => r.canonicalPath));
     for (const expected of [
       'shell.topbar.brand',
@@ -448,7 +434,6 @@ describe('spec/app/ui-map.md canonical path bijection, module coverage, and sour
     expect(cheatRows.length).toBeGreaterThanOrEqual(10);
     expect(validateCheatSheetRows(cheatRows, rows)).toEqual([]);
 
-    // Both wireframes (shell.topbar + 3-pane and topo multi-zone) appear with Chinese + canonical labels
     expect(markdown).toContain('shell.topbar (顶栏)');
     expect(markdown).toContain('<mod>.left (左栏)');
     expect(markdown).toContain('<mod>.canvas (画布)');
@@ -468,57 +453,68 @@ describe('spec/app/ui-map.md canonical path bijection, module coverage, and sour
   });
 
   it('rejects malformed table rows, multi-token canonical cells, duplicate hook sets, and ambiguous 2-segment shorthands', () => {
-    // 1. Short/malformed rows in Section 4 and Section 3.3 tables must throw instead of being silently skipped
     expect(() =>
-      parseMasterCanonicalTable([
-        '## 4. Master Canonical Path Table',
-        '| Canonical Path | Chat Shorthands | Source Component | DOM / Section Hook | UI Element |',
-        '|---|---|---|---|---|',
-        '| `shell.topbar.brand` | only-three-columns | `src/app/top-bar.tsx` |',
-      ].join('\n')),
+      parseMasterCanonicalTable(
+        [
+          '## 4. Master Canonical Path Table',
+          '| Canonical Path | Chat Shorthands | Source Component | DOM / Section Hook | UI Element |',
+          '|---|---|---|---|---|',
+          '| `shell.topbar.brand` | only-three-columns | `src/app/top-bar.tsx` |',
+        ].join('\n'),
+      ),
     ).toThrow(/expected 5 columns/);
 
     expect(() =>
-      parseCheatSheetTable([
-        '### 3.3 Quick Translation Cheat-Sheet',
-        '| Chat Shorthand | Canonical Path | Target UI Element |',
-        '|---|---|---|',
-        '| `topbar.tabs` | missing-third-column |',
-      ].join('\n')),
+      parseCheatSheetTable(
+        [
+          '### 3.3 Quick Translation Cheat-Sheet',
+          '| Chat Shorthand | Canonical Path | Target UI Element |',
+          '|---|---|---|',
+          '| `topbar.tabs` | missing-third-column |',
+        ].join('\n'),
+      ),
     ).toThrow(/expected 3 columns/);
 
-    // 2. Multi-token canonical cell or unbackticked canonical cell must throw
     expect(() =>
-      parseMasterCanonicalTable([
-        '## 4. Master Canonical Path Table',
-        '| Canonical Path | Chat Shorthands | Source Component | DOM / Section Hook | UI Element |',
-        '|---|---|---|---|---|',
-        '| `topo.right.yaml` / `topo.code.yaml` | `topo.代码栏` | `src/features/topo/topo-editor.tsx` | `topo-code` | YAML / 源码 |',
-      ].join('\n')),
+      parseMasterCanonicalTable(
+        [
+          '## 4. Master Canonical Path Table',
+          '| Canonical Path | Chat Shorthands | Source Component | DOM / Section Hook | UI Element |',
+          '|---|---|---|---|---|',
+          '| `topo.right.yaml` / `topo.code.yaml` | `topo.代码栏` | `src/features/topo/topo-editor.tsx` | `topo-code` | YAML / 源码 |',
+        ].join('\n'),
+      ),
     ).toThrow(/single backticked token/);
 
     expect(() =>
-      parseCheatSheetTable([
-        '### 3.3 Quick Translation Cheat-Sheet',
-        '| Chat Shorthand | Canonical Path | Target UI Element |',
-        '|---|---|---|',
-        '| `topo.代码栏` | `topo.right.yaml` / `topo.code.yaml` | YAML editor |',
-      ].join('\n')),
+      parseCheatSheetTable(
+        [
+          '### 3.3 Quick Translation Cheat-Sheet',
+          '| Chat Shorthand | Canonical Path | Target UI Element |',
+          '|---|---|---|',
+          '| `topo.代码栏` | `topo.right.yaml` / `topo.code.yaml` | YAML editor |',
+        ].join('\n'),
+      ),
     ).toThrow(/single backticked token/);
 
-    // 3. Ambiguous 2-segment shorthand violating `<mod>.工具栏 -> <mod>.canvas.toolbar` default
     expect(
       validateCheatSheetRows(
-        [{ lineNumber: 140, shorthands: ['配柜.工具栏'], canonicalPath: 'designer.canvas.actions', targetDescription: 'Actions' }],
+        [
+          {
+            lineNumber: 140,
+            shorthands: ['配柜.工具栏'],
+            canonicalPath: 'designer.canvas.actions',
+            targetDescription: 'Actions',
+          },
+        ],
         rows,
       ).some((e) => e.includes('must resolve to default "designer.canvas.toolbar"')),
     ).toBe(true);
   });
 
   it('catches malformed paths, >3 segments, invalid zones, duplicate hookSnippets with different prose, missing files, drifted hooks, and missing modules', () => {
-    const validRow: UiMapRow = rows[0];
+    const validRow: UiMapRow = rows[0]!;
 
-    // 4-segment path and underscore slug
     expect(
       validateUiMapRows([{ ...validRow, canonicalPath: 'devices.right.general.name' }], { moduleIds: ['shell'] })[0],
     ).toContain('does not match');
@@ -526,23 +522,16 @@ describe('spec/app/ui-map.md canonical path bijection, module coverage, and sour
       validateUiMapRows([{ ...validRow, canonicalPath: 'devices.right.port_groups' }], { moduleIds: ['shell'] })[0],
     ).toContain('does not match');
 
-    // Disallowed Level-2 zone for a 3-pane module
     expect(
       validateUiMapRows([{ ...validRow, canonicalPath: 'devices.bottom.tabs' }], { moduleIds: ['devices'] })[0],
     ).toContain('zone "bottom" is not allowed for scope "devices"');
 
-    // Duplicate canonical path
     expect(
-      validateUiMapRows(
-        [
-          validRow,
-          { ...rows[1], canonicalPath: validRow.canonicalPath },
-        ],
-        { moduleIds: [] },
-      ).some((e) => e.includes('duplicate canonical path')),
+      validateUiMapRows([validRow, { ...rows[1]!, canonicalPath: validRow.canonicalPath }], { moduleIds: [] }).some(
+        (e) => e.includes('duplicate canonical path'),
+      ),
     ).toBe(true);
 
-    // Duplicate (primaryComponentFile, hookSnippets) pair with different parenthetical prose notes
     expect(
       validateUiMapRows(
         [
@@ -564,7 +553,6 @@ describe('spec/app/ui-map.md canonical path bijection, module coverage, and sour
       ).some((e) => e.includes('duplicate (componentFile, hookSnippets) target')),
     ).toBe(true);
 
-    // Missing component file on disk
     expect(
       validateUiMapRows(
         [
@@ -578,7 +566,6 @@ describe('spec/app/ui-map.md canonical path bijection, module coverage, and sour
       ).some((e) => e.includes('does not exist on disk')),
     ).toBe(true);
 
-    // Drifted DOM hook snippet not found in target file
     expect(
       validateUiMapRows(
         [
@@ -592,7 +579,6 @@ describe('spec/app/ui-map.md canonical path bijection, module coverage, and sour
       ).some((e) => e.includes('not found in')),
     ).toBe(true);
 
-    // Uncovered module in MODULES
     expect(
       validateUiMapRows([validRow], { moduleIds: ['new-future-module'] }).some((e) =>
         e.includes('Module "new-future-module"'),
