@@ -10,9 +10,10 @@ import { clickButton, findByLabel, renderModule, setInputValue } from '../test/u
 import { DesignerModule } from '../features/designer/designer-module';
 import { DevicesModule } from '../features/devices/devices-module';
 import { OpticsModule } from '../features/optics/optics-module';
+import { CustomPropertiesSection } from '../features/properties/custom-properties-section';
 import { RacksModule } from '../features/racks/racks-module';
 
-function typeDigitsAndBlur(input: FakeElement, digits: string, opts: { clearFirst?: boolean } = {}): void {
+function typeAndBlur(input: FakeElement, text: string, opts: { clearFirst?: boolean } = {}): void {
   act(() => {
     input.focus();
   });
@@ -20,7 +21,7 @@ function typeDigitsAndBlur(input: FakeElement, digits: string, opts: { clearFirs
     setInputValue(input, '');
   }
   let buf = '';
-  for (const ch of digits) {
+  for (const ch of text) {
     buf += ch;
     setInputValue(input, buf);
   }
@@ -112,7 +113,7 @@ describe('structural count fields preserve cabling across intermediate typed dig
 
     const countInput = findByLabel(view.container, 'Count', 'input', { exact: true })!;
     expect(countInput).toBeDefined();
-    typeDigitsAndBlur(countInput, '36');
+    typeAndBlur(countInput, '36');
 
     expect(view.getState().project.devices[0]!.ports[0]!.count).toBe(36);
     expect(view.getState().project.devices[0]!.breakoutProfiles[0]!.overrides['data/12']).toEqual({ mode: '2x400G' });
@@ -124,7 +125,7 @@ describe('structural count fields preserve cabling across intermediate typed dig
 
     const psuInput = findByLabel(view.container, 'PSUs', 'input', { exact: true })!;
     expect(psuInput).toBeDefined();
-    typeDigitsAndBlur(psuInput, '4', { clearFirst: true });
+    typeAndBlur(psuInput, '4', { clearFirst: true });
 
     expect(view.getState().project.devices[0]!.psus?.count).toBe(4);
     expect(view.getState().project.rackDesigns[0]!.cables.map((c) => c.id)).toEqual([
@@ -133,7 +134,7 @@ describe('structural count fields preserve cabling across intermediate typed dig
       'c-psu-2',
     ]);
 
-    typeDigitsAndBlur(countInput, '8');
+    typeAndBlur(countInput, '8');
     expect(view.getState().project.devices[0]!.ports[0]!.count).toBe(8);
     expect(view.getState().project.rackDesigns[0]!.cables.map((c) => c.id)).toEqual(['c-data-6', 'c-psu-2']);
   });
@@ -200,16 +201,16 @@ describe('structural count fields preserve cabling across intermediate typed dig
 
     const repeatInput = findByLabel(view.container, 'Repeat', 'input')!;
     expect(repeatInput).toBeDefined();
-    typeDigitsAndBlur(repeatInput, '12');
+    typeAndBlur(repeatInput, '12');
 
     expect(view.getState().project.rackDesigns[0]!.placements.find((p) => p.id === 'p-srv')?.repeat).toBe(12);
     expect(view.getState().project.rackDesigns[0]!.cables.map((c) => c.id)).toEqual(['c-srv2', 'c-srv3']);
 
-    typeDigitsAndBlur(repeatInput, '99');
+    typeAndBlur(repeatInput, '99');
     expect(view.getState().project.rackDesigns[0]!.placements.find((p) => p.id === 'p-srv')?.repeat).toBe(12);
     expect(view.getState().project.rackDesigns[0]!.cables.map((c) => c.id)).toEqual(['c-srv2', 'c-srv3']);
 
-    typeDigitsAndBlur(repeatInput, '2');
+    typeAndBlur(repeatInput, '2');
     expect(view.getState().project.rackDesigns[0]!.placements.find((p) => p.id === 'p-srv')?.repeat).toBe(2);
     expect(view.getState().project.rackDesigns[0]!.cables.map((c) => c.id)).toEqual(['c-srv2']);
   });
@@ -275,7 +276,7 @@ describe('structural count fields preserve cabling across intermediate typed dig
     });
 
     const unitsInput = findByLabel(racksView.container, 'Units', 'input', { exact: true })!;
-    typeDigitsAndBlur(unitsInput, '48');
+    typeAndBlur(unitsInput, '48');
     expect(racksView.getState().project.racks[0]!.units).toBe(48);
     expect(racksView.getState().project.layouts[0]!.crossCables?.map((c) => c.id)).toEqual(['xc-1']);
     racksView.unmount();
@@ -289,9 +290,209 @@ describe('structural count fields preserve cabling across intermediate typed dig
     const sections = opticsView.container.querySelectorAll('section.section');
     const bEndSection = sections.find((s) => s.querySelector('h3')?.textContent.trim() === 'B end')!;
     const connectorsInput = findByLabel(bEndSection, 'Connectors', 'input', { exact: true })!;
-    typeDigitsAndBlur(connectorsInput, '16');
+    typeAndBlur(connectorsInput, '16');
 
     expect(opticsView.getState().project.cableMedia[0]!.ends.b.count).toBe(16);
     expect(opticsView.getState().project.rackDesigns[0]!.cables[0]!.to).toHaveLength(3);
+  });
+
+  it('keeps breakout profile modes, CPO reaches, pass-through rear cables, and Speed G modes across intermediate keystrokes', async () => {
+    const sw = device({
+      id: 'sw-bo',
+      name: 'Breakout Switch',
+      category: 'switch',
+      ports: [
+        portGroup({
+          id: 'data',
+          label: 'OSFP',
+          role: 'data',
+          formFactor: 'OSFP',
+          count: 32,
+          speedGbps: 800,
+          lanes: 8,
+          face: 'front',
+          rows: 2,
+          breakoutModes: ['2x400G', '4x200G', '8x100G'],
+        }),
+      ],
+      breakoutProfiles: [
+        { id: 'default', name: 'Default', groupDefaults: {}, overrides: {} },
+        {
+          id: 'p-2x400',
+          name: '2x400G Profile',
+          groupDefaults: { data: { mode: '2x400G' } },
+          overrides: { 'data/1': { mode: '8x100G' } },
+        },
+      ],
+    });
+    const cpo = device({
+      id: 'sw-cpo',
+      name: 'CPO Switch',
+      category: 'switch',
+      ports: [
+        portGroup({
+          id: 'cpo',
+          label: 'CPO',
+          role: 'data',
+          formFactor: 'MPO-16',
+          cableGender: 'female',
+          opticalEngine: 'cpo',
+          reaches: ['DR8', '2xDR4'],
+          count: 16,
+          speedGbps: 800,
+          lanes: 8,
+          face: 'front',
+          rows: 2,
+          breakoutModes: ['2x400G'],
+        }),
+      ],
+      breakoutProfiles: [
+        {
+          id: 'default',
+          name: 'Default',
+          groupDefaults: { cpo: { mode: '2x400G', reach: 'DR8' } },
+          overrides: {},
+        },
+      ],
+    });
+    const panel = device({
+      id: 'pp-1',
+      name: 'LC Patch Panel',
+      category: 'patch-panel',
+      ports: [
+        portGroup({
+          id: 'lc',
+          label: 'LC',
+          role: 'data',
+          formFactor: 'LC duplex',
+          count: 12,
+          speedGbps: 0,
+          lanes: 2,
+          face: 'front',
+          rows: 1,
+          breakoutModes: [],
+          passThrough: { rearId: 'lc-r' },
+        }),
+      ],
+    });
+    const frame = rackFrame({ id: 'frame-42', units: 42 });
+    const design = rackDesign({
+      id: 'rack-bo',
+      name: 'Rack BO',
+      abbr: 'RB',
+      templateId: frame.id,
+      placements: [
+        {
+          ...newPlacement('p-sw', sw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+          groupSettings: { data: { mode: '2x400G' } },
+        },
+        newPlacement('p-pp1', panel.id, 'PP1', { kind: 'rack', position: 2, face: 'front' }),
+        newPlacement('p-pp2', panel.id, 'PP2', { kind: 'rack', position: 3, face: 'front' }),
+      ],
+      cables: [
+        {
+          id: 'c-rear-lc',
+          mediaId: 'lc-duplex-smf',
+          route: 'left',
+          quantity: 1,
+          from: [{ placementId: 'p-pp1', portRef: 'lc-r/1' }],
+          to: [{ placementId: 'p-pp2', portRef: 'lc-r/1' }],
+        },
+      ],
+    });
+
+    const swView = await renderModule(<DevicesModule />, {
+      project: project({ devices: [sw, cpo, panel], racks: [frame], rackDesigns: [design] }),
+      tab: 'devices',
+      selected: { devices: sw.id },
+    });
+
+    const breakoutInput = findByLabel(swView.container, 'Breakout modes', 'input')!;
+    expect(breakoutInput).toBeDefined();
+    typeAndBlur(breakoutInput, '2x400G, 4x200G');
+
+    const afterRetype = swView.getState().project.devices.find((d) => d.id === sw.id)!;
+    expect(afterRetype.ports[0]!.breakoutModes).toEqual(['2x400G', '4x200G']);
+    expect(afterRetype.breakoutProfiles[1]!.groupDefaults.data).toEqual({ mode: '2x400G' });
+    expect(afterRetype.breakoutProfiles[1]!.overrides['data/1']).toBeUndefined();
+    expect(swView.getState().project.rackDesigns[0]!.placements[0]!.groupSettings.data).toEqual({ mode: '2x400G' });
+
+    const speedInput = findByLabel(swView.container, 'Speed G', 'input', { exact: true })!;
+    typeAndBlur(speedInput, '1600');
+    const afterSpeed = swView.getState().project.devices.find((d) => d.id === sw.id)!;
+    expect(afterSpeed.ports[0]!.speedGbps).toBe(1600);
+    expect(afterSpeed.breakoutProfiles[1]!.groupDefaults.data).toEqual({ mode: '2x400G' });
+    expect(swView.getState().project.rackDesigns[0]!.placements[0]!.groupSettings.data).toEqual({ mode: '2x400G' });
+
+    typeAndBlur(breakoutInput, '4x200G');
+    const afterRealRemove = swView.getState().project.devices.find((d) => d.id === sw.id)!;
+    expect(afterRealRemove.ports[0]!.breakoutModes).toEqual(['4x200G']);
+    expect(afterRealRemove.breakoutProfiles[1]!.groupDefaults.data).toBeUndefined();
+    swView.unmount();
+
+    const cpoView = await renderModule(<DevicesModule />, {
+      project: project({ devices: [sw, cpo, panel], racks: [frame], rackDesigns: [design] }),
+      tab: 'devices',
+      selected: { devices: cpo.id },
+    });
+    const reachesInput = findByLabel(cpoView.container, 'Supported reaches', 'input')!;
+    typeAndBlur(reachesInput, 'DR8, DR4');
+    const afterReaches = cpoView.getState().project.devices.find((d) => d.id === cpo.id)!;
+    expect(afterReaches.ports[0]!.reaches).toEqual(['DR8', 'DR4']);
+    expect(afterReaches.breakoutProfiles[0]!.groupDefaults.cpo).toEqual({ mode: '2x400G', reach: 'DR8' });
+    cpoView.unmount();
+
+    const ppView = await renderModule(<DevicesModule />, {
+      project: project({ devices: [sw, cpo, panel], racks: [frame], rackDesigns: [design] }),
+      tab: 'devices',
+      selected: { devices: panel.id },
+    });
+    const rearIdInput = findByLabel(ppView.container, 'Other face group id', 'input', { exact: true })!;
+    act(() => rearIdInput.focus());
+    setInputValue(rearIdInput, 'l');
+    act(() => {
+      rearIdInput.dispatch('keydown', { key: 'Escape', bubbles: true });
+      rearIdInput.blur();
+    });
+    expect(ppView.getState().project.devices.find((d) => d.id === panel.id)!.ports[0]!.passThrough?.rearId).toBe('lc-r');
+    expect(ppView.getState().project.rackDesigns[0]!.cables.map((c) => c.id)).toEqual(['c-rear-lc']);
+  });
+
+  it('keeps stored custom-property choice values and default when retyping Choices (comma separated)', async () => {
+    const rack = { ...rackFrame({ id: 'r-custom', name: 'Custom Rack' }), properties: { tier: 'Tier 1' } };
+    const view = await renderModule(
+      <CustomPropertiesSection target="rack" item={rack} builtin={false} onChange={() => {}} />,
+      {
+        project: project({
+          racks: [rack],
+          propertyDefs: [
+            {
+              id: 'tier',
+              name: 'Tier',
+              appliesTo: ['rack'],
+              type: 'select',
+              options: ['Tier 1', 'Tier 2'],
+              defaultValue: 'Tier 1',
+              showInBom: false,
+            },
+          ],
+        }),
+        tab: 'racks',
+      },
+    );
+
+    clickButton(view.container, 'Manage');
+    const choicesInput = findByLabel(view.container, 'Choices (comma separated)', 'input', { exact: true })!;
+    expect(choicesInput).toBeDefined();
+    typeAndBlur(choicesInput, 'Tier 1, Tier 3');
+
+    const def = view.getState().project.propertyDefs[0]!;
+    expect(def.options).toEqual(['Tier 1', 'Tier 3']);
+    expect(def.defaultValue).toBe('Tier 1');
+    expect(view.getState().project.racks[0]!.properties).toEqual({ tier: 'Tier 1' });
+
+    typeAndBlur(choicesInput, 'Tier 3');
+    expect(view.getState().project.propertyDefs[0]!.defaultValue).toBeUndefined();
+    expect(view.getState().project.racks[0]!.properties).toBeUndefined();
   });
 });

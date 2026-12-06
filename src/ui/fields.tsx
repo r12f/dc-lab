@@ -19,12 +19,156 @@ interface TextFieldProps {
   value: string;
   onChange(value: string): void;
   disabled?: boolean;
+  commitOnBlur?: boolean;
 }
 
-export function TextField({ label, value, onChange, disabled }: TextFieldProps) {
+function DeferredTextInput({
+  value,
+  disabled,
+  onCommit,
+}: {
+  value: string;
+  disabled?: boolean;
+  onCommit(raw: string): void;
+}) {
+  const [draft, setDraft] = useState<string | undefined>(undefined);
+  const [focused, setFocused] = useState(false);
+  const [prevValue, setPrevValue] = useState(value);
+  const dirtyRef = useRef(false);
+  const draftRef = useRef(value);
+
+  if (value !== prevValue) {
+    setPrevValue(value);
+    if (!focused) {
+      setDraft(undefined);
+    }
+  }
+
+  const commit = (raw: string) => {
+    dirtyRef.current = false;
+    draftRef.current = value;
+    setDraft(undefined);
+    onCommit(raw);
+  };
+
+  return (
+    <input
+      value={draft ?? value}
+      disabled={disabled}
+      onFocus={() => {
+        setFocused(true);
+        dirtyRef.current = false;
+        draftRef.current = value;
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        dirtyRef.current = true;
+        draftRef.current = raw;
+        setDraft(raw);
+      }}
+      onBlur={() => {
+        setFocused(false);
+        if (dirtyRef.current) {
+          commit(draftRef.current);
+        } else {
+          setDraft(undefined);
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          if (dirtyRef.current) {
+            commit(draftRef.current);
+          } else {
+            setDraft(undefined);
+          }
+        } else if (e.key === 'Escape') {
+          if (dirtyRef.current || draft !== undefined) {
+            e.preventDefault();
+            dirtyRef.current = false;
+            draftRef.current = value;
+            setDraft(undefined);
+          }
+        } else if (
+          dirtyRef.current &&
+          (e.ctrlKey || e.metaKey) &&
+          !e.altKey &&
+          e.key.toLowerCase() === 's'
+        ) {
+          commit(draftRef.current);
+        }
+      }}
+    />
+  );
+}
+
+export function TextField({ label, value, onChange, disabled, commitOnBlur = false }: TextFieldProps) {
   return (
     <Field label={label}>
-      <input value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} />
+      {commitOnBlur ? (
+        <DeferredTextInput
+          value={value}
+          disabled={disabled}
+          onCommit={(raw) => {
+            if (raw !== value) onChange(raw);
+          }}
+        />
+      ) : (
+        <input value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} />
+      )}
+    </Field>
+  );
+}
+
+function sameList<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+interface CommaListFieldProps<T extends string | number> {
+  label: string;
+  items: readonly T[];
+  parse(raw: string): T[];
+  onChange(items: T[]): void;
+  disabled?: boolean;
+  commitOnBlur?: boolean;
+}
+
+export function CommaListField<T extends string | number>({
+  label,
+  items,
+  parse,
+  onChange,
+  disabled,
+  commitOnBlur = false,
+}: CommaListFieldProps<T>) {
+  const [draft, setDraft] = useState<{ raw: string; parsed: readonly T[] }>();
+  if (commitOnBlur) {
+    return (
+      <Field label={label}>
+        <DeferredTextInput
+          value={items.join(', ')}
+          disabled={disabled}
+          onCommit={(raw) => {
+            const parsed = parse(raw);
+            if (!sameList(parsed, items)) onChange(parsed);
+          }}
+        />
+      </Field>
+    );
+  }
+  const value = draft && sameList(draft.parsed, items) ? draft.raw : items.join(', ');
+  return (
+    <Field label={label}>
+      <input
+        value={value}
+        disabled={disabled}
+        onChange={(e) => {
+          const raw = e.target.value;
+          const parsed = parse(raw);
+          setDraft({ raw, parsed });
+          if (!sameList(parsed, items)) onChange(parsed);
+        }}
+        onBlur={() => setDraft(undefined)}
+      />
     </Field>
   );
 }

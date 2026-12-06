@@ -6,7 +6,7 @@ import { RackInspector } from '../features/racks/rack-inspector';
 import { library } from '../test/builders';
 import type { FakeElement } from '../test/dom';
 import { findByLabel, render, setInputValue } from '../test/ui';
-import { NumberField } from './fields';
+import { CommaListField, NumberField, TextField } from './fields';
 
 describe('NumberField keyboard entry', () => {
   it('preserves empty and below-min intermediate keystrokes, clamps on blur, rejects negatives, and supports fractional steps', async () => {
@@ -248,5 +248,115 @@ describe('NumberField commitOnBlur', () => {
     act(() => input.blur());
     expect(onChange).not.toHaveBeenCalled();
     expect(input.value).toBe('4');
+  });
+});
+
+describe('TextField and CommaListField commitOnBlur', () => {
+  it('holds CommaListField drafts until blur, Enter, or Ctrl+S, reverts on Escape, and skips no-op commits', async () => {
+    const commits: string[][] = [];
+    const parse = (raw: string) => raw.split(',').map((s) => s.trim()).filter(Boolean);
+
+    function Harness() {
+      const [items, setItems] = useState(['2x400G', '4x200G', '8x100G']);
+      return (
+        <CommaListField
+          label="Breakout modes"
+          items={items}
+          parse={parse}
+          commitOnBlur
+          onChange={(next) => {
+            commits.push(next);
+            setItems(next);
+          }}
+        />
+      );
+    }
+
+    const view = await render(<Harness />);
+    const input = findByLabel(view.container, 'Breakout modes', 'input', { exact: true })!;
+    expect(input.value).toBe('2x400G, 4x200G, 8x100G');
+
+    act(() => input.focus());
+    setInputValue(input, '2');
+    setInputValue(input, '2x400G, 4x200G');
+    expect(input.value).toBe('2x400G, 4x200G');
+    expect(commits).toEqual([]);
+
+    act(() => input.blur());
+    expect(commits).toEqual([['2x400G', '4x200G']]);
+    expect(input.value).toBe('2x400G, 4x200G');
+
+    act(() => input.focus());
+    setInputValue(input, '2x400G,  4x200G, ');
+    act(() => input.blur());
+    expect(commits).toEqual([['2x400G', '4x200G']]);
+    expect(input.value).toBe('2x400G, 4x200G');
+
+    act(() => input.focus());
+    setInputValue(input, '2');
+    act(() => {
+      input.dispatch('keydown', { key: 'Escape', bubbles: true });
+    });
+    expect(input.value).toBe('2x400G, 4x200G');
+    act(() => input.blur());
+    expect(commits).toEqual([['2x400G', '4x200G']]);
+
+    act(() => input.focus());
+    setInputValue(input, '2x400G');
+    act(() => {
+      input.dispatch('keydown', { key: 'Enter', bubbles: true });
+    });
+    expect(commits).toEqual([['2x400G', '4x200G'], ['2x400G']]);
+    act(() => input.blur());
+    expect(commits).toEqual([['2x400G', '4x200G'], ['2x400G']]);
+
+    act(() => input.focus());
+    setInputValue(input, '4x200G');
+    act(() => {
+      input.dispatch('keydown', { key: 's', ctrlKey: true, bubbles: true });
+    });
+    expect(commits).toEqual([['2x400G', '4x200G'], ['2x400G'], ['4x200G']]);
+    act(() => input.blur());
+    expect(commits).toEqual([['2x400G', '4x200G'], ['2x400G'], ['4x200G']]);
+  });
+
+  it('holds TextField drafts until blur, Enter, or Ctrl+S and reverts on Escape', async () => {
+    const commits: string[] = [];
+
+    function Harness() {
+      const [val, setVal] = useState('lc-r');
+      return (
+        <TextField
+          label="Other face group id"
+          value={val}
+          commitOnBlur
+          onChange={(next) => {
+            commits.push(next);
+            setVal(next);
+          }}
+        />
+      );
+    }
+
+    const view = await render(<Harness />);
+    const input = findByLabel(view.container, 'Other face group id', 'input', { exact: true })!;
+    expect(input.value).toBe('lc-r');
+
+    act(() => input.focus());
+    setInputValue(input, 'l');
+    expect(commits).toEqual([]);
+    act(() => {
+      input.dispatch('keydown', { key: 'Escape', bubbles: true });
+    });
+    expect(input.value).toBe('lc-r');
+    act(() => input.blur());
+    expect(commits).toEqual([]);
+
+    act(() => input.focus());
+    setInputValue(input, 'lc-rear');
+    expect(commits).toEqual([]);
+    act(() => input.blur());
+    expect(commits).toEqual(['lc-rear']);
+    expect(input.value).toBe('lc-rear');
   });
 });

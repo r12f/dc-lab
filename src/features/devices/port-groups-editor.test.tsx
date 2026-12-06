@@ -79,6 +79,7 @@ describe('PortGroupsEditor comma-separated fields', () => {
     expect(reachesInput).toBeDefined();
     typeText(reachesInput, 'DR8, 2xDR4 LPO');
     expect(reachesInput.value).toBe('DR8, 2xDR4 LPO');
+    act(() => reachesInput.blur());
     expect(latest.ports[0]!.reaches).toEqual(['DR8', '2xDR4 LPO']);
 
     const portNumsInput = findByLabel(container, 'Port numbers in fill order', 'input')!;
@@ -111,6 +112,7 @@ describe('PortGroupsEditor comma-separated fields', () => {
     const breakoutInput = findByLabel(container, 'Breakout modes', 'input')!;
     typeText(breakoutInput, '2x400G, 4x200G');
     expect(breakoutInput.value).toBe('2x400G, 4x200G');
+    act(() => breakoutInput.blur());
     expect(latest.ports[0]!.breakoutModes).toEqual(['2x400G', '4x200G']);
   });
 
@@ -162,7 +164,9 @@ describe('PortGroupsEditor comma-separated fields', () => {
 
     setSelectValue(findByLabel(detailsCards()[0]!, 'Optical engine', 'select')!, 'cpo');
     expect(latest.ports[0]!.opticalEngine).toBe('cpo');
-    typeText(findByLabel(detailsCards()[0]!, 'Supported reaches', 'input')!, 'DR4');
+    const cpoReachesInput = findByLabel(detailsCards()[0]!, 'Supported reaches', 'input')!;
+    typeText(cpoReachesInput, 'DR4');
+    act(() => cpoReachesInput.blur());
     expect(latest.ports[0]!.reaches).toEqual(['DR4']);
     setSelectValue(findByLabel(detailsCards()[0]!, 'Optical engine', 'select')!, '');
     expect(latest.ports[0]!.opticalEngine).toBeUndefined();
@@ -171,7 +175,9 @@ describe('PortGroupsEditor comma-separated fields', () => {
     expect(latest.ports[1]!.breakoutModes).toEqual(['4x25G']);
     setSelectValue(findByLabel(detailsCards()[1]!, 'Role', 'select')!, 'mgmt');
     setSelectValue(findByLabel(detailsCards()[1]!, 'Form factor', 'select')!, 'RJ45');
-    setInputValue(findByLabel(detailsCards()[1]!, 'Speed G', 'input')!, '1');
+    const speedInput1 = findByLabel(detailsCards()[1]!, 'Speed G', 'input')!;
+    setInputValue(speedInput1, '1');
+    act(() => speedInput1.blur());
     expect(latest.ports[1]!.breakoutModes).toEqual([]);
     expect(findByLabel(detailsCards()[0]!, 'Takes cable', 'select')).toBeUndefined();
     expect(validateDevice(latest)).toEqual([]);
@@ -186,11 +192,13 @@ describe('PortGroupsEditor comma-separated fields', () => {
     const rearInput0 = findByLabel(detailsCards()[0]!, 'Other face group id', 'input')!;
     expect(rearInput0.value).toBe('ports-r');
     typeText(rearInput0, 'rear');
+    act(() => rearInput0.blur());
     expect(rearInput0.value).toBe('rear');
     expect(latest.ports[0]!.passThrough?.rearId).toBe('rear');
 
     const rearInput1 = findByLabel(detailsCards()[1]!, 'Other face group id', 'input')!;
     typeText(rearInput1, 'rear');
+    act(() => rearInput1.blur());
     expect(rearInput1.value).toBe('rear');
     expect(latest.ports[1]!.passThrough?.rearId).toBe('rear');
     expect(validateDevice(latest)).toContain('PORTS-2: other-face id "rear" is already used');
