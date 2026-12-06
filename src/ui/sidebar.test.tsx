@@ -1,4 +1,5 @@
 import { act, useState } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { FakeElement } from '../test/dom';
 import { click, render } from '../test/ui';
@@ -219,5 +220,15 @@ describe('Sidebar defaultCollapsed folder state', () => {
     expect(ui.openFolderLabels()).toEqual(['OSFP', '400G', 'Other', 'RJ45']);
     expect(ui.itemRow('400G OSFP DR4')).toBeDefined();
     expect(ui.itemRow('Cat6A patch')?.classList.contains('active')).toBe(true);
+  });
+
+  it('renders icon-only Expand all and Collapse all buttons beside the filter input', () => {
+    const html = renderToStaticMarkup(
+      <Sidebar title="T" filterable items={[{ id: 'a', name: 'A', path: ['F', 'G'] }]} selectedId={undefined} onSelect={() => {}} />,
+    );
+    const filter = /<div class="sidebar-filter">(.*?)<\/div>/.exec(html)![1]!;
+    expect(filter).toContain('aria-label="Expand all"');
+    expect(filter).toContain('aria-label="Collapse all"');
+    expect(filter.match(/<svg/g)).toHaveLength(2);
   });
 });

@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { device, library, portGroup } from '../../test/builders';
 import { resolvePort } from '../device/port-settings';
-import { cableConnector, compatibleCables, directAttachCables, reachOptions } from './optic-match';
+import { connectorsMate } from '../optics/connectors';
+import {
+  cableConnector,
+  compatibleCables,
+  connectorForReach,
+  directAttachCables,
+  modulesOfType,
+  moduleType,
+  pickOptic,
+  reachOptions,
+} from './optic-match';
 
 describe('optic and cable matching for direct-attach and breakout DACs', () => {
   const osfpSwitch = device({
@@ -113,5 +123,77 @@ describe('optic-match cable connectors and compatibility', () => {
   it('uses the transceiver fiber connector when an optic module is installed', () => {
     const resolved = resolveWithReach('2xDR4');
     expect(cableConnector(resolved.group, resolved.optic, resolved.reach)).toBe('MPO-12');
+  });
+});
+
+describe('module type grouping and auto-pick', () => {
+  const qsfpdd = portGroup({ id: 'qsfpdd', formFactor: 'QSFP-DD', count: 4, speedGbps: 400, lanes: 8, breakoutModes: ['1x400G', '1x100G'] });
+  const qsfp28 = portGroup({ id: 'qsfp28', formFactor: 'QSFP28', count: 4, speedGbps: 100, lanes: 4, breakoutModes: ['1x100G'] });
+  const osfpIhs = portGroup({ id: 'osfp', formFactor: 'OSFP', heatSink: 'IHS', count: 4, speedGbps: 800, lanes: 8, breakoutModes: ['1x800G', '2x400G'] });
+  const qsfp28Switch = device({ id: 'sw-q28', ports: [qsfp28] });
+  const lib = library({ devices: [qsfp28Switch] });
+
+  it('normalizes reach variants to canonical module types', () => {
+    expect(['2xDR4', '2xDR4 LPO', '2xDR4-2', '2xDR4+'].map(moduleType)).toEqual(['2xDR4', '2xDR4', '2xDR4', '2xDR4']);
+    expect(['DR4-2', 'PSM4', 'DR4'].map(moduleType)).toEqual(['DR4', 'DR4', 'DR4']);
+  });
+
+  it('matches backward-compatible QSFP56 and QSFP28 modules on a QSFP-DD port in descending speed order', () => {
+    const dr4 = modulesOfType(lib, qsfpdd, 'DR4');
+    expect(dr4.map((o) => o.id)).toEqual(expect.arrayContaining(['qsfpdd-400g-dr4', 'qsfp56-200g-dr4', 'qsfp28-100g-psm4']));
+    expect(dr4.every((o) => o.speedGbps <= 400)).toBe(true);
+    expect(dr4[0]?.speedGbps).toBe(400);
+  });
+
+  it('excludes QSFP-DD and >100G modules on a QSFP28 port and names 100G DR4 as PSM4', () => {
+    const all = reachOptions(lib, qsfp28, '1x100G').flatMap((t) => modulesOfType(lib, qsfp28, t));
+    expect(all.length).toBeGreaterThan(0);
+    expect(all.some((o) => o.formFactor === 'QSFP-DD' || o.speedGbps > 100)).toBe(false);
+    expect(modulesOfType(lib, qsfp28, 'PSM4').map((o) => o.id)).toEqual(['qsfp28-100g-psm4']);
+    expect(reachOptions(lib, qsfp28, '1x100G')).toContain('PSM4');
+    expect(reachOptions(lib, qsfp28, '1x100G')).not.toContain('DR4');
+    expect(reachOptions(lib, qsfpdd, '1x400G')).toContain('DR4');
+  });
+
+  it('picks the plain module at mode speed, preserves a compatible slower pin, and avoids pigtail/LPO by default', () => {
+    expect(pickOptic(lib, qsfpdd, '1x400G', 'DR4')?.id).toBe('qsfpdd-400g-dr4');
+    expect(pickOptic(lib, qsfpdd, '1x100G', 'DR4')?.id).toBe('qsfp28-100g-psm4');
+    expect(pickOptic(lib, qsfpdd, '1x400G', 'DR4', 'qsfp56-200g-dr4')?.id).toBe('qsfp56-200g-dr4');
+    expect(pickOptic(lib, qsfpdd, '1x400G', 'FR4', 'qsfp56-200g-dr4')?.reach).toBe('FR4');
+    expect(pickOptic(lib, osfpIhs, '2x400G', '2xDR4')?.id).toBe('osfp-800g-2xdr4-ihs');
+    expect(lib.optics.get('osfp-800g-2xdr4-2km')).toBeUndefined();
+  });
+
+  it('maps reach families to fiber connectors and filters compatible cables accordingly', () => {
+    for (const reach of ['DR4', 'PSM4', '2xDR4', 'SR4']) expect(connectorForReach(reach), reach).toBe('MPO-12');
+    for (const reach of ['DR1', 'FR4', 'LR4', '2xFR4', 'ER4', 'ZR']) expect(connectorForReach(reach), reach).toBe('LC');
+    expect(connectorsMate(connectorForReach('DR4')!, 'MPO-8')).toBe(true);
+    expect(connectorForReach('DAC')).toBeUndefined();
+
+    for (const optic of lib.optics.items()) {
+      const expected = connectorForReach(optic.reach);
+      if (!expected || !optic.fiberConnector) continue;
+      expect(
+        connectorsMate(expected, optic.fiberConnector.replace(/^\d+x\s*/i, '')),
+        `${optic.id} ${optic.reach} ${optic.fiberConnector}`,
+      ).toBe(true);
+    }
+
+    const cablesFor = (reach: string) => {
+      const resolved = resolvePort(lib, qsfp28Switch, 'qsfp28/1', {
+        id: 'x',
+        name: 'x',
+        groupDefaults: { qsfp28: { reach } },
+        overrides: {},
+      })!;
+      return compatibleCables(lib, resolved.group, resolved.optic, resolved.reach, resolved.mode);
+    };
+    const dr4 = cablesFor('DR4');
+    const dr1 = cablesFor('DR1');
+    expect(dr4.length).toBeGreaterThan(0);
+    expect(dr4.every((c) => [c.ends.a.connector, c.ends.b.connector].some((x) => /MPO/.test(x)))).toBe(true);
+    expect(dr4.some((c) => c.ends.a.connector === 'LC' && c.ends.b.connector === 'LC')).toBe(false);
+    expect(dr1.length).toBeGreaterThan(0);
+    expect(dr1.every((c) => [c.ends.a.connector, c.ends.b.connector].includes('LC'))).toBe(true);
   });
 });

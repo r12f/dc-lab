@@ -134,4 +134,45 @@ describe('RackSummaryPanel', () => {
     expect(breakoutHtml).toContain('Port-attached cables');
     expect(breakoutHtml).toContain('MPO-12F to 4x LC SMF breakout (8F, Type B)');
   });
+
+  it('uses the raised Typical W demand floor when a vendor SKU Typical W exceeds Max W', () => {
+    const sw = device({ id: 'edge-sw', name: 'Acme Edge Switch', power: { typicalW: 300, maxW: 500 } });
+    const pdu = device({
+      id: 'edge-pdu',
+      category: 'pdu',
+      height: { units: 1 },
+      power: { typicalW: 0, maxW: 0, capacityW: 750 },
+    });
+    const frame = rackFrame({ id: 'rack-700', name: 'Acme 700W Rack', maxPowerW: 700 });
+    const lib = library({
+      devices: [sw, pdu],
+      racks: [frame],
+      variants: [
+        {
+          id: 'acme-sku-100',
+          name: 'Acme SKU-100',
+          target: 'device',
+          itemId: sw.id,
+          vendor: 'Acme',
+          model: 'SKU-100',
+          properties: {},
+          specs: { typicalW: 900 },
+        },
+      ],
+    });
+    const design = rackDesign({
+      id: 'edge-rack',
+      name: 'Edge Rack',
+      templateId: frame.id,
+      placements: [
+        newPlacement('sw1', sw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+        newPlacement('pdu1', pdu.id, 'PDU1', { kind: 'rack', position: 2, face: 'rear' }),
+      ],
+      bomItems: { [sw.id]: 'acme-sku-100' },
+    });
+
+    const html = renderToStaticMarkup(<RackSummaryPanel lib={lib} design={design} />);
+    expect(html).toContain('Max power 900 W exceeds rack rating 700 W');
+    expect(html).toContain('Max power 900 W exceeds supply capacity 750 W');
+  });
 });

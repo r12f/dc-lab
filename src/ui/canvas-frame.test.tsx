@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { CanvasFrame } from '../../ui/canvas-frame';
-import { Button } from '../../ui/button';
+import { describe, expect, it } from 'vitest';
+import { Button } from './button';
+import { CanvasFrame } from './canvas-frame';
 
 describe('CanvasFrame toolbar wrapping and overflow safety', () => {
   it('keeps heading tooltip, groups zoom and maximize controls in .toolbar-zoom, and omits bare spacer/separator nodes', () => {
@@ -23,7 +23,7 @@ describe('CanvasFrame toolbar wrapping and overflow safety', () => {
 
     const zoomClusterMatch = /<span class="toolbar-zoom">([\s\S]*?)<\/span>/.exec(html);
     expect(zoomClusterMatch, 'expected zoom and maximize controls grouped inside .toolbar-zoom').not.toBeNull();
-    const zoomHtml = zoomClusterMatch![1];
+    const zoomHtml = zoomClusterMatch![1]!;
     expect(zoomHtml).toContain('aria-label="Zoom out"');
     expect(zoomHtml).toContain('aria-label="Reset zoom"');
     expect(zoomHtml).toContain('aria-label="Zoom in"');
@@ -34,7 +34,7 @@ describe('CanvasFrame toolbar wrapping and overflow safety', () => {
     const fsMod = (await import(/* @vite-ignore */ `${'node:'}fs/promises`)) as {
       readFile(path: URL, encoding: 'utf8'): Promise<string>;
     };
-    const css = await fsMod.readFile(new URL('../../styles/app.css', import.meta.url), 'utf8');
+    const css = await fsMod.readFile(new URL('../styles/app.css', import.meta.url), 'utf8');
 
     const toolbarRule = /(?:^|\n)\.canvas-toolbar\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
     expect(toolbarRule).toContain('display: flex');
