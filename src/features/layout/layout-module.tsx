@@ -24,7 +24,7 @@ import { LAYOUT_VIEW_ITEMS, type LayoutViewItem } from './layout-view';
 import { RackPalette } from './rack-palette';
 import { assignmentAt } from '../../domain/layout/tiles';
 import { reconcileLayoutTraces } from '../../domain/layout/topo-trace';
-import type { TileRef } from '../../domain/layout/assign';
+import { countAssignableRacks, type TileRef } from '../../domain/layout/assign';
 import { TraceList, TracePanel, type TraceSides } from './trace-panel';
 import { TraceView } from './trace-view';
 import { useTraces } from '../../state/traces';
@@ -33,6 +33,7 @@ import { Button } from '../../ui/button';
 
 const COLO_ITEM_PREFIX = 'colo\u0000';
 const EMPTY_COLO_IDS: readonly string[] = [];
+const EMPTY_TILES: TileRef[] = [];
 
 export function encodeColoSidebarId(layoutId: string, coloId: string): string {
   return `${COLO_ITEM_PREFIX}${layoutId}\u0000${coloId}`;
@@ -320,13 +321,23 @@ export function LayoutModule() {
     select('layout', l.id);
     openTrace(undefined);
   };
-  const selTiles: TileRef[] = sel?.kind === 'tile' ? sel.tiles : [];
+  const selTiles: TileRef[] = sel?.kind === 'tile' ? sel.tiles : EMPTY_TILES;
   const freeTiles =
     layout && !dcOverview
       ? selTiles.filter(
           (t) => !assignmentAt(lib, designs, layout, t.rowId, t.tile, derived?.index.byRow.get(t.rowId)),
         ).length
       : 0;
+  const assignableRacks = useMemo(
+    () =>
+      layout && !dcOverview && activePicked && selTiles.length
+        ? countAssignableRacks(lib, designs, layout, selTiles, activePicked, {
+            rowById: derived?.rowById,
+            byRow: derived?.index.byRow,
+          })
+        : 0,
+    [lib, designs, layout, dcOverview, activePicked, selTiles, derived],
+  );
   /** Assigns a design to tiles (palette Assign / drop): reports what was placed and what was skipped. */
   const assignTo = useCallback(
     (tiles: TileRef[], designId: string) => {
@@ -517,7 +528,7 @@ export function LayoutModule() {
           cannotDeleteReason="Select a DC layout to delete"
           emptyText="Create a DC layout."
           lower={layout && tracing ? <TraceList layoutId={layout.id} traces={layoutTraces} /> : layout && <RackPalette lib={lib} designs={rackDesigns} picked={activePicked} onPick={setPicked}
-            freeTiles={freeTiles} onAssign={handlePaletteAssign} />}
+            freeTiles={freeTiles} assignableRacks={assignableRacks} onAssign={handlePaletteAssign} />}
         />
       }
       canvas={

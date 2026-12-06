@@ -16,8 +16,10 @@ interface Props {
   /** Palette rack picked by click (offered for Assign). */
   picked?: string;
   onPick(id: string | undefined): void;
-  /** Free tiles currently selected on the plan (Assign is offered when > 0). */
+  /** Free tiles currently selected on the plan. */
   freeTiles: number;
+  /** Racks of the picked design that will fit into the selected tiles. */
+  assignableRacks: number;
   onAssign(designId: string): { error: boolean; lines: string[] };
 }
 
@@ -82,7 +84,7 @@ function PaletteTree({ node, depth, q, closed, designById, picked, onToggle, onP
  * Rack palette (like the Rack Designer's device palette): every rack design, grouped by rack template. Drag a rack
  * onto a row tile, or select tiles on the plan, click a rack here and press Assign.
  */
-export function RackPalette({ lib, designs, picked, onPick, freeTiles, onAssign }: Props) {
+export function RackPalette({ lib, designs, picked, onPick, freeTiles, assignableRacks, onAssign }: Props) {
   const [q, setQ] = useState('');
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const [msg, setMsg] = useState<{ error: boolean; lines: string[] }>();
@@ -118,12 +120,24 @@ export function RackPalette({ lib, designs, picked, onPick, freeTiles, onAssign 
       <input placeholder="Filter racks…" value={q} onChange={(e) => setQ(e.target.value)} />
       {/* Assign line is always laid out so the list never moves when it appears. */}
       <div className="palette-action" style={{ visibility: pickedDesign ? 'visible' : 'hidden' }}>
-        <Button variant="primary" disabled={!pickedDesign || freeTiles === 0}
-          title={freeTiles ? `Assign ${pickedDesign?.name ?? ''} to the selected tiles` : 'Select free tiles on the plan'}
+        <Button variant="primary" disabled={!pickedDesign || assignableRacks === 0}
+          title={
+            assignableRacks
+              ? `Assign ${pickedDesign?.name ?? ''} to the selected tiles`
+              : freeTiles
+                ? `No room for ${pickedDesign?.name ?? 'this rack'} in the selected tiles`
+                : 'Select free tiles on the plan'
+          }
           onClick={() => pickedDesign && setMsg(onAssign(pickedDesign.id))}>
-          {freeTiles > 1 ? `Assign ${freeTiles} racks` : 'Assign rack'}
+          {assignableRacks > 1 ? `Assign ${assignableRacks} racks` : 'Assign rack'}
         </Button>
-        <span className="muted">{freeTiles ? `${freeTiles} free tile${freeTiles === 1 ? '' : 's'} selected` : 'select tiles on the plan'}</span>
+        <span className="muted">
+          {assignableRacks
+            ? `${freeTiles} free tile${freeTiles === 1 ? '' : 's'} selected`
+            : freeTiles
+              ? 'no room in selected tiles'
+              : 'select tiles on the plan'}
+        </span>
       </div>
       {msg && msg.lines.map((l, i) => <p key={i} className={`pad ${msg.error ? 'error' : 'muted'}`}>{l}</p>)}
       <div className="palette-list">
