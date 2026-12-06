@@ -8,6 +8,7 @@ import { TopBar } from './top-bar';
 import { useApplyTheme } from '../theme/use-theme';
 import { usePreferences } from '../state/preferences';
 import { useEscapeLayer } from '../ui/escape-layer';
+import { useDisableNumberInputWheel } from '../ui/number-input-wheel';
 import { useUndoRedoShortcuts } from '../ui/undo-redo-shortcuts';
 
 export interface AppProps {
@@ -17,6 +18,7 @@ export interface AppProps {
 export function App({ catalogErrors }: AppProps = {}) {
   useApplyTheme();
   useUndoRedoShortcuts();
+  useDisableNumberInputWheel();
   const tab = useAppStore((s) => s.tab);
   const Active = (MODULES.find((m) => m.id === tab) ?? MODULES[0]).component;
   const maximized = useMaximize((s) => s.maximized);
