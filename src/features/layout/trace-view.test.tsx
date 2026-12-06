@@ -1775,4 +1775,141 @@ describe('TraceView and interactive tracing', () => {
     expect(dualSvg).toContain('2 × MPO-8F to MPO-8F SMF patch (8F, Type B) · 2 ports · cross-rack');
     expect(dualSvg).toContain('2 × MPO-8F to MPO-8F SMF patch (8F, Type B) · 2 ports<');
   });
+
+  it('fits long device names, placement labels, and rack headers inside trace boxes on screen and in Export SVG', async () => {
+    const decodeXml = (s: string) =>
+      s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x27;/g, "'");
+    const assertBoxLabelsFit = (svgMarkup: string) => {
+      const boxGroups = [
+        ...svgMarkup.matchAll(
+          /<g\b[^>]*>(?:<title>[^<]*<\/title>)?<rect\b([^>]*?)(?:\/>|><\/rect>)((?:<text\b[\s\S]*?<\/text>)+)<\/g>/g,
+        ),
+      ];
+      let checkedTexts = 0;
+      for (const m of boxGroups) {
+        const rectAttrs = m[1]!;
+        const rectX = Number(/\bx="(-?\d+(?:\.\d+)?)"/.exec(rectAttrs)?.[1] ?? NaN);
+        const rectW = Number(/\bwidth="(\d+(?:\.\d+)?)"/.exec(rectAttrs)?.[1] ?? NaN);
+        const rectH = Number(/\bheight="(\d+(?:\.\d+)?)"/.exec(rectAttrs)?.[1] ?? NaN);
+        if (rectH < TRACE_GEOM.rackHead) continue;
+        for (const tm of m[2]!.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)) {
+          const textAttrs = tm[1]!;
+          const textX = Number(/\bx="(-?\d+(?:\.\d+)?)"/.exec(textAttrs)?.[1] ?? NaN);
+          const bold = Number(/\bfont-weight="(\d+)"/.exec(textAttrs)?.[1] ?? '400') >= 600;
+          const visible = decodeXml(tm[2]!.replace(/<title>[\s\S]*?<\/title>/g, '').replace(/<[^>]+>/g, ''));
+          expect(textX + estimateTraceTextWidth(visible, 12, bold), `Label "${visible}" overflows rectW=${rectW}`).toBeLessThanOrEqual(
+            rectX + rectW,
+          );
+          checkedTexts += 1;
+        }
+      }
+      expect(checkedTexts).toBeGreaterThan(0);
+    };
+
+    const longSwitch = device({
+      id: 'acme-leaf',
+      name: 'Acme Leaf Switch 64x800G OSFP Rev B Model',
+      category: 'switch',
+      height: { units: 1 },
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8 })],
+    });
+    const wideGlyphSwitch = device({
+      id: 'wide-sw',
+      name: 'WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW',
+      category: 'switch',
+      height: { units: 1 },
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8 })],
+    });
+    const shortSwitch = device({
+      id: 'short-sw',
+      name: 'Short 1RU Switch',
+      category: 'switch',
+      height: { units: 1 },
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8 })],
+    });
+    const frame = rackFrame({ id: 'rf-fit', units: 42 });
+    const lib = library({ devices: [longSwitch, wideGlyphSwitch, shortSwitch], racks: [frame] });
+    const design = rackDesign({
+      id: 'd-fit',
+      name: 'High-Density Liquid-Cooled Compute Rack',
+      templateId: frame.id,
+      placements: [
+        newPlacement('sw1', longSwitch.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+        newPlacement('sw2', wideGlyphSwitch.id, 'CORE-SPINE-FABRIC-SWITCH-01-EAST', { kind: 'rack', position: 2, face: 'front' }),
+        newPlacement('sw3', shortSwitch.id, 'SW3', { kind: 'rack', position: 3, face: 'front' }),
+      ],
+      cables: [
+        {
+          id: 'c1',
+          mediaId: 'dac-800g',
+          route: 'left',
+          quantity: 1,
+          from: [{ placementId: 'sw1', portRef: 'osfp/1' }],
+          to: [{ placementId: 'sw2', portRef: 'osfp/1' }],
+        },
+        {
+          id: 'c2',
+          mediaId: 'dac-800g',
+          route: 'left',
+          quantity: 1,
+          from: [{ placementId: 'sw1', portRef: 'osfp/2' }],
+          to: [{ placementId: 'sw3', portRef: 'osfp/1' }],
+        },
+      ],
+    });
+    const row = addRowAfter(newLayout('l-fit', 'DC Fit'));
+    const layout: DcLayout = {
+      ...row.layout,
+      assignments: [{ id: 'r1', rowId: row.id!, startTile: 0, designId: design.id, label: 'C01-Row1-01' }],
+    };
+    const designs: DesignLookup = (id) => (id === design.id ? design : undefined);
+    const traced = traceTopology(lib, designs, layout, { assignmentId: 'r1' });
+    const trace: TopoTrace = { id: 't-fit', name: 'C01-Row1-01 → all', layoutId: layout.id, a: { assignmentId: 'r1' }, ...traced };
+
+    const svg = renderToStaticMarkup(
+      <TraceView lib={lib} designs={designs} layout={layout} trace={trace} initialCollapsed={new Set()} />,
+    );
+    assertBoxLabelsFit(svg);
+    expect(svg).not.toContain('Acme Leaf Switch 64x800G OSFP R…');
+    expect(svg).toContain('<title>Acme Leaf Switch 64x800G OSFP Rev B Model</title>');
+    expect(svg).toContain('>Short 1RU Switch<title>Short 1RU Switch</title>');
+    expect(svg).toContain('<title>A · CORE-SPINE-FABRIC-SWITCH-01-EAST</title>');
+    expect(svg).toContain('<title>High-Density Liquid-Cooled Compute Rack · C01-Row1-01</title>');
+
+    const view = await mountLayoutModule({
+      project: project({
+        devices: [longSwitch, wideGlyphSwitch, shortSwitch],
+        racks: [frame],
+        rackDesigns: [design],
+        layouts: [layout],
+      }),
+      tab: 'layout',
+    });
+    const coloItem = view.container.queryAll(
+      (el) => el.classList.contains('sidebar-subitem') && el.textContent.includes('C01'),
+    )[0]!;
+    click(coloItem);
+    clickButton(view.container, 'Tracing');
+    act(() => {
+      useTraces.getState().add(trace);
+    });
+
+    const exportedBlobs: Blob[] = [];
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      if (obj instanceof Blob) exportedBlobs.push(obj);
+      return 'blob:trace-fit-export';
+    });
+    const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    try {
+      clickButton(view.container, 'Export SVG');
+      expect(exportedBlobs).toHaveLength(1);
+      const exportedXml = await exportedBlobs[0]!.text();
+      expect(exportedXml).not.toContain('Acme Leaf Switch 64x800G OSFP R…');
+      expect(exportedXml).toContain('<title>Acme Leaf Switch 64x800G OSFP Rev B Model</title>');
+      assertBoxLabelsFit(exportedXml);
+    } finally {
+      createUrlSpy.mockRestore();
+      revokeUrlSpy.mockRestore();
+    }
+  });
 });

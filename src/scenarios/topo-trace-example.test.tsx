@@ -47,6 +47,31 @@ function assertHeaderInsideViewBox(
   expect(h).toBe(header.svgHeight);
   expect(svg).toContain(header.summaryText);
   expect(TRACE_GEOM.margin + estimateTraceTextWidth(header.summaryText, 14, true) + TRACE_GEOM.margin).toBeLessThanOrEqual(w!);
+
+  const decodeXml = (s: string) =>
+    s.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#x27;/g, "'");
+  const boxGroups = [
+    ...svg.matchAll(
+      /<g\b[^>]*>(?:<title>[^<]*<\/title>)?<rect\b([^>]*?)(?:\/>|><\/rect>)((?:<text\b[\s\S]*?<\/text>)+)<\/g>/g,
+    ),
+  ];
+  expect(boxGroups.length).toBeGreaterThan(0);
+  for (const m of boxGroups) {
+    const rectAttrs = m[1]!;
+    const rectX = Number(/\bx="(-?\d+(?:\.\d+)?)"/.exec(rectAttrs)?.[1] ?? NaN);
+    const rectW = Number(/\bwidth="(\d+(?:\.\d+)?)"/.exec(rectAttrs)?.[1] ?? NaN);
+    const rectH = Number(/\bheight="(\d+(?:\.\d+)?)"/.exec(rectAttrs)?.[1] ?? NaN);
+    if (rectH < TRACE_GEOM.rackHead) continue;
+    for (const tm of m[2]!.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)) {
+      const textAttrs = tm[1]!;
+      const textX = Number(/\bx="(-?\d+(?:\.\d+)?)"/.exec(textAttrs)?.[1] ?? NaN);
+      const bold = Number(/\bfont-weight="(\d+)"/.exec(textAttrs)?.[1] ?? '400') >= 600;
+      const visible = decodeXml(tm[2]!.replace(/<title>[\s\S]*?<\/title>/g, '').replace(/<[^>]+>/g, ''));
+      expect(textX + estimateTraceTextWidth(visible, 12, bold), `Label "${visible}" overflows rectW=${rectW}`).toBeLessThanOrEqual(
+        rectX + rectW,
+      );
+    }
+  }
 }
 
 describe('Topo trace on shipped example multi-device racks', () => {

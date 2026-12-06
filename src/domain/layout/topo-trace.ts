@@ -2476,32 +2476,48 @@ const LEGEND_WRAP_MIN_W = 800;
 
 function traceCharEmWidth(ch: string): number {
   const code = ch.codePointAt(0) ?? 0;
-  if (code >= 0x2e80 || (code >= 0x1100 && code <= 0x11ff)) return 1.05;
-  if (ch === 'W' || ch === 'M' || ch === '@' || ch === '%' || ch === '→' || ch === '↔' || ch === '…') return 0.95;
-  if (
-    ch === 'w' ||
-    ch === 'm' ||
-    ch === 'O' ||
-    ch === 'Q' ||
-    ch === 'G' ||
-    ch === 'D' ||
-    ch === 'H' ||
-    ch === 'N' ||
-    ch === 'U'
-  ) {
-    return 0.8;
-  }
-  if (code >= 65 && code <= 90) return 0.72;
-  if (code >= 48 && code <= 57) return 0.64;
-  if (" .,:;'|!ilI/()-·[]".includes(ch)) return 0.36;
-  return 0.58;
+  if (code >= 0x2e80 || (code >= 0x1100 && code <= 0x11ff) || code > 0xffff) return 1.05;
+  if (ch === 'W' || ch === '@' || ch === '…' || ch === '—' || ch === '→' || ch === '↔') return 1.0;
+  if (ch === 'M' || ch === 'm' || ch === '%' || ch === '⚠') return 0.97;
+  if ('wOQGDHNU#+=<>^~×&'.includes(ch)) return 0.84;
+  if (" .,:;'·IijJl".includes(ch)) return 0.35;
+  if ('rtf!/\\()-[]"'.includes(ch)) return 0.44;
+  if ('▾▸_*|?csz'.includes(ch)) return 0.55;
+  if (code >= 65 && code <= 90) return 0.71;
+  return 0.64;
 }
 
-/** Conservative pixel width upper bound for SVG sans-serif `<text>` so `viewBox` never clips titles or legends. */
+/** Conservative pixel width upper bound for SVG sans-serif `<text>` so `viewBox` and box labels never clip or overflow. */
 export function estimateTraceTextWidth(text: string, fontSize: number, bold = false): number {
   let em = 0;
   for (const ch of text) em += traceCharEmWidth(ch);
-  return Math.ceil(em * fontSize * (bold ? 1.08 : 1.04) + 6);
+  return Math.ceil(em * fontSize * (bold ? 1.12 : 1.03) + 6);
+}
+
+const TRACE_TRAILING_SEP_RE = /(?:[\s·\-(/,]+|\s+[+-])+$/u;
+
+/** Shortens `text` with an ellipsis so `prefix + result` fits inside `maxWidth` at `fontSize` / `bold`. */
+export function fitTraceText(text: string, maxWidth: number, fontSize: number, bold = false, prefix = ''): string {
+  if (maxWidth <= 0 || !text) return '';
+  if (estimateTraceTextWidth(`${prefix}${text}`, fontSize, bold) <= maxWidth) return text;
+  const chars = Array.from(text);
+  for (let len = chars.length - 1; len >= 1; len--) {
+    const cut = chars.slice(0, len).join('');
+    const raw = cut.replace(TRACE_TRAILING_SEP_RE, '');
+    if (!raw) continue;
+    if (estimateTraceTextWidth(`${prefix}${raw}…`, fontSize, bold) > maxWidth) continue;
+    const nextChar = chars[len];
+    if (raw === cut && nextChar && !/\s/u.test(nextChar)) {
+      const lastSpace = raw.lastIndexOf(' ');
+      if (lastSpace >= Math.ceil(raw.length * 0.78)) {
+        const snapped = raw.slice(0, lastSpace).replace(TRACE_TRAILING_SEP_RE, '');
+        if (snapped) return `${snapped}…`;
+      }
+    }
+    return `${raw}…`;
+  }
+  const first = chars[0] ?? '';
+  return first && estimateTraceTextWidth(`${prefix}${first}`, fontSize, bold) <= maxWidth ? first : '';
 }
 
 function traceMediaLabel(lib: Library, mediaId: string): string {

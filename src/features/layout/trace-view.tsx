@@ -4,6 +4,7 @@ import type { DcLayout } from '../../domain/layout/types';
 import type { DesignLookup } from '../../domain/layout/tiles';
 import {
   defaultCollapsed,
+  fitTraceText,
   layoutTraceHeader,
   layoutTraceLines,
   moveBlocks,
@@ -20,6 +21,8 @@ import { categoryStyle, LAYOUT_PAINT, paint, RACK_FRAME } from '../../theme/pain
 
 /** Drawing scale: 1 unit = 1 px at 100 %. */
 const FONT = 12;
+/** Left horizontal inset (SVG units) for rack header and device box labels. */
+const TEXT_INSET_X = 8;
 /** Viewport pointer movement threshold (px) before a press becomes a drag, so small click jitter still folds / unfolds. */
 const DRAG_START_PX = 4;
 const EMPTY_OFFSETS: Readonly<Record<string, BlockOffset>> = {};
@@ -27,9 +30,6 @@ const EMPTY_OFFSETS: Readonly<Record<string, BlockOffset>> = {};
 const edgeKey = (e: TraceEdge) => `${e.a}|${e.b}|${e.mediaId}`;
 /** Hover text of a line: how many cables of which type, and the ports they join. */
 const tip = (e: TraceEdge) => `${e.cables} × ${e.media || 'unknown cable'} · ${e.count} port${e.count === 1 ? '' : 's'}${e.kinds.includes('cross') ? ' · cross-rack' : ''}`;
-
-/** Cuts a label to `n` characters with an ellipsis (full text in the tooltip). */
-const fit = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 /**
  * A traced topology: devices in columns by hops from side A (A devices left, outlined in the accent), devices of
@@ -195,31 +195,35 @@ export function TraceView({ ref, lib, designs, layout, trace, initialCollapsed }
         </g>
       ))}
       {/* Design groups first, the racks inside them on top (SVG has no z-index). */}
-      {[...d.racks].sort((a, b) => b.racks - a.racks).map((r) => (
-        <g key={r.key}>
-          <rect x={r.x} y={r.y} width={r.w} height={r.h} rx={6} fill={RACK_FRAME.side} stroke={RACK_FRAME.sideLine}
-            strokeWidth={r.racks > 1 ? 1.5 : 1} style={{ cursor: drag ? 'grabbing' : 'grab' }} onPointerDown={startDrag(r)} />
-          <g style={{ cursor: 'pointer' }} onPointerDown={startDrag(r)} onClick={(ev) => {
-            if (ev.button !== undefined && ev.button !== 0) return;
-            if (moved.current) {
-              moved.current = false;
-              if (clearMovedTimer.current !== undefined) {
-                clearTimeout(clearMovedTimer.current);
-                clearMovedTimer.current = undefined;
+      {[...d.racks].sort((a, b) => b.racks - a.racks).map((r) => {
+        const caret = r.collapsed ? '▸ ' : '▾ ';
+        const label = fitTraceText(r.label, r.w - TEXT_INSET_X, FONT, true, caret);
+        return (
+          <g key={r.key}>
+            <rect x={r.x} y={r.y} width={r.w} height={r.h} rx={6} fill={RACK_FRAME.side} stroke={RACK_FRAME.sideLine}
+              strokeWidth={r.racks > 1 ? 1.5 : 1} style={{ cursor: drag ? 'grabbing' : 'grab' }} onPointerDown={startDrag(r)} />
+            <g style={{ cursor: 'pointer' }} onPointerDown={startDrag(r)} onClick={(ev) => {
+              if (ev.button !== undefined && ev.button !== 0) return;
+              if (moved.current) {
+                moved.current = false;
+                if (clearMovedTimer.current !== undefined) {
+                  clearTimeout(clearMovedTimer.current);
+                  clearMovedTimer.current = undefined;
+                }
+                return;
               }
-              return;
-            }
-            toggle(r.key);
-          }}>
-            <title>{r.racks > 1 ? (r.collapsed ? 'Expand: show each rack' : 'Collapse the racks into one summary') : r.collapsed ? 'Expand: show every device' : 'Collapse into a device summary'}</title>
-            <rect x={r.x} y={r.y} width={r.w} height={G.rackHead} fill="none" pointerEvents="all" />
-            <text x={r.x + 8} y={r.y + 15} fontWeight={700} fill={RACK_FRAME.sideText}>
-              <tspan data-export="skip">{r.collapsed ? '▸ ' : '▾ '}</tspan>{fit(r.label, 34)}
-              <title>{r.label}</title>
-            </text>
+              toggle(r.key);
+            }}>
+              <title>{r.racks > 1 ? (r.collapsed ? 'Expand: show each rack' : 'Collapse the racks into one summary') : r.collapsed ? 'Expand: show every device' : 'Collapse into a device summary'}</title>
+              <rect x={r.x} y={r.y} width={r.w} height={G.rackHead} fill="none" pointerEvents="all" />
+              <text x={r.x + TEXT_INSET_X} y={r.y + 15} fontWeight={700} fill={RACK_FRAME.sideText}>
+                <tspan data-export="skip">{caret}</tspan>{label}
+                <title>{r.label}</title>
+              </text>
+            </g>
           </g>
-        </g>
-      ))}
+        );
+      })}
       {/* Casings first, then lines, then labels: later lines never cut earlier ones. */}
       {lines.map(({ e, pts }) => (
         <polyline key={`c${edgeKey(e)}`} points={pts.map((p) => `${p.x},${p.y}`).join(' ')} fill="none" stroke={paint.paper} strokeWidth={5} />
@@ -237,13 +241,15 @@ export function TraceView({ ref, lib, designs, layout, trace, initialCollapsed }
       ))}
       {d.nodes.map((n) => {
         const s = categoryStyle(n.device?.category ?? 'other');
-        const sub = n.sub.length > 32 ? `${n.sub.slice(0, 31)}…` : n.sub;
+        const fullLabel = n.side ? `${n.side.toUpperCase()} · ${n.label}` : n.label;
+        const label = fitTraceText(fullLabel, n.w - TEXT_INSET_X, FONT, true);
+        const sub = fitTraceText(n.sub, n.w - TEXT_INSET_X, FONT, false);
         return (
           <g key={n.key} style={{ cursor: drag ? 'grabbing' : 'grab' }} onPointerDown={startDrag(n)}>
             <rect x={n.x} y={n.y} width={n.w} height={n.h} rx={4} fill={s.fill} stroke={n.side ? paint.accent : s.stroke} strokeWidth={n.side ? 2.5 : 1}
               strokeDasharray={n.devices ? '4 2' : undefined} />
-            <text x={n.x + 8} y={n.y + 17} fontWeight={700} fill={s.text}>{n.side ? `${n.side.toUpperCase()} · ${n.label}` : n.label}</text>
-            <text x={n.x + 8} y={n.y + 33} fill={s.text} opacity={0.8}>{sub}<title>{n.sub}</title></text>
+            <text x={n.x + TEXT_INSET_X} y={n.y + 17} fontWeight={700} fill={s.text}>{label}<title>{fullLabel}</title></text>
+            <text x={n.x + TEXT_INSET_X} y={n.y + 33} fill={s.text} opacity={0.8}>{sub}<title>{n.sub}</title></text>
           </g>
         );
       })}
