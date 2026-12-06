@@ -13,7 +13,7 @@ DC Lab ships a **built-in catalog** of generic optics, cables, and rack frames s
 - **Test setup**: Vitest initializes `BUILTIN_CATALOG` directly from `src/catalog/{optics,cables,racks}/*.json` in `src/test-setup.ts`, so unit tests run synchronously against the source tree.
 - **Generic capability names**: Built-in items represent technical capability classes (e.g. `800G OSFP 2xDR4+ RHS`, `Network Rack 48RU`), never vendor brand names or vendor SKUs. Concrete vendor products belong in project `items` (`ItemVariant`, `dc-lab/item@1`).
 - **Read-only with shadowing**: Built-in definitions cannot be edited or deleted directly. Duplicating a built-in copies it into the project with a new ID; saving a project item with the same `id` shadows the built-in in `Library`.
-- **Project-side overlays**: Custom property values on built-in racks, optics, cables, and their synthesized `Generic` items are stored inside the project manifest (`main.dclab.yaml`) under `builtinProperties` without copying the item definition.
+- **Project-side overlays**: Custom property values on built-in racks, optics, cables, and their synthesized `Generic` items are stored inside the project manifest (`main.dclab.json`, or `main.dclab.yaml`) under `builtinProperties` without copying the item definition.
 - **Synthesized Generic items**: Every built-in and project item type automatically exposes a `Generic` item (`<itemId>--generic`) in `VariantIndex` so BOMs have a default line item until a vendor SKU is picked.
 
 Example built-in catalog file (`src/catalog/racks/network-48ru-600.json` shape):
@@ -146,7 +146,7 @@ All 82 built-in optics use `packaging: "module"` and carry placeholder `powerW: 
 - **Generic capability naming without vendor brands**: Keeps the public catalog vendor-neutral while letting users layer private vendor SKUs, pricing, lead times, and datasheet power/weight overrides via `dc-lab/item@1` variants in their own project folders.
 - **Undeletable built-ins with shadowing reconciliation** (PR #53): Preventing built-in deletion avoids broken references across shared example projects and topologies, while allowing project shadowing gives full override power with safe rollback on delete.
 - **Atomic catalog duplication with cloned variants** (PR #164): Duplicating a catalog item copies its vendor items in a single undoable store transaction so `Ctrl+Z` reverts cleanly.
-- **Synthesized Generic item `Source:` resolution** (PR #203, #208): Resolving untouched `<id>--generic` items to their parent item type avoids showing misleading `items/default.yaml (new)` paths for built-ins the user never modified.
+- **Synthesized Generic item `Source:` resolution** (PR #203, #208): Resolving untouched `<id>--generic` items to their parent item type avoids showing misleading `items/default.json (new)` paths for built-ins the user never modified.
 
 ## Code & tests
 

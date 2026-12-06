@@ -5,7 +5,7 @@
 
 A **DC layout** models an entire data center in top view (`x` grows east/right, `y` grows south/down, units in millimetres):
 
-- **Data center (`DcLayout`)**: top-level container holding one or more **colos**, all **rack assignments**, **cross-rack cables**, display **view rotation**, and **DC BOM** picks. Stored as one per-design file per layout under `layouts/<id>.yaml` (see [`spec/project/project-folder.md`](../project/project-folder.md)).
+- **Data center (`DcLayout`)**: top-level container holding one or more **colos**, all **rack assignments**, **cross-rack cables**, display **view rotation**, and **DC BOM** picks. Stored as one per-design file per layout under `layouts/<id>.json` by default (see [`spec/project/project-folder.md`](../project/project-folder.md)).
 - **Colo (`Colo`)**: one room / data hall placed on the DC plan at `(x, y)` (north-west corner, mm), with its own `room` dimensions, `whitespace` (rack area), `rows`, `aisles`, `sequence`, overhead `trays`, floor `facilities`, wall `doors`, and optional `powerBudgetKw`.
 - **Rack area (`whitespace`)**: rectangle inside a colo's room where rows and aisles pack automatically. Rows and aisles have no stored `(x, y)` coordinates — their geometry is derived from `sequence`.
 - **Row block**: a horizontal band of vertical (north–south) rows and lengthwise aisles packed west-to-east inside `whitespace`. A **cross aisle** (`cross: true`) runs east–west across `whitespace` to end one row block and start the next south of it.
@@ -49,7 +49,7 @@ assignments:
 ## Data model
 
 - **Schema ID**: `dc-lab/layout@2` (`LAYOUT_SCHEMA`). Legacy `dc-lab/layout@1` (`LEGACY_LAYOUT_SCHEMA`) single-room layouts migrate automatically on load into a single colo (`id: "colo-1"`, `name: "C01"`, `x: 0`, `y: 0`, no `powerBudgetKw`), converting legacy horizontal rows, `aisleId` → `overId`, and `feeds[]` → PDU `rowIds` while preserving all IDs, existing unprefixed rack labels, cross-rack cables, and BOM picks; saving always writes `dc-lab/layout@2` (see [`spec/project/schemas.md`](../project/schemas.md)).
-- In `dc-lab/project@2` folders, each layout lives in its own YAML file (`layouts/<id>.yaml`) with `schema` at the top and `id` derived from the file stem.
+- In `dc-lab/project@2` folders, each layout lives in its own JSON file (`layouts/<id>.json` by default; existing `.yaml`/`.yml` files stay supported) with `schema` at the top and `id` derived from the file stem.
 
 ### `DcLayout`
 

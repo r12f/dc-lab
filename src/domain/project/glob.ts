@@ -1,9 +1,9 @@
 export const PROJECT_FOLDER_ENTRY_YAML = 'main.dclab.yaml';
 export const PROJECT_FOLDER_ENTRY_JSON = 'main.dclab.json';
-export const PROJECT_FOLDER_ENTRY = PROJECT_FOLDER_ENTRY_YAML;
+export const PROJECT_FOLDER_ENTRY = PROJECT_FOLDER_ENTRY_JSON;
 export const PROJECT_FOLDER_ENTRIES = [
-  PROJECT_FOLDER_ENTRY_YAML,
   PROJECT_FOLDER_ENTRY_JSON,
+  PROJECT_FOLDER_ENTRY_YAML,
 ] as const;
 
 const WINDOWS_DRIVE_RE = /^[A-Za-z]:/;
@@ -139,19 +139,19 @@ export function matchGlobPaths(pattern: string, candidates: readonly string[]): 
 
 /**
  * Derives the fallback target file path for a glob pattern when no existing file matches:
- * removes each `** /` segment and replaces `*` with `default` (`devices/*.yaml` -> `devices/default.yaml`).
+ * removes each `** /` segment and replaces `*` with `default` (`devices/*.json` -> `devices/default.json`).
  */
-export function defaultPathForGlob(pattern: string): string {
+export function defaultPathForGlob(pattern: string, defaultExt: 'json' | 'yaml' = 'json'): string {
   const withoutGlobstar = pattern
     .replace(/\*\*\//g, '')
-    .replace(/\/\*\*$/g, '/default.yaml')
-    .replace(/^\*\*$/g, 'default.yaml');
+    .replace(/\/\*\*$/g, `/default.${defaultExt}`)
+    .replace(/^\*\*$/g, `default.${defaultExt}`);
   return withoutGlobstar.replace(/\*/g, 'default').replace(/\?/g, 'default');
 }
 
 /**
  * Derives the target directory for a section's glob entry (empty string for root):
- * `racks/*.yaml` -> `racks`, `racks/default.json` -> `racks`, `custom/racks/** / *.yaml` -> `custom/racks`, `*.yaml` -> `""`.
+ * `racks/*.json` -> `racks`, `racks/default.yaml` -> `racks`, `custom/racks/** / *.json` -> `custom/racks`, `*.json` -> `""`.
  */
 export function directoryForGlob(pattern: string): string {
   const concrete = defaultPathForGlob(pattern);

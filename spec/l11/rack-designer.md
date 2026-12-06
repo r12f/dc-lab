@@ -10,38 +10,48 @@
 - **Cross-rack port (`crossRack[]`)** — A connector leg marked as leaving the rack (`⇄`). It cannot carry an in-rack cable and becomes an available endpoint for DC Layout cross-rack cabling.
 - **Rack metrics & BOM (`computeRackMetrics`, `buildRackBomTree`, `buildRackBom`)** — Live derived power (split by DC busbar vs AC cord medium), cooling, weight, unit utilization, warnings, and a procurement BOM tree where each line selects a vendor [`ItemVariant`](../l10/items.md) and optional `SI may adjust` flag.
 
-Example (`dc-lab/rack-design@1`, per-design file `racks/t0-switch.yaml`):
+Example (`dc-lab/rack-design@1`, per-design file `racks/t0-switch.json`):
 
-```yaml
-schema: dc-lab/rack-design@1
-name: T0 Switch Rack
-abbr: T0
-templateId: network-48ru-600
-placements:
-  - id: p1
-    deviceId: switch-64x800g-osfp
-    label: SW1
-    mount: { kind: rack, position: 24, face: front }
-    portSettings: {}
-    groupSettings: {}
-  - id: p2
-    deviceId: pdu-vertical-3ph
-    label: PDU1
-    mount: { kind: side, elementId: pdu-bay-l, slot: 1 }
-    portSettings: {}
-    groupSettings: {}
-cables:
-  - id: c1
-    from: [{ placementId: p2, portRef: bank-a/1 }]
-    to: [{ placementId: p1, portRef: psu/1 }]
-    route: left
-    mediaId: power-c19-c20
-    quantity: 1
+```json
+{
+  "schema": "dc-lab/rack-design@1",
+  "name": "T0 Switch Rack",
+  "abbr": "T0",
+  "templateId": "network-48ru-600",
+  "placements": [
+    {
+      "id": "p1",
+      "deviceId": "switch-64x800g-osfp",
+      "label": "SW1",
+      "mount": { "kind": "rack", "position": 24, "face": "front" },
+      "portSettings": {},
+      "groupSettings": {}
+    },
+    {
+      "id": "p2",
+      "deviceId": "pdu-vertical-3ph",
+      "label": "PDU1",
+      "mount": { "kind": "side", "elementId": "pdu-bay-l", "slot": 1 },
+      "portSettings": {},
+      "groupSettings": {}
+    }
+  ],
+  "cables": [
+    {
+      "id": "c1",
+      "from": [{ "placementId": "p2", "portRef": "bank-a/1" }],
+      "to": [{ "placementId": "p1", "portRef": "psu/1" }],
+      "route": "left",
+      "mediaId": "power-c19-c20",
+      "quantity": 1
+    }
+  ]
+}
 ```
 
 ## Data model
 
-Schema ID: `dc-lab/rack-design@1` (accepts legacy `dc-lab/design@1`; stored per-design in `racks/<id>.yaml` where the file stem supplies `id`; see [`spec/project/project-folder.md`](../project/project-folder.md) and [`spec/project/schemas.md`](../project/schemas.md)).
+Schema ID: `dc-lab/rack-design@1` (accepts legacy `dc-lab/design@1`; stored per-design in `racks/<id>.json` by default where the file stem supplies `id`; see [`spec/project/project-folder.md`](../project/project-folder.md) and [`spec/project/schemas.md`](../project/schemas.md)).
 
 ### `RackDesign` (`dc-lab/rack-design@1`)
 
@@ -189,7 +199,7 @@ Schema ID: `dc-lab/rack-design@1` (accepts legacy `dc-lab/design@1`; stored per-
 - **Pair and pool shared breakout port-attached cables in the BOM tree** — Ensures `buildRackBomTree`, `buildRackBom`, and DC BOM match on quantities and active wattage while deducting wired in-rack runs ([`#94`](https://github.com/r12f/dc-lab/pull/94), [`#115`](https://github.com/r12f/dc-lab/pull/115), [`#116`](https://github.com/r12f/dc-lab/pull/116), [`#136`](https://github.com/r12f/dc-lab/pull/136)).
 - **Resolve `Port: any` runs onto concrete assemblies with pass-through peer priority** — Enables full validation, Cabling view rendering, occupancy blocking, and Topo tracing on device-level cable runs ([`#120`](https://github.com/r12f/dc-lab/pull/120), [`#181`](https://github.com/r12f/dc-lab/pull/181), [`#183`](https://github.com/r12f/dc-lab/pull/183), [`#188`](https://github.com/r12f/dc-lab/pull/188)).
 - **Bypass routing around intervening side bays and rear cards** — Keeps Elevation and Cabling lines unobstructed across complex multi-bay sidepod racks ([`#191`](https://github.com/r12f/dc-lab/pull/191), [`#192`](https://github.com/r12f/dc-lab/pull/192)).
-- **Editable cascading rack design `id`** — Aligns per-design file names (`racks/<id>.yaml`) with layout assignments and topology YAML references in a single undo step ([`#212`](https://github.com/r12f/dc-lab/pull/212)).
+- **Editable cascading rack design `id`** — Aligns per-design file names (`racks/<id>.json`) with layout assignments and topology YAML references in a single undo step ([`#212`](https://github.com/r12f/dc-lab/pull/212)).
 
 ## Code & tests
 

@@ -10,33 +10,41 @@ Every persisted DC Lab document declares a versioned `schema` string of the form
 2. **Single-file dispatch** when opening a legacy project or standalone catalog export via `Open ▾` -> `Open file…` (`parseOpenedFile`).
 3. **Automatic migration** on load: legacy schema versions (`dc-lab/design@1`, `dc-lab/layout@1`, `dc-lab/project@1`) and older field shapes are upgraded to the current in-memory model by `migrateProjectJson`, and saving always emits the canonical current schema.
 
-Example multi-item catalog file (`devices/default.yaml`):
+Example multi-item catalog file (`devices/default.json`):
 
-```yaml
-schema: dc-lab/device@1
-items:
-  - id: switch-64x800g-custom
-    name: 64x800G OSFP Custom Switch
-    category: switch
-    height: { units: 2, system: RU }
-    depthMm: 600
-    weightKg: 14
-    power: { typicalW: 1600, maxW: 2800 }
-    ports: []
-    breakoutProfiles:
-      - { id: default, name: Default, groupDefaults: {}, overrides: {} }
-    defaultProfileId: default
+```json
+{
+  "schema": "dc-lab/device@1",
+  "items": [
+    {
+      "id": "switch-64x800g-custom",
+      "name": "64x800G OSFP Custom Switch",
+      "category": "switch",
+      "height": { "units": 2, "system": "RU" },
+      "depthMm": 600,
+      "weightKg": 14,
+      "power": { "typicalW": 1600, "maxW": 2800 },
+      "ports": [],
+      "breakoutProfiles": [
+        { "id": "default", "name": "Default", "groupDefaults": {}, "overrides": {} }
+      ],
+      "defaultProfileId": "default"
+    }
+  ]
+}
 ```
 
-Example per-design file (`racks/leaf-rack.yaml`, where `id` is the file stem `"leaf-rack"`):
+Example per-design file (`racks/leaf-rack.json`, where `id` is the file stem `"leaf-rack"`):
 
-```yaml
-schema: dc-lab/rack-design@1
-name: Leaf Switch Rack
-abbr: T0
-templateId: network-48ru-600
-placements: []
-cables: []
+```json
+{
+  "schema": "dc-lab/rack-design@1",
+  "name": "Leaf Switch Rack",
+  "abbr": "T0",
+  "templateId": "network-48ru-600",
+  "placements": [],
+  "cables": []
+}
 ```
 
 ## Data model
@@ -47,16 +55,16 @@ All 12 schema identifiers recognized by the codebase (10 current, 2 legacy):
 
 | Schema ID | Constant & source | Status | Folder section | `Project` list | Canonical file form | Spec |
 |---|---|---|---|---|---|---|
-| `dc-lab/project@2` | `PROJECT_FOLDER_SCHEMA` (`src/domain/project/types.ts`) | Current | Entry manifest | — | `main.dclab.yaml` (or `main.dclab.json`) | [project-folder.md](project-folder.md) |
+| `dc-lab/project@2` | `PROJECT_FOLDER_SCHEMA` (`src/domain/project/types.ts`) | Current | Entry manifest | — | `main.dclab.json` (or `main.dclab.yaml`) | [project-folder.md](project-folder.md) |
 | `dc-lab/project@1` | `PROJECT_SCHEMA` (`src/domain/project/types.ts`) | Legacy (single-file JSON) | — | whole `Project` | `*.dclab.json` | [project-folder.md](project-folder.md) |
 | `dc-lab/device@1` | `DEVICE_SCHEMA` (`src/domain/device/types.ts`) | Current | `devices` | `devices` | Multi-item `{ schema, items }` | [../l10/devices.md](../l10/devices.md) |
 | `dc-lab/optic@1` | `OPTIC_SCHEMA` (`src/domain/optics/types.ts`) | Current | `optics` | `optics` | Multi-item `{ schema, items }` | [../l10/optics-cables.md](../l10/optics-cables.md) |
 | `dc-lab/cable@1` | `CABLE_SCHEMA` (`src/domain/optics/types.ts`) | Current | `cables` | `cableMedia` | Multi-item `{ schema, items }` | [../l10/optics-cables.md](../l10/optics-cables.md) |
 | `dc-lab/rack@1` | `RACK_SCHEMA` (`src/domain/rack/types.ts`) | Current | `rack_frames` | `racks` | Multi-item `{ schema, items }` | [../l11/rack-frames.md](../l11/rack-frames.md) |
 | `dc-lab/item@1` | `ITEM_SCHEMA` (`src/domain/items/types.ts`) | Current | `items` | `variants` | Multi-item `{ schema, items }` | [../l10/items.md](../l10/items.md) |
-| `dc-lab/rack-design@1` | `DESIGN_SCHEMA` (`src/domain/design/types.ts`) | Current | `racks` | `rackDesigns` | Per-design `<id>.yaml` (no `id` field) | [../l11/rack-designer.md](../l11/rack-designer.md) |
+| `dc-lab/rack-design@1` | `DESIGN_SCHEMA` (`src/domain/design/types.ts`) | Current | `racks` | `rackDesigns` | Per-design `<id>.json` (no `id` field) | [../l11/rack-designer.md](../l11/rack-designer.md) |
 | `dc-lab/design@1` | `LEGACY_DESIGN_SCHEMA` (`src/domain/design/types.ts`) | Legacy -> `dc-lab/rack-design@1` | `racks` | `rackDesigns` | Migrated on load to `dc-lab/rack-design@1` | [../l11/rack-designer.md](../l11/rack-designer.md) |
-| `dc-lab/layout@2` | `LAYOUT_SCHEMA` (`src/domain/layout/types.ts`) | Current | `layouts` | `layouts` | Per-design `<id>.yaml` (no `id` field) | [../l12/dc-layout.md](../l12/dc-layout.md) |
+| `dc-lab/layout@2` | `LAYOUT_SCHEMA` (`src/domain/layout/types.ts`) | Current | `layouts` | `layouts` | Per-design `<id>.json` (no `id` field) | [../l12/dc-layout.md](../l12/dc-layout.md) |
 | `dc-lab/layout@1` | `LEGACY_LAYOUT_SCHEMA` (`src/domain/layout/types.ts`) | Legacy -> `dc-lab/layout@2` | `layouts` | `layouts` | Migrated on load (single room wrapped into `colos: [colo-1]`) | [../l12/dc-layout.md](../l12/dc-layout.md) |
 | `dc-lab/topology@1` | `TOPOLOGY_SCHEMA` (`src/domain/topo/source.ts`) | Current | `topologies` | `topologies` | Per-design `<id>.yaml` raw YAML DSL | [../l12/topology-dsl.md](../l12/topology-dsl.md) |
 
@@ -64,11 +72,11 @@ All 12 schema identifiers recognized by the codebase (10 current, 2 legacy):
 
 | Form | Sections using it | Structure on disk | Behavior on Save |
 |---|---|---|---|
-| `items` | `devices`, `optics`, `cables`, `rack_frames`, `items` | `{ schema: "<section schema>", items: [ { id, ... }, ... ] }` (no `schema` on entries) | Canonical output for all multi-item sections; keeps `.yaml`/`.yml`/`.json` format. |
-| `design` | `racks`, `layouts` | `{ schema: "<section schema>", ...fields }` (`id` omitted; equals file stem) | Canonical output for `racks` and `layouts`; keeps `.yaml`/`.yml`/`.json` format. |
+| `items` | `devices`, `optics`, `cables`, `rack_frames`, `items` | `{ schema: "<section schema>", items: [ { id, ... }, ... ] }` (no `schema` on entries) | Canonical output for all multi-item sections; defaults to `.json` and keeps existing `.json`/`.yaml`/`.yml` format. |
+| `design` | `racks`, `layouts` | `{ schema: "<section schema>", ...fields }` (`id` omitted; equals file stem) | Canonical output for `racks` and `layouts`; defaults to `.json` and keeps existing `.json`/`.yaml`/`.yml` format. |
 | `topology` | `topologies` | Raw topology YAML DSL starting with `schema: dc-lab/topology@1` (`id` = file stem) | Written byte-for-byte from `normalizeTopology(t).source`. |
 | `single` | Legacy multi-item or legacy JSON/YAML-wrapped topology | Bare item `{ schema, id, ... }` (or `{ schema, id, source }`) | Rewritten as `{ schema, items }` for multi-item sections; migrated to `<dir>/<id>.yaml` and deleted for `topologies`. |
-| `array` | Legacy multi-item or legacy multi-design files | `[ { schema, id, ... }, ... ]` or `{ schema, items: [...] }` in per-design sections | Rewritten as `{ schema, items }` for multi-item sections; split into `<dir>/<id>.yaml` files and deleted for per-design sections. |
+| `array` | Legacy multi-item or legacy multi-design files | `[ { schema, id, ... }, ... ]` or `{ schema, items: [...] }` in per-design sections | Rewritten as `{ schema, items }` for multi-item sections; split into `<dir>/<id>.json` (`racks`, `layouts`) or `<dir>/<id>.yaml` (`topologies`) files and deleted for per-design sections. |
 
 ### Standalone catalog JSON export envelope (`serializeCatalogItem`)
 
@@ -141,8 +149,8 @@ Exporting a single device, rack frame, optic, or cable from its inspector emits 
 
 ## Decisions
 
-- **File-level `schema` + `items` wrapper** (PR #215): Moving `schema` from every entry in a catalog array to once at the top of the file removes repetitive boilerplate in YAML files while keeping every data file self-describing.
-- **Separate `racks` (`rack-design@1`) vs `rack_frames` (`rack@1`) sections** (PR #199, #215): Rack templates are L11 catalog items (multi-item), whereas rack designs are project artifacts (per-design `<id>.yaml`). Distinct section names and schema IDs keep both clear on disk.
+- **File-level `schema` + `items` wrapper** (PR #215): Moving `schema` from every entry in a catalog array to once at the top of the file removes repetitive boilerplate in project catalog files while keeping every data file self-describing.
+- **Separate `racks` (`rack-design@1`) vs `rack_frames` (`rack@1`) sections** (PR #199, #215): Rack templates are L11 catalog items (multi-item), whereas rack designs are project artifacts (per-design `<id>.json`). Distinct section names and schema IDs keep both clear on disk.
 - **Multi-colo `dc-lab/layout@2` with seamless `@1` upgrade** (PR #135): Wrapping legacy single-room `layout@1` files into `colos: [{ id: 'colo-1', name: 'C01', ... }]` preserves backward compatibility without maintaining two layout code paths.
 - **Complete topology file in `source`** (PR #214): Moving `schema`, `name`, `view`, and `bom` directly into the topology YAML document eliminates the old JSON wrapper around YAML strings so a `.yaml` file in `topologies/` is edited and saved byte-for-byte.
 - **Custom YAML 1.2 data parser/writer** (PR #211): A small in-repo YAML 1.2 codec avoids external runtime dependencies and produces deterministic single-line flow records suited to git diffs.

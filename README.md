@@ -6,7 +6,7 @@
   </picture>
 </h1>
 
-DC Lab is a browser-based prototyping tool for data center architects, network engineers, and infrastructure teams. Design hardware catalogs, rack elevations, multi-plane network topologies, and colocation floor plans from plain YAML project folders with no backend server.
+DC Lab is a browser-based prototyping tool for data center architects, network engineers, and infrastructure teams. Design hardware catalogs, rack elevations, multi-plane network topologies, and colocation floor plans from plain JSON project folders and YAML topology files with no backend server.
 
 - **Live demo**: [https://r12f.com/dc-lab/](https://r12f.com/dc-lab/)
 - **Documentation**: [spec/README.md](spec/README.md) (module specs), [spec/app/ui-map.md](spec/app/ui-map.md) (UI path map), and [AGENT.md](AGENT.md) (coding agent guide)
@@ -50,19 +50,19 @@ Saving a project folder needs Chrome or Edge (File System Access API). Other bro
 
 ## Project folder format
 
-Projects use the `dc-lab/project@2` YAML folder layout so designs stay readable and diffable in Git:
+Projects use the `dc-lab/project@2` folder layout with JSON project files and YAML topology files so designs stay readable and diffable in Git (existing YAML project files remain supported):
 
 ```text
 my-project/
-├── main.dclab.yaml          # project metadata and entry manifest
-├── devices/                 # L10 device definitions
-├── optics/                  # custom L10 transceiver definitions
-├── cables/                  # custom L10 cable definitions
-├── rack_frames/             # custom L11 rack frame definitions
-├── items/                   # custom catalog item variants
-├── racks/                   # L11 rack designs (one YAML file per rack)
-├── layouts/                 # L12 DC floor plan layouts
-└── topologies/              # L12 topology DSL files
+├── main.dclab.json          # project metadata and entry manifest
+├── devices/                 # L10 device definitions (JSON)
+├── optics/                  # custom L10 transceiver definitions (JSON)
+├── cables/                  # custom L10 cable definitions (JSON)
+├── rack_frames/             # custom L11 rack frame definitions (JSON)
+├── items/                   # custom catalog item variants (JSON)
+├── racks/                   # L11 rack designs (one JSON file per rack)
+├── layouts/                 # L12 DC floor plan layouts (one JSON file per layout)
+└── topologies/              # L12 topology DSL files (YAML)
 ```
 
 Projects live only in the folder you save to with **Save** or **Save As**. DC Lab never autosaves projects to the browser. If you reload or close the tab with unsaved changes, the browser prompts before you leave and discards those changes when you confirm. Every page reload starts with an empty project.

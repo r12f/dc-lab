@@ -1,0 +1,74 @@
+{
+  "schema": "dc-lab/project@2",
+  "name": "NVL72 800G Rail-Optimized 32-Plane 512-SU",
+  "propertyDefs": [],
+  "builtinProperties": {},
+  "devices": [
+    {
+      "schema": "dc-lab/device@1",
+      "path": "devices/default.json"
+    },
+    {
+      "schema": "dc-lab/device@1",
+      "path": "devices/*.json"
+    }
+  ],
+  "optics": [
+    {
+      "schema": "dc-lab/optic@1",
+      "path": "optics/default.json"
+    },
+    {
+      "schema": "dc-lab/optic@1",
+      "path": "optics/*.json"
+    }
+  ],
+  "cables": [
+    {
+      "schema": "dc-lab/cable@1",
+      "path": "cables/default.json"
+    },
+    {
+      "schema": "dc-lab/cable@1",
+      "path": "cables/*.json"
+    }
+  ],
+  "rack_frames": [
+    {
+      "schema": "dc-lab/rack@1",
+      "path": "rack_frames/default.json"
+    },
+    {
+      "schema": "dc-lab/rack@1",
+      "path": "rack_frames/*.json"
+    }
+  ],
+  "racks": [
+    {
+      "schema": "dc-lab/rack-design@1",
+      "path": "racks/*.json"
+    }
+  ],
+  "items": [
+    {
+      "schema": "dc-lab/item@1",
+      "path": "items/default.json"
+    },
+    {
+      "schema": "dc-lab/item@1",
+      "path": "items/*.json"
+    }
+  ],
+  "layouts": [
+    {
+      "schema": "dc-lab/layout@2",
+      "path": "layouts/*.json"
+    }
+  ],
+  "topologies": [
+    {
+      "schema": "dc-lab/topology@1",
+      "path": "topologies/*.yaml"
+    }
+  ]
+}

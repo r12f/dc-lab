@@ -5,7 +5,6 @@ import { setCanWriteBackOverride } from '../../io/gateway';
 import { useMaximize } from '../../state/maximize';
 import { PROJECT_FOLDER_ENTRY } from '../project/folder';
 import { emptyProject } from '../project/types';
-import { parseYamlData, stringifyYamlData } from '../yaml';
 
 function notFoundError(message: string): Error {
   const err = new Error(message);
@@ -816,11 +815,11 @@ describe('designer.canvas.maximize + shell.topbar.project shortcuts and beforeun
     });
 
     const layoutId = useAppStore.getState().project.layouts[0]!.id;
-    const layoutPath = `layouts/${layoutId}.yaml`;
+    const layoutPath = `layouts/${layoutId}.json`;
     const coloNamesOnDisk = (dir: FakeFsDirectoryHandle): string[] => {
       const raw = dir.readTextSync(layoutPath);
       expect(raw).toBeDefined();
-      const parsed = parseYamlData(raw!) as { colos: { id: string; name: string }[] };
+      const parsed = JSON.parse(raw!) as { colos: { id: string; name: string }[] };
       return parsed.colos.map((c) => c.name);
     };
 
@@ -906,12 +905,12 @@ describe('designer.canvas.maximize + shell.topbar.project shortcuts and beforeun
 
     // `Ctrl+R` while bound to `acme-dc-v2`: externally edit the layout file to keep only `C01` + `C02`,
     // then press `Ctrl+R` -> reloads folder in place (preventing browser page reload) while staying maximized!
-    const v2Layout = parseYamlData(acmeDcV2.readTextSync(layoutPath)!) as {
+    const v2Layout = JSON.parse(acmeDcV2.readTextSync(layoutPath)!) as {
       colos: { id: string; name: string }[];
       [k: string]: unknown;
     };
     const trimmedLayout = { ...v2Layout, colos: v2Layout.colos.slice(0, 2) };
-    acmeDcV2.seedFile(layoutPath, stringifyYamlData(trimmedLayout), 50_000);
+    acmeDcV2.seedFile(layoutPath, `${JSON.stringify(trimmedLayout, null, 2)}\n`, 50_000);
     await act(async () => {
       keyEv = env.doc.defaultView.dispatchKey('r', { ctrlKey: true });
     });
@@ -957,7 +956,7 @@ describe('designer.canvas.maximize + shell.topbar.project shortcuts and beforeun
     expect(useMaximize.getState().maximized).toBe(true);
 
     // Corrupt a data file and press `Ctrl+R` while maximized -> `FolderProblemsDialog` is visible outside `[hidden]`:
-    otherDc.seedFile('devices/broken.yaml', 'schema: [unclosed', 95_000);
+    otherDc.seedFile('devices/broken.json', '{ invalid json', 95_000);
     await act(async () => {
       keyEv = env.doc.defaultView.dispatchKey('r', { ctrlKey: true });
     });

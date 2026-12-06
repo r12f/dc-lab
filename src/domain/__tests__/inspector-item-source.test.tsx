@@ -435,11 +435,11 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
     expect(writePaths.has('optics/dc1/tr-osfp.json')).toBe(true);
     // `cables/default.json` is absent on disk while Entry 1 (`cables/*.json`) matches `cables/trunks.json`:
     expect(writePaths.has('cables/trunks.json')).toBe(true);
-    // Per-design sections write new designs to `<dir>/<id>.yaml`:
-    expect(writePaths.has('racks/dsn-new.yaml')).toBe(true);
+    // Per-design sections write new designs to `<dir>/<id>.json` (and `.yaml` for topologies):
+    expect(writePaths.has('racks/dsn-new.json')).toBe(true);
     // `items/default.json` is absent on disk while Entry 1 (`items/*.json`) matches `items/vendors.json`:
     expect(writePaths.has('items/vendors.json')).toBe(true);
-    expect(writePaths.has('layouts/lay-new.yaml')).toBe(true);
+    expect(writePaths.has('layouts/lay-new.json')).toBe(true);
     expect(writePaths.has('topologies/topo-new.yaml')).toBe(true);
 
     expect(
@@ -514,7 +514,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
           />,
         ),
       ),
-    ).toEqual(['Source: racks/dsn-new.yaml (new)']);
+    ).toEqual(['Source: racks/dsn-new.json (new)']);
 
     expect(
       extractSourceLines(
@@ -529,7 +529,7 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
           />,
         ),
       ),
-    ).toEqual(['Source: layouts/lay-new.yaml (new)']);
+    ).toEqual(['Source: layouts/lay-new.json (new)']);
 
     expect(
       extractSourceLines(
@@ -630,21 +630,21 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
     expect(selectItemSource(useAppStore.getState(), 'rack_frames', rackNew.id)).toBe('rack_frames/10.json');
     expect(selectItemSource(useAppStore.getState(), 'optics', opticNew.id)).toBe('optics/dc1/tr-osfp.json');
     expect(selectItemSource(useAppStore.getState(), 'items', skuNew.id)).toBe('items/vendors.json');
-    expect(selectItemSource(useAppStore.getState(), 'racks', designNew.id)).toBe('racks/dsn-new.yaml');
-    expect(selectItemSource(useAppStore.getState(), 'layouts', layoutNew.id)).toBe('layouts/lay-new.yaml');
+    expect(selectItemSource(useAppStore.getState(), 'racks', designNew.id)).toBe('racks/dsn-new.json');
+    expect(selectItemSource(useAppStore.getState(), 'layouts', layoutNew.id)).toBe('layouts/lay-new.json');
     expect(selectItemSource(useAppStore.getState(), 'topologies', topoNew.id)).toBe('topologies/topo-new.yaml');
 
-    // Empty bound folder (`newProjectFolder().folder` bound to a directory) resolves YAML targets:
+    // Empty bound folder (`newProjectFolder().folder` bound to a directory) resolves JSON targets (and YAML for topologies):
     applySnapshot({
       project: projectWithNew,
       file: folderRef,
       folder: newProjectFolder().folder,
     });
-    expect(selectItemSource(useAppStore.getState(), 'devices', devNew.id)).toBe('devices/default.yaml (new)');
-    expect(selectItemSource(useAppStore.getState(), 'cables', cableNew.id)).toBe('cables/default.yaml (new)');
-    expect(selectItemSource(useAppStore.getState(), 'racks', designNew.id)).toBe('racks/dsn-new.yaml (new)');
-    expect(selectItemSource(useAppStore.getState(), 'items', skuNew.id)).toBe('items/default.yaml (new)');
-    expect(selectItemSource(useAppStore.getState(), 'layouts', layoutNew.id)).toBe('layouts/lay-new.yaml (new)');
+    expect(selectItemSource(useAppStore.getState(), 'devices', devNew.id)).toBe('devices/default.json (new)');
+    expect(selectItemSource(useAppStore.getState(), 'cables', cableNew.id)).toBe('cables/default.json (new)');
+    expect(selectItemSource(useAppStore.getState(), 'racks', designNew.id)).toBe('racks/dsn-new.json (new)');
+    expect(selectItemSource(useAppStore.getState(), 'items', skuNew.id)).toBe('items/default.json (new)');
+    expect(selectItemSource(useAppStore.getState(), 'layouts', layoutNew.id)).toBe('layouts/lay-new.json (new)');
     expect(selectItemSource(useAppStore.getState(), 'topologies', topoNew.id)).toBe('topologies/topo-new.yaml (new)');
 
     // 5. Unbound project states (new project before first save, and opened legacy single-file project) show `Source: Not saved yet`
@@ -880,13 +880,23 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
       },
     });
     expect(selectItemSource(useAppStore.getState(), 'devices', 'gpu-tray-1ru-lc-4x800g')).toBe(
-      'devices/default.yaml',
+      'devices/default.json',
     );
     expect(
       selectItemSource(useAppStore.getState(), 'items', genericVariantId('gpu-tray-1ru-lc-4x800g')),
-    ).toBe('devices/default.yaml');
+    ).toBe('devices/default.json');
+    expect(selectItemSource(useAppStore.getState(), 'optics', 'osfp-800g-2xdr4')).toBe('optics/default.json');
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId('osfp-800g-2xdr4'))).toBe(
+      'optics/default.json',
+    );
+    expect(selectItemSource(useAppStore.getState(), 'cables', 'cat6a')).toBe('cables/default.json');
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId('cat6a'))).toBe('cables/default.json');
+    expect(selectItemSource(useAppStore.getState(), 'rack_frames', 'mgx-48ru')).toBe('rack_frames/default.json');
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId('mgx-48ru'))).toBe(
+      'rack_frames/default.json',
+    );
     expect(extractSourceLines(renderToStaticMarkup(<DevicesModule />))).toEqual([
-      'Source: devices/default.yaml',
+      'Source: devices/default.json',
     ]);
 
     // 2. Saved and unsaved project catalog types across all 4 catalog sections (Devices, Racks, Optics, Cables)

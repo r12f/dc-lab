@@ -4,57 +4,67 @@
 
 ## Concepts
 
-A DC Lab project on disk is a **project folder** (`dc-lab/project@2`) rooted at an entry manifest — `main.dclab.yaml` by default, or legacy `main.dclab.json`. The manifest stores project-wide metadata (`name`, `propertyDefs`, `builtinProperties`) and up to eight **sections**, each listing `{ schema, path }` glob entries that select data files inside the folder.
+A DC Lab project on disk is a **project folder** (`dc-lab/project@2`) rooted at an entry manifest — `main.dclab.json` by default, or `main.dclab.yaml`. The manifest stores project-wide metadata (`name`, `propertyDefs`, `builtinProperties`) and up to eight **sections**, each listing `{ schema, path }` glob entries that select data files inside the folder.
 
 Sections split into two layouts:
 
 - **Multi-item sections** (`devices`, `optics`, `cables`, `rack_frames`, `items`): each data file holds `{ schema, items: [...] }` where entries inside `items` carry no per-item `schema`.
-- **Per-design sections** (`racks`, `layouts`, `topologies`): one design per file named `<id>.yaml` (or `.yml`/`.json`). The file stem is the design's `id` and is omitted from the file body. Topology files are raw topology YAML DSL text.
+- **Per-design sections** (`racks`, `layouts`, `topologies`): one design per file named `<id>.json` for `racks` and `layouts` (existing `.yaml`/`.yml` files stay supported) and `<id>.yaml` for `topologies`. The file stem is the design's `id` and is omitted from the file body. Topology files are raw topology YAML DSL text.
 
 Example project folder:
 
 ```text
 my-cluster/
-├── main.dclab.yaml
+├── main.dclab.json
 ├── devices/
-│   └── default.yaml              # { schema: dc-lab/device@1, items: [...] }
+│   └── default.json              # { schema: dc-lab/device@1, items: [...] }
 ├── racks/
-│   ├── compute-rack.yaml         # schema: dc-lab/rack-design@1  (id = "compute-rack")
-│   └── leaf-rack.yaml            # schema: dc-lab/rack-design@1  (id = "leaf-rack")
+│   ├── compute-rack.json         # schema: dc-lab/rack-design@1  (id = "compute-rack")
+│   └── leaf-rack.json            # schema: dc-lab/rack-design@1  (id = "leaf-rack")
 ├── layouts/
-│   └── dc1.yaml                  # schema: dc-lab/layout@2       (id = "dc1")
+│   └── dc1.json                  # schema: dc-lab/layout@2       (id = "dc1")
 └── topologies/
     └── fabric-32plane.yaml       # complete topology YAML DSL  (id = "fabric-32plane")
 ```
 
-Example `main.dclab.yaml`:
+Example `main.dclab.json`:
 
-```yaml
-schema: dc-lab/project@2
-name: My cluster
-propertyDefs: []
-builtinProperties: {}
-devices:
-  - { schema: dc-lab/device@1, path: devices/default.yaml }
-  - { schema: dc-lab/device@1, path: devices/*.yaml }
-optics:
-  - { schema: dc-lab/optic@1, path: optics/default.yaml }
-  - { schema: dc-lab/optic@1, path: optics/*.yaml }
-cables:
-  - { schema: dc-lab/cable@1, path: cables/default.yaml }
-  - { schema: dc-lab/cable@1, path: cables/*.yaml }
-rack_frames:
-  - { schema: dc-lab/rack@1, path: rack_frames/default.yaml }
-  - { schema: dc-lab/rack@1, path: rack_frames/*.yaml }
-racks:
-  - { schema: dc-lab/rack-design@1, path: racks/*.yaml }
-items:
-  - { schema: dc-lab/item@1, path: items/default.yaml }
-  - { schema: dc-lab/item@1, path: items/*.yaml }
-layouts:
-  - { schema: dc-lab/layout@2, path: layouts/*.yaml }
-topologies:
-  - { schema: dc-lab/topology@1, path: topologies/*.yaml }
+```json
+{
+  "schema": "dc-lab/project@2",
+  "name": "My cluster",
+  "propertyDefs": [],
+  "builtinProperties": {},
+  "devices": [
+    { "schema": "dc-lab/device@1", "path": "devices/default.json" },
+    { "schema": "dc-lab/device@1", "path": "devices/*.json" }
+  ],
+  "optics": [
+    { "schema": "dc-lab/optic@1", "path": "optics/default.json" },
+    { "schema": "dc-lab/optic@1", "path": "optics/*.json" }
+  ],
+  "cables": [
+    { "schema": "dc-lab/cable@1", "path": "cables/default.json" },
+    { "schema": "dc-lab/cable@1", "path": "cables/*.json" }
+  ],
+  "rack_frames": [
+    { "schema": "dc-lab/rack@1", "path": "rack_frames/default.json" },
+    { "schema": "dc-lab/rack@1", "path": "rack_frames/*.json" }
+  ],
+  "racks": [
+    { "schema": "dc-lab/rack-design@1", "path": "racks/*.json" }
+  ],
+  "items": [
+    { "schema": "dc-lab/item@1", "path": "items/default.json" },
+    { "schema": "dc-lab/item@1", "path": "items/*.json" }
+  ],
+  "layouts": [
+    { "schema": "dc-lab/layout@2", "path": "layouts/*.json" }
+  ],
+  "topologies": [
+    { "schema": "dc-lab/topology@1", "path": "topologies/*.yaml" }
+  ]
+}
 ```
 
 ## Data model
@@ -90,13 +100,13 @@ Schema ID: `dc-lab/project@2` (`PROJECT_FOLDER_SCHEMA` in `src/domain/project/ty
 
 | Manifest section | File layout | `Project` list key | Default entries (`newProjectFolder` / `projectToFolder`) |
 |---|---|---|---|
-| `devices` | Multi-item | `devices` | `devices/default.yaml`, `devices/*.yaml` |
-| `optics` | Multi-item | `optics` | `optics/default.yaml`, `optics/*.yaml` |
-| `cables` | Multi-item | `cableMedia` | `cables/default.yaml`, `cables/*.yaml` |
-| `rack_frames` | Multi-item | `racks` | `rack_frames/default.yaml`, `rack_frames/*.yaml` |
-| `racks` | Per-design | `rackDesigns` | `racks/*.yaml` |
-| `items` | Multi-item | `variants` | `items/default.yaml`, `items/*.yaml` |
-| `layouts` | Per-design | `layouts` | `layouts/*.yaml` |
+| `devices` | Multi-item | `devices` | `devices/default.json`, `devices/*.json` |
+| `optics` | Multi-item | `optics` | `optics/default.json`, `optics/*.json` |
+| `cables` | Multi-item | `cableMedia` | `cables/default.json`, `cables/*.json` |
+| `rack_frames` | Multi-item | `racks` | `rack_frames/default.json`, `rack_frames/*.json` |
+| `racks` | Per-design | `rackDesigns` | `racks/*.json` |
+| `items` | Multi-item | `variants` | `items/default.json`, `items/*.json` |
+| `layouts` | Per-design | `layouts` | `layouts/*.json` |
 | `topologies` | Per-design (raw DSL) | `topologies` | `topologies/*.yaml` |
 
 ### `PropertyDef` (inline in manifest)
@@ -125,7 +135,7 @@ Returned by `loadProjectFolder(dir)`, `newProjectFolder()`, and `projectToFolder
 
 | Field | Type | Required | Default | Meaning |
 |---|---|---|---|---|
-| `entryPath` | `string` | yes | `'main.dclab.yaml'` | Manifest path on disk (`main.dclab.yaml` or `main.dclab.json`). |
+| `entryPath` | `string` | yes | `'main.dclab.json'` | Manifest path on disk (`main.dclab.json` or `main.dclab.yaml`). |
 | `manifest` | `FolderManifest` | yes | — | Parsed manifest metadata and section entries. |
 | `manifestText` | `string` | no | — | Exact text of the entry file as loaded or last written. |
 | `files` | `FolderMatchedFile[]` | yes | `[]` | Every matched data file with `path`, `section`, `entryIndex`, `text`, `lastModified`, `format` (`'yaml' \| 'json'`), `form` (`'items' \| 'design' \| 'topology' \| 'single' \| 'array'`), and `itemIds[]`. |
@@ -133,7 +143,7 @@ Returned by `loadProjectFolder(dir)`, `newProjectFolder()`, and `projectToFolder
 
 ### Legacy single-file project (`dc-lab/project@1`)
 
-Schema ID: `dc-lab/project@1` (`PROJECT_SCHEMA` in `src/domain/project/types.ts`). Loaded via `Open ▾` -> `Open file…` (`parseOpenedFile`); converted to a YAML project folder by `projectToFolder(project)` on `Save` or `Save As`.
+Schema ID: `dc-lab/project@1` (`PROJECT_SCHEMA` in `src/domain/project/types.ts`). Loaded via `Open ▾` -> `Open file…` (`parseOpenedFile`); converted to a JSON project folder (with YAML topologies) by `projectToFolder(project)` on `Save` or `Save As`.
 
 | Field | Type | Required | Default | Meaning |
 |---|---|---|---|---|
@@ -149,9 +159,9 @@ Schema ID: `dc-lab/project@1` (`PROJECT_SCHEMA` in `src/domain/project/types.ts`
 
 ### Entry manifest validation (`loadProjectFolder`)
 
-1. **Single entry file**: A folder must contain exactly one of `main.dclab.yaml` or `main.dclab.json`.
+1. **Single entry file**: A folder must contain exactly one of `main.dclab.json` or `main.dclab.yaml`.
    - Both present (`duplicate-manifest`): `Both main.dclab.yaml and main.dclab.json are present; keep only one entry file`
-   - Neither present (`missing-manifest`): `main.dclab.yaml: entry file not found` (browser open surfaces: `No main.dclab.yaml or main.dclab.json found in "<folderName>".`)
+   - Neither present (`missing-manifest`): `main.dclab.json: entry file not found` (browser open surfaces: `No main.dclab.json or main.dclab.yaml found in "<folderName>".`)
    - Unreadable entry (`missing-manifest`): `<entryPath>: failed to read entry file (<err>)`
 2. **Manifest syntax and shape**: The entry file is parsed by extension (`.yaml` -> `parseYamlData`, `.json` -> `JSON.parse`) and must be a plain object with `schema === "dc-lab/project@2"`.
    - Syntax error (`invalid-yaml` / `invalid-json`): `<entryPath>: invalid YAML (<err>)` / `<entryPath>: invalid JSON (<err>)`
@@ -175,11 +185,11 @@ Schema ID: `dc-lab/project@1` (`PROJECT_SCHEMA` in `src/domain/project/types.ts`
    - `empty path`
    - `backslashes are not allowed`
    - `absolute paths are not allowed` (leading `/` or Windows drive prefix `[A-Za-z]:`)
-   - `empty path segment` (e.g. `devices//default.yaml` or trailing `/`)
+   - `empty path segment` (e.g. `devices//default.json` or trailing `/`)
    - `parent directory ".." is not allowed`
    - `dot segment "." is not allowed`
 7. **Wildcard semantics**: `*` matches zero or more characters within one segment; `?` matches one Unicode code point within one segment; `**` matches zero or more directory segments (trailing `**` requires at least one file segment).
-8. **Deterministic ordering and ownership**: Matched files per entry are sorted in Unicode code-point order (`compareFolderPaths`), independent of OS or locale. A file matched by multiple entries (e.g. `devices/default.yaml` and `devices/*.yaml`) is read once and belongs to the first matching entry. Entry files (`main.dclab.yaml`, `main.dclab.json`) never match data globs, and `.git` directories are skipped during directory walks.
+8. **Deterministic ordering and ownership**: Matched files per entry are sorted in Unicode code-point order (`compareFolderPaths`), independent of OS or locale. A file matched by multiple entries (e.g. `devices/default.json` and `devices/*.json`) is read once and belongs to the first matching entry. Entry files (`main.dclab.json`, `main.dclab.yaml`) never match data globs, and `.git` directories are skipped during directory walks.
 
 ### Data file loading (`loadProjectFolder`)
 
@@ -193,7 +203,7 @@ Schema ID: `dc-lab/project@1` (`PROJECT_SCHEMA` in `src/domain/project/types.ts`
     - Canonical form (`form: 'design'`): single design object with top-level `schema`; `id` is derived from the file name stem without extension and omitted on save.
     - Empty stem (`missing-id`): `<filePath>: file name stem is empty`.
     - Conflicting explicit `id` (`id-mismatch`): `<filePath>: item id "<id>" does not match file name "<stem>"`.
-    - Legacy multi-design files (bare array or `{ schema, items: [...] }`) load with `form: 'array'` and split into `<dir>/<id>.yaml` on save.
+    - Legacy multi-design files (bare array or `{ schema, items: [...] }`) load with `form: 'array'` and split into `<dir>/<id>.json` on save.
     - Bad root (`invalid-data-file`): `<filePath>: expected a design object or array of designs`.
 12. **Per-design topologies (`topologies`)**:
     - Canonical form (`form: 'topology'`): `.yaml`/`.yml` file containing the complete topology YAML DSL (`schema: dc-lab/topology@1`, `name`, `device_set_groups`, `topo`, `view`, `bom`). Loading sets `id = <file stem>` and `source = <file text>`.
@@ -209,15 +219,15 @@ Schema ID: `dc-lab/project@1` (`PROJECT_SCHEMA` in `src/domain/project/types.ts`
 
 16. **Multi-item save rules**:
     - Existing items stay in their indexed file in original order; new items targeting that file are appended.
-    - New items go to the first file matched by the section's manifest entries in order. If no file matches, the target path is derived from the first valid entry via `defaultPathForGlob(pattern)` (strip `**/`, replace trailing `/**` with `/default.yaml`, replace `*` and `?` with `default`; e.g. `devices/*.yaml` -> `devices/default.yaml`).
+    - New items go to the first file matched by the section's manifest entries in order. If no file matches, the target path is derived from the first valid entry via `defaultPathForGlob(pattern)` (strip `**/`, replace trailing `/**` with `/default.json`, replace `*` and `?` with `default`; e.g. `devices/*.json` -> `devices/default.json`).
     - Deleted items are removed from their file; an emptied multi-item file is rewritten as `{ schema, items: [] }` and never deleted.
-    - Rewritten multi-item files always use `{ schema, items }` without per-item `schema`, preserving the file's format (`.yaml`/`.yml` -> YAML via `stringifyYamlData`, `.json` -> 2-space JSON with trailing newline).
+    - Rewritten multi-item files always use `{ schema, items }` without per-item `schema`, preserving the file's format (`.json` -> 2-space JSON with trailing newline, `.yaml`/`.yml` -> YAML via `stringifyYamlData`).
 17. **Per-design save rules**:
-    - Existing native per-design files stay at their path (omitting `id`; preserving `.yaml`/`.json` format; topologies written byte-for-byte from `normalizeTopology(t).source`).
-    - New designs write to `<directoryForGlob(firstEntry)>/<id>.yaml` (appending `<dir>/*.yaml` to the manifest section if no existing glob matches it).
+    - Existing native per-design files stay at their path (omitting `id`; preserving `.json`/`.yaml` format; topologies written byte-for-byte from `normalizeTopology(t).source`).
+    - New designs write to `<directoryForGlob(firstEntry)>/<id>.json` for `racks` and `layouts`, or `<directoryForGlob(firstEntry)>/<id>.yaml` for `topologies` (appending `<dir>/*.json` or `<dir>/*.yaml` to the manifest section if no existing glob matches it).
     - Deleted designs add their file path to `deletes`.
-    - Renamed designs write `<dir>/<newId>.yaml` and add the old file to `deletes`.
-    - Legacy multi-design or JSON-wrapped per-design files split live designs into individual `<dir>/<id>.yaml` files and add the legacy file to `deletes`.
+    - Renamed designs write `<dir>/<newId>.json` (or `<dir>/<newId>.yaml` for `topologies`) and add the old file to `deletes`.
+    - Legacy multi-design or JSON-wrapped per-design files split live designs into individual `<dir>/<id>.json` files (or `<dir>/<id>.yaml` for `topologies`) and add the legacy file to `deletes`.
 18. **Zero-diff idempotence**: An unmodified folder in the current layout yields `0` writes and `0` deletes. A data file is emitted only when its serialized baseline changed and its formatted text differs from the loaded text. The entry manifest is emitted only when `name`, `propertyDefs`, `builtinProperties`, `builtinProfiles`, or section entries changed (or was not yet on disk).
 19. **Item ID validation and cascading renames** (`src/domain/project/rename.ts`):
     - Design IDs (`rackDesigns`, `layouts`, `topologies`) must match `/^[a-z0-9]+(?:-[a-z0-9]+)*$/`.
@@ -252,8 +262,8 @@ Schema ID: `dc-lab/project@1` (`PROJECT_SCHEMA` in `src/domain/project/types.ts`
 
 ## Decisions
 
-- **YAML project folders with per-design files and file-level schema** (PR #199, #200, #215, #216): Splitting a single monolithic JSON file into `main.dclab.yaml`, `{ schema, items }` catalog files, and `<id>.yaml` per-design files makes git diffs small and readable, allows organizing large catalogs across subdirectories via globs, and keeps untouched files completely untouched on save.
-- **File stem as design ID** (PR #212, #215, #216): Making `<id>.yaml` the single source of truth for rack designs, layouts, and topologies eliminates drift between filename and internal `id`, while `ItemIdField` + `renameProjectItem` cascade renames cleanly across layout assignments, topology YAML, and disk deletes.
+- **JSON project folders with YAML topologies and file-level schema** (PR #199, #200, #215, #216): Splitting a single monolithic project file into `main.dclab.json`, `{ schema, items }` JSON catalog files, `<id>.json` per-design rack and layout files, and `<id>.yaml` topology DSL files matches the built-in JSON catalog format, keeps git diffs small and readable, and leaves existing YAML projects readable and writable in their own format.
+- **File stem as design ID** (PR #212, #215, #216): Making `<id>.json` (and `<id>.yaml` for topologies) the single source of truth for rack designs, layouts, and topologies eliminates drift between filename and internal `id`, while `ItemIdField` + `renameProjectItem` cascade renames cleanly across layout assignments, topology YAML, and disk deletes.
 - **Browser File System Access with explicit conflict dialog** (PR #201, #204, #205, #207): Editing files simultaneously in DC Lab and an external text editor or git checkout is a first-class workflow. Checking `lastModified` on every target write/delete prevents silent overwrites, and rejecting invalid manifests without replacing the open project prevents data loss.
 - **Zero-dependency YAML 1.2 data serializer** (PR #211): `src/domain/yaml` keeps the app dependency-light while formatting compact records on single flow lines (e.g. one line per rack assignment or section entry) and preserving human-readable diffs.
 - **Standalone catalog bundle import and clean re-save** (PR #41, #71, #76, #79, #206): Users can drop an exported single-item JSON (carrying child vendor `variants` and `propertyDefs`) into a folder or open it directly; DC Lab extracts variants and merges compatible property definitions automatically.
