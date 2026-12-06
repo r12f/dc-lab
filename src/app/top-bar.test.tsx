@@ -356,6 +356,18 @@ describe('shell.topbar.tabs and file status', () => {
 
     const fileDirtyRule = /\.file-dirty\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
     expect(fileDirtyRule).toContain('flex: none');
+
+    const themePickerRule = /\.theme-picker\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(themePickerRule).toContain('width: auto');
+    expect(themePickerRule).toContain('flex: none');
+
+    const baseSelectIdx = css.search(/(?:^|\n)input,\s*select\s*\{/);
+    const themePickerIdx = css.search(/(?:^|\n)\.theme-picker\s*\{/);
+    expect(baseSelectIdx).toBeGreaterThanOrEqual(0);
+    expect(themePickerIdx).toBeGreaterThan(baseSelectIdx);
+
+    expect(projectMenuRule).toContain('margin-left: auto');
+    expect(renderToStaticMarkup(<TopBar />)).not.toContain('class="spacer"');
   });
 
   it('renders the unsaved • indicator outside the truncating .file-name span and reflects dirty state in title', () => {
