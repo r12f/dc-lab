@@ -27,7 +27,7 @@ import type { DcLayout } from './types';
 import { coloOverlaps } from './colos';
 import { displayRackLabel, displayRowName, duplicateColoRowNames, duplicateLayoutNames } from './assign';
 import { assignmentProblem, tileWidthOf, type DesignLookup } from './tiles';
-import { computeFacilityLoads, facilityDevice } from './facility-load';
+import { computeFacilityLoads, facilityDevice, facilityUnknownDeviceWarning } from './facility-load';
 import { buildAssignmentIndex, infraWarnings, memoizeDesigns } from './infra';
 
 export { crossCableItem } from './cross-cables';
@@ -243,6 +243,7 @@ export function computeDcMetrics(lib: Library, rawDesigns: DesignLookup, layout:
     let facilityMaxW = 0;
     let facilityWeightKg = 0;
     for (const f of colo.facilities) {
+      if (facilityUnknownDeviceWarning(lib, f)) cm.hasProblem = true;
       const d = facilityDevice(lib, f);
       if (!d) continue;
       const specd = withItemSpecs(d, dcItem(lib, layout, d.id));

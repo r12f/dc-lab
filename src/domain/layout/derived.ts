@@ -11,7 +11,7 @@ import {
   crossCableWarnings,
   type CrossCablePowerDelta,
 } from './cross-cables';
-import { facilityCapacityKw, facilityDevice, type FacilityLoads } from './facility-load';
+import { facilityCapacityKw, facilityDevice, facilityUnknownDeviceWarning, type FacilityLoads } from './facility-load';
 import { computeFloorPlan, type FloorPlan } from './floor-plan';
 import type { InfraGroup, InfraRole } from './infra';
 import { dcItem, type ColoMetrics, type DcMetrics, type RowMetrics } from './metrics';
@@ -787,9 +787,14 @@ function computeColoDerived(
         const loadKw = shares.reduce((n, s) => n + s.kw, 0);
         const capacityKw = facilityCapacityKw(lib, f);
         nextShares.set(f.id, { loadKw, capacityKw, shares });
+        const prefix = multiColo ? `${coloName} · ${f.name}` : f.name;
+        const unknownWarning = facilityUnknownDeviceWarning(lib, f, prefix);
+        if (unknownWarning) {
+          hasProblem = true;
+          nextFacilityWarnings.push(unknownWarning);
+        }
         const what = kind === 'pdu' ? 'feeds' : 'cools';
         if (capacityKw !== undefined && loadKw > capacityKw + EPS) {
-          const prefix = multiColo ? `${coloName} · ${f.name}` : f.name;
           nextFacilityWarnings.push(`${prefix}: ${what} ${loadKw.toFixed(1)} kW but max is ${capacityKw} kW`);
         }
       }

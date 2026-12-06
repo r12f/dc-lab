@@ -2,7 +2,7 @@ import { coloOfBand, findColo, isDcLayout, type Aisle, type CableTray, type Colo
 import { newColo } from '../../domain/layout/factory';
 import type { LayoutEditor } from './use-layout-editor';
 import type { Library } from '../../domain/library/library';
-import { FACILITY_ITEM_CATEGORIES, facilityCapacityKw } from '../../domain/layout/facility-load';
+import { FACILITY_ITEM_CATEGORIES, facilityCapacityKw, facilityUnknownDeviceWarning } from '../../domain/layout/facility-load';
 import { BatchNumber, BatchSelect, BatchText, common, isMixed } from './batch-fields';
 
 export function RectFields({ rect, onChange }: { rect: Rect; onChange(patch: Partial<Rect>): void }) {
@@ -116,10 +116,23 @@ export function FacilityForm({ lib, facilities, colo: coloProp, layout, editor }
   const items = cats ? lib.devices.items().filter((d) => cats.includes(d.category)) : [];
   const validItemIds = new Set(items.map((d) => d.id));
   const normalizedDevices = facilities.map((f) => ({
-    deviceId: f.deviceId && validItemIds.has(f.deviceId) ? f.deviceId : '',
+    deviceId: f.deviceId ?? '',
   }));
   const deviceMixed = isMixed(normalizedDevices, 'deviceId');
   const sharedDeviceId = deviceMixed ? undefined : (normalizedDevices[0]?.deviceId ?? '');
+  const sharedDevice = sharedDeviceId && !validItemIds.has(sharedDeviceId) ? lib.devices.get(sharedDeviceId) : undefined;
+  const missingItemOption =
+    sharedDeviceId && !validItemIds.has(sharedDeviceId)
+      ? [
+          {
+            value: sharedDeviceId,
+            label: sharedDevice ? `${sharedDevice.name} (incompatible)` : `${sharedDeviceId} (not in Devices)`,
+          },
+        ]
+      : [];
+  const unknownWarnings = facilities
+    .map((f) => facilityUnknownDeviceWarning(lib, f))
+    .filter((w): w is string => Boolean(w));
   const itemMax = one ? facilityCapacityKw(lib, { ...one, capacityKw: undefined }) : undefined;
   const capacityMixed = isMixed(facilities, 'capacityKw');
   const sharedCapacity = common(facilities, 'capacityKw');
@@ -154,10 +167,13 @@ export function FacilityForm({ lib, facilities, colo: coloProp, layout, editor }
           label={kind === 'pdu' ? 'DC PDU item' : 'Cooling item'}
           value={sharedDeviceId}
           mixed={deviceMixed}
-          options={[{ value: '', label: '(none)' }, ...items.map((d) => ({ value: d.id, label: d.name }))]}
+          options={[{ value: '', label: '(none)' }, ...missingItemOption, ...items.map((d) => ({ value: d.id, label: d.name }))]}
           onChange={(deviceId) => set({ deviceId: deviceId || undefined })}
         />
       )}
+      {unknownWarnings.map((w, idx) => (
+        <p key={`${idx}:${w}`} className="warn">{`⚠ ${w}`}</p>
+      ))}
       {cats && <p className="muted">Max power empty = the item's capacity. Loads are computed from the linked rows / hot aisles.</p>}
     </>
   );
