@@ -1,2 +1,0 @@
-# Legacy test files in src/domain/__tests__/ pending migration to colocated unit tests or src/scenarios/.
-# Do not add new entries; remove each entry when migrating or deleting its file.

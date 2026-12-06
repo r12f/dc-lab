@@ -32,7 +32,7 @@ Every canonical path matches:
   - `topo` (multi-zone layout): `left-top` | `left-bottom` | `canvas` | `bottom` | `right`
 - **Bijection invariant (`1-to-1`)**:
   - Every canonical path appears **once** in the Master Canonical Path Table below (no canonical aliases or synonyms).
-  - Every row maps to **one unique `(componentFile, domAnchor)` pair** backed by an existing `src/...` component and an unambiguous DOM / CSS / `aria-label` / `<Section title>` hook verified in CI by `src/domain/__tests__/ui-map-sync.test.ts`.
+  - Every row maps to **one unique `(componentFile, domAnchor)` pair** backed by an existing `src/...` component and an unambiguous DOM / CSS / `aria-label` / `<Section title>` hook verified in CI by `src/scenarios/ui-map-sync.test.ts`.
 
 ---
 
@@ -163,7 +163,7 @@ Human chat inputs follow the forgiving `.`-separated pattern:
 
 ## 4. Master Canonical Path Table / 标准路径总表
 
-Every row below is machine-checked by `src/domain/__tests__/ui-map-sync.test.ts` for path grammar, 1-to-1 uniqueness of both `Canonical Path` and `(Source Component, DOM / Section Hook)`, file existence, coverage of all 6 modules in `src/app/modules.ts`, and literal presence of the hook tokens in the source files.
+Every row below is machine-checked by `src/scenarios/ui-map-sync.test.ts` for path grammar, 1-to-1 uniqueness of both `Canonical Path` and `(Source Component, DOM / Section Hook)`, file existence, coverage of all 6 modules in `src/app/modules.ts`, and literal presence of the hook tokens in the source files.
 
 | Canonical Path | Chat Shorthands | Source Component | DOM / Section Hook | UI Element (EN / 中文) |
 |---|---|---|---|---|

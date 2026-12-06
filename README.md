@@ -76,7 +76,7 @@ Prerequisites: Node.js 22 or newer and npm.
 ```sh
 npm install      # install dependencies and enable .githooks/pre-commit
 npm run dev      # start the local dev server at http://localhost:5199
-npm run check    # run lint, typecheck, and the full Vitest suite
+npm run check    # run test layout check, lint, typecheck, and the full Vitest suite
 npm run build    # typecheck and build dist/ for static hosting
 ```
 

@@ -38,15 +38,16 @@ src/
 │   ├── rack/               # RackTemplate, SideElement, footprint tiles
 │   ├── topo/               # Topology YAML DSL, virtual parser, partitions, diagram, BOM, connections
 │   ├── yaml/               # General YAML 1.2 data reader and writer
-│   ├── __tests__/          # Vitest unit & component test suites
 │   ├── catalog-item.ts     # Shared CatalogItem / Sourced<T>
 │   ├── ids.ts              # slugify, uniqueId, uniqueIdAllocator, uniqueName
 │   └── units.ts            # RU/OU conversion and display formatters
 ├── drawing/                # Shared rack-frame & side-element SVG drawings
 ├── features/               # Feature modules: devices, optics, racks, designer, layout, topo, items, properties
 ├── io/                     # FileGateway (FS Access + fallback), IndexedDB recent-files, exportSvg, CSV streaming
+├── scenarios/              # Cross-module scenario & repo-hygiene Vitest suites
 ├── state/                  # Zustand stores & hooks (store, project-slice, ui-slice, file-slice, preferences, maximize, traces, topo-export)
 ├── styles/                 # Global stylesheet (app.css) using theme CSS variables
+├── test/                   # Shared test kit (dom, ui, stream, examples) and domain builders
 └── theme/                  # Theme types, presets/, dark-theme-factory, css-vars, paint, color, registry
 ```
 
@@ -132,14 +133,14 @@ src/
 
 ## Decisions
 
-- **WeakMap memoization over immutable snapshots** (initial architecture; verified by `design-memo.test.ts`): Because Zustand replaces `Project` / `RackDesign` references on edit, keying derived data by `(Library, RackDesign)` gives automatic invalidation and garbage collection with zero manual cache eviction.
+- **WeakMap memoization over immutable snapshots** (initial architecture; verified by `src/domain/design/memo.test.ts`): Because Zustand replaces `Project` / `RackDesign` references on edit, keying derived data by `(Library, RackDesign)` gives automatic invalidation and garbage collection with zero manual cache eviction.
 - **L10 / L11 / L12 grouped top-bar tabs** (PR #18): Grouping the six modules by integration level communicates the bottom-up data flow directly in the navigation chrome.
 - **Keep `TopBar` mounted when maximized** (PR #209): Unmounting `TopBar` during maximize previously dropped `Ctrl+S` / `Ctrl+O` shortcuts and the unsaved-changes `beforeunload` warning; rendering `<header hidden={isHidden}>` keeps hooks active while hiding the bar visually.
 - **Priority-ordered `Escape` layer registry** (PR #210): Centralizing `Escape` handling (`dialog` > `menu` > `tooltip` > `maximize` > `selection`) prevents one keystroke from simultaneously closing a modal, restoring maximize, and clearing canvas selection.
 - **Chunked streaming CSV export with single-flight store** (PR #54, #56, #59): Topologies with millions of links exceed single V8 string limits; streaming `Uint8Array` chunks to `showSaveFilePicker` keeps peak memory flat and preserves progress across tab switches.
 - **Full-resolution detached SVG export at low zoom** (PR #159): Exporting a zoomed-out floor plan re-renders at 100 % detail via a temporary portal so exported SVGs never lose labels or rack detail.
 - **ESLint + `npm run check` + pre-commit hook + PR CI** (PR #2, #213): Enforcing zero lint warnings, strict TypeScript (`noUnusedLocals`, `noUnusedParameters`), full Vitest runs, and production builds catches regressions before merge.
-- **Bilingual UI map with CI drift check** (PR #14): `src/domain/__tests__/ui-map-sync.test.ts` ensures every canonical UI path in [`ui-map.md`](ui-map.md) maps 1-to-1 to live source files and DOM hooks.
+- **Bilingual UI map with CI drift check** (PR #14): `src/scenarios/ui-map-sync.test.ts` ensures every canonical UI path in [`ui-map.md`](ui-map.md) maps 1-to-1 to live source files and DOM hooks.
 
 ## Code & tests
 
@@ -149,17 +150,16 @@ src/
 - `src/ui/module-layout.tsx`, `src/ui/canvas-frame.tsx`, `src/ui/escape-layer.ts`, `src/ui/undo-button.tsx`, `src/ui/undo-redo-shortcuts.ts`, `src/ui/sidebar.tsx`, `src/ui/sidebar-tree.ts`, `src/ui/splitter.tsx`
 - `src/domain/design/memo.ts`, `src/domain/ids.ts`, `src/domain/units.ts`
 - `src/io/export-svg.ts`, `src/io/download.ts`, `src/io/svg-point.ts`
-- `package.json`, `vite.config.ts`, `tsconfig.json`, `eslint.config.js`, `scripts/release-version.mjs`, `.githooks/pre-commit`, `.github/workflows/ci.yml`, `.github/workflows/pages.yml`, `.github/workflows/release.yml`
+- `package.json`, `vite.config.ts`, `tsconfig.json`, `eslint.config.js`, `scripts/check-test-layout.mjs`, `scripts/release-version.mjs`, `.githooks/pre-commit`, `.github/workflows/ci.yml`, `.github/workflows/pages.yml`, `.github/workflows/release.yml`
 
 **Tests**
-- `src/domain/__tests__/ui-map-sync.test.ts`
-- `src/domain/__tests__/top-bar.test.tsx`
-- `src/domain/__tests__/brand-assets.test.ts`
-- `src/domain/__tests__/escape-layer-precedence.test.tsx`, `src/domain/__tests__/global-undo-redo.test.tsx`
-- `src/domain/__tests__/maximize.test.ts`, `src/domain/__tests__/maximize-project-shortcuts.test.tsx`
-- `src/domain/__tests__/pane-widths.test.ts`, `src/domain/__tests__/canvas-zoom.test.ts`
-- `src/domain/__tests__/design-memo.test.ts`, `src/domain/__tests__/autosave-merge.test.ts`
-- `src/domain/__tests__/layout-export-svg-low-zoom.test.tsx`
-- `src/domain/__tests__/topo-connections-stream.test.ts`, `src/domain/__tests__/topo-export-error-and-lock.test.tsx`
-- `src/domain/__tests__/lint-and-hooks.test.ts`, `src/domain/__tests__/ci-workflow.test.ts`, `src/domain/__tests__/release-version.test.ts`
-- `src/ui/__tests__/sidebar.test.tsx`, `src/ui/__tests__/sidebar-filter-nested-items.test.tsx`
+- `src/scenarios/ui-map-sync.test.ts`, `src/scenarios/docs-check.test.ts`, `src/scenarios/test-layout-check.test.ts`
+- `src/app/top-bar.test.tsx`, `src/app/brand-logo.test.tsx`, `src/app/modules.test.ts`, `src/scenarios/brand-assets.test.ts`
+- `src/scenarios/escape-layer-precedence.test.tsx`, `src/ui/escape-layer.test.tsx`, `src/scenarios/global-undo-redo.test.tsx`, `src/scenarios/undo-typed-edits.test.tsx`
+- `src/state/maximize.test.ts`, `src/scenarios/maximize-project-shortcuts.test.tsx`
+- `src/state/preferences.test.ts`, `src/ui/canvas-frame.test.ts`, `src/ui/canvas-frame.test.tsx`
+- `src/domain/design/memo.test.ts`, `src/state/merge-persisted.test.ts`
+- `src/io/export-svg.test.ts`, `src/io/download.test.ts`
+- `src/scenarios/topo-connections-stream.test.ts`, `src/features/topo/topo-module.test.tsx`
+- `src/scenarios/lint-and-hooks.test.ts`, `src/scenarios/ci-workflow.test.ts`, `src/scenarios/release-version.test.ts`
+- `src/ui/sidebar.test.tsx`, `src/ui/sidebar-tree.test.ts`, `src/scenarios/sidebar-filter-nested-items.test.tsx`

@@ -289,18 +289,8 @@ Schema ID: `dc-lab/project@1` (`PROJECT_SCHEMA` in `src/domain/project/types.ts`
 - `src/state/file-slice.ts`, `src/ui/item-source.tsx`, `src/ui/item-id-field.tsx`
 
 **Tests**
-- `src/domain/__tests__/project-folder.test.ts`
-- `src/domain/__tests__/project-folder-browser.test.tsx`
-- `src/domain/__tests__/project-item-rename.test.tsx`
-- `src/domain/__tests__/project-file-and-device-export.test.tsx`
-- `src/domain/__tests__/standalone-json-open-and-export.test.tsx`
-- `src/domain/__tests__/fresh-load-clean-state.test.tsx`
-- `src/domain/__tests__/inspector-item-source.test.tsx`
-- `src/domain/__tests__/recent-files.test.ts`
-- `src/domain/__tests__/migrate.test.ts`
-- `src/domain/__tests__/yaml.test.ts`
-- `src/domain/__tests__/examples.test.ts`
-- `src/domain/__tests__/properties.test.ts`
-- `src/domain/__tests__/custom-properties-editing-and-cleanup.test.tsx`
-- `src/domain/__tests__/custom-properties-target-uncheck.test.tsx`
-- `src/domain/__tests__/custom-properties-unique-names-and-bom-keys.test.tsx`
+- `src/domain/project/folder.test.ts`, `src/domain/project/glob.test.ts`, `src/domain/project/rename.test.ts`, `src/domain/project/reserved-ids.test.ts`, `src/domain/project/serializer.test.ts`, `src/domain/project/migrate.test.ts`
+- `src/scenarios/project-folder-browser.test.tsx`, `src/scenarios/project-item-rename.test.tsx`, `src/scenarios/standalone-json-open-and-export.test.tsx`, `src/scenarios/fresh-load-clean-state.test.tsx`, `src/scenarios/inspector-item-source.test.tsx`, `src/scenarios/examples.test.ts`
+- `src/io/recent-files.test.ts`, `src/state/file-slice.test.ts`
+- `src/domain/yaml/yaml.test.ts`
+- `src/domain/properties/properties.test.ts`, `src/features/properties/property-def-editor.test.tsx`, `src/features/properties/property-value-field.test.tsx`, `src/scenarios/custom-properties-target-uncheck.test.tsx`, `src/scenarios/custom-properties-bom-keys.test.tsx`

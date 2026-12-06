@@ -70,7 +70,7 @@ Schema IDs in `src/catalog/`: `dc-lab/optic@1`, `dc-lab/cable@1`, `dc-lab/rack@1
 
 ### Shipped inventory (`131` items total)
 
-Counts verified directly from `src/catalog/*/*.json`. No built-in devices ship in the app (`BUILTIN_CATALOG.devices = []`); example projects define the devices they use under `devices/`, and unit test fixtures live under `src/domain/__tests__/fixtures/catalog-devices/`.
+Counts verified directly from `src/catalog/*/*.json`. No built-in devices ship in the app (`BUILTIN_CATALOG.devices = []`); example projects define the devices they use under `devices/`, and unit tests construct synthetic devices with `src/test/builders.ts`.
 
 #### Optics (`82` files in `src/catalog/optics/`)
 
@@ -125,7 +125,7 @@ All 82 built-in optics use `packaging: "module"` and carry placeholder `powerW: 
 4. **Generic item identity and lock**: Every built-in and project item type has a `Generic` item (`<itemId>--generic`). It cannot be duplicated (disabled with tooltip `Generic items cannot be duplicated`), cannot be deleted, and its `Source:` resolves to its parent item type (`Source: Built-in` when untouched on a built-in type).
 5. **Deterministic alphabetical sorting**: `ItemCollection.all()` sorts items by `item.name.localeCompare(b.item.name)`.
 6. **Pass-through twin derivation**: `Library` applies `withPassThrough` to every device on construction so pass-through fiber housings expose both front and rear port groups in views and cabling checks without storing the rear twin on disk.
-7. **Alert-color compliance**: No cable JSON under `src/catalog/cables/*.json` may use saturated red, orange, or yellow hex colors (enforced by `src/domain/__tests__/no-alert-colors.test.ts`).
+7. **Alert-color compliance**: No cable JSON under `src/catalog/cables/*.json` may use saturated red, orange, or yellow hex colors (enforced by `src/scenarios/no-alert-colors.test.ts`).
 8. **Illustrative placeholder data**: Built-in catalog power, weight, and dimension numbers are generic placeholders (all 82 built-in optics and 6 built-in active cables ship with `0 W`). Designs intended for procurement or facility engineering must override values via project copies or vendor `Items`.
 9. **Merge validation at build and in dev**: `scripts/builtin-catalog.mjs` rejects unparsable JSON, non-object files, missing or empty `id`, mismatched `schema`, or duplicate `id` values. Each error names the offending source file, fails `npm run build`, and returns HTTP `500` (with Vite error logging and overlay) in `npm run dev`.
 10. **Graceful runtime failure**: If a runtime `./catalog/*.json` fetch fails (missing file, HTTP error, network error) or returns invalid JSON, a mismatched `schema`, a non-array `items` field, an item missing `id` or `name`, or a duplicate `id`, the app still opens. That kind's built-in list stays empty (`[]`), the other kinds still load normally, and `CatalogErrorBanner` renders an app-level `role="alert"` message naming each failed file and its reason.
@@ -163,15 +163,12 @@ All 82 built-in optics use `packaging: "module"` and carry placeholder `powerW: 
 - `src/state/file-slice.ts` — `selectItemSource` (`Built-in` & synthesized Generic resolution)
 
 **Tests**
-- `src/domain/__tests__/builtin-catalog-runtime.test.tsx`
-- `src/domain/__tests__/no-builtin-devices.test.tsx`
-- `src/domain/__tests__/builtin-delete.test.ts`
-- `src/domain/__tests__/builtin-profiles.test.ts`
-- `src/domain/__tests__/shadowed-builtin-delete-reconcile.test.ts`
-- `src/domain/__tests__/catalog-duplicate-atomic-undo.test.tsx`
-- `src/domain/__tests__/catalog-export-vendor-items-and-generic-lock.test.tsx`
-- `src/domain/__tests__/optics-catalog.test.ts`
-- `src/domain/__tests__/trunk-catalog.test.ts`
-- `src/domain/__tests__/network-rack-width.test.ts`
-- `src/domain/__tests__/no-alert-colors.test.ts`
-- `src/domain/__tests__/inspector-item-source.test.tsx`
+- `src/catalog/index.test.ts`, `src/catalog/loader.test.ts`, `src/app/catalog-error-banner.test.tsx`, `src/scenarios/builtin-catalog-plugin.test.ts`
+- `src/scenarios/no-builtin-devices.test.tsx`
+- `src/domain/library/library.test.ts`, `src/state/project-slice.test.ts`
+- `src/scenarios/catalog-duplicate-atomic-undo.test.tsx`
+- `src/scenarios/racks-properties-and-export.test.tsx`, `src/features/optics/optics-module.test.tsx`
+- `src/domain/optics/connectors.test.ts`, `src/domain/optics/grouping.test.ts`
+- `src/drawing/rack-geometry.test.ts`
+- `src/scenarios/no-alert-colors.test.ts`
+- `src/scenarios/inspector-item-source.test.tsx`
