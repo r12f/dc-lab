@@ -15,6 +15,7 @@ import {
   SECTION_TO_LIST_KEY,
   type FolderProblem,
   type FolderSection,
+  type FolderUnreadableFile,
   type FolderWrite,
   type ProjectDirectory,
   type ProjectFolder,
@@ -48,6 +49,7 @@ export type ProjectFolderDialogState =
       readonly writes: readonly FolderWrite[];
       readonly deletes: readonly string[];
       readonly changedFiles: readonly string[];
+      readonly unreadableFiles: readonly string[];
     };
 
 const fileHandleOf = (ref: FileRef | undefined): FileSystemFileHandle | undefined => {
@@ -392,12 +394,25 @@ export function useProjectFile() {
       }
       const loadedMtimeByPath = new Map<string, number>();
       for (const f of curFolder.files) loadedMtimeByPath.set(f.path, f.lastModified);
+      const unreadableByPath = new Map<string, FolderUnreadableFile>();
+      for (const u of curFolder.unreadableFiles ?? []) unreadableByPath.set(u.path, u);
 
       const changedFiles: string[] = [];
+      const unreadableFiles: string[] = [];
       for (const w of writes) {
+        const diskMtime = await projectFiles.lastModified(curFolderRef, w.path);
+        const unreadable = unreadableByPath.get(w.path);
+        if (unreadable !== undefined) {
+          if (diskMtime === undefined) continue;
+          if (unreadable.lastModified !== undefined && diskMtime !== unreadable.lastModified) {
+            changedFiles.push(w.path);
+          } else {
+            unreadableFiles.push(w.path);
+          }
+          continue;
+        }
         const expectedMtime =
           w.path === curFolder.entryPath ? curManifestMtime : loadedMtimeByPath.get(w.path);
-        const diskMtime = await projectFiles.lastModified(curFolderRef, w.path);
         if (diskMtime !== expectedMtime) {
           changedFiles.push(w.path);
         }
@@ -409,7 +424,7 @@ export function useProjectFile() {
           changedFiles.push(delPath);
         }
       }
-      if (changedFiles.length > 0) {
+      if (changedFiles.length > 0 || unreadableFiles.length > 0) {
         setDialog({
           kind: 'conflict',
           folderRef: curFolderRef,
@@ -418,6 +433,7 @@ export function useProjectFile() {
           writes,
           deletes,
           changedFiles,
+          unreadableFiles,
         });
         return;
       }

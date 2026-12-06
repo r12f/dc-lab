@@ -34,6 +34,8 @@ import {
   PROJECT_FOLDER_SCHEMA,
   projectToFolder,
   renameItemInFolder,
+  resolveFolderItemFile,
+  resolveNewFolderItemPath,
   SECTION_SCHEMAS,
   validateFolderGlob,
   type FolderFileRead,
@@ -1963,5 +1965,98 @@ describe('YAML default layout, per-design files, file-level schema, and deletes/
     expect(reloaded.folder.entryPath).toBe(PROJECT_FOLDER_ENTRY_YAML);
     expect(reloaded.project).toEqual(edited);
     expect(planFolderSave(reloaded.folder, reloaded.project)).toEqual({ writes: [], deletes: [] });
+  });
+
+  it('tracks unreadable matched data files and routes new multi-item entries to an unused sibling path without touching the unreadable file', async () => {
+    const { folder: base } = newProjectFolder('Broken Devices Lab');
+    const brokenDevicesText =
+      '{\n  "schema": "dc-lab/device@1",\n  "items": [\n    { "id": "leaf-sw", "name": "Acme Leaf Switch" },\n  ]\n}\n';
+    const dir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY_JSON]: { text: jsonText(base.manifest), lastModified: 1000 },
+      'devices/default.json': { text: brokenDevicesText, lastModified: 1200 },
+    });
+
+    const loaded = await loadProjectFolder(dir);
+    expect(loaded.problems.map((p) => ({ kind: p.kind, file: p.file }))).toEqual([
+      { kind: 'invalid-json', file: 'devices/default.json' },
+    ]);
+    expect(loaded.folder.files).toEqual([]);
+    expect(loaded.folder.unreadableFiles).toEqual([
+      { path: 'devices/default.json', section: 'devices', entryIndex: 0, lastModified: 1200 },
+    ]);
+
+    const newSw = { ...newDevice('added-sw'), name: 'Added Switch' };
+    expect(resolveNewFolderItemPath(loaded.folder, 'devices')).toBe('devices/default-2.json');
+    expect(resolveFolderItemFile(loaded.folder, 'devices', newSw.id)).toEqual({
+      path: 'devices/default-2.json',
+      isNew: true,
+    });
+
+    const withNew: Project = { ...loaded.project, devices: [newSw] };
+    const plan = planFolderSave(loaded.folder, withNew);
+    expect(plan.deletes).toEqual([]);
+    expect(plan.writes.map((w) => w.path)).toEqual(['devices/default-2.json']);
+
+    dir.applyPlan(plan, 2000);
+    expect(dir.textOf('devices/default.json')).toBe(brokenDevicesText);
+
+    const afterSave = applyFolderWrites(loaded.folder, withNew, plan, { 'devices/default-2.json': 2000 });
+    expect(afterSave.unreadableFiles).toEqual([
+      { path: 'devices/default.json', section: 'devices', entryIndex: 0, lastModified: 1200 },
+    ]);
+    expect(planFolderSave(afterSave, withNew)).toEqual({ writes: [], deletes: [] });
+
+    // A second new device appends to the now-loaded `devices/default-2.json` rather than creating another file.
+    const secondSw = { ...newDevice('added-sw-2'), name: 'Second Switch' };
+    expect(resolveNewFolderItemPath(afterSave, 'devices')).toBe('devices/default-2.json');
+    const withTwo: Project = { ...withNew, devices: [newSw, secondSw] };
+    const secondPlan = planFolderSave(afterSave, withTwo);
+    expect(secondPlan.writes.map((w) => w.path)).toEqual(['devices/default-2.json']);
+  });
+
+  it('skips multiple unreadable sibling files and falls back to the literal target when no wildcard entry exists', async () => {
+    const { folder: base } = newProjectFolder('Multi Broken');
+    const multiBrokenDir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY_JSON]: jsonText(base.manifest),
+      'devices/default.json': '{ broken 1',
+      'devices/default-2.json': '{ broken 2',
+    });
+    const multiLoaded = await loadProjectFolder(multiBrokenDir);
+    expect(resolveNewFolderItemPath(multiLoaded.folder, 'devices')).toBe('devices/default-3.json');
+
+    const literalOnlyDir = new MemoryDirectory({
+      [PROJECT_FOLDER_ENTRY_JSON]: {
+        text: jsonText({
+          schema: PROJECT_FOLDER_SCHEMA,
+          name: 'Literal Only',
+          devices: [{ schema: DEVICE_SCHEMA, path: 'devices/default.json' }],
+          racks: [{ schema: SECTION_SCHEMAS.racks, path: 'racks/*.json' }],
+        }),
+        lastModified: 1000,
+      },
+      'devices/default.json': { text: '{ broken literal', lastModified: 1500 },
+      'racks/pod-a.json': { text: '{ broken rack', lastModified: 1600 },
+    });
+    const literalLoaded = await loadProjectFolder(literalOnlyDir);
+    expect(literalLoaded.folder.unreadableFiles).toEqual([
+      { path: 'devices/default.json', section: 'devices', entryIndex: 0, lastModified: 1500 },
+      { path: 'racks/pod-a.json', section: 'racks', entryIndex: 0, lastModified: 1600 },
+    ]);
+    expect(resolveNewFolderItemPath(literalLoaded.folder, 'devices')).toBe('devices/default.json');
+
+    const nextProject: Project = {
+      ...literalLoaded.project,
+      devices: [{ ...newDevice('sw-1'), name: 'Replacement Switch' }],
+    };
+    const plan = planFolderSave(literalLoaded.folder, nextProject);
+    expect(plan.writes.map((w) => w.path)).toEqual(['devices/default.json']);
+
+    // Explicitly overwriting `devices/default.json` clears it from `unreadableFiles` while keeping `racks/pod-a.json`.
+    const afterOverwrite = applyFolderWrites(literalLoaded.folder, nextProject, plan, {
+      'devices/default.json': 2500,
+    });
+    expect(afterOverwrite.unreadableFiles).toEqual([
+      { path: 'racks/pod-a.json', section: 'racks', entryIndex: 0, lastModified: 1600 },
+    ]);
   });
 });

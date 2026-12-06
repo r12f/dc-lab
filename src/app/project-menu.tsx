@@ -106,6 +106,7 @@ export function ProjectMenuDialogs({ pf }: { pf: ProjectFileState }) {
         <SaveConflictDialog
           folderName={pf.dialog.folderRef.name}
           files={pf.dialog.changedFiles}
+          unreadableFiles={pf.dialog.unreadableFiles}
           onReload={() => void pf.reloadConflict()}
           onOverwrite={() => void pf.overwriteConflict()}
           onCancel={pf.cancelConflict}

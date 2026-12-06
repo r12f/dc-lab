@@ -9,6 +9,7 @@ import { RacksModule } from '../../features/racks/racks-module';
 import { SAVE_FOLDER_UNSUPPORTED_TOOLTIP } from '../../io/fallback-gateway';
 import { adaptDirectoryHandle } from '../../io/fs-access-gateway';
 import { setCanWriteBackOverride } from '../../io/gateway';
+import { selectItemSource } from '../../state/file-slice';
 import { useAppStore } from '../../state/store';
 import { newDesign } from '../design/factory';
 import { newDevice } from '../device/factory';
@@ -2352,5 +2353,217 @@ describe('shell.topbar.project, shell.topbar.open-menu & shell.topbar.conflict-d
       clickButton(env.container, 'Save');
     });
     expect(targetDir.operations).toEqual([]);
+  });
+
+  it('saves a new device into a sibling file when devices/default.json was unreadable on Open, preserving the original file without a false conflict', async () => {
+    const env = installEnv({ chromium: true });
+    const leaf = { ...newDevice('acme-leaf'), name: 'Acme Leaf Switch' };
+    const server = { ...newDevice('acme-server'), name: 'Acme Server' };
+    const seed = { ...emptyProject('Acme Lab'), devices: [leaf, server] };
+    const seedWrites = projectToFolder(seed).writes;
+    const files = Object.fromEntries(seedWrites.map((w) => [w.path, w.text]));
+    const validDevicesJson = files['devices/default.json']!;
+    const brokenDevicesJson = validDevicesJson.replace(/\n {2}\]\n\}\n?$/, ',\n  ]\n}\n');
+    expect(() => JSON.parse(brokenDevicesJson)).toThrow();
+    files['devices/default.json'] = brokenDevicesJson;
+
+    const dir = new FakeFsDirectoryHandle('acme-lab', files);
+    env.setNextDirectory(dir);
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')).toHaveLength(1);
+    expect(env.container.textContent).toContain('devices/default.json: invalid JSON');
+    act(() => {
+      clickButton(env.container, 'OK');
+    });
+
+    // Add a new switch in memory and check its resolved inspector source path.
+    const added = { ...newDevice('added-switch'), name: 'Added Switch' };
+    act(() => {
+      useAppStore.getState().upsert('devices', added);
+    });
+    expect(selectItemSource(useAppStore.getState(), 'devices', added.id)).toBe('devices/default-2.json (new)');
+
+    // Save writes `devices/default-2.json` cleanly with zero conflict dialog and leaves `devices/default.json` intact.
+    dir.writeEvents.length = 0;
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
+    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/default-2.json']);
+    expect(dir.readTextSync('devices/default.json')).toBe(brokenDevicesJson);
+    expect(selectItemSource(useAppStore.getState(), 'devices', added.id)).toBe('devices/default-2.json');
+
+    // Fix the trailing comma in `devices/default.json` externally and Reload -> all 3 devices load cleanly.
+    dir.seedFile('devices/default.json', validDevicesJson);
+    await act(async () => {
+      clickButton(env.container, '⟳');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')).toHaveLength(0);
+    expect(useAppStore.getState().project.devices.map((d) => d.name)).toEqual([
+      'Acme Leaf Switch',
+      'Acme Server',
+      'Added Switch',
+    ]);
+  });
+
+  it('warns plainly about unreadable files on disk instead of blaming an outside change when Save must target an unreadable file', async () => {
+    const env = installEnv({ chromium: true });
+    const brokenDevicesJson = '{ "schema": "dc-lab/device@1", "items": [ { "id": "sw-old" }, ] }\n';
+    const brokenRackJson = '{ "schema": "dc-lab/rack-design@1", "name": "Old Pod", }\n';
+    const manifestText = jsonText({
+      schema: PROJECT_FOLDER_SCHEMA,
+      name: 'Literal Manifest Lab',
+      propertyDefs: [],
+      builtinProperties: {},
+      devices: [{ schema: DEVICE_SCHEMA, path: 'devices/default.json' }],
+      racks: [{ schema: 'dc-lab/rack-design@1', path: 'racks/*.json' }],
+    });
+
+    const dir = new FakeFsDirectoryHandle('literal-lab', {
+      [PROJECT_FOLDER_ENTRY_JSON]: manifestText,
+      'devices/default.json': brokenDevicesJson,
+      'racks/pod-a.json': brokenRackJson,
+    });
+    env.setNextDirectory(dir);
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'folder-problems-title')).toHaveLength(1);
+    act(() => {
+      clickButton(env.container, 'OK');
+    });
+
+    // Add a device targeting the literal-only unreadable `devices/default.json` and a rack targeting unreadable `racks/pod-a.json`.
+    act(() => {
+      useAppStore.getState().upsert('devices', { ...newDevice('new-sw'), name: 'New Switch' });
+      useAppStore.getState().upsert('rackDesigns', newDesign('pod-a', 'Replacement Pod A', 'mgx-48ru', 'PA'));
+    });
+
+    dir.writeEvents.length = 0;
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+
+    // Dialog must NOT blame an external change; it must state the files could not be read when opened.
+    expect(dir.writeEvents).toEqual([]);
+    const title = env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')[0];
+    expect(title?.textContent).toBe('Unreadable files on disk');
+    expect(env.container.textContent).not.toContain('changed outside DC Lab since this folder was loaded');
+    expect(env.container.textContent).toContain('could not be read when this folder was opened');
+    expect(env.container.textContent).toContain('devices/default.json');
+    expect(env.container.textContent).toContain('racks/pod-a.json');
+    expect(env.container.textContent).toContain('discarding any unread content on disk');
+
+    // Cancel keeps both unreadable files untouched on disk.
+    act(() => {
+      clickButton(env.container, 'Cancel');
+    });
+    expect(dir.readTextSync('devices/default.json')).toBe(brokenDevicesJson);
+    expect(dir.readTextSync('racks/pod-a.json')).toBe(brokenRackJson);
+
+    // If the user also edits `main.dclab.json` externally AND renames the project, Save reports BOTH changed and unreadable files.
+    act(() => {
+      useAppStore.getState().renameProject('Literal Manifest Lab v2');
+    });
+    dir.seedFile(PROJECT_FOLDER_ENTRY_JSON, manifestText.replace('Literal Manifest Lab', 'External Rename'), 99_000);
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    const combinedTitle = env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')[0];
+    expect(combinedTitle?.textContent).toBe('Files changed or unreadable on disk');
+    expect(env.container.textContent).toContain('changed outside DC Lab since this folder was loaded');
+    expect(env.container.textContent).toContain('could not be read when this folder was opened');
+    expect(env.container.textContent).toContain('main.dclab.json');
+    expect(env.container.textContent).toContain('devices/default.json');
+
+    // Overwrite writes all planned files and clears unreadable tracking so a subsequent edit + Save succeeds cleanly.
+    await act(async () => {
+      clickButton(env.container, 'Overwrite');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
+    expect(dir.writeEvents.map((w) => w.path).sort()).toEqual([
+      'devices/default.json',
+      'main.dclab.json',
+      'racks/pod-a.json',
+    ]);
+
+    dir.writeEvents.length = 0;
+    act(() => {
+      useAppStore.getState().update('devices', 'new-sw', (d) => ({ ...d, name: 'New Switch v2' }));
+    });
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
+    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/default.json']);
+  });
+
+  it('classifies an unreadable file that changed externally after Open as changed on disk, and writes cleanly if it was deleted externally', async () => {
+    const env = installEnv({ chromium: true });
+    const manifestText = jsonText({
+      schema: PROJECT_FOLDER_SCHEMA,
+      name: 'Literal External Edit Lab',
+      propertyDefs: [],
+      builtinProperties: {},
+      devices: [{ schema: DEVICE_SCHEMA, path: 'devices/default.json' }],
+    });
+    const dir = new FakeFsDirectoryHandle('literal-ext-lab', {
+      [PROJECT_FOLDER_ENTRY_JSON]: manifestText,
+      'devices/default.json': '{ broken v1',
+    });
+    env.setNextDirectory(dir);
+
+    activeRoot = createRoot(env.container as unknown as Element);
+    act(() => {
+      activeRoot!.render(<TopBar />);
+    });
+
+    await act(async () => {
+      clickButton(env.container, 'Open');
+    });
+    act(() => {
+      clickButton(env.container, 'OK');
+    });
+    act(() => {
+      useAppStore.getState().upsert('devices', { ...newDevice('local-sw'), name: 'Local Switch' });
+    });
+
+    // External edit to the unreadable file after Open -> Save reports it as changed outside DC Lab.
+    dir.seedFile('devices/default.json', '{ broken v2', 88_000);
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    const changedTitle = env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')[0];
+    expect(changedTitle?.textContent).toBe('Files changed on disk');
+    expect(env.container.textContent).toContain('changed outside DC Lab since this folder was loaded');
+    expect(env.container.textContent).toContain('devices/default.json');
+    act(() => {
+      clickButton(env.container, 'Cancel');
+    });
+
+    // Removing the unreadable file on disk leaves no unread content to lose -> Save writes cleanly without a dialog.
+    const devicesSubdir = await dir.getDirectoryHandle('devices');
+    await devicesSubdir.removeEntry('default.json');
+    dir.writeEvents.length = 0;
+    await act(async () => {
+      clickButton(env.container, 'Save');
+    });
+    expect(env.container.queryAll((el) => el.getAttribute('id') === 'save-conflict-title')).toHaveLength(0);
+    expect(dir.writeEvents.map((w) => w.path)).toEqual(['devices/default.json']);
   });
 });
