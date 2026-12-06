@@ -42,7 +42,7 @@ afterEach(async () => {
   if (entries.length === 0) return;
   activeUnmounts.clear();
   for (const entry of entries) entry.unmountRoot();
-  await new Promise((r) => setTimeout(r, 0));
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
   for (const entry of entries) entry.restore();
 });
 
