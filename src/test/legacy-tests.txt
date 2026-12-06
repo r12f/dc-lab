@@ -1,5 +1,5 @@
-# Do not add new entries; remove each entry when migrating or deleting its file.
 # Legacy test files in src/domain/__tests__/ pending migration to colocated unit tests or src/scenarios/.
+# Do not add new entries; remove each entry when migrating or deleting its file.
 src/domain/__tests__/autosave-merge.test.ts
 src/domain/__tests__/bom-run-item-si.test.ts
 src/domain/__tests__/bom-tree-csv.test.ts
@@ -52,7 +52,6 @@ src/domain/__tests__/pane-widths.test.ts
 src/domain/__tests__/port-cable-invalidation-and-double-billing.test.tsx
 src/domain/__tests__/port-model.test.ts
 src/domain/__tests__/power-cable-editor.test.tsx
-src/domain/__tests__/project-item-rename.test.tsx
 src/domain/__tests__/properties.test.ts
 src/domain/__tests__/rack-colors.test.ts
 src/domain/__tests__/rack-elevation-click-jitter-and-noop-drag.test.tsx
@@ -67,14 +66,7 @@ src/domain/__tests__/side-elements.test.ts
 src/domain/__tests__/sidebar-expand-all.test.tsx
 src/domain/__tests__/standalone-json-open-and-export.test.tsx
 src/domain/__tests__/top-bar.test.tsx
-src/domain/__tests__/topo-dc-and-rack-spec.test.tsx
-src/domain/__tests__/topo-generate-layout.test.tsx
 src/domain/__tests__/topo-group-header-click-jitter-and-noop-drag.test.tsx
-src/domain/__tests__/topo-partition-controls.test.tsx
-src/domain/__tests__/topo-resize-perf.test.tsx
-src/domain/__tests__/topo-shared-cage-pool-optics.test.tsx
-src/domain/__tests__/topo-sidepod-patch-panels.test.tsx
-src/domain/__tests__/topo-ui.test.tsx
 src/domain/__tests__/trunk-catalog.test.ts
 src/domain/__tests__/ui-map-sync.test.ts
 src/domain/__tests__/unit-system-side-accepts-and-dc-rack-warnings.test.tsx
@@ -82,4 +74,3 @@ src/domain/__tests__/units.test.ts
 src/domain/__tests__/unmounted-placements-metrics-bom-topo.test.tsx
 src/domain/__tests__/vendor-item-max-power-and-pdu-input.test.tsx
 src/domain/__tests__/vendor-item-spec-overrides-ui.test.tsx
-src/domain/__tests__/yaml.test.ts

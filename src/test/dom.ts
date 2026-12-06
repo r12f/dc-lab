@@ -350,6 +350,8 @@ export class FakeElement extends FakeNode {
   onchange: unknown = null;
   ontoggle: unknown = null;
   isContentEditable = false;
+  selectionStart: number | null = null;
+  selectionEnd: number | null = null;
   private _hidden = false;
   private _value = '';
   private _selected = false;
@@ -433,7 +435,15 @@ export class FakeElement extends FakeNode {
       const sel = this.options.find((o) => o.selected);
       return sel ? sel.value : (this._value || (this.options[0]?.value ?? ''));
     }
+    if (this.tagName === 'OPTION') {
+      return this.attrs.has('value') ? this._value : this.textContent;
+    }
     return this._value;
+  }
+
+  setSelectionRange(start: number, end: number): void {
+    this.selectionStart = start;
+    this.selectionEnd = end;
   }
 
   set value(v: string) {
@@ -473,6 +483,8 @@ export class FakeElement extends FakeNode {
       this.classList.syncFrom(str);
     } else if (name === 'disabled') {
       this.disabled = true;
+    } else if (name === 'checked') {
+      this.checked = true;
     } else if (name === 'open') {
       this.open = true;
     } else if (name === 'value') {
@@ -513,6 +525,8 @@ export class FakeElement extends FakeNode {
       this.classList.syncFrom('');
     } else if (name === 'disabled') {
       this.disabled = false;
+    } else if (name === 'checked') {
+      this.checked = false;
     } else if (name === 'open') {
       this.open = false;
     } else if (name === 'placeholder') {
