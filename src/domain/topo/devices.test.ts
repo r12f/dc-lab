@@ -1,6 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { parseVirtual, type VGroup } from '../topo/virtual';
-import { SAMPLE_TOPOLOGY } from '../topo/sample';
 import {
   DEFAULT_ID_FORMAT,
   buildGroupDevices,
@@ -12,7 +10,9 @@ import {
   topoDeviceIdMap,
   type DeviceGroupInput,
   type DeviceTopoInput,
-} from '../topo/devices';
+} from './devices';
+import { SAMPLE_TOPOLOGY } from './sample';
+import { parseVirtual, type Problem, type VGroup } from './virtual';
 
 function makeGroup(overrides: Partial<DeviceGroupInput> & Pick<VGroup, 'name' | 'role' | 'count'>): DeviceGroupInput {
   return {
@@ -23,6 +23,49 @@ function makeGroup(overrides: Partial<DeviceGroupInput> & Pick<VGroup, 'name' | 
     poolNames: {},
     ...overrides,
   };
+}
+
+function referenceDeviceIdProblems(topo: DeviceTopoInput): Problem[] {
+  const problems: Problem[] = [];
+  const validGroupDevices: { groupName: string; ids: string[] }[] = [];
+  for (const group of topo.groups) {
+    const single = deviceIdProblems({ ...topo, groups: [group] });
+    const hasSyntaxOrUnknown = single.some((p) => p.message.includes('id_format'));
+    if (hasSyntaxOrUnknown) {
+      problems.push(...single);
+      continue;
+    }
+    const ids = buildGroupDevices(group, topo).map((d) => d.id);
+    validGroupDevices.push({ groupName: group.name, ids });
+    const counts = new Map<string, number>();
+    for (const id of ids) counts.set(id, (counts.get(id) ?? 0) + 1);
+    const intraDups = [...counts.entries()].filter(([, n]) => n > 1).map(([id]) => id);
+    if (intraDups.length > 0) {
+      const extra = intraDups.length > 1 ? ` (and ${intraDups.length - 1} more)` : '';
+      problems.push({ message: `group ${group.name}: duplicate device id "${intraDups[0]}"${extra}` });
+    }
+  }
+  const groupsById = new Map<string, string[]>();
+  for (const { groupName, ids } of validGroupDevices) {
+    for (const id of new Set(ids)) {
+      const owners = groupsById.get(id);
+      if (owners) owners.push(groupName);
+      else groupsById.set(id, [groupName]);
+    }
+  }
+  const crossBuckets = new Map<string, { groups: string[]; ids: string[] }>();
+  for (const [id, owners] of groupsById) {
+    if (owners.length < 2) continue;
+    const key = owners.join('\u0000');
+    const b = crossBuckets.get(key);
+    if (b) b.ids.push(id);
+    else crossBuckets.set(key, { groups: owners, ids: [id] });
+  }
+  for (const { groups, ids } of crossBuckets.values()) {
+    const extra = ids.length > 1 ? ` (and ${ids.length - 1} more)` : '';
+    problems.push({ message: `duplicate device id "${ids[0]}" across groups ${groups.join(', ')}${extra}` });
+  }
+  return problems;
 }
 
 describe('topology device ID generator — partition coordinate decomposition', () => {
@@ -105,7 +148,6 @@ describe('topology device ID generator — partition coordinate decomposition', 
     const t0Group = virtual.groups.find((g) => g.name === 't0')!;
     const t0s = buildGroupDevices(t0Group, virtual);
     expect(t0s).toHaveLength(32);
-    // Declaration order: su (1..4) outer, plane (1..8) inner -> 32 leaf sets of 1 device each.
     expect(t0s[0]).toMatchObject({
       id: 't0-1',
       deviceIndex: 1,
@@ -122,7 +164,6 @@ describe('topology device ID generator — partition coordinate decomposition', 
       partitionValues: { su: '1', plane: '8' },
       partitionIndices: { su: 8, plane: 1 },
     });
-    // Device 9 is su=2, plane=1 -> 1st device in su=2, 1st device in (su=2, plane=1).
     expect(t0s[8]).toMatchObject({
       id: 't0-9',
       deviceIndex: 9,
@@ -153,11 +194,10 @@ describe('topology device ID generator — partition coordinate decomposition', 
 `);
     expect(v.problems).toEqual([]);
     const devices = buildGroupDevices(
-      { ...v.groups[0], idFormat: '{zone}-{plane}-{set.index}:{set.device.index}/{zone.index}.{plane.index}' },
+      { ...v.groups[0]!, idFormat: '{zone}-{plane}-{set.index}:{set.device.index}/{zone.index}.{plane.index}' },
       v,
     );
     expect(devices).toHaveLength(12);
-    // east (8) splits into plane 1 (4) + plane 2 (4); west (4) splits into plane 1 (2) + plane 2 (2).
     expect(devices.map((d) => d.id)).toEqual([
       'east-1-1:1/1.1',
       'east-1-1:2/2.2',
@@ -186,7 +226,7 @@ describe('topology device ID generator — partition coordinate decomposition', 
 `);
     expect(v.problems).toEqual([]);
     const devices = buildGroupDevices(
-      { ...v.groups[0], idFormat: 'p{pod}-r{rack}-u{rack.index}-pidx{pod.index}' },
+      { ...v.groups[0]!, idFormat: 'p{pod}-r{rack}-u{rack.index}-pidx{pod.index}' },
       v,
     );
     expect(devices).toHaveLength(12);
@@ -212,7 +252,6 @@ describe('topology device ID generator — partition coordinate decomposition', 
       partitionIndices: { pod: 1, rack: 1 },
     });
 
-    // Multi-level nested `per` chain (region -> pod -> rack)
     const multiLevel = parseVirtual(`device_set_groups:
   leaf:
     role: leaf
@@ -225,11 +264,11 @@ describe('topology device ID generator — partition coordinate decomposition', 
 `);
     expect(multiLevel.problems).toEqual([]);
     const multiDevs = buildGroupDevices(
-      { ...multiLevel.groups[0], idFormat: 'reg{region}-pod{pod}-r{rack}-i{rack.index}' },
+      { ...multiLevel.groups[0]!, idFormat: 'reg{region}-pod{pod}-r{rack}-i{rack.index}' },
       multiLevel,
     );
     expect(multiDevs).toHaveLength(24);
-    expect(multiDevs[0].id).toBe('reg1-pod1-r1-i1');
+    expect(multiDevs[0]!.id).toBe('reg1-pod1-r1-i1');
     expect(multiDevs[23]).toMatchObject({
       id: 'reg2-pod3-r2-i2',
       deviceIndex: 24,
@@ -243,7 +282,7 @@ describe('topology device ID generator — partition coordinate decomposition', 
   it('returns an empty array cleanly when count or partition sizes are invalid or non-integer', () => {
     const nonDivisible = parseVirtual(`device_set_groups:
   bad: { role: tor, count: 10, partitions: [ { key: su, count: 3 } ], ports: { p: e1 } }
-`).groups[0];
+`).groups[0]!;
     expect(buildGroupDevices(nonDivisible)).toEqual([]);
 
     const nonDivisibleChain = parseVirtual(`device_set_groups:
@@ -254,12 +293,12 @@ describe('topology device ID generator — partition coordinate decomposition', 
       - { key: su, count: 4 }
       - { key: plane, count: 6, per: su }
     ports: { p: e1 }
-`).groups[0];
+`).groups[0]!;
     expect(buildGroupDevices(nonDivisibleChain)).toEqual([]);
 
     const badSizesSum = parseVirtual(`device_set_groups:
   bad3: { role: tor, count: 10, partitions: [ { key: su, sizes: { a: 4, b: 4 } } ], ports: { p: e1 } }
-`).groups[0];
+`).groups[0]!;
     expect(buildGroupDevices(badSizesSum)).toEqual([]);
 
     const cyclicPer = makeGroup({
@@ -285,10 +324,9 @@ describe('topology device ID generator — template formatting & dc.id fallback'
       { ...t0, idFormat: '{dc.id}-{group.role}{set.index:3}-s{su:2}p{plane:2}-d{set.device.index:2}' },
       { ...v, dc: { id: 'iad1' } },
     );
-    expect(devices[0].id).toBe('iad1-tor001-s01p01-d01');
-    expect(devices[31].id).toBe('iad1-tor032-s04p08-d01');
+    expect(devices[0]!.id).toBe('iad1-tor001-s01p01-d01');
+    expect(devices[31]!.id).toBe('iad1-tor032-s04p08-d01');
 
-    // Values wider than :N are never truncated; both formatDeviceId call signatures work.
     expect(
       formatDeviceId(
         '{group.id:2}-{device.index:4}',
@@ -325,16 +363,16 @@ describe('topology device ID generator — template formatting & dc.id fallback'
   it('resolves {dc.id} from topo.dc.id when non-empty, falling back to topo.id (not display name) or empty string', () => {
     const g = makeGroup({ name: 'leaf', role: 'leaf', count: 1, idFormat: '{dc.id}|{topology.id}|{group.id}' });
 
-    expect(buildGroupDevices(g, { id: 'backend-v1', name: 'Display Name', dc: { id: 'sjc2' } })[0].id).toBe(
+    expect(buildGroupDevices(g, { id: 'backend-v1', name: 'Display Name', dc: { id: 'sjc2' } })[0]!.id).toBe(
       'sjc2|backend-v1|leaf',
     );
-    expect(buildGroupDevices(g, { id: 'backend-v1', name: 'Display Name', dc: { id: '' } })[0].id).toBe(
+    expect(buildGroupDevices(g, { id: 'backend-v1', name: 'Display Name', dc: { id: '' } })[0]!.id).toBe(
       'backend-v1|backend-v1|leaf',
     );
-    expect(buildGroupDevices(g, { id: 'backend-v1', name: 'Display Name' })[0].id).toBe(
+    expect(buildGroupDevices(g, { id: 'backend-v1', name: 'Display Name' })[0]!.id).toBe(
       'backend-v1|backend-v1|leaf',
     );
-    expect(buildGroupDevices(g, { id: '', name: 'Display Name', dc: { id: '' } })[0].id).toBe('||leaf');
+    expect(buildGroupDevices(g, { id: '', name: 'Display Name', dc: { id: '' } })[0]!.id).toBe('||leaf');
   });
 });
 
@@ -371,7 +409,6 @@ describe('topology device ID generator — variable hints & preview', () => {
     expect(byToken.get('{plane}')?.example).toBe('1..8');
     expect(byToken.get('{plane.index}')?.example).toBe('1');
 
-    // Unpartitioned group omits partition-specific tokens.
     const unpartVars = supportedIdVariables(makeGroup({ name: 'core', role: 'core', count: 4 }));
     expect(unpartVars.map((x) => x.token)).toEqual([
       '{dc.id}',
@@ -394,7 +431,7 @@ describe('topology device ID generator — variable hints & preview', () => {
 
     const v = parseVirtual(SAMPLE_TOPOLOGY);
     const servers = buildGroupDevices(
-      { ...v.groups[0], idFormat: '{dc.id}-srv-{su:2}-{su.index:2}' },
+      { ...v.groups[0]!, idFormat: '{dc.id}-srv-{su:2}-{su.index:2}' },
       { ...v, dc: { id: 'dc1' } },
     );
     expect(previewGroupIds(servers)).toEqual({
@@ -461,7 +498,6 @@ describe('topology device ID generator — validation (deviceIdProblems)', () =>
           role: 'server',
           count: 6,
           partitions: [{ key: 'su', count: 2, size: 3 }],
-          // Missing within-su differentiator -> "server-su1" and "server-su2" each repeat 3 times.
           idFormat: '{group.id}-su{su}',
         }),
       ],
@@ -493,5 +529,100 @@ describe('topology device ID generator — validation (deviceIdProblems)', () =>
     expect(crossProblems[0]).toContain('tor-01');
     expect(crossProblems[0]).toContain('tor_east');
     expect(crossProblems[0]).toContain('tor_west');
+  });
+
+  it('matches brute-force deviceIdProblems, supportedIdVariables, and previewGroupIds across valid, ambiguous, uneven, and duplicate id_format edge cases', () => {
+    const idCases: DeviceTopoInput[] = [
+      parseVirtual(`schema: dc-lab/topology@1
+name: id-valid
+dc: { id: dc1 }
+device_set_groups:
+  a:
+    role: nic
+    count: 24
+    id_format: "{dc.id}-p{pod:2}-su{su:2}-n{set.device.index:2}"
+    partitions:
+      - { key: pod, count: 2 }
+      - { key: su, count: 3, per: [pod] }
+  b:
+    role: tor
+    count: 12
+    id_format: "{dc.id}-p{pod:2}-su{su:2}-t0-{plane}"
+    partitions:
+      - { key: pod, count: 2 }
+      - { key: su, count: 3, per: pod }
+      - { key: plane, count: 2, per: su }
+  c:
+    role: leaf
+    count: 24
+    id_format: "{dc.id}-pl{plane}-{plane.index:2}"
+    partitions:
+      - { key: pod, count: 2 }
+      - { key: plane, count: 3 }
+`),
+      {
+        name: 'concat-collision',
+        groups: [
+          makeGroup({
+            name: 'ambig',
+            role: 'nic',
+            count: 132,
+            idFormat: 'x-{set.device.index}{pod}',
+            partitions: [{ key: 'pod', count: 11, size: 12 }],
+          }),
+        ],
+      },
+      {
+        name: 'dups-and-cross',
+        groups: [
+          makeGroup({
+            name: 'const_grp',
+            role: 'nic',
+            count: 8,
+            idFormat: 'fixed-node',
+            partitions: [{ key: 'su', count: 2, size: 4 }],
+          }),
+          makeGroup({
+            name: 'partial_grp',
+            role: 'tor',
+            count: 6,
+            idFormat: 'part-{su}',
+            partitions: [{ key: 'su', count: 2, size: 3 }],
+          }),
+          makeGroup({ name: 'cross_1', role: 'leaf', count: 4, idFormat: 'shared-{device.index}' }),
+          makeGroup({ name: 'cross_2', role: 'spine', count: 3, idFormat: 'shared-{device.index}' }),
+        ],
+      },
+      {
+        name: 'uneven-sizes',
+        dc: { id: 'dc9' },
+        groups: [
+          makeGroup({
+            name: 'uneven',
+            role: 'nic',
+            count: 10,
+            idFormat: '{dc.id}-{zone}-{zone.index:2}',
+            partitions: [{ key: 'zone', count: 3, size: 0, sizes: { east: 4, empty: 0, west: 6 } }],
+          }),
+        ],
+      },
+    ];
+
+    for (const topo of idCases) {
+      expect(deviceIdProblems(topo)).toEqual(referenceDeviceIdProblems(topo));
+      for (const g of topo.groups) {
+        const fullDevs = buildGroupDevices(g, topo);
+        expect(previewGroupIds(g, topo)).toEqual(previewGroupIds(fullDevs));
+        const hints = supportedIdVariables(g, topo);
+        const setIdxMax = fullDevs.length ? fullDevs[fullDevs.length - 1]!.setIndex : 1;
+        const setDevMax = fullDevs.reduce((m, d) => Math.max(m, d.setDeviceIndex), 1);
+        expect(hints.find((h) => h.token === '{set.index}')?.example).toBe(
+          setIdxMax <= 1 ? '1' : `1..${setIdxMax}`,
+        );
+        expect(hints.find((h) => h.token === '{set.device.index}')?.example).toBe(
+          setDevMax <= 1 ? '1' : `1..${setDevMax}`,
+        );
+      }
+    }
   });
 });
