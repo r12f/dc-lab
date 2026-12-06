@@ -1,8 +1,9 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { FakeElement } from '../test/dom';
 import { render } from '../test/ui';
 import { Button } from './button';
-import { CanvasFrame, CanvasSubbar } from './canvas-frame';
+import { CanvasFrame, CanvasSubbar, fitZoom } from './canvas-frame';
 
 describe('CanvasFrame toolbar wrapping and overflow safety', () => {
   it('keeps heading tooltip, groups zoom and maximize controls in .toolbar-zoom, and omits bare spacer/separator nodes', () => {
@@ -109,5 +110,59 @@ describe('CanvasFrame toolbar wrapping and overflow safety', () => {
       </div>,
     );
     expect(standaloneHtml).toContain('Inline tools');
+  });
+
+  it('resolves initial fitZoom before mounting children when fitKey and drawingWidthPx are provided on mount', async () => {
+    const largeZooms: number[] = [];
+    const largeView = await render(
+      <CanvasFrame title="Large Colo" exportName="large" fitKey="layout:c01" drawingWidthPx={8000}>
+        {(svgRef, zoom) => {
+          largeZooms.push(zoom);
+          return <svg ref={svgRef} width={8000} />;
+        }}
+      </CanvasFrame>,
+    );
+
+    const expectedZoom = fitZoom(820 - 32, 8000);
+    expect(largeZooms).toEqual([expectedZoom]);
+    expect(largeView.container.querySelector('.zoom-level')?.textContent).toBe(`${Math.round(expectedZoom * 100)}%`);
+    expect(largeView.container.querySelector('.canvas-zoom')?.style.zoom).toBe(String(expectedZoom));
+    expect(Boolean(largeView.container.querySelector('.canvas-zoom svg'))).toBe(true);
+
+    const smallZooms: number[] = [];
+    const smallView = await render(
+      <CanvasFrame title="Small Colo" exportName="small" fitKey="layout:small" drawingWidthPx={400}>
+        {(svgRef, zoom) => {
+          smallZooms.push(zoom);
+          return <svg ref={svgRef} width={400} />;
+        }}
+      </CanvasFrame>,
+    );
+    expect(smallZooms).toEqual([1]);
+    expect(Boolean(smallView.container.querySelector('.canvas-zoom svg'))).toBe(true);
+
+    const ssrHtml = renderToStaticMarkup(
+      <CanvasFrame title="SSR Colo" exportName="ssr" fitKey="layout:ssr" drawingWidthPx={8000}>
+        {(svgRef) => <svg ref={svgRef} data-ssr-probe="yes" width={8000} />}
+      </CanvasFrame>,
+    );
+    expect(ssrHtml).toContain('data-ssr-probe="yes"');
+
+    const widthSpy = vi.spyOn(FakeElement.prototype, 'clientWidth', 'get').mockReturnValue(0);
+    try {
+      const zeroZooms: number[] = [];
+      const zeroView = await render(
+        <CanvasFrame title="Zero Width Colo" exportName="zero" fitKey="layout:zero" drawingWidthPx={8000}>
+          {(svgRef, zoom) => {
+            zeroZooms.push(zoom);
+            return <svg ref={svgRef} width={8000} />;
+          }}
+        </CanvasFrame>,
+      );
+      expect(zeroZooms).toEqual([1]);
+      expect(Boolean(zeroView.container.querySelector('.canvas-zoom svg'))).toBe(true);
+    } finally {
+      widthSpy.mockRestore();
+    }
   });
 });
