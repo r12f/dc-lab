@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { act, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { hasPort } from '../../domain/device/ports';
 import { pruneDeviceProfileSettings } from '../../domain/device/port-settings';
@@ -66,6 +66,7 @@ describe('DeviceInspector', () => {
 
     const countInput = findByLabel(view.container, 'Count', 'input')!;
     setInputValue(countInput, '4');
+    act(() => countInput.blur());
     expect(sw.ports[0]!.count).toBe(4);
     expect(sw.breakoutProfiles[0]!.overrides).toEqual({ 'data/2': { reach: '' } });
     expect(selected.has('data/32')).toBe(false);

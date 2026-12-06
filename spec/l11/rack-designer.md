@@ -125,6 +125,7 @@ Schema ID: `dc-lab/rack-design@1` (accepts legacy `dc-lab/design@1`; stored per-
 4. **Repeatable placements** (`repeatCount`, `sizedDevice`, `expandPlacements`):
    - Side mounts always clear and ignore `repeat` (`repeatCount === 1`).
    - Growing `repeat` copies any `crossRack` marks that were set uniformly across all previous copies onto the newly added copies.
+   - The `Repeat` input in `designer.right.device` holds typed drafts until commit (`blur`, `Enter`, `Ctrl/Cmd+S`, or step `change`, with `Escape` reverting) so partial digits while typing a larger count never prune cables or cross-rack marks on higher copies.
    - `duplicatePlacement` places a copy directly above the source, else at the closest free unit on the same face (or first free side slot); if none fits, reports `"No free space in rack for a copy"`.
 
 ### Port-attached cables, in-rack cable runs & cross-rack marks

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 interface FieldProps {
   label: string;
@@ -19,12 +19,156 @@ interface TextFieldProps {
   value: string;
   onChange(value: string): void;
   disabled?: boolean;
+  commitOnBlur?: boolean;
 }
 
-export function TextField({ label, value, onChange, disabled }: TextFieldProps) {
+function DeferredTextInput({
+  value,
+  disabled,
+  onCommit,
+}: {
+  value: string;
+  disabled?: boolean;
+  onCommit(raw: string): void;
+}) {
+  const [draft, setDraft] = useState<string | undefined>(undefined);
+  const [focused, setFocused] = useState(false);
+  const [prevValue, setPrevValue] = useState(value);
+  const dirtyRef = useRef(false);
+  const draftRef = useRef(value);
+
+  if (value !== prevValue) {
+    setPrevValue(value);
+    if (!focused) {
+      setDraft(undefined);
+    }
+  }
+
+  const commit = (raw: string) => {
+    dirtyRef.current = false;
+    draftRef.current = value;
+    setDraft(undefined);
+    onCommit(raw);
+  };
+
+  return (
+    <input
+      value={draft ?? value}
+      disabled={disabled}
+      onFocus={() => {
+        setFocused(true);
+        dirtyRef.current = false;
+        draftRef.current = value;
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        dirtyRef.current = true;
+        draftRef.current = raw;
+        setDraft(raw);
+      }}
+      onBlur={() => {
+        setFocused(false);
+        if (dirtyRef.current) {
+          commit(draftRef.current);
+        } else {
+          setDraft(undefined);
+        }
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          if (dirtyRef.current) {
+            commit(draftRef.current);
+          } else {
+            setDraft(undefined);
+          }
+        } else if (e.key === 'Escape') {
+          if (dirtyRef.current || draft !== undefined) {
+            e.preventDefault();
+            dirtyRef.current = false;
+            draftRef.current = value;
+            setDraft(undefined);
+          }
+        } else if (
+          dirtyRef.current &&
+          (e.ctrlKey || e.metaKey) &&
+          !e.altKey &&
+          e.key.toLowerCase() === 's'
+        ) {
+          commit(draftRef.current);
+        }
+      }}
+    />
+  );
+}
+
+export function TextField({ label, value, onChange, disabled, commitOnBlur = false }: TextFieldProps) {
   return (
     <Field label={label}>
-      <input value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} />
+      {commitOnBlur ? (
+        <DeferredTextInput
+          value={value}
+          disabled={disabled}
+          onCommit={(raw) => {
+            if (raw !== value) onChange(raw);
+          }}
+        />
+      ) : (
+        <input value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} />
+      )}
+    </Field>
+  );
+}
+
+function sameList<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+interface CommaListFieldProps<T extends string | number> {
+  label: string;
+  items: readonly T[];
+  parse(raw: string): T[];
+  onChange(items: T[]): void;
+  disabled?: boolean;
+  commitOnBlur?: boolean;
+}
+
+export function CommaListField<T extends string | number>({
+  label,
+  items,
+  parse,
+  onChange,
+  disabled,
+  commitOnBlur = false,
+}: CommaListFieldProps<T>) {
+  const [draft, setDraft] = useState<{ raw: string; parsed: readonly T[] }>();
+  if (commitOnBlur) {
+    return (
+      <Field label={label}>
+        <DeferredTextInput
+          value={items.join(', ')}
+          disabled={disabled}
+          onCommit={(raw) => {
+            const parsed = parse(raw);
+            if (!sameList(parsed, items)) onChange(parsed);
+          }}
+        />
+      </Field>
+    );
+  }
+  const value = draft && sameList(draft.parsed, items) ? draft.raw : items.join(', ');
+  return (
+    <Field label={label}>
+      <input
+        value={value}
+        disabled={disabled}
+        onChange={(e) => {
+          const raw = e.target.value;
+          const parsed = parse(raw);
+          setDraft({ raw, parsed });
+          if (!sameList(parsed, items)) onChange(parsed);
+        }}
+        onBlur={() => setDraft(undefined)}
+      />
     </Field>
   );
 }
@@ -37,6 +181,7 @@ interface NumberFieldProps {
   max?: number;
   step?: number;
   disabled?: boolean;
+  commitOnBlur?: boolean;
 }
 
 function clampNumberBounds(n: number, min?: number, max?: number): number {
@@ -47,11 +192,23 @@ function clampNumberBounds(n: number, min?: number, max?: number): number {
 }
 
 /** A number input without its own label (e.g. a cell of a compact grid with column headings); `ariaLabel` names it. */
-export function NumberInput({ value, onChange, min, max, step, disabled, ariaLabel }: Omit<NumberFieldProps, 'label'> & { ariaLabel?: string }) {
+export function NumberInput({
+  value,
+  onChange,
+  min,
+  max,
+  step,
+  disabled,
+  ariaLabel,
+  commitOnBlur = false,
+}: Omit<NumberFieldProps, 'label'> & { ariaLabel?: string }) {
   const safeValue = Number.isFinite(value) ? value : 0;
   const [draft, setDraft] = useState(() => String(safeValue));
   const [focused, setFocused] = useState(false);
   const [prevValue, setPrevValue] = useState(safeValue);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const dirtyRef = useRef(false);
+  const draftRef = useRef(String(safeValue));
 
   if (safeValue !== prevValue) {
     setPrevValue(safeValue);
@@ -60,14 +217,22 @@ export function NumberInput({ value, onChange, min, max, step, disabled, ariaLab
     }
   }
 
-  const commitDraft = (rawDraft: string) => {
+  const commitDraft = (rawDraft: string, badInput?: boolean) => {
+    dirtyRef.current = false;
+    if (badInput) {
+      draftRef.current = String(safeValue);
+      setDraft(String(safeValue));
+      return;
+    }
     const s = rawDraft.trim();
     if (s === '') {
       if (min === undefined || min <= 0) {
+        draftRef.current = '0';
         setDraft('0');
         if (safeValue !== 0) onChange(0);
       } else {
         const clamped = clampNumberBounds(safeValue, min, max);
+        draftRef.current = String(clamped);
         setDraft(String(clamped));
         if (clamped !== safeValue) onChange(clamped);
       }
@@ -75,16 +240,36 @@ export function NumberInput({ value, onChange, min, max, step, disabled, ariaLab
     }
     const n = Number(s);
     if (!Number.isFinite(n)) {
+      draftRef.current = String(safeValue);
       setDraft(String(safeValue));
       return;
     }
     const clamped = clampNumberBounds(n, min, max);
+    draftRef.current = String(clamped);
     setDraft(String(clamped));
     if (clamped !== safeValue) onChange(clamped);
   };
 
+  const commitDraftRef = useRef(commitDraft);
+  useEffect(() => {
+    commitDraftRef.current = commitDraft;
+  });
+
+  useEffect(() => {
+    if (!commitOnBlur) return;
+    const el = inputRef.current;
+    if (!el) return;
+    const onNativeChange = () => {
+      if (!dirtyRef.current) return;
+      commitDraftRef.current(draftRef.current, el.validity?.badInput);
+    };
+    el.addEventListener('change', onNativeChange);
+    return () => el.removeEventListener('change', onNativeChange);
+  }, [commitOnBlur]);
+
   return (
     <input
+      ref={inputRef}
       type="number"
       aria-label={ariaLabel}
       value={focused ? draft : String(safeValue)}
@@ -94,10 +279,18 @@ export function NumberInput({ value, onChange, min, max, step, disabled, ariaLab
       disabled={disabled}
       onFocus={() => {
         setFocused(true);
+        draftRef.current = String(safeValue);
         setDraft(String(safeValue));
+        dirtyRef.current = false;
       }}
       onChange={(e) => {
         const raw = e.target.value;
+        if (commitOnBlur) {
+          dirtyRef.current = true;
+          draftRef.current = raw;
+          setDraft(raw);
+          return;
+        }
         const s = raw.trim();
         if (s === '') {
           setDraft(raw);
@@ -128,11 +321,35 @@ export function NumberInput({ value, onChange, min, max, step, disabled, ariaLab
       }}
       onBlur={(e) => {
         setFocused(false);
-        commitDraft(e.currentTarget.value);
+        if (commitOnBlur) {
+          if (dirtyRef.current) {
+            commitDraft(draftRef.current, e.currentTarget.validity?.badInput);
+          } else {
+            draftRef.current = String(safeValue);
+            setDraft(String(safeValue));
+          }
+          return;
+        }
+        commitDraft(e.currentTarget.value, e.currentTarget.validity?.badInput);
       }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
-          commitDraft(e.currentTarget.value);
+          commitDraft(commitOnBlur ? draftRef.current : e.currentTarget.value, e.currentTarget.validity?.badInput);
+        } else if (commitOnBlur && e.key === 'Escape') {
+          if (dirtyRef.current || draft !== String(safeValue)) {
+            e.preventDefault();
+            dirtyRef.current = false;
+            draftRef.current = String(safeValue);
+            setDraft(String(safeValue));
+          }
+        } else if (
+          commitOnBlur &&
+          dirtyRef.current &&
+          (e.ctrlKey || e.metaKey) &&
+          !e.altKey &&
+          e.key.toLowerCase() === 's'
+        ) {
+          commitDraft(draftRef.current, e.currentTarget.validity?.badInput);
         }
       }}
     />

@@ -62,7 +62,7 @@ function PigtailSection({
   return (
     <Section title="Pigtail">
       <div className="row2">
-        <NumberField label="Fiber legs" value={p.count} min={1} onChange={(count) => set({ count: Math.max(1, count) })} />
+        <NumberField label="Fiber legs" value={p.count} min={1} commitOnBlur onChange={(count) => set({ count: Math.max(1, count) })} />
         <NumberField label="Leg length m" value={p.lengthM} min={0} step={0.1} onChange={(lengthM) => set({ lengthM })} />
       </div>
       <div className="row2">
