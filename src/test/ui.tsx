@@ -27,16 +27,26 @@ export interface RenderModuleOptions extends RenderOptions {
   selected?: Partial<Record<ModuleTab, string | undefined>>;
 }
 
-const activeUnmounts = new Set<() => void>();
+interface ActiveMount {
+  unmountRoot(): void;
+  finishCleanup(): void;
+}
+
+const activeUnmounts = new Set<ActiveMount>();
 
 export function cleanup(): void {
-  for (const fn of [...activeUnmounts]) {
-    fn();
+  for (const entry of [...activeUnmounts]) {
+    entry.unmountRoot();
+    entry.finishCleanup();
   }
 }
 
-afterEach(() => {
-  cleanup();
+afterEach(async () => {
+  const entries = [...activeUnmounts];
+  if (entries.length === 0) return;
+  for (const entry of entries) entry.unmountRoot();
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  for (const entry of entries) entry.finishCleanup();
 });
 
 function wrapStrict(element: ReactElement, strictMode?: boolean): ReactElement {
@@ -53,16 +63,27 @@ export async function render(element: ReactElement, options: RenderOptions = {})
   });
 
   let unmounted = false;
-  const unmount = () => {
-    if (unmounted) return;
-    unmounted = true;
-    activeUnmounts.delete(unmount);
-    act(() => {
-      root.unmount();
-    });
-    restore();
+  let restored = false;
+  const entry: ActiveMount = {
+    unmountRoot() {
+      if (unmounted) return;
+      unmounted = true;
+      act(() => {
+        root.unmount();
+      });
+    },
+    finishCleanup() {
+      if (restored) return;
+      restored = true;
+      activeUnmounts.delete(entry);
+      restore();
+    },
   };
-  activeUnmounts.add(unmount);
+  const unmount = () => {
+    entry.unmountRoot();
+    entry.finishCleanup();
+  };
+  activeUnmounts.add(entry);
 
   return {
     doc,
@@ -112,17 +133,28 @@ export async function renderModule(
   });
 
   let unmounted = false;
-  const unmount = () => {
-    if (unmounted) return;
-    unmounted = true;
-    activeUnmounts.delete(unmount);
-    act(() => {
-      root.unmount();
-    });
-    useAppStore.setState(prevSnapshot);
-    restore();
+  let restored = false;
+  const entry: ActiveMount = {
+    unmountRoot() {
+      if (unmounted) return;
+      unmounted = true;
+      act(() => {
+        root.unmount();
+      });
+    },
+    finishCleanup() {
+      if (restored) return;
+      restored = true;
+      activeUnmounts.delete(entry);
+      useAppStore.setState(prevSnapshot);
+      restore();
+    },
   };
-  activeUnmounts.add(unmount);
+  const unmount = () => {
+    entry.unmountRoot();
+    entry.finishCleanup();
+  };
+  activeUnmounts.add(entry);
 
   return {
     doc,
