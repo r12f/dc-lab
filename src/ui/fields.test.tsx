@@ -249,6 +249,52 @@ describe('NumberField commitOnBlur', () => {
     expect(onChange).not.toHaveBeenCalled();
     expect(input.value).toBe('4');
   });
+
+  it('reverts below-min drafts without calling onChange and snaps back while focused when a committed value is rejected', async () => {
+    const rejected: number[] = [];
+
+    const view = await render(
+      <NumberField
+        label="Bottom unit"
+        value={36}
+        min={1}
+        commitOnBlur
+        onChange={(next) => {
+          rejected.push(next);
+        }}
+      />,
+    );
+    const input = findByLabel(view.container, 'Bottom unit', 'input', { exact: true })!;
+
+    for (const belowMin of ['0', '-5']) {
+      act(() => input.focus());
+      setInputValue(input, belowMin);
+      act(() => input.blur());
+      expect(rejected).toEqual([]);
+      expect(input.value).toBe('36');
+    }
+
+    act(() => input.focus());
+    setInputValue(input, '1');
+    setInputValue(input, '13');
+    act(() => {
+      input.dispatch('keydown', { key: 'Enter', bubbles: true });
+    });
+    expect(rejected).toEqual([13]);
+    expect(input.value).toBe('36');
+
+    act(() => {
+      input.dispatch('keydown', { key: 'Enter', bubbles: true });
+    });
+    expect(rejected).toEqual([13]);
+
+    setInputValue(input, '35');
+    act(() => {
+      input.dispatch('change', { bubbles: true });
+    });
+    expect(rejected).toEqual([13, 35]);
+    expect(input.value).toBe('36');
+  });
 });
 
 describe('TextField and CommaListField commitOnBlur', () => {

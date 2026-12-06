@@ -97,7 +97,7 @@ export function PlacementPanel({ lib, design, placement: p, templateId, editor, 
         )}
         {mount.kind === 'rack' ? (
           <div className="row2">
-            <NumberField label="Bottom unit" value={mount.position} min={1}
+            <NumberField label="Bottom unit" value={mount.position} min={1} commitOnBlur
               onChange={(pos) => onError(editor.moveTo(p.id, { ...mount, position: Math.max(1, Math.round(pos)) }))} />
             <SelectField<PortFace> label="Face" value={mount.face} options={faceOptions}
               onChange={(face) => onError(editor.moveTo(p.id, { ...mount, face }))} />

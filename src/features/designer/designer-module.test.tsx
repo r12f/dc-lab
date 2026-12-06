@@ -1411,3 +1411,102 @@ describe('DesignerModule Cabling view and Cables selection shortcuts', () => {
     expect(openCableCards()).toHaveLength(0);
   });
 });
+
+describe('DesignerModule Bottom unit deferred commit', () => {
+  it('holds typed Bottom unit drafts until commit so rejected or out-of-range numbers leave the device at its original unit', async () => {
+    const sw2u = device({ id: 'sw-2u', name: '2U Switch', category: 'switch', height: { units: 2 } });
+    const frame = rackFrame({ id: 'rk-48', units: 48 });
+    const design = rackDesign({
+      id: 'leaf-rack',
+      name: 'Leaf Rack',
+      abbr: 'T0',
+      templateId: frame.id,
+      placements: [
+        newPlacement('p-t03', sw2u.id, 'T0-3', { kind: 'rack', position: 12, face: 'front' }),
+        newPlacement('p-t08', sw2u.id, 'T0-8', { kind: 'rack', position: 36, face: 'front' }),
+      ],
+    });
+
+    const view = await renderModule(<DesignerModule />, {
+      project: project({ devices: [sw2u], racks: [frame], rackDesigns: [design] }),
+      tab: 'designer',
+      selected: { designer: design.id },
+    });
+
+    const t08Title = view.container.queryAll((el) => el.tagName === 'title' && el.textContent.startsWith('T0-8 —'))[0]!;
+    act(() => {
+      view.doc.browserPointerClickSequence(t08Title.parentElement!);
+    });
+    clickButton(view.container.querySelector('.inspector')!, 'Device');
+
+    const bottomInput = view.container
+      .queryAll((el) => el.tagName === 'LABEL' && el.querySelector('.field-label')?.textContent?.trim() === 'Bottom unit')[0]!
+      .querySelector('input')!;
+    const t08Pos = () => {
+      const m = view.getState().project.rackDesigns[0]!.placements.find((p) => p.id === 'p-t08')!.mount;
+      return m.kind === 'rack' ? m.position : -1;
+    };
+    const toolbarMsg = () => view.container.querySelector('.toolbar-msg')?.textContent?.trim();
+
+    expect(bottomInput.value).toBe('36');
+    expect(t08Pos()).toBe(36);
+    expect(view.getState().past).toHaveLength(0);
+
+    act(() => bottomInput.focus());
+    setInputValue(bottomInput, '');
+    setInputValue(bottomInput, '1');
+    expect(t08Pos()).toBe(36);
+    expect(toolbarMsg()).toBeUndefined();
+    expect(view.getState().past).toHaveLength(0);
+
+    setInputValue(bottomInput, '13');
+    expect(t08Pos()).toBe(36);
+    act(() => bottomInput.blur());
+    expect(t08Pos()).toBe(36);
+    expect(bottomInput.value).toBe('36');
+    expect(toolbarMsg()).toBe('Overlaps T0-3');
+    expect(view.getState().past).toHaveLength(0);
+
+    act(() => bottomInput.focus());
+    setInputValue(bottomInput, '');
+    setInputValue(bottomInput, '6');
+    expect(t08Pos()).toBe(36);
+    setInputValue(bottomInput, '60');
+    act(() => {
+      bottomInput.dispatch('keydown', { key: 'Enter', bubbles: true });
+    });
+    expect(t08Pos()).toBe(36);
+    expect(bottomInput.value).toBe('36');
+    expect(toolbarMsg()).toBe('Does not fit (units 60-61 of 48)');
+    expect(view.getState().past).toHaveLength(0);
+    act(() => bottomInput.blur());
+
+    act(() => bottomInput.focus());
+    setInputValue(bottomInput, '0');
+    act(() => bottomInput.blur());
+    expect(t08Pos()).toBe(36);
+    expect(bottomInput.value).toBe('36');
+    expect(view.getState().past).toHaveLength(0);
+
+    act(() => bottomInput.focus());
+    setInputValue(bottomInput, '1');
+    act(() => {
+      bottomInput.dispatch('keydown', { key: 'Escape', bubbles: true });
+      bottomInput.blur();
+    });
+    expect(t08Pos()).toBe(36);
+    expect(bottomInput.value).toBe('36');
+    expect(view.getState().past).toHaveLength(0);
+
+    act(() => bottomInput.focus());
+    setInputValue(bottomInput, '');
+    setInputValue(bottomInput, '2');
+    expect(t08Pos()).toBe(36);
+    setInputValue(bottomInput, '20');
+    act(() => bottomInput.blur());
+    expect(t08Pos()).toBe(20);
+    expect(bottomInput.value).toBe('20');
+    expect(toolbarMsg()).toBeUndefined();
+    expect(view.getState().past).toHaveLength(1);
+  });
+});
