@@ -1,67 +1,14 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
-import { LayoutCanvas } from '../../features/layout/layout-canvas';
-import type { LayoutViewItem } from '../../features/layout/layout-view';
-import type { LayoutEditor } from '../../features/layout/use-layout-editor';
-import { newDesign } from '../design/factory';
-import { newPlacement } from '../design/placement';
-import { newFacility, newLayout, newRow, withColo } from '../layout/factory';
-import type { DcLayout, ViewRotation } from '../layout/types';
-import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
+import { newPlacement } from '../../domain/design/placement';
+import { newFacility, newLayout, newRow, withColo } from '../../domain/layout/factory';
+import type { DcLayout, ViewRotation } from '../../domain/layout/types';
+import { device, library, rackDesign, rackFrame } from '../../test/builders';
+import { LayoutCanvas } from './layout-canvas';
+import type { LayoutViewItem } from './layout-view';
+import type { LayoutEditor } from './use-layout-editor';
 
-const noopEditor = {
-  addRow: () => undefined,
-  addAisle: () => undefined,
-  addCrossAisle: () => undefined,
-  addTray: () => undefined,
-  addFloating: () => undefined,
-  moveFloatingTray: () => {},
-  addFacility: () => undefined,
-  updateElement: () => {},
-  updateElements: () => {},
-  duplicate: () => [],
-  removeElement: () => {},
-  removeElements: () => {},
-  reorder: () => {},
-  setSequence: () => {},
-  moveTray: () => {},
-  moveFacility: () => {},
-  assign: () => undefined,
-  assignTiles: () => ({ layout: newLayout('x', 'X'), ids: [], skipped: [] }),
-  duplicateRacks: () => ({ layout: newLayout('x', 'X'), ids: [], skipped: [] }),
-  unassign: () => {},
-  unassignAll: () => {},
-  moveRacks: () => undefined,
-  changeDesign: () => ({ changed: 0, skipped: [] }),
-  relabel: () => {},
-  setServes: () => {},
-  setRoom: () => {},
-  setColoRoomById: () => {},
-  setWhitespace: () => {},
-  rename: () => {},
-  addColo: () => undefined,
-  duplicateColos: () => [],
-  removeColos: () => {},
-  moveColo: () => {},
-  moveColos: () => {},
-  renameColo: () => {},
-  renameColoById: () => {},
-  setColoPowerBudget: () => {},
-  setColoPowerBudgetById: () => {},
-  setColosPowerBudget: () => {},
-  setColoPosition: () => {},
-  setFacilityLinks: () => {},
-  rotateView: () => {},
-  addDoor: () => undefined,
-  moveDoor: () => {},
-  setCrossCables: () => {},
-  pickBomItem: () => {},
-  setSiAdjustable: () => {},
-  undo: () => {},
-  redo: () => {},
-} satisfies LayoutEditor;
+const noopEditor = {} as unknown as LayoutEditor;
 
 interface ParsedFeedLink {
   title: string;
@@ -175,13 +122,25 @@ function expectBoxesDisjointAndInViewBox(boxes: readonly ScreenBox[], svgMarkup:
   }
 }
 
-function makeFixture() {
-  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
-  const gpuRack = newDesign('gpu-rack', 'New rack design', 'mgx-48ru', 'R');
-  gpuRack.placements.push(
-    newPlacement('srv-1', 'gpu-server-8ru-4x800g', 'SRV1', { kind: 'rack', position: 1, face: 'front' }),
-    newPlacement('srv-2', 'gpu-server-8ru-4x800g', 'SRV2', { kind: 'rack', position: 9, face: 'front' }),
-  );
+function makeFeedFixture() {
+  const server = device({
+    id: 'srv-8u',
+    category: 'server',
+    height: { units: 8 },
+    power: { typicalW: 8_500, maxW: 10_200 },
+  });
+  const frame = rackFrame({ id: 'rack-48', units: 48, maxPowerW: 140_000 });
+  const lib = library({ devices: [server], racks: [frame] });
+  const gpuRack = rackDesign({
+    id: 'gpu-rack',
+    name: 'GPU Rack',
+    templateId: frame.id,
+    abbr: 'R',
+    placements: [
+      newPlacement('srv-1', server.id, 'SRV1', { kind: 'rack', position: 1, face: 'front' }),
+      newPlacement('srv-2', server.id, 'SRV2', { kind: 'rack', position: 9, face: 'front' }),
+    ],
+  });
   const designs = (id: string) => (id === gpuRack.id ? gpuRack : undefined);
 
   const row1 = { ...newRow('row-1', 'Row 1'), frontFacing: 'west' as const };
@@ -221,12 +180,12 @@ function makeFixture() {
       { id: 'a-2', rowId: 'row-1', startTile: 1, designId: gpuRack.id, label: 'C01-Row1-02' },
     ],
   };
-  return { lib, designs, baseLayout };
+  return { lib, designs, baseLayout, server, frame };
 }
 
-describe('DC Layout floor-plan facility feed lines (south anchoring, Row labels toggle, and 90°/270° rotation)', () => {
+describe('FeedLines floor-plan facility feeds', () => {
   it('anchors south PDUs and cooling units to the south end of rows and hot aisles without crossing tiles or aisles', () => {
-    const { lib, designs, baseLayout } = makeFixture();
+    const { lib, designs, baseLayout } = makeFeedFixture();
     const svg = renderToStaticMarkup(
       <LayoutCanvas lib={lib} designs={designs} layout={baseLayout} editor={noopEditor} onSelect={() => {}} />,
     );
@@ -241,18 +200,15 @@ describe('DC Layout floor-plan facility feed lines (south anchoring, Row labels 
     expect(pdu2.label).toBe('20.4 kW');
     expect(crah1.label).toBe('40.8 kW');
 
-    // North PDU 1 lands on Row 1's north header (y = 2000 - 1040 = 960), with its pill north of the header.
     expect(pdu1.cy).toBe(960);
     expect(pdu1.sy).toBeLessThanOrEqual(960);
     expect(pdu1.ly).toBeLessThan(960);
 
-    // South PDU 2 lands on Row 1's south edge (y = 14000), leaving PDU 2's north edge (y = 15200), with its pill south of Row 1.
     expect(pdu2.cy).toBe(14000);
     expect(pdu2.sy).toBe(15200);
     expect(pdu2.ly).toBeGreaterThan(14000);
     expect(pdu2.ly).toBeLessThan(15200);
 
-    // South CRAH 1 lands on Hot aisle 1's south edge (y = 14000), leaving CRAH 1's north edge (y = 15100), with its pill south of the aisle.
     expect(crah1.cy).toBe(14000);
     expect(crah1.sy).toBe(15100);
     expect(crah1.ly).toBeGreaterThan(14000);
@@ -263,8 +219,8 @@ describe('DC Layout floor-plan facility feed lines (south anchoring, Row labels 
     expectBoxesDisjointAndInViewBox(boxes, svg);
   });
 
-  it('lands north PDU feed lines on the visible row boundary (y = 2000) when Row labels are hidden, including SVG export', () => {
-    const { lib, designs, baseLayout } = makeFixture();
+  it('lands north PDU feed lines on the visible row boundary when Row labels are hidden, including SVG export', () => {
+    const { lib, designs, baseLayout } = makeFeedFixture();
     const hidden: ReadonlySet<LayoutViewItem> = new Set(['row-labels']);
 
     for (const forExport of [false, true]) {
@@ -286,7 +242,6 @@ describe('DC Layout floor-plan facility feed lines (south anchoring, Row labels 
       const pdu2 = links.find((l) => l.title.startsWith('PDU 2 → Row 1:'))!;
       const crah1 = links.find((l) => l.title.startsWith('CRAH 1 → hot aisle:'))!;
 
-      // With Row labels off, PDU 1 leaves its south edge (y = 1200) and lands on Row 1's north edge (y = 2000), never floating at y = 960.
       expect(pdu1.sy).toBe(1200);
       expect(pdu1.cy).toBe(2000);
       expect(pdu1.ly).toBeGreaterThan(1200);
@@ -298,10 +253,9 @@ describe('DC Layout floor-plan facility feed lines (south anchoring, Row labels 
   });
 
   it('keeps upright kW pills disjoint and inside viewBox across 0°, 90°, 180°, and 270° rotations for multi-facility rows and narrow aisles', () => {
-    const { lib, designs, baseLayout } = makeFixture();
+    const { lib, designs, baseLayout } = makeFeedFixture();
     const colo0 = baseLayout.colos[0]!;
 
-    // Four north PDUs feeding Row 1 + two south PDUs feeding Row 1 + three south CRAHs serving a narrow 600 mm hot aisle.
     const crowdedBase: DcLayout = withColo(baseLayout, {
       aisles: [
         { id: 'cold-1', kind: 'cold', widthMm: 1200 },
@@ -343,8 +297,8 @@ describe('DC Layout floor-plan facility feed lines (south anchoring, Row labels 
     }
   });
 
-  it('connects a mid-hall facility between two row blocks to the facing south end of the north block and north end of the south block', () => {
-    const { lib, designs } = makeFixture();
+  it('connects a mid-hall facility between two row blocks to the facing ends of each block', () => {
+    const { lib, designs } = makeFeedFixture();
     const rowNorth = { ...newRow('r-north', 'Row N'), tileCount: 8, frontFacing: 'west' as const };
     const rowSouth = { ...newRow('r-south', 'Row S'), tileCount: 8, frontFacing: 'west' as const };
     const layout: DcLayout = withColo(newLayout('dc-blocks', 'Two-block DC'), {
@@ -354,7 +308,6 @@ describe('DC Layout floor-plan facility feed lines (south anchoring, Row labels 
       sequence: ['r-north', 'x-aisle', 'r-south'],
       facilities: [
         {
-          // Placed on the west wall opposite the cross aisle (y = 7400..8200, between Row N at 2000..6800 and Row S at 9200..14000)
           ...newFacility('pdu-mid', 'pdu', 400, 7400, 'PDU Mid'),
           rowIds: ['r-north', 'r-south'],
         },
@@ -369,20 +322,21 @@ describe('DC Layout floor-plan facility feed lines (south anchoring, Row labels 
     const toNorth = links.find((l) => l.title.startsWith('PDU Mid → Row N:'))!;
     const toSouth = links.find((l) => l.title.startsWith('PDU Mid → Row S:'))!;
 
-    // Row N spans 2000..6800 -> PDU Mid (y = 7400..8200) connects to Row N's south end (cy = 6800).
     expect(toNorth.cy).toBe(6800);
-    // Row S spans 9200..14000 with header at 8160 -> PDU Mid connects to Row S's north header (cy = 8160).
     expect(toSouth.cy).toBe(9200 - 1040);
   });
 
   it('widens kW pills for 4-digit kW loads and keeps them disjoint across all rotations', () => {
-    const { lib } = makeFixture();
-    const denseRack = newDesign('dense-rack', 'Dense GPU Rack', 'mgx-48ru', 'DG');
-    for (let i = 0; i < 6; i++) {
-      denseRack.placements.push(
-        newPlacement(`s-${i}`, 'gpu-server-8ru-4x800g', `S${i + 1}`, { kind: 'rack', position: 1 + i * 8, face: 'front' }),
-      );
-    }
+    const { lib, server, frame } = makeFeedFixture();
+    const denseRack = rackDesign({
+      id: 'dense-rack',
+      name: 'Dense GPU Rack',
+      templateId: frame.id,
+      abbr: 'DG',
+      placements: Array.from({ length: 6 }, (_, i) =>
+        newPlacement(`s-${i}`, server.id, `S${i + 1}`, { kind: 'rack', position: 1 + i * 8, face: 'front' }),
+      ),
+    });
     const designs = (id: string) => (id === denseRack.id ? denseRack : undefined);
     const row1 = { ...newRow('row-1', 'Row 1'), tileCount: 20, frontFacing: 'west' as const };
     const assignments = Array.from({ length: 20 }, (_, i) => ({
