@@ -2,12 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { device, library, portGroup } from '../../test/builders';
 import { resolvePort } from '../device/port-settings';
 import { newOptic, withPigtail } from '../optics/factory';
+import type { CableMedia } from '../optics/types';
+import { heatSinkOf } from './form-factors';
 import {
   cableConnector,
   cablesPerPort,
   compatibleCables,
   compatibleOptics,
   directAttachCables,
+  expectedCableGender,
+  modulesOfType,
+  opticFitsCage,
   portConnectors,
   reachOptions,
 } from './optic-match';
@@ -122,6 +127,66 @@ describe('optic-match cable connectors and compatibility', () => {
   it('uses the transceiver fiber connector when an optic module is installed', () => {
     const resolved = resolveWithReach('2xDR4');
     expect(cableConnector(resolved.group, resolved.optic, resolved.reach)).toBe('MPO-12');
+  });
+
+  it('filters modules by cage heat sink and omits RHS-only reaches on IHS cages', () => {
+    const ihs = portGroup({ id: 'osfp-ihs', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8, heatSink: 'IHS' });
+    const rhs = portGroup({ id: 'osfp-rhs', formFactor: 'OSFP', count: 4, speedGbps: 1600, lanes: 8 });
+    expect([heatSinkOf(ihs), heatSinkOf(rhs)]).toEqual(['IHS', 'RHS']);
+    expect(modulesOfType(lib, ihs, '2xDR4').every((o) => heatSinkOf(o) === 'IHS')).toBe(true);
+    expect(modulesOfType(lib, rhs, '2xDR4').every((o) => heatSinkOf(o) === 'RHS')).toBe(true);
+    expect(modulesOfType(lib, ihs, '2xDR4').length).toBeGreaterThan(0);
+    expect(opticFitsCage(ihs, lib.optics.get('osfp-800g-2xdr4')!)).toBe(false);
+    expect(opticFitsCage(ihs, lib.optics.get('osfp-800g-2xdr4-ihs')!)).toBe(true);
+    expect(reachOptions(lib, ihs, '1x800G')).not.toContain('SR4');
+
+    const qdd = portGroup({ id: 'qdd', formFactor: 'QSFP-DD', count: 4, speedGbps: 400, lanes: 8 });
+    expect(heatSinkOf(qdd)).toBe('RHS');
+    expect(modulesOfType(lib, qdd, 'DR4').length).toBeGreaterThan(0);
+  });
+
+  it('reports connectorsPerPort on passive multi-connector fiber ports and matches MTP-12F cables to MPO-12 transceivers', () => {
+    const stacked = portGroup({
+      id: 'fm1',
+      formFactor: 'MMC-16',
+      count: 10,
+      speedGbps: 0,
+      lanes: 32,
+      cableGender: 'male',
+      connectorsPerPort: 2,
+      connectorLayout: 'stacked',
+    });
+    expect(portConnectors(stacked)).toEqual({ count: 2, connector: 'MMC-16', cableGender: 'male' });
+
+    const mtpCable: CableMedia = {
+      schema: 'dc-lab/cable@1',
+      id: 'mtp12-smf',
+      name: 'MTP-12F SMF patch',
+      type: 'fiber-sm',
+      fiberCount: 12,
+      mapping: 'straight',
+      polarity: 'B',
+      color: '#38bdf8',
+      ends: {
+        a: { count: 1, connector: 'MTP-12', gender: 'female' },
+        b: { count: 1, connector: 'MTP-12', gender: 'female' },
+      },
+    };
+    const mtpLib = library({ devices: [sw], cableMedia: [mtpCable] });
+    const dr8Optic = mtpLib.optics
+      .items()
+      .find(
+        (o) =>
+          (o.packaging ?? 'module') === 'module' &&
+          /^MPO-12$/i.test(o.fiberConnector) &&
+          o.formFactor === 'OSFP' &&
+          o.speedGbps === 800,
+      )!;
+    expect(dr8Optic).toBeDefined();
+    expect(expectedCableGender(sw.ports[0]!, dr8Optic)).toBe('female');
+    expect(compatibleCables(mtpLib, sw.ports[0]!, dr8Optic, dr8Optic.reach, '1x800G').some((c) => c.id === mtpCable.id)).toBe(
+      true,
+    );
   });
 
   it('filters reach options by cage speed and heat sink and matches cables to optic fiber connectors', () => {
