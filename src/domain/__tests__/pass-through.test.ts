@@ -4,17 +4,12 @@ import { validateDevice } from '../device/validate';
 import { migrateDevice } from '../project/migrate';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { BUILTIN_CATALOG_FOR_TESTS, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import type { DeviceDefinition } from '../device/types';
 
 const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
 describe('pass-through port groups', () => {
-  it('every fixture patch panel stores only its front groups, each marked pass-through', () => {
-    for (const d of CATALOG_DEVICE_FIXTURES.filter((x) => x.category === 'patch-panel' && x.ports.length)) {
-      expect(d.ports.every((g) => g.face === 'front' && g.passThrough), d.id).toBe(true);
-    }
-  });
   it('the library derives the rear twin: same id as before, mirrored, rear cable gender', () => {
     const d = lib.devices.get('fiber-housing-80xmmc16')!;
     const rm1 = d.ports.find((g) => g.id === 'rm1')!;

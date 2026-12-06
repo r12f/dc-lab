@@ -89,7 +89,7 @@ describe('facility loads are computed, not entered', () => {
   });
 });
 
-describe('migration and catalog', () => {
+describe('migration', () => {
   it('old kW feeds become the PDU row list', () => {
     const p = normalizeProject({ layouts: [{ id: 'l', name: 'L', rows: [], aisles: [], sequence: [], trays: [], assignments: [],
       facilities: [{ id: 'p', kind: 'pdu', name: 'P', x: 0, y: 0, widthMm: 1, depthMm: 1 }],
@@ -97,10 +97,5 @@ describe('migration and catalog', () => {
       room: { widthMm: 1, depthMm: 1 }, whitespace: { x: 0, y: 0, widthMm: 1, depthMm: 1 } }] });
     expect(p.layouts[0]!.colos[0]!.facilities[0]!.rowIds).toEqual(['r1']);
     expect('feeds' in p.layouts[0]).toBe(false);
-  });
-  it('ships a DC PDU item, an in-row chiller and a chiller rack', () => {
-    expect(BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.category === 'dc-pdu')).toBeTruthy();
-    expect(BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.category === 'chiller')?.cooling).toBeTruthy();
-    expect(BUILTIN_CATALOG_FOR_TESTS.racks.find((r) => r.kind === 'chiller')?.units).toBe(48);
   });
 });

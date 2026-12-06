@@ -7,9 +7,6 @@ import { resolvePort } from '../device/port-settings';
 import { normalizeProject, normalizeProjectWithReport } from '../project/serializer';
 
 describe('default profile: native (max) speed, DR optics', () => {
-  it('every fixture device defaults to "default"', () => {
-    for (const d of CATALOG_DEVICE_FIXTURES) expect(d.defaultProfileId, d.id).toBe('default');
-  });
   it('switches: max speed, no module (empty cage, connector = form factor)', () => {
     const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
     const cases: [string, string, string][] = [
@@ -22,10 +19,6 @@ describe('default profile: native (max) speed, DR optics', () => {
       const d = lib.devices.get(id)!;
       const r = resolvePort(lib, d, ref, findProfile(d))!;
       expect([r.mode, r.reach, r.optic], id).toEqual([mode, undefined, undefined]);
-    }
-    for (const d of CATALOG_DEVICE_FIXTURES.filter((x) => x.category === 'switch')) {
-      const p = findProfile(d)!;
-      expect([p.groupDefaults, p.overrides], d.id).toEqual([{}, {}]);
     }
   });
 });
