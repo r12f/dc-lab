@@ -74,6 +74,19 @@ describe('fake DOM kit', () => {
     input.setSelectionRange(2, 5);
     expect(input.selectionStart).toBe(2);
     expect(input.selectionEnd).toBe(5);
+    input.value = 'abcdef';
+    expect(input.selectionStart).toBe(6);
+    expect(input.selectionEnd).toBe(6);
+
+    const textarea = doc.createElement('textarea');
+    textarea.value = 'hello world';
+    textarea.setSelectionRange(5, 5);
+    textarea.value = 'hello world';
+    expect(textarea.selectionStart).toBe(5);
+    expect(textarea.selectionEnd).toBe(5);
+    textarea.value = 'hello world!';
+    expect(textarea.selectionStart).toBe(12);
+    expect(textarea.selectionEnd).toBe(12);
 
     let clicks = 0;
     const btn = doc.createElement('button');
@@ -153,5 +166,40 @@ describe('fake DOM kit', () => {
     expect(xml).toContain('fill="var(--canvas-ink)"');
     expect(xml).not.toContain('data-export="skip"');
     expect(getComputedStyle(svg as unknown as Element).getPropertyValue('--canvas-ink')).toBe('#111827');
+  });
+
+  it('tracks isConnected, dispatches focusout on focus change, returns window dispatch events, and supports webkitdirectory file inputs', () => {
+    const { doc, container } = installFakeDom();
+    const first = doc.createElement('input');
+    const second = doc.createElement('input');
+    expect(first.isConnected).toBe(false);
+    container.appendChild(first);
+    container.appendChild(second);
+    expect(first.isConnected).toBe(true);
+
+    const events: string[] = [];
+    first.addEventListener('focusout', () => events.push('first:focusout'));
+    second.addEventListener('focusin', () => events.push('second:focusin'));
+    first.focus();
+    second.focus();
+    expect(events).toEqual(['first:focusout', 'second:focusin']);
+
+    window.addEventListener('beforeunload', (ev: Event) => {
+      ev.preventDefault();
+      (ev as unknown as { returnValue?: string }).returnValue = '';
+    });
+    const unloadEv = doc.defaultView.dispatch('beforeunload');
+    expect(unloadEv.defaultPrevented).toBe(true);
+    expect(unloadEv.returnValue).toBe('');
+
+    const fileInput = doc.createElement('input');
+    fileInput.setAttribute('webkitdirectory', '');
+    expect(fileInput.webkitdirectory).toBe(true);
+    let clickedInput: FakeElement | undefined;
+    doc.onInputClick = (el) => {
+      clickedInput = el;
+    };
+    fileInput.click();
+    expect(clickedInput).toBe(fileInput);
   });
 });

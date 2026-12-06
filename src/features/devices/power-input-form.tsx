@@ -19,7 +19,7 @@ export function PowerInputForm({ device: d, onChange }: Props) {
       {psu ? (
         <div className="card">
           <div className="row3">
-            <NumberField label="PSUs" value={psu.count} min={0} onChange={(count) => onChange({ ...d, psus: { ...psu, count: Math.max(0, count) } })} />
+            <NumberField label="PSUs" value={psu.count} min={0} commitOnBlur onChange={(count) => onChange({ ...d, psus: { ...psu, count: Math.max(0, count) } })} />
             <TextField label="Inlet" value={psu.inlet} onChange={(inlet) => onChange({ ...d, psus: { ...psu, inlet } })} />
             <NumberField label="Rated W" value={psu.ratedW} min={0} onChange={(ratedW) => onChange({ ...d, psus: { ...psu, ratedW: Math.max(0, ratedW) } })} />
           </div>

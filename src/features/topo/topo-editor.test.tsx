@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { newPlacement } from '../../domain/design/placement';
@@ -10,6 +10,20 @@ import { device, library, portGroup, rackDesign, rackFrame } from '../../test/bu
 import { installFakeDom, type FakeElement } from '../../test/dom';
 import { render } from '../../test/ui';
 import { TopoEditor } from './topo-editor';
+
+function typeCharsAtCaret(textarea: FakeElement, chars: string): void {
+  const valueSetter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(textarea), 'value')!.set!;
+  for (const ch of chars) {
+    act(() => {
+      const start = textarea.selectionStart ?? textarea.value.length;
+      const end = textarea.selectionEnd ?? start;
+      const next = `${textarea.value.slice(0, start)}${ch}${textarea.value.slice(end)}`;
+      valueSetter.call(textarea, next);
+      textarea.setSelectionRange(start + ch.length, start + ch.length);
+      textarea.dispatch('input', { bubbles: true });
+    });
+  }
+}
 
 describe('TopoEditor problem display', () => {
   it('renders overlapping active port problems and non-IT rack_design problems instead of No problems.', () => {
@@ -181,5 +195,159 @@ describe('TopoEditor gutter scroll sync', () => {
     } finally {
       dom.restore();
     }
+  });
+});
+
+describe('TopoEditor caret preservation across synchronous source rewrites', () => {
+  it('keeps caret and scroll position when onChange removes or rewrites a trailing block', async () => {
+    function Harness() {
+      const [src, setSrc] = useState('groups:\n  t2:\n    count: 1\nview:\n  offsets:\n    t2: { dx: 10, dy: 20 }\n');
+      return (
+        <TopoEditor
+          value={src}
+          problems={[]}
+          onChange={(next) => {
+            if (!next.includes('\n  t2:\n')) {
+              setSrc(next.replace(/\nview:[\s\S]*$/, '\n'));
+            } else {
+              setSrc(next);
+            }
+          }}
+        />
+      );
+    }
+
+    const view = await render(<Harness />);
+    const ta = view.container.querySelector('textarea')!;
+    const gutter = view.container.querySelector('.topo-gutter')!;
+    ta.focus();
+    ta.scrollTop = 140;
+    ta.scrollLeft = 24;
+    const pos = ta.value.indexOf('  t2:') + 4;
+    ta.setSelectionRange(pos, pos);
+
+    typeCharsAtCaret(ta, 'xy');
+
+    expect(ta.value).toBe('groups:\n  t2xy:\n    count: 1\n');
+    expect(ta.selectionStart).toBe(pos + 2);
+    expect(ta.selectionEnd).toBe(pos + 2);
+    expect(ta.scrollTop).toBe(140);
+    expect(ta.scrollLeft).toBe(24);
+    expect(gutterVerticalOffset(gutter)).toBe(140);
+  });
+
+  it('shifts caret by the leading delta when a block above the caret shrinks or grows', async () => {
+    function Harness() {
+      const [src, setSrc] = useState('bom:\n  items: { link:server-leaf: item-1 }\ntopo:\n  - name: server-leaf\n');
+      return (
+        <TopoEditor
+          value={src}
+          problems={[]}
+          onChange={(next) => {
+            const m = /- name: ([^\n]+)/.exec(next);
+            const name = m ? m[1]! : 'server-leaf';
+            setSrc(next.replace(/link:[^\s:}]+/, `link:${name}`));
+          }}
+        />
+      );
+    }
+
+    const view = await render(<Harness />);
+    const ta = view.container.querySelector('textarea')!;
+    ta.focus();
+    const pos = ta.value.indexOf('- name: server-leaf') + '- name: server-'.length;
+    ta.setSelectionRange(pos, pos);
+
+    typeCharsAtCaret(ta, 'to-');
+
+    expect(ta.value).toBe('bom:\n  items: { link:server-to-leaf: item-1 }\ntopo:\n  - name: server-to-leaf\n');
+    const expectedCaret = ta.value.indexOf('- name: server-to-leaf') + '- name: server-to-'.length;
+    expect(ta.selectionStart).toBe(expectedCaret);
+    expect(ta.selectionEnd).toBe(expectedCaret);
+  });
+
+  it('keeps caret on the edited line when blocks both above and below change in one edit', async () => {
+    function Harness() {
+      const [src, setSrc] = useState(
+        'view:\n  offsets:\n    t2: { dx: 10, dy: 20 }\ndevice_set_groups:\n  t2:\n    count: 1\nbom:\n  items: { link:a: item-1 }\n',
+      );
+      return (
+        <TopoEditor
+          value={src}
+          problems={[]}
+          onChange={(next) => {
+            const withoutView = next.includes('\n  t2:\n') ? next : next.replace(/^view:[\s\S]*?(?=device_set_groups:)/, '');
+            const rewritten = withoutView.includes('\n  t2:\n')
+              ? withoutView
+              : withoutView.replace('link:a:', 'link:renamed:');
+            setSrc(rewritten);
+          }}
+        />
+      );
+    }
+
+    const view = await render(<Harness />);
+    const ta = view.container.querySelector('textarea')!;
+    ta.focus();
+    const pos = ta.value.indexOf('\n  t2:\n') + 5;
+    ta.setSelectionRange(pos, pos);
+
+    typeCharsAtCaret(ta, 'xy');
+
+    expect(ta.value).toBe('device_set_groups:\n  t2xy:\n    count: 1\nbom:\n  items: { link:renamed: item-1 }\n');
+    const expectedCaret = ta.value.indexOf('\n  t2xy:\n') + 7;
+    expect(ta.selectionStart).toBe(expectedCaret);
+    expect(ta.selectionEnd).toBe(expectedCaret);
+  });
+
+  it('places caret after inserted spaces synchronously on Tab even when onChange rewrites another block', async () => {
+    function Harness() {
+      const [src, setSrc] = useState('view:\n  offsets:\n    t2: { dx: 1, dy: 2 }\n  t2:\n');
+      return (
+        <TopoEditor
+          value={src}
+          problems={[]}
+          onChange={(next) => setSrc(next.replace(/^view:[\s\S]*?\n(?=\s+t2:\n)/, ''))}
+        />
+      );
+    }
+
+    const view = await render(<Harness />);
+    const ta = view.container.querySelector('textarea')!;
+    ta.focus();
+    const pos = ta.value.indexOf('\n  t2:\n') + 1;
+    ta.setSelectionRange(pos, pos);
+
+    act(() => {
+      ta.dispatch('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    });
+
+    expect(ta.value).toBe('    t2:\n');
+    expect(ta.selectionStart).toBe(2);
+    expect(ta.selectionEnd).toBe(2);
+  });
+
+  it('does not reapply an earlier caret position on external value updates after blur', async () => {
+    let setExternal!: (next: string) => void;
+    function Harness() {
+      const [src, setSrc] = useState('name: a\n');
+      setExternal = setSrc;
+      return <TopoEditor value={src} problems={[]} onChange={() => {}} />;
+    }
+
+    const view = await render(<Harness />);
+    const ta = view.container.querySelector('textarea')!;
+    ta.focus();
+    ta.setSelectionRange(1, 1);
+    typeCharsAtCaret(ta, 'x');
+    ta.blur();
+
+    act(() => {
+      setExternal('name: external update\n');
+    });
+
+    expect(ta.value).toBe('name: external update\n');
+    expect(ta.selectionStart).toBe(ta.value.length);
+    expect(ta.selectionEnd).toBe(ta.value.length);
   });
 });

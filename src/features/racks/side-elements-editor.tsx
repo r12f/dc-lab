@@ -53,9 +53,9 @@ function SlotList({ el, rack, set }: { el: SideElement; rack: RackTemplate; set(
             <Fragment key={i}>
               <span className="num">{i + 1}</span>
               <span className={`range${problems[i] ? ' bad' : ''}`} title={problems[i]}>{`${problems[i] ? '⚠ ' : ''}${unitRangeLabel(s, sys)}`}</span>
-              <NumberInput ariaLabel={`Slot ${i + 1} bottom ${sys}`} value={s.position} min={1} step={1}
+              <NumberInput ariaLabel={`Slot ${i + 1} bottom ${sys}`} value={s.position} min={1} step={1} commitOnBlur
                 onChange={(position) => update(i, { position: Math.max(1, Math.round(position)) })} />
-              <NumberInput ariaLabel={`Slot ${i + 1} height`} value={s.units} min={1} step={1}
+              <NumberInput ariaLabel={`Slot ${i + 1} height`} value={s.units} min={1} step={1} commitOnBlur
                 onChange={(units) => update(i, { units: Math.max(1, Math.round(units)) })} />
               <Button className="btn-icon" variant="danger" aria-label={`Remove slot ${i + 1}`}
                 title={`Remove slot ${i + 1} (later slots renumber)`}
