@@ -2,6 +2,7 @@ import { act } from 'react';
 import type { Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
+import { CATALOG_DEVICE_FIXTURES, emptyProjectWithTestDevices } from './catalog-fixture';
 import { newDesign } from '../design/factory';
 import type { Placement } from '../design/types';
 import { emptyProject } from '../project/types';
@@ -556,7 +557,7 @@ describe('Global Undo/Redo shortcuts and visible Undo controls across all editin
         },
       ],
     };
-    const project = { ...emptyProject(), rackDesigns: [design] };
+    const project = { ...emptyProjectWithTestDevices(), rackDesigns: [design] };
     useAppStore.getState().setProject(project);
     useAppStore.getState().bindFile(undefined, useAppStore.getState().project, undefined, undefined);
     useAppStore.getState().setTab('designer');
@@ -679,8 +680,10 @@ describe('Global Undo/Redo shortcuts and visible Undo controls across all editin
     });
     expect(useAppStore.getState().project.optics.some((o) => o.name === `${optic.name} (copy)`)).toBe(false);
 
-    // 2. Devices: duplicate device and undo in place.
-    const dev = BUILTIN_CATALOG.devices[0]!;
+    // 2. Devices: duplicate project-owned device and undo in place.
+    const dev = structuredClone(CATALOG_DEVICE_FIXTURES[0]!);
+    useAppStore.getState().setProject({ ...emptyProject(), devices: [dev] });
+    useAppStore.getState().bindFile(undefined, useAppStore.getState().project, undefined, undefined);
     act(() => {
       clickButton(env.container, (el) => el.textContent.trim() === 'Devices', 'Devices tab');
       useAppStore.getState().select('devices', dev.id);
@@ -693,11 +696,11 @@ describe('Global Undo/Redo shortcuts and visible Undo controls across all editin
         'Duplicate device',
       );
     });
-    expect(useAppStore.getState().project.devices).toHaveLength(1);
+    expect(useAppStore.getState().project.devices).toHaveLength(2);
     act(() => {
       env.win.dispatchKey('z', { ctrlKey: true });
     });
-    expect(useAppStore.getState().project.devices).toHaveLength(0);
+    expect(useAppStore.getState().project.devices).toHaveLength(1);
 
     // 3. Racks: duplicate rack template and undo in place.
     const rack = BUILTIN_CATALOG.racks[0]!;

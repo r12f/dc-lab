@@ -489,6 +489,27 @@ function pushPast(past: readonly Project[], current: Project): Project[] {
     : [...past, current];
 }
 
+function structuralEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!structuralEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.hasOwn(objB, key) || !structuralEqual(objA[key], objB[key])) return false;
+  }
+  return true;
+}
+
 const ITEM_KEY_PREFIX = 'item:';
 
 function catalogIdsOf(project: Project, key: CatalogKey, builtin: CatalogSet = BUILTIN_CATALOG): Set<string> {
@@ -1138,6 +1159,10 @@ export interface ProjectSlice {
   remove(key: ListKey, id: string): void;
   /** Atomically commits a synthesized or replaced `DcLayout` together with its topology YAML write-back as one undoable step. */
   commitGeneratedLayout(layout: DcLayout, topoId: string, nextSource: string): void;
+  /** Starts (or continues for the same `key`) an undo coalescing session so consecutive typed edits record one undo step. */
+  beginUndoGroup(key?: unknown): void;
+  /** Ends the active undo coalescing session, dropping any net-zero edit whose final project matches its baseline. */
+  endUndoGroup(): void;
   undo(): void;
   redo(): void;
   upsertPropertyDef(def: PropertyDef): void;
@@ -1151,13 +1176,64 @@ export const createProjectSlice: StateCreator<
   [],
   [],
   ProjectSlice
-> = (set, get) => ({
+> = (set, get) => {
+  let undoGroup: { readonly key: unknown; baseline: Project | null } | null = null;
+
+  const dropNetZeroPast = (s: { project: Project; past: Project[] }): Project[] => {
+    const group = undoGroup;
+    undoGroup = null;
+    if (
+      group &&
+      group.baseline !== null &&
+      s.past.length > 0 &&
+      s.past[s.past.length - 1] === group.baseline &&
+      structuralEqual(group.baseline, s.project)
+    ) {
+      return s.past.slice(0, -1);
+    }
+    return s.past;
+  };
+
+  const endActiveUndoGroup = (): void => {
+    const group = undoGroup;
+    undoGroup = null;
+    if (!group || group.baseline === null) return;
+    const baseline = group.baseline;
+    set((s) => {
+      if (
+        s.past.length > 0 &&
+        s.past[s.past.length - 1] === baseline &&
+        structuralEqual(baseline, s.project)
+      ) {
+        return { project: baseline, past: s.past.slice(0, -1) };
+      }
+      return s;
+    });
+  };
+
+  const recordHistory = (s: { project: Project; past: Project[] }): { past: Project[]; future: Project[] } => {
+    if (undoGroup !== null) {
+      if (undoGroup.baseline !== null) {
+        return { past: s.past, future: [] };
+      }
+      undoGroup.baseline = s.project;
+    }
+    return { past: pushPast(s.past, s.project), future: [] };
+  };
+
+  const recordSeparateHistory = (s: { project: Project; past: Project[] }): { past: Project[]; future: Project[] } => ({
+    past: pushPast(dropNetZeroPast(s), s.project),
+    future: [],
+  });
+
+  return {
   project: newProjectFolder().project,
   past: [],
   future: [],
   projectEpoch: 0,
   layoutEpochs: {},
   setProject: (project) => {
+    undoGroup = null;
     const nextProject = syncLayoutCrossCables(pruneMissingVariantRefs(project));
     useTraces.getState().clear();
     useTopoExport.getState().cancel();
@@ -1185,8 +1261,7 @@ export const createProjectSlice: StateCreator<
   importProject: (incoming) => {
     set((s) => ({
       project: syncLayoutCrossCables(pruneMissingVariantRefs(mergeProjects(s.project, incoming))),
-      past: pushPast(s.past, s.project),
-      future: [],
+      ...recordSeparateHistory(s),
     }));
     syncSessionTraces(get().project);
   },
@@ -1194,7 +1269,7 @@ export const createProjectSlice: StateCreator<
     set((s) =>
       s.project.name === name
         ? s
-        : { project: { ...s.project, name }, past: pushPast(s.past, s.project), future: [] },
+        : { project: { ...s.project, name }, ...recordHistory(s) },
     ),
   upsert: (key, item) => {
     set((s) => {
@@ -1244,8 +1319,7 @@ export const createProjectSlice: StateCreator<
       };
       return {
         project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject,
-        past: pushPast(s.past, s.project),
-        future: [],
+        ...recordHistory(s),
         ...(key === 'layouts' && !exists ? { layoutEpochs: nextLayoutEpoch(s.layoutEpochs, normalized.id) } : {}),
       };
     });
@@ -1316,8 +1390,7 @@ export const createProjectSlice: StateCreator<
       };
       return {
         project: syncLayoutCrossCables(nextProject),
-        past: pushPast(s.past, s.project),
-        future: [],
+        ...recordSeparateHistory(s),
         ...(selection && s.selected ? { selected: { ...s.selected, [selection.tab]: selection.id } } : {}),
       };
     });
@@ -1398,8 +1471,7 @@ export const createProjectSlice: StateCreator<
           : s.layoutEpochs;
       return {
         project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(nextProject) : nextProject,
-        past: pushPast(s.past, s.project),
-        future: [],
+        ...(renamedTo !== undefined ? recordSeparateHistory(s) : recordHistory(s)),
         ...(nextFolder !== s.folder ? { folder: nextFolder } : {}),
         ...(renamedTo !== undefined ? reconcileSelectedForItemRename(s.selected, key, id, renamedTo) : {}),
         ...(nextEpochs !== s.layoutEpochs ? { layoutEpochs: nextEpochs } : {}),
@@ -1430,8 +1502,7 @@ export const createProjectSlice: StateCreator<
         }
         return {
           project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(res.project) : res.project,
-          past: pushPast(s.past, s.project),
-          future: [],
+          ...recordSeparateHistory(s),
           ...(nextFolder !== s.folder ? { folder: nextFolder } : {}),
           ...reconcileSelectedForItemRename(s.selected, key, oldId, newId),
           ...(nextEpochs !== s.layoutEpochs ? { layoutEpochs: nextEpochs } : {}),
@@ -1450,7 +1521,7 @@ export const createProjectSlice: StateCreator<
     if (key === 'layouts') useTraces.getState().removeLayout(id);
     set((s) => {
       const nextProject = cascadeCatalogRemoval(s.project, key, id);
-      const historyPatch = nextProject !== s.project ? { past: pushPast(s.past, s.project), future: [] as Project[] } : {};
+      const historyPatch = nextProject !== s.project ? recordSeparateHistory(s) : {};
       if (key === 'layouts') {
         return {
           project: nextProject,
@@ -1489,15 +1560,23 @@ export const createProjectSlice: StateCreator<
       };
       return {
         project: nextProject,
-        past: pushPast(s.past, s.project),
-        future: [],
+        ...recordSeparateHistory(s),
         layoutEpochs: nextLayoutEpoch(s.layoutEpochs, layout.id),
         ...(s.selected ? { selected: { ...s.selected, layout: layout.id } } : {}),
       };
     });
     syncSessionTraces(get().project);
   },
+  beginUndoGroup: (key) => {
+    if (undoGroup !== null && key !== undefined && undoGroup.key === key) return;
+    endActiveUndoGroup();
+    undoGroup = { key: key ?? Symbol('undo-group'), baseline: null };
+  },
+  endUndoGroup: () => {
+    endActiveUndoGroup();
+  },
   undo: () => {
+    endActiveUndoGroup();
     set((s) => {
       if (s.past.length === 0) return s;
       const prev = s.past[s.past.length - 1]!;
@@ -1526,6 +1605,7 @@ export const createProjectSlice: StateCreator<
     syncSessionTraces(get().project);
   },
   redo: () => {
+    endActiveUndoGroup();
     set((s) => {
       if (s.future.length === 0) return s;
       const [next, ...restFuture] = s.future;
@@ -1564,7 +1644,7 @@ export const createProjectSlice: StateCreator<
         (v, target) => isAllowedPropertyValueForTarget(def, v, target),
         BUILTIN_CATALOG,
       );
-      return { project: nextProject, past: pushPast(s.past, s.project), future: [] };
+      return { project: nextProject, ...recordHistory(s) };
     }),
   removePropertyDef: (id) =>
     set((s) => ({
@@ -1574,8 +1654,7 @@ export const createProjectSlice: StateCreator<
         undefined,
         BUILTIN_CATALOG,
       ),
-      past: pushPast(s.past, s.project),
-      future: [],
+      ...recordSeparateHistory(s),
     })),
   setBuiltinProperty: (itemId, propertyId, value) =>
     set((s) => {
@@ -1599,8 +1678,8 @@ export const createProjectSlice: StateCreator<
           ...s.project,
           builtinProperties: nextBuiltin,
         },
-        past: pushPast(s.past, s.project),
-        future: [],
+        ...recordHistory(s),
       };
     }),
-});
+  };
+};
