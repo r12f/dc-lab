@@ -442,6 +442,16 @@ describe('TraceView collapsed counts, header/legend bounds, drag clamping, and P
     });
     expect(getRackHeader().querySelector('rect')!.getAttribute('x')).toBe('35');
     expect(useTraces.getState().offsets['trace-1']?.[`${rack.id}@0`]).toEqual({ dx: -29, dy: 0 });
+
+    const ctmSpy = vi.spyOn(getTraceSvg(), 'getScreenCTM').mockReturnValue(null);
+    const fallbackHeader = getRackHeader();
+    act(() => {
+      fallbackHeader.dispatch('pointerdown', { button: 0, pointerId: 7, clientX: 60, clientY: 34 });
+      doc.defaultView.dispatch('pointermove', { buttons: 1, pointerId: 7, clientX: 70, clientY: 34 });
+      doc.defaultView.dispatch('pointerup', { button: 0, pointerId: 7, clientX: 70, clientY: 34 });
+    });
+    ctmSpy.mockRestore();
+    expect(useTraces.getState().offsets['trace-1']?.[`${rack.id}@0`]).toEqual({ dx: -19, dy: 0 });
   });
 
   it('keeps multi-lane brackets, multi-digit badges, open design groups, and vertically stacked cross-rack cables inside viewBox', () => {

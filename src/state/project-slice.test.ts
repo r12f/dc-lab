@@ -1,13 +1,40 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { create } from 'zustand';
 import { BUILTIN_CATALOG } from '../catalog';
-import { bomToCsv } from '../domain/bom/csv';
+import { bomToCsv, bomTreeToCsv } from '../domain/bom/csv';
+import { buildRackBom } from '../domain/bom/rack-bom';
+import { buildRackBomTree } from '../domain/bom/rack-bom-tree';
+import { cableRunItem } from '../domain/design/bom-items';
+import { planCable } from '../domain/design/cable-assign';
+import { toggleCrossRack } from '../domain/design/cross-rack';
+import { designIssues } from '../domain/design/issues';
+import { computeRackMetrics } from '../domain/design/metrics';
 import { newPlacement } from '../domain/design/placement';
-import { crossEndKey, crossTraces, usedCrossEnds } from '../domain/layout/cross-cables';
-import { buildDcBom } from '../domain/layout/metrics';
+import type { RackDesign } from '../domain/design/types';
+import { newPortGroup, newProfile } from '../domain/device/factory';
+import { slugify, uniqueId } from '../domain/ids';
+import {
+  crossCablePowerByAssignment,
+  crossEndKey,
+  crossRackLayout,
+  crossTraces,
+  planCrossCables,
+  usedCrossEnds,
+} from '../domain/layout/cross-cables';
+import { newFacility, newLayout, withColo } from '../domain/layout/factory';
+import { addRowAfter } from '../domain/layout/insert';
+import { buildDcBom, computeDcMetrics } from '../domain/layout/metrics';
+import { traceTopology } from '../domain/layout/topo-trace';
 import type { DcLayout } from '../domain/layout/types';
 import type { CableMedia, OpticDefinition } from '../domain/optics/types';
 import { newRack } from '../domain/rack/types';
+import { estimateTopoBom, linkPickKey } from '../domain/topo/bom';
+import { setGroupField, setLinkField } from '../domain/topo/edit';
+import { SAMPLE_TOPOLOGY } from '../domain/topo/sample';
+import { parseVirtual, setTopologyBom, setTopologyName, topologyBom } from '../domain/topo/virtual';
+import { computeCablingLayout } from '../features/designer/cabling-view';
 import { device, library, portGroup, project, rackDesign, rackFrame } from '../test/builders';
+import { createProjectSlice, type ProjectSlice } from './project-slice';
 import { useAppStore } from './store';
 
 function storeLibrary() {
@@ -233,5 +260,580 @@ describe('project-slice catalog deletion cascades', () => {
     expect(lib.variants.of('optic-custom-1')).toHaveLength(1);
     expect(lib.variants.of('cable-custom-1')).toHaveLength(1);
     expect(lib.variants.of('rack-custom-1')).toHaveLength(1);
+  });
+});
+
+function createSliceStore() {
+  return create<ProjectSlice>()((...a) => createProjectSlice(...a));
+}
+
+function libFromSlice(s: ProjectSlice) {
+  return library(s.project);
+}
+
+describe('projectSlice reconciliation and cleanup', () => {
+  it('clears orphaned placement breakoutProfileId when a profile is deleted so re-adding a profile never hijacks placements', () => {
+    const store = createSliceStore();
+    const baseSw = device({
+      id: 'sw-osfp',
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 8, speedGbps: 800, lanes: 8 })],
+    });
+    const pDr8Id = uniqueId('profile', baseSw.breakoutProfiles.map((p) => p.id));
+    expect(pDr8Id).toBe('profile');
+    const pDr8 = { ...newProfile(pDr8Id, 'New profile'), groupDefaults: { osfp: { reach: 'DR8' } } };
+    store.getState().upsert('devices', { ...structuredClone(baseSw), breakoutProfiles: [...baseSw.breakoutProfiles, pDr8] });
+
+    const design = rackDesign({
+      id: 'rack-1',
+      templateId: 'network-42ru-600',
+      placements: [{ ...newPlacement('sw1', baseSw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }), breakoutProfileId: pDr8Id }],
+    });
+    store.getState().upsert('rackDesigns', design);
+
+    const rowAdded = addRowAfter(newLayout('dc-1', 'Hall 1'));
+    store.getState().upsert('layouts', {
+      ...rowAdded.layout,
+      assignments: [{ id: 'a1', rowId: rowAdded.id!, startTile: 0, designId: design.id, label: 'Row 1 #1' }],
+    });
+
+    let lib = libFromSlice(store.getState());
+    expect(buildRackBom(lib, store.getState().project.rackDesigns[0]!).find((l) => l.category === 'Optic')?.qty).toBe(8);
+    expect(
+      buildDcBom(lib, (id) => store.getState().project.rackDesigns.find((d) => d.id === id), store.getState().project.layouts[0]!).find(
+        (l) => l.category === 'Optic',
+      )?.qty,
+    ).toBe(8);
+
+    store.getState().update('devices', baseSw.id, (dev) => ({ ...dev, breakoutProfiles: baseSw.breakoutProfiles }));
+    expect(store.getState().project.rackDesigns[0]!.placements[0]!.breakoutProfileId).toBeUndefined();
+
+    const pSr4Id = uniqueId('profile', baseSw.breakoutProfiles.map((p) => p.id));
+    expect(pSr4Id).toBe('profile');
+    const pSr4 = { ...newProfile(pSr4Id, 'New profile'), groupDefaults: { osfp: { reach: '2xSR4' } } };
+    store.getState().update('devices', baseSw.id, (dev) => ({ ...dev, breakoutProfiles: [...baseSw.breakoutProfiles, pSr4] }));
+
+    lib = libFromSlice(store.getState());
+    const afterDesign = store.getState().project.rackDesigns[0]!;
+    expect(afterDesign.placements[0]!.breakoutProfileId).toBeUndefined();
+    expect(buildRackBom(lib, afterDesign).filter((l) => l.category === 'Optic')).toEqual([]);
+    expect(bomTreeToCsv(buildRackBomTree(lib, afterDesign)!)).not.toContain('2xSR4');
+    expect(
+      buildDcBom(lib, (id) => store.getState().project.rackDesigns.find((d) => d.id === id), store.getState().project.layouts[0]!).filter(
+        (l) => l.category === 'Optic',
+      ),
+    ).toEqual([]);
+  });
+
+  it('prunes stale placement portSettings, groupSettings, and device profile overrides when ports shrink or groups are removed', () => {
+    const store = createSliceStore();
+    const customSw = device({
+      id: 'custom-sw',
+      ports: [
+        portGroup({ id: 'data', formFactor: 'OSFP', count: 8, speedGbps: 800, lanes: 8 }),
+        portGroup({ id: 'mgmt', role: 'mgmt', formFactor: 'RJ45', count: 1, speedGbps: 1, lanes: 1 }),
+      ],
+      breakoutProfiles: [
+        {
+          id: 'default',
+          name: 'Default',
+          groupDefaults: { data: { reach: 'DR8' }, mgmt: { mode: '1x1G' } },
+          overrides: { 'data/1': { reach: '2xSR4' }, 'data/8': { reach: '2xSR4' }, 'mgmt/1': { mode: '1x1G' } },
+        },
+        { id: 'temp', name: 'Temp', groupDefaults: {}, overrides: {} },
+      ],
+    });
+    store.getState().upsert('devices', customSw);
+
+    const design = rackDesign({
+      id: 'rack-2',
+      templateId: 'network-42ru-600',
+      placements: [
+        {
+          ...newPlacement('sw1', customSw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+          breakoutProfileId: 'temp',
+          groupSettings: { data: { reach: 'DR8' }, mgmt: { mode: '1x1G' } },
+          portSettings: { 'data/1': { reach: '2xFR4' }, 'data/8': { reach: '2xSR4' }, 'mgmt/1': { mode: '1x1G' } },
+        },
+      ],
+    });
+    store.getState().upsert('rackDesigns', design);
+
+    store.getState().update('devices', customSw.id, (dev) => ({
+      ...dev,
+      ports: dev.ports.filter((g) => g.id !== 'mgmt').map((g) => (g.id === 'data' ? { ...g, count: 4 } : g)),
+      breakoutProfiles: dev.breakoutProfiles.filter((bp) => bp.id !== 'temp'),
+    }));
+
+    const savedDev = store.getState().project.devices[0]!;
+    expect(savedDev.breakoutProfiles[0]!.groupDefaults).toEqual({ data: { reach: 'DR8' } });
+    expect(savedDev.breakoutProfiles[0]!.overrides).toEqual({ 'data/1': { reach: '2xSR4' } });
+
+    const savedPlacement = store.getState().project.rackDesigns[0]!.placements[0]!;
+    expect(savedPlacement.breakoutProfileId).toBeUndefined();
+    expect(savedPlacement.groupSettings).toEqual({ data: { reach: 'DR8' } });
+    expect(savedPlacement.portSettings).toEqual({ 'data/1': { reach: '2xFR4' } });
+
+    store.getState().update('devices', customSw.id, (dev) => ({
+      ...dev,
+      ports: dev.ports.map((g) => (g.id === 'data' ? { ...g, count: 8 } : g)),
+    }));
+    const regrownBom = buildRackBom(libFromSlice(store.getState()), store.getState().project.rackDesigns[0]!);
+    expect(regrownBom.filter((l) => l.category === 'Optic').map((l) => [l.itemTypeId, l.qty])).toEqual([
+      ['osfp-800g-2xfr4', 1],
+      ['osfp-800g-dr8', 7],
+    ]);
+  });
+
+  it('scrubs dangling vendor variant references on remove and setProject so recycled IDs never hijack BOMs', () => {
+    const store = createSliceStore();
+    const sw = device({
+      id: 'sw-osfp',
+      power: { typicalW: 1600, maxW: 2000 },
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 8, speedGbps: 800, lanes: 8 })],
+    });
+    const srv = device({
+      id: 'srv-osfp',
+      category: 'server',
+      ports: [portGroup({ id: 'nic', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8 })],
+    });
+    const floorPdu = device({
+      id: 'dc-pdu-floor',
+      category: 'dc-pdu',
+      power: { typicalW: 0, maxW: 0, capacityW: 300000 },
+    });
+    store.getState().setProject(project({ devices: [sw, srv, floorPdu] }));
+
+    const topoYaml = setLinkField(
+      setGroupField(setGroupField(SAMPLE_TOPOLOGY, 'server', ['device_type'], srv.id), 't0', ['device_type'], sw.id),
+      0,
+      ['cable'],
+      'dac-800g',
+    );
+
+    const swItemId = uniqueId(slugify(`${sw.id}-item`), libFromSlice(store.getState()).variants.ids());
+    store.getState().upsert('variants', {
+      id: swItemId,
+      name: 'VendorA SW-100',
+      target: 'device',
+      itemId: sw.id,
+      vendor: 'VendorA',
+      model: 'SW-100',
+      specs: { typicalW: 2500, maxW: 3000 },
+      properties: {},
+    });
+    const dacItemId = uniqueId(slugify('dac-800g-item'), libFromSlice(store.getState()).variants.ids());
+    store.getState().upsert('variants', {
+      id: dacItemId,
+      name: 'VendorA DAC-100',
+      target: 'cable',
+      itemId: 'dac-800g',
+      vendor: 'VendorA',
+      model: 'DAC-100',
+      properties: {},
+    });
+    const pduItemId = uniqueId(slugify(`${floorPdu.id}-item`), libFromSlice(store.getState()).variants.ids());
+    store.getState().upsert('variants', {
+      id: pduItemId,
+      name: 'VendorA FPDU-100',
+      target: 'device',
+      itemId: floorPdu.id,
+      vendor: 'VendorA',
+      model: 'FPDU-100',
+      specs: { typicalW: 800, maxW: 1000 },
+      properties: {},
+    });
+
+    store.getState().upsert(
+      'rackDesigns',
+      rackDesign({
+        id: 'r1',
+        templateId: 'network-48ru-600',
+        placements: [
+          newPlacement('p1', sw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+          newPlacement('p2', sw.id, 'SW2', { kind: 'rack', position: 5, face: 'front' }),
+        ],
+        cables: [
+          {
+            id: 'c1',
+            from: [{ placementId: 'p1', portRef: 'osfp/1' }],
+            to: [{ placementId: 'p2', portRef: 'osfp/1' }],
+            route: 'left',
+            mediaId: 'dac-800g',
+            lengthM: 2,
+            quantity: 1,
+            itemId: dacItemId,
+          },
+        ],
+        bomItems: { [sw.id]: swItemId },
+        bomSiAdjustable: { [`dac-800g@2#${dacItemId}`]: true },
+      }),
+    );
+    store.getState().upsert('layouts', {
+      ...withColo(newLayout('l1', 'Hall 1'), {
+        facilities: [{ ...newFacility('f1', 'pdu', 0, 0, 'PDU 1'), deviceId: floorPdu.id }],
+      }),
+      bomItems: { [floorPdu.id]: pduItemId },
+    });
+    store.getState().upsert('topologies', {
+      id: 't1',
+      source: setTopologyBom(setTopologyName(topoYaml, 'Cluster 1'), {
+        items: { [sw.id]: swItemId, [linkPickKey('server-t0')]: dacItemId },
+      }),
+    });
+
+    expect(computeRackMetrics(libFromSlice(store.getState()), store.getState().project.rackDesigns[0]!).typicalW).toBe(5000);
+
+    store.getState().remove('variants', swItemId);
+    store.getState().remove('variants', dacItemId);
+    store.getState().remove('variants', pduItemId);
+
+    const afterDelete = store.getState().project;
+    expect(afterDelete.rackDesigns[0]!.bomItems).toBeUndefined();
+    expect(afterDelete.rackDesigns[0]!.cables[0]!.itemId).toBeUndefined();
+    expect('itemId' in afterDelete.rackDesigns[0]!.cables[0]!).toBe(false);
+    expect(afterDelete.rackDesigns[0]!.bomSiAdjustable).toBeUndefined();
+    expect(afterDelete.layouts[0]!.bomItems).toBeUndefined();
+    expect(topologyBom(afterDelete.topologies[0]!.source)).toBeUndefined();
+    expect(computeRackMetrics(libFromSlice(store.getState()), afterDelete.rackDesigns[0]!).typicalW).toBe(3200);
+
+    store.getState().upsert('variants', {
+      id: swItemId,
+      name: 'VendorB SW-900',
+      target: 'device',
+      itemId: sw.id,
+      vendor: 'VendorB',
+      model: 'SW-900',
+      specs: { typicalW: 900, maxW: 1100 },
+      properties: {},
+    });
+    store.getState().upsert('variants', {
+      id: dacItemId,
+      name: 'VendorB DAC-900',
+      target: 'cable',
+      itemId: 'dac-800g',
+      vendor: 'VendorB',
+      model: 'DAC-900',
+      properties: {},
+    });
+    store.getState().upsert('variants', {
+      id: pduItemId,
+      name: 'VendorB FPDU-900',
+      target: 'device',
+      itemId: floorPdu.id,
+      vendor: 'VendorB',
+      model: 'FPDU-900',
+      specs: { typicalW: 100, maxW: 200 },
+      properties: {},
+    });
+
+    const finalLib = libFromSlice(store.getState());
+    const finalProj = store.getState().project;
+    expect(computeRackMetrics(finalLib, finalProj.rackDesigns[0]!).typicalW).toBe(3200);
+    expect(buildRackBom(finalLib, finalProj.rackDesigns[0]!).find((l) => l.itemTypeId === sw.id)!.vendorModel).toContain('Generic');
+    expect(cableRunItem(finalLib, finalProj.rackDesigns[0]!, finalProj.rackDesigns[0]!.cables[0]!, 2).fixed).toBe(false);
+    expect(buildDcBom(finalLib, () => undefined, finalProj.layouts[0]!).find((l) => l.itemTypeId === floorPdu.id)!.vendorModel).toContain('Generic');
+    expect(computeDcMetrics(finalLib, () => undefined, finalProj.layouts[0]!).typicalW).toBe(0);
+
+    const topoBom = estimateTopoBom(
+      finalLib,
+      parseVirtual(finalProj.topologies[0]!.source, finalProj.topologies[0]!.id),
+      topologyBom(finalProj.topologies[0]!.source) ?? {},
+    );
+    expect(topoBom.lines.find((l) => l.itemTypeId === sw.id)!.vendorModel).toContain('Generic');
+    expect(topoBom.cableBom[0]!.vendorModel).toContain('Generic');
+
+    store.getState().setProject(
+      project({
+        name: 'Loaded Project',
+        devices: [sw, srv],
+        rackDesigns: [
+          rackDesign({
+            id: 'r1',
+            templateId: 'network-48ru-600',
+            placements: [newPlacement('p1', sw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' })],
+            bomItems: { [sw.id]: `${sw.id}-item` },
+          }),
+        ],
+        topologies: [
+          { id: 't1', source: setTopologyBom(setTopologyName(topoYaml, 'Topo 1'), { items: { [sw.id]: `${sw.id}-item` } }) },
+        ],
+      }),
+    );
+    expect(store.getState().project.rackDesigns[0]!.bomItems).toBeUndefined();
+    expect(topologyBom(store.getState().project.topologies[0]!.source)).toBeUndefined();
+  });
+
+  it('reconciles rackDesigns, layouts, and variants when reverting device ports/modes or shadowed built-in optics and cables', () => {
+    const store = createSliceStore();
+    const baseSw = device({
+      id: 'sw-qsfpdd',
+      ports: [portGroup({ id: 'qsfpdd', formFactor: 'QSFP-DD', count: 8, speedGbps: 400, lanes: 8, breakoutModes: ['1x400G', '2x200G'] })],
+    });
+    const extraGroup = { ...newPortGroup('ports'), formFactor: 'QSFP28' as const, speedGbps: 100, lanes: 4, count: 4 };
+    const extendedSw = {
+      ...structuredClone(baseSw),
+      ports: [
+        ...structuredClone(baseSw.ports).map((g) => (g.id === 'qsfpdd' ? { ...g, breakoutModes: [...g.breakoutModes, '16x25G'] } : g)),
+        extraGroup,
+      ],
+      breakoutProfiles: [...structuredClone(baseSw.breakoutProfiles), newProfile('profile', 'New profile')],
+    };
+    store.getState().upsert('devices', extendedSw);
+
+    const design = rackDesign({
+      id: 'rack-1',
+      templateId: 'network-42ru-600',
+      placements: [
+        {
+          ...newPlacement('sw1', baseSw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+          breakoutProfileId: 'profile',
+          groupSettings: { ports: { reach: 'AOC' }, qsfpdd: { mode: '16x25G' } },
+          portSettings: { 'ports/1': { reach: 'AOC' }, 'qsfpdd/1': { mode: '16x25G' } },
+        },
+        {
+          ...newPlacement('sw2', baseSw.id, 'SW2', { kind: 'rack', position: 3, face: 'front' }),
+          groupSettings: { qsfpdd: { mode: '2x200G' } },
+        },
+      ],
+      cables: [
+        { id: 'c1', mediaId: 'aoc-100g', from: [{ placementId: 'sw1', portRef: 'ports/1' }], to: [{ placementId: 'sw2', portRef: 'ports/1' }], route: 'left', quantity: 1 },
+      ],
+      crossRack: [{ placementId: 'sw1', portRef: 'ports/2' }],
+    });
+    store.getState().upsert('rackDesigns', design);
+
+    const rowAdded = addRowAfter(newLayout('dc-1', 'Hall'));
+    store.getState().upsert('layouts', {
+      ...rowAdded.layout,
+      assignments: [
+        { id: 'a1', rowId: rowAdded.id!, startTile: 0, designId: design.id, label: 'Row 1 #1' },
+        { id: 'a2', rowId: rowAdded.id!, startTile: 1, designId: design.id, label: 'Row 1 #2' },
+      ],
+      crossCables: [
+        { id: 'xc1', mediaId: 'aoc-100g', from: [{ assignmentId: 'a1', placementId: 'sw1', portRef: 'ports/2' }], to: [{ assignmentId: 'a2', placementId: 'sw1', portRef: 'ports/2' }] },
+      ],
+    });
+
+    expect(designIssues(libFromSlice(store.getState()), store.getState().project.rackDesigns[0]!).count).toBe(0);
+    store.getState().upsert('devices', structuredClone(baseSw));
+
+    const lib = libFromSlice(store.getState());
+    const revertedDesign = store.getState().project.rackDesigns[0]!;
+    const revertedLayout = store.getState().project.layouts[0]!;
+    expect(designIssues(lib, revertedDesign).count).toBe(0);
+    expect(revertedDesign.cables).toEqual([]);
+    expect(revertedDesign.crossRack).toEqual([]);
+    expect(revertedDesign.placements[0]!.breakoutProfileId).toBeUndefined();
+    expect(revertedDesign.placements[0]!.groupSettings).toEqual({});
+    expect(revertedDesign.placements[0]!.portSettings).toEqual({});
+    expect(revertedDesign.placements[1]!.groupSettings).toEqual({ qsfpdd: { mode: '2x200G' } });
+    expect(revertedLayout.crossCables ?? []).toEqual([]);
+    expect(bomTreeToCsv(buildRackBomTree(lib, revertedDesign)!)).not.toContain('100G QSFP28 AOC');
+
+    const store2 = createSliceStore();
+    const swOsfp = device({
+      id: 'sw-osfp',
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', heatSink: 'IHS', count: 4, speedGbps: 800, lanes: 8 })],
+    });
+    store2.getState().upsert('devices', swOsfp);
+    const opticId = 'osfp-800g-dr8-ihs';
+    const builtinOptic = BUILTIN_CATALOG.optics.find((o) => o.id === opticId)!;
+    store2.getState().upsert('optics', { ...structuredClone(builtinOptic), fiberConnector: '2x MPO-12' });
+
+    const cableId = 'mpo12-smf';
+    const builtinCable = BUILTIN_CATALOG.cableMedia.find((c) => c.id === cableId)!;
+    store2.getState().upsert('cableMedia', { ...structuredClone(builtinCable), type: 'aoc', powerWPerEnd: 8 });
+    store2.getState().upsert('variants', {
+      id: 'var-mpo12-custom',
+      name: 'VendorA ACM-MPO12',
+      target: 'cable',
+      itemId: cableId,
+      vendor: 'VendorA',
+      model: 'ACM-MPO12',
+      specs: { typicalW: 12 },
+      properties: {},
+    });
+
+    const d2 = rackDesign({
+      id: 'rack-2',
+      templateId: 'network-42ru-600',
+      placements: [{ ...newPlacement('sw1', swOsfp.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }), portSettings: { 'osfp/1': { reach: 'DR8', opticId } } }],
+      crossRack: [{ placementId: 'sw1', portRef: 'osfp/1', connector: 1 }, { placementId: 'sw1', portRef: 'osfp/1', connector: 2 }],
+    });
+    store2.getState().upsert('rackDesigns', d2);
+    const row2 = addRowAfter(newLayout('dc-2', 'Hall 2'));
+    store2.getState().upsert('layouts', {
+      ...row2.layout,
+      assignments: [
+        { id: 'a1', rowId: row2.id!, startTile: 0, designId: d2.id, label: 'Row 1 #1' },
+        { id: 'a2', rowId: row2.id!, startTile: 1, designId: d2.id, label: 'Row 1 #2' },
+      ],
+      crossCables: [
+        { id: 'xc-mpo12', mediaId: cableId, from: [{ assignmentId: 'a1', placementId: 'sw1', portRef: 'osfp/1', connector: 1 }], to: [{ assignmentId: 'a2', placementId: 'sw1', portRef: 'osfp/1', connector: 1 }] },
+      ],
+    });
+
+    store2.getState().remove('cableMedia', cableId);
+    expect(store2.getState().project.variants[0]!.specs).toBeUndefined();
+
+    store2.getState().remove('optics', opticId);
+    expect(store2.getState().project.rackDesigns[0]!.crossRack).toEqual([{ placementId: 'sw1', portRef: 'osfp/1', connector: 1 }]);
+    expect(store2.getState().project.layouts[0]!.crossCables ?? []).toEqual([]);
+  });
+
+  it('migrates cross-rack marks, blocks in-rack cabling, and prunes incompatible cross-rack cables after Module Type changes', () => {
+    const store = createSliceStore();
+    const swQsfpdd = device({
+      id: 'sw-qsfpdd',
+      ports: [portGroup({ id: 'qsfpdd', formFactor: 'QSFP-DD', count: 8, speedGbps: 400, lanes: 8 })],
+    });
+    const initLib = library({ devices: [swQsfpdd] });
+
+    const torRack = rackDesign({
+      id: 'tor-rack',
+      templateId: 'network-42ru-600',
+      placements: [
+        newPlacement('sw1', swQsfpdd.id, 'SW1', { kind: 'rack', position: 40, face: 'front' }),
+        newPlacement('sw2', swQsfpdd.id, 'SW2', { kind: 'rack', position: 38, face: 'front' }),
+      ],
+    });
+    torRack.crossRack = toggleCrossRack(torRack, [{ placementId: 'sw1', portRef: 'qsfpdd/2' }], initLib).crossRack;
+
+    const peerRack = rackDesign({
+      id: 'peer-rack',
+      templateId: 'network-42ru-600',
+      placements: [newPlacement('sw1', swQsfpdd.id, 'SW1', { kind: 'rack', position: 40, face: 'front' })],
+    });
+    peerRack.crossRack = toggleCrossRack(peerRack, [{ placementId: 'sw1', portRef: 'qsfpdd/1' }], initLib).crossRack;
+
+    const rowAdded = addRowAfter(newLayout('dc-layout', 'Hall'));
+    const baseLayout: DcLayout = {
+      ...rowAdded.layout,
+      assignments: [
+        { id: 'r1', rowId: rowAdded.id!, startTile: 0, designId: torRack.id, label: 'Row1-01' },
+        { id: 'r2', rowId: rowAdded.id!, startTile: 1, designId: peerRack.id, label: 'Row1-02' },
+      ],
+    };
+    const initLookup = (id: string) => ({ 'tor-rack': torRack, 'peer-rack': peerRack } as Record<string, RackDesign>)[id];
+    const xPlan = planCrossCables(
+      initLib,
+      initLookup,
+      baseLayout,
+      [{ assignmentId: 'r1', placementId: 'sw1', portRef: 'qsfpdd/2' }],
+      [{ assignmentId: 'r2', placementId: 'sw1', portRef: 'qsfpdd/1' }],
+      'aec-400g-qsfpdd',
+    );
+    expect(xPlan.error).toBeUndefined();
+
+    store.getState().setProject(
+      project({
+        devices: [swQsfpdd],
+        rackDesigns: [torRack, peerRack],
+        layouts: [{ ...baseLayout, crossCables: [{ id: 'xc-1', ...xPlan.cables[0]! }] }],
+      }),
+    );
+
+    store.getState().update('rackDesigns', 'tor-rack', (d) => ({
+      ...d,
+      placements: d.placements.map((p) => ({ ...p, groupSettings: { ...p.groupSettings, qsfpdd: { reach: 'FR4' } } })),
+    }));
+
+    const lib = libFromSlice(store.getState());
+    const updatedTor = store.getState().project.rackDesigns.find((d) => d.id === 'tor-rack')!;
+    const updatedLayout = store.getState().project.layouts[0]!;
+    const lookup = (id: string) => store.getState().project.rackDesigns.find((d) => d.id === id);
+
+    expect(updatedTor.crossRack).toEqual([{ placementId: 'sw1', portRef: 'qsfpdd/2', connector: 1 }]);
+    expect(computeCablingLayout(lib, updatedTor, ['front', 'rear']).cross.has('sw1|qsfpdd/2|1')).toBe(true);
+    expect(crossRackLayout(lib, updatedTor)[0]?.faces[0]?.groups[0]?.ports.get(2)).toEqual([1]);
+
+    expect(
+      planCable(lib, updatedTor, [{ placementId: 'sw1', portRef: 'qsfpdd/2', connector: 1 }], [{ placementId: 'sw2', portRef: 'qsfpdd/2', connector: 1 }], 'lc-smf', 'auto').error,
+    ).toBe('qsfpdd/2.1 is a cross-rack port');
+
+    expect(updatedLayout.crossCables).toEqual([]);
+    const dcBom = buildDcBom(lib, lookup, updatedLayout);
+    expect(dcBom.find((l) => l.itemTypeId === 'qsfpdd-400g-fr4')?.qty).toBe(16);
+    expect(dcBom.some((l) => l.itemTypeId === 'aec-400g-qsfpdd')).toBe(false);
+    expect(crossCablePowerByAssignment(lib, lookup, updatedLayout).size).toBe(0);
+    expect(traceTopology(lib, lookup, updatedLayout, { assignmentId: 'r1' }).links).toEqual([]);
+
+    const unmarked = toggleCrossRack(updatedTor, [{ placementId: 'sw1', portRef: 'qsfpdd/2', connector: 1 }], lib);
+    const allowed = planCable(
+      lib,
+      { ...updatedTor, crossRack: unmarked.crossRack },
+      [{ placementId: 'sw1', portRef: 'qsfpdd/2', connector: 1 }],
+      [{ placementId: 'sw2', portRef: 'qsfpdd/2', connector: 1 }],
+      'lc-smf',
+      'auto',
+    );
+    expect(allowed.error).toBeUndefined();
+    expect(allowed.runs).toHaveLength(1);
+  });
+
+  it('prunes vanished-port and vanished-PSU cables on device edits, flags inlet mismatches, and clears all on Busbar + empty ports', () => {
+    const store = createSliceStore();
+    const customSw = device({
+      id: 'new-switch',
+      psus: { count: 2, inlet: 'C14', ratedW: 1000 },
+      ports: [portGroup({ id: 'data', formFactor: 'OSFP', count: 8, speedGbps: 800, lanes: 8 })],
+    });
+    const pdu = device({
+      id: 'pdu-0u',
+      category: 'pdu',
+      height: { units: 0 },
+      ports: [portGroup({ id: 'bank-a', role: 'outlet', formFactor: 'C13', count: 6 })],
+    });
+    store.getState().setProject(project({ devices: [customSw, pdu] }));
+
+    const design = rackDesign({
+      id: 'rack-1',
+      templateId: 'network-42ru-600',
+      placements: [
+        newPlacement('pdu1', pdu.id, 'PDU1', { kind: 'side', elementId: 'pdu-bay-l', slot: 1 }),
+        newPlacement('sw1', customSw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+        newPlacement('sw2', customSw.id, 'SW2', { kind: 'rack', position: 2, face: 'front' }),
+      ],
+      cables: [
+        { id: 'c-data8', mediaId: 'aec-800g', from: [{ placementId: 'sw2', portRef: 'data/8' }], to: [{ placementId: 'sw1', portRef: 'data/8' }], route: 'left', quantity: 1 },
+        { id: 'c-data1', mediaId: 'aec-800g', from: [{ placementId: 'sw2', portRef: 'data/1' }], to: [{ placementId: 'sw1', portRef: 'data/1' }], route: 'left', quantity: 1 },
+        { id: 'c-psu1', mediaId: 'power-c13-c14', from: [{ placementId: 'sw2', portRef: 'psu/1' }], to: [{ placementId: 'pdu1', portRef: 'bank-a/1' }], route: 'left', quantity: 1 },
+        { id: 'c-psu2', mediaId: 'power-c13-c14', from: [{ placementId: 'sw2', portRef: 'psu/2' }], to: [{ placementId: 'pdu1', portRef: 'bank-a/2' }], route: 'left', quantity: 1 },
+      ],
+    });
+    store.getState().upsert('rackDesigns', design);
+    const rowAdded = addRowAfter(newLayout('dc-1', 'Hall 1'));
+    store.getState().upsert('layouts', {
+      ...rowAdded.layout,
+      assignments: [{ id: 'a1', rowId: rowAdded.id!, startTile: 0, designId: design.id, label: 'Row1-01' }],
+    });
+
+    expect(designIssues(libFromSlice(store.getState()), store.getState().project.rackDesigns[0]!).count).toBe(0);
+
+    store.getState().upsert('devices', {
+      ...customSw,
+      psus: { ...customSw.psus!, count: 1, inlet: 'C14' },
+      ports: customSw.ports.map((g) => (g.id === 'data' ? { ...g, count: 4 } : g)),
+    });
+    let updated = store.getState().project.rackDesigns[0]!;
+    expect(updated.cables.map((c) => c.id)).toEqual(['c-data1', 'c-psu1']);
+    expect(
+      planCable(libFromSlice(store.getState()), updated, [{ placementId: 'sw1', portRef: 'psu/1' }], [{ placementId: 'pdu1', portRef: 'bank-a/2' }], 'power-c13-c14', 'left').error,
+    ).toBeUndefined();
+
+    store.getState().upsert('devices', {
+      ...customSw,
+      psus: { ...customSw.psus!, count: 1, inlet: 'C20' },
+      ports: customSw.ports.map((g) => (g.id === 'data' ? { ...g, count: 4 } : g)),
+    });
+    updated = store.getState().project.rackDesigns[0]!;
+    expect(designIssues(libFromSlice(store.getState()), updated).cables.get('c-psu1')).toEqual(['A SW2 psu/1 is C20, cable end is C13']);
+
+    store.getState().upsert('devices', { ...customSw, psus: { ...customSw.psus!, count: 2, inlet: 'Busbar' }, ports: [] });
+    const finalLib = libFromSlice(store.getState());
+    updated = store.getState().project.rackDesigns[0]!;
+    expect(updated.cables).toEqual([]);
+    expect(buildRackBom(finalLib, updated).filter((l) => l.kind === 'cable')).toEqual([]);
+    expect(buildDcBom(finalLib, (id) => (id === updated.id ? updated : undefined), store.getState().project.layouts[0]!).filter((l) => l.kind === 'cable')).toEqual([]);
   });
 });
