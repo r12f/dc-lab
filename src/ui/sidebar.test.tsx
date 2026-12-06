@@ -231,4 +231,47 @@ describe('Sidebar defaultCollapsed folder state', () => {
     expect(filter).toContain('aria-label="Collapse all"');
     expect(filter.match(/<svg/g)).toHaveLength(2);
   });
+
+  it('keeps sidebar header titles and action buttons single-line without base .btn overriding .btn-icon', async () => {
+    const html = renderToStaticMarkup(
+      <Sidebar
+        title="Optics & Cables"
+        items={[]}
+        selectedId={undefined}
+        onSelect={() => {}}
+        onNew={() => {}}
+        onDuplicate={() => {}}
+        onDelete={() => {}}
+      />,
+    );
+    expect(html).toContain('<h2 title="Optics &amp; Cables">Optics &amp; Cables</h2>');
+
+    const fsMod = (await import(/* @vite-ignore */ `${'node:'}fs/promises`)) as {
+      readFile(path: URL, encoding: 'utf8'): Promise<string>;
+    };
+    const css = await fsMod.readFile(new URL('../styles/app.css', import.meta.url), 'utf8');
+
+    const headRule = /(?:^|\n)\.sidebar-head\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(headRule).toContain('display: flex');
+    expect(headRule).toMatch(/gap\s*:\s*[1-9]\d*px/);
+
+    const titleRule = /(?:^|\n)\.sidebar-head\s+h2\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(titleRule).toContain('min-width: 0');
+    expect(titleRule).toContain('overflow: hidden');
+    expect(titleRule).toContain('text-overflow: ellipsis');
+    expect(titleRule).toContain('white-space: nowrap');
+
+    const actionsRule = /(?:^|\n)\.sidebar-head-actions\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(actionsRule).toContain('flex: none');
+    expect(actionsRule).toContain('align-items: stretch');
+
+    const actionsBtnRule = /(?:^|\n)\.sidebar-head-actions\s+\.btn\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(actionsBtnRule).toContain('white-space: nowrap');
+    expect(actionsBtnRule).toContain('flex: none');
+
+    const btnIdx = css.search(/(?:^|\n)\.btn\s*\{/);
+    const btnIconIdx = css.search(/(?:^|\n)\.btn-icon\s*\{/);
+    expect(btnIdx).toBeGreaterThanOrEqual(0);
+    expect(btnIconIdx).toBeGreaterThan(btnIdx);
+  });
 });
