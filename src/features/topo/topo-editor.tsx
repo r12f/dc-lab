@@ -1,4 +1,4 @@
-import { useMemo, useRef, type UIEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import type { Problem } from '../../domain/topo/virtual';
 
 interface Props {
@@ -9,17 +9,36 @@ interface Props {
 
 /** Code pane: monospace textarea with line numbers and the parse problems under it. */
 export function TopoEditor({ value, onChange, problems }: Props) {
-  const gutter = useRef<HTMLDivElement>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const gutterLines = useRef<HTMLDivElement>(null);
   const lines = useMemo(() => value.split('\n').length, [value]);
   const bad = new Set(problems.map((p) => p.line).filter((n): n is number => n !== undefined));
-  const sync = (e: UIEvent<HTMLTextAreaElement>) => { if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop; };
+  const sync = useCallback(() => {
+    const ta = textarea.current;
+    const gl = gutterLines.current;
+    if (!ta || !gl) return;
+    gl.style.transform = `translateY(${-ta.scrollTop}px)`;
+  }, []);
+
+  useLayoutEffect(sync, [sync, value, problems.length]);
+
+  useEffect(() => {
+    const ta = textarea.current;
+    if (!ta || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(sync);
+    observer.observe(ta);
+    return () => observer.disconnect();
+  }, [sync]);
+
   return (
     <div className="topo-editor">
       <div className="topo-code">
-        <div className="topo-gutter" ref={gutter} aria-hidden="true">
-          {Array.from({ length: lines }, (_, i) => <div key={i} className={bad.has(i + 1) ? 'bad' : ''}>{i + 1}</div>)}
+        <div className="topo-gutter" aria-hidden="true">
+          <div className="topo-gutter-lines" ref={gutterLines}>
+            {Array.from({ length: lines }, (_, i) => <div key={i} className={bad.has(i + 1) ? 'bad' : ''}>{i + 1}</div>)}
+          </div>
         </div>
-        <textarea value={value} spellCheck={false} wrap="off" aria-label="Topology source (YAML)"
+        <textarea ref={textarea} value={value} spellCheck={false} wrap="off" aria-label="Topology source (YAML)"
           onChange={(e) => onChange(e.target.value)} onScroll={sync}
           onKeyDown={(e) => {
             // Tab inserts two spaces (YAML forbids tab indentation).
