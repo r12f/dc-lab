@@ -1,4 +1,5 @@
 import { useId } from 'react';
+import { APP_BUILD_INFO, formatBuildTooltip } from './build-info';
 
 const WORDMARK_DC_PATHS = [
   {
@@ -26,10 +27,14 @@ const WORDMARK_LAB_PATHS = [
   },
 ] as const;
 
-export function BrandLogo() {
+export function BrandLogo({
+  version = APP_BUILD_INFO.version,
+  commit = APP_BUILD_INFO.commit,
+}: { version?: string; commit?: string } = {}) {
   const gradId = `dclab-brand-grad-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const tooltip = formatBuildTooltip(version, commit);
   return (
-    <div className="brand" role="img" aria-label="DC Lab">
+    <div className="brand" role="img" aria-label="DC Lab" title={tooltip}>
       <svg
         className="brand-mark"
         viewBox="0 0 128 128"
