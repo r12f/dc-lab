@@ -255,7 +255,7 @@ export function Sidebar(props: Props) {
   return (
     <div className="sidebar-inner">
       <div className="sidebar-head">
-        <h2>{title}</h2>
+        <h2 title={title}>{title}</h2>
         <div className="sidebar-head-actions">
           {onNew && <Button variant="primary" onClick={onNew}>+ New</Button>}
           {onDuplicate && (
