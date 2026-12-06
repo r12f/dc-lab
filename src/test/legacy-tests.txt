@@ -59,7 +59,6 @@ src/domain/__tests__/port-numbers.test.ts
 src/domain/__tests__/project-file-and-device-export.test.tsx
 src/domain/__tests__/project-folder-browser.test.tsx
 src/domain/__tests__/project-folder.test.ts
-src/domain/__tests__/project-item-rename.test.tsx
 src/domain/__tests__/properties.test.ts
 src/domain/__tests__/qsfp28-breakout.test.ts
 src/domain/__tests__/rack-colors.test.ts
@@ -74,16 +73,8 @@ src/domain/__tests__/side-elements.test.ts
 src/domain/__tests__/sidebar-expand-all.test.tsx
 src/domain/__tests__/standalone-json-open-and-export.test.tsx
 src/domain/__tests__/top-bar.test.tsx
-src/domain/__tests__/topo-dc-and-rack-spec.test.tsx
-src/domain/__tests__/topo-generate-layout.test.tsx
 src/domain/__tests__/topo-group-header-click-jitter-and-noop-drag.test.tsx
-src/domain/__tests__/topo-partition-controls.test.tsx
-src/domain/__tests__/topo-resize-perf.test.tsx
-src/domain/__tests__/topo-shared-cage-pool-optics.test.tsx
-src/domain/__tests__/topo-sidepod-patch-panels.test.tsx
-src/domain/__tests__/topo-ui.test.tsx
 src/domain/__tests__/trunk-catalog.test.ts
 src/domain/__tests__/ui-map-sync.test.ts
 src/domain/__tests__/undo-typed-edits.test.tsx
 src/domain/__tests__/vendor-item-max-power-and-pdu-input.test.tsx
-src/domain/__tests__/yaml.test.ts
