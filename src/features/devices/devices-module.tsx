@@ -12,6 +12,7 @@ import { formatHeight } from '../../domain/units';
 import { ModuleLayout } from '../../ui/module-layout';
 import { Sidebar } from '../../ui/sidebar';
 import { CanvasFrame, EmptyCanvas } from '../../ui/canvas-frame';
+import { UndoButton } from '../../ui/undo-button';
 import { DeviceDrawing } from './drawing/device-drawing';
 import { DeviceInspector } from './device-inspector';
 import { NewDeviceMenu } from './new-device-menu';
@@ -93,7 +94,7 @@ export function DevicesModule() {
       canvas={
         drawingDevice && device ? (
           <CanvasFrame title={device.name} exportName={device.id}
-            toolbar={<span className="muted">Click a port; Ctrl/Shift-click to multi-select</span>}>
+            toolbar={<><span className="muted">Click a port; Ctrl/Shift-click to multi-select</span><UndoButton /></>}>
             {(ref) => (
               <DeviceDrawing ref={ref} device={drawingDevice} ctx={{
                 lib,

@@ -86,6 +86,18 @@ function getRegistry(target: KeyEventTarget): EscapeRegistry {
   return reg;
 }
 
+export function hasActiveEscapeLayer(layer: EscapeLayer): boolean {
+  const target = resolveTarget();
+  if (!target) return false;
+  const reg = registries.get(target);
+  if (!reg) return false;
+  const priority = LAYER_PRIORITY[layer];
+  for (const entry of reg.entries.values()) {
+    if (entry.priority === priority) return true;
+  }
+  return false;
+}
+
 export function isEditableEscapeTarget(target: EventTarget | null | undefined): boolean {
   for (
     let cur = target as {

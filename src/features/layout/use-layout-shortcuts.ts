@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import type { LayoutEditor } from './use-layout-editor';
 import { isElementSelection, type LayoutSelection } from './selection';
 import { duplicateRacks } from './layout-toolbar';
+import { useSuspendUndoRedoShortcuts, useUndoRedoShortcuts } from '../../ui/undo-redo-shortcuts';
 
 const LIST = { row: 'rows', aisle: 'aisles', tray: 'trays', facility: 'facilities', door: 'doors' } as const;
 
@@ -10,7 +11,7 @@ export interface DcColoShortcutTarget {
   onSelect(ids: string[]): void;
 }
 
-/** Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y undo & redo, Ctrl+D duplicates and Delete removes the selected colos/racks/rows/aisles/trays/facilities (not while typing or viewing a trace). */
+/** Ctrl+D duplicates and Delete removes the selected colos/racks/rows/aisles/trays/facilities; delegates Undo/Redo to the shared registry and suspends it while viewing a trace. */
 export function useLayoutShortcuts(
   editor: LayoutEditor,
   sel: LayoutSelection | undefined,
@@ -19,6 +20,8 @@ export function useLayoutShortcuts(
   dcColoSelection?: DcColoShortcutTarget,
   disabled = false,
 ) {
+  useUndoRedoShortcuts(!disabled);
+  useSuspendUndoRedoShortcuts(disabled);
   useEffect(() => {
     if (disabled) return;
     const onKey = (e: KeyboardEvent) => {
@@ -32,17 +35,6 @@ export function useLayoutShortcuts(
           t.closest?.('select') ||
           t.closest?.('textarea'))
       ) {
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) editor.redo();
-        else editor.undo();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        editor.redo();
         return;
       }
       if (!active) return;

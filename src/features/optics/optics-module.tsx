@@ -4,6 +4,7 @@ import { useAppStore } from '../../state/store';
 import { ModuleLayout } from '../../ui/module-layout';
 import { Sidebar, type SidebarItem } from '../../ui/sidebar';
 import { CanvasFrame, EmptyCanvas } from '../../ui/canvas-frame';
+import { UndoButton } from '../../ui/undo-button';
 import { cableTreePlacement, opticTreePlacement } from '../../domain/optics/grouping';
 import { withCableSpecs, withOpticSpecs } from '../../domain/items/variants';
 import { fromKey, toKey } from './catalog-ref';
@@ -97,9 +98,9 @@ export function OpticsModule() {
       }
       canvas={
         drawingOptic && optic ? (
-          <CanvasFrame title={optic.name} exportName={optic.id}>{(r) => <OpticDrawing ref={r} optic={drawingOptic} />}</CanvasFrame>
+          <CanvasFrame title={optic.name} exportName={optic.id} toolbar={<UndoButton />}>{(r) => <OpticDrawing ref={r} optic={drawingOptic} />}</CanvasFrame>
         ) : drawingCable && cable ? (
-          <CanvasFrame title={cable.name} exportName={cable.id}>{(r) => <CableDrawing ref={r} cable={drawingCable} />}</CanvasFrame>
+          <CanvasFrame title={cable.name} exportName={cable.id} toolbar={<UndoButton />}>{(r) => <CableDrawing ref={r} cable={drawingCable} />}</CanvasFrame>
         ) : <EmptyCanvas text="Select or create an optic or cable." />
       }
       inspector={
