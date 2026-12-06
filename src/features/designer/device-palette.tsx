@@ -26,13 +26,14 @@ interface Props {
 export function DevicePalette({ lib, rack, onAdd }: Props) {
   const [q, setQ] = useState('');
   const [closed, setClosed] = useState<Set<string>>(new Set());
-  const devices = lib.devices.items().filter((d) => !traitsOf(d.category).facility && (!rack || fitsRackUnits(d, rack)));
+  const rackDevices = lib.devices.items().filter((d) => !traitsOf(d.category).facility);
+  const devices = rackDevices.filter((d) => !rack || fitsRackUnits(d, rack));
   const items: SidebarItem[] = devices.map((d) => ({
     id: d.id, name: d.name, path: [categoryFolder(d.category)], order: deviceSortKey(d),
     keywords: d.category,
     badge: isRepeatable(d) ? `${formatHeight(d.height)} ×n` : formatHeight(d.height),
   })).filter((i) => matchesFilter(i, q));
-  const hidden = lib.devices.items().filter((d) => !traitsOf(d.category).facility).length - devices.length;
+  const hidden = rackDevices.length - devices.length;
   const toggle = (set: Set<string>, key: string) => { const n = new Set(set); if (n.has(key)) n.delete(key); else n.add(key); return n; };
 
   const Row = ({ d, depth }: { d: DeviceDefinition; depth: number }) => (
@@ -74,7 +75,13 @@ export function DevicePalette({ lib, rack, onAdd }: Props) {
       <div className="sidebar-group-title">Device palette</div>
       <input placeholder="Filter devices…" value={q} onChange={(e) => setQ(e.target.value)} />
       <div className="palette-list">
-        <Tree node={buildTree(items)} depth={0} />
+        {rackDevices.length === 0 ? (
+          <p className="muted pad">Create a device in Devices first.</p>
+        ) : devices.length > 0 && items.length === 0 ? (
+          <p className="muted pad">No matches.</p>
+        ) : (
+          <Tree node={buildTree(items)} depth={0} />
+        )}
       </div>
       {rack && hidden > 0 && <p className="muted pad">{`${hidden} device(s) for other unit systems hidden (${rack.unitSystem} rack).`}</p>}
     </div>
