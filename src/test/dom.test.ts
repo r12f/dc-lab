@@ -62,6 +62,19 @@ describe('fake DOM kit', () => {
     expect(optB.selected).toBe(true);
     expect(optA.selected).toBe(false);
 
+    const optNoVal = doc.createElement('option');
+    optNoVal.textContent = 'Gamma';
+    expect(optNoVal.value).toBe('Gamma');
+
+    const input = doc.createElement('input');
+    input.setAttribute('checked', '');
+    expect(input.checked).toBe(true);
+    input.removeAttribute('checked');
+    expect(input.checked).toBe(false);
+    input.setSelectionRange(2, 5);
+    expect(input.selectionStart).toBe(2);
+    expect(input.selectionEnd).toBe(5);
+
     let clicks = 0;
     const btn = doc.createElement('button');
     btn.addEventListener('click', () => {
