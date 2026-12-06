@@ -448,11 +448,15 @@ export class FakeElement extends FakeNode {
 
   set value(v: string) {
     const str = String(v);
+    const changed = this._value !== str;
     this._value = str;
     if (this.tagName === 'SELECT') {
       for (const o of this.options) {
         o._selected = o.value === str;
       }
+    } else if (changed && (this.tagName === 'TEXTAREA' || this.tagName === 'INPUT')) {
+      this.selectionStart = str.length;
+      this.selectionEnd = str.length;
     }
   }
 

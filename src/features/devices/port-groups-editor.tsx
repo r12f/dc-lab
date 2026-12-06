@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { formatGbps } from '../../domain/units';
 import type { ConnectorLayout, DeviceDefinition, OpticalEngine, Phase, PortFace, PortGroup, PortRole } from '../../domain/device/types';
 import { FORM_FACTORS, formFactorSpec, HEAT_SINKS, heatSinkOf, type HeatSink } from '../../domain/ports/form-factors';
@@ -11,7 +10,7 @@ import { groupConnector } from '../../domain/device/port-label';
 import { isMultiFiber } from '../../domain/optics/connectors';
 import type { ConnectorGender } from '../../domain/optics/types';
 import { Button } from '../../ui/button';
-import { Field, NumberField, Section, SelectField, TextField } from '../../ui/fields';
+import { CommaListField, NumberField, Section, SelectField, TextField } from '../../ui/fields';
 
 interface Props {
   device: DeviceDefinition;
@@ -47,38 +46,6 @@ export function parsePositiveInts(raw: string): number[] {
   return out;
 }
 
-function sameList<T>(a: readonly T[], b: readonly T[]): boolean {
-  return a.length === b.length && a.every((x, i) => x === b[i]);
-}
-
-interface CommaListFieldProps<T extends string | number> {
-  label: string;
-  items: readonly T[];
-  parse(raw: string): T[];
-  onChange(items: T[]): void;
-  disabled?: boolean;
-}
-
-function CommaListField<T extends string | number>({ label, items, parse, onChange, disabled }: CommaListFieldProps<T>) {
-  const [draft, setDraft] = useState<{ raw: string; parsed: readonly T[] }>();
-  const value = draft && sameList(draft.parsed, items) ? draft.raw : items.join(', ');
-  return (
-    <Field label={label}>
-      <input
-        value={value}
-        disabled={disabled}
-        onChange={(e) => {
-          const raw = e.target.value;
-          const parsed = parse(raw);
-          setDraft({ raw, parsed });
-          if (!sameList(parsed, items)) onChange(parsed);
-        }}
-        onBlur={() => setDraft(undefined)}
-      />
-    </Field>
-  );
-}
-
 const genderOptions: { value: '' | ConnectorGender; label: string }[] = [
   { value: '', label: '— not set —' }, { value: 'male', label: 'Male (pinned plug)' }, { value: 'female', label: 'Female (unpinned plug)' },
 ];
@@ -112,7 +79,7 @@ function EngineFields({ group, set }: { group: PortGroup; set(p: Partial<PortGro
       <SelectField<'' | OpticalEngine> label="Optical engine" value={group.opticalEngine ?? ''} options={engineOptions}
         onChange={(v) => set({ opticalEngine: (v || undefined) as OpticalEngine | undefined })} />
       {group.opticalEngine && (
-        <CommaListField label="Supported reaches" items={group.reaches ?? []} parse={parseCommaStrings}
+        <CommaListField label="Supported reaches" items={group.reaches ?? []} parse={parseCommaStrings} commitOnBlur
           onChange={(reaches) => set({ reaches: reaches.length ? reaches : undefined })} />
       )}
     </div>
@@ -155,8 +122,8 @@ function PortGroupForm({
       <div className="row3">
         <SelectField label="Form factor" value={group.formFactor} options={formFactorOptions(group.formFactor)}
           onChange={(formFactor) => set({ formFactor })} />
-        <NumberField label="Count" value={group.count} min={0} onChange={(count) => set({ count })} />
-        <NumberField label="Speed G" value={group.speedGbps} min={0} onChange={(speedGbps) => set({ speedGbps })} />
+        <NumberField label="Count" value={group.count} min={0} commitOnBlur onChange={(count) => set({ count })} />
+        <NumberField label="Speed G" value={group.speedGbps} min={0} commitOnBlur onChange={(speedGbps) => set({ speedGbps })} />
       </div>
       <div className="row3">
         <SelectField<PortFace> label="Face" value={group.face} options={faceOptions} onChange={(face) => set({ face })} />
@@ -186,7 +153,7 @@ function PortGroupForm({
       </label>
       {group.passThrough && (
         <div className={hasCableGender ? 'row3' : 'row2'}>
-          <TextField label="Other face group id" value={group.passThrough.rearId}
+          <TextField label="Other face group id" value={group.passThrough.rearId} commitOnBlur
             onChange={(rearId) => set({ passThrough: { ...group.passThrough!, rearId } })} />
           <TextField label="Other face label" value={group.passThrough.rearLabel ?? ''}
             onChange={(v) => set({ passThrough: { ...group.passThrough!, rearLabel: v || undefined } })} />
@@ -211,7 +178,7 @@ function PortGroupForm({
       )}
       {supportsBreakoutModes(group) && (
         <CommaListField label="Breakout modes (e.g. 2x400G, 4x200G)" items={group.breakoutModes}
-          parse={parseCommaStrings}
+          parse={parseCommaStrings} commitOnBlur
           onChange={(breakoutModes) => set({ breakoutModes })} />
       )}
       {hasCableGender && (
@@ -220,7 +187,7 @@ function PortGroupForm({
       )}
       {isFiber && (
         <div className="row2">
-          <NumberField label="Connectors per port" value={group.connectorsPerPort ?? 1} min={1}
+          <NumberField label="Connectors per port" value={group.connectorsPerPort ?? 1} min={1} commitOnBlur
             onChange={(n) => set({ connectorsPerPort: n > 1 ? n : undefined })} />
           <SelectField<ConnectorLayout> label="Connector layout" value={group.connectorLayout ?? 'side-by-side'}
             options={[

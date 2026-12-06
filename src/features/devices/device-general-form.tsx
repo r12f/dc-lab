@@ -34,7 +34,7 @@ export function DeviceGeneralForm({ device: d, onChange }: Props) {
       <SelectField<DeviceCategory> label="Category" value={d.category} options={categoryOptions}
         onChange={(category) => onChange(normalizeDeviceForCategory({ ...d, category }))} />
       <div className="row2">
-        <NumberField label="Height" value={d.height.units} min={minHeight}
+        <NumberField label="Height" value={d.height.units} min={minHeight} commitOnBlur
           onChange={(units) => onChange(normalizeDeviceForCategory({ ...d, height: { ...d.height, units: Math.max(minHeight, units) } }))} />
         <SelectField<UnitSystem> label="Unit" value={d.height.system} options={systemOptions}
           onChange={(system) => set({ height: { ...d.height, system } })} />

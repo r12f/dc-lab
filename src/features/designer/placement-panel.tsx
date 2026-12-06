@@ -92,7 +92,7 @@ export function PlacementPanel({ lib, design, placement: p, templateId, editor, 
           </Button>
         )}
         {isRepeatable(device) && mount.kind === 'rack' && (
-          <NumberField label={`Repeat (× ${formatHeight(sizedDevice(device, rack).height)} each)`} value={n} min={1}
+          <NumberField label={`Repeat (× ${formatHeight(sizedDevice(device, rack).height)} each)`} value={n} min={1} commitOnBlur
             onChange={(r) => onError(editor.setRepeat(p.id, Math.max(1, Math.round(r))))} />
         )}
         {mount.kind === 'rack' ? (

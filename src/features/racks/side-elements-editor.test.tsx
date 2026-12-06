@@ -56,14 +56,20 @@ describe('SideElementsEditor slot management', () => {
       { position: 48, units: 1 },
     ]);
 
-    setInputValue(byAria('Slot 2 bottom RU'), '47');
-    setInputValue(byAria('Slot 2 height'), '2');
+    const commitNumber = (label: string, value: string) => {
+      const input = byAria(label);
+      setInputValue(input, value);
+      act(() => input.blur());
+    };
+
+    commitNumber('Slot 2 bottom RU', '47');
+    commitNumber('Slot 2 height', '2');
     expect(latest.sideElements[0]!.slots).toEqual([
       { position: 35, units: 2 },
       { position: 47, units: 2 },
     ]);
 
-    setInputValue(byAria('Slot 2 height'), '3');
+    commitNumber('Slot 2 height', '3');
     expect(latest.sideElements[0]!.slots[1]).toEqual({ position: 47, units: 3 });
     expect(container.textContent).toContain('⚠ RU 47–49');
 

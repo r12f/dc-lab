@@ -63,7 +63,7 @@ export function RackInspector({ lib, variants, rack: r, readOnly, onChange, onDu
           <TextField label="Name" value={r.name} onChange={(name) => set({ name })} />
           <SelectField<RackKind> label="Kind" value={r.kind} options={kindOptions} onChange={(kind) => set(withKind(r, kind))} />
           <div className="row2">
-            <NumberField label="Units" value={r.units} min={1} onChange={(units) => set({ units })} />
+            <NumberField label="Units" value={r.units} min={1} commitOnBlur onChange={(units) => set({ units })} />
             <SelectField<UnitSystem> label="Unit" value={r.unitSystem} options={systemOptions} onChange={(unitSystem) => set({ unitSystem })} />
           </div>
         </Section>

@@ -28,7 +28,7 @@ export function CableEndFields({ title, end, fiber, onChange }: { title: string;
   return (
     <Section title={title}>
       <div className="row2">
-        <NumberField label="Connectors" value={end.count} min={1} onChange={(count) => set({ count: Math.max(1, count) })} />
+        <NumberField label="Connectors" value={end.count} min={1} commitOnBlur onChange={(count) => set({ count: Math.max(1, count) })} />
         <TextField label="Connector" value={end.connector} onChange={changeConnector} />
       </div>
       {fiber && (

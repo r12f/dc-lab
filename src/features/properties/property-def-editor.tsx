@@ -1,8 +1,7 @@
-import { useState } from 'react';
 import { PROPERTY_TARGETS, type PropertyDef, type PropertyTarget, type PropertyType } from '../../domain/properties/types';
 import { coerce, normalizePropertyDef, parseChoices } from '../../domain/properties/properties';
 import { Button } from '../../ui/button';
-import { Field, SelectField, TextField } from '../../ui/fields';
+import { CommaListField, Field, SelectField, TextField } from '../../ui/fields';
 import { DecimalInput } from './decimal-input';
 
 interface Props {
@@ -28,16 +27,6 @@ function toggle(list: PropertyTarget[], t: PropertyTarget, on: boolean): Propert
 
 /** Editor for one project-wide property definition. */
 export function PropertyDefEditor({ def, onChange, onRemove }: Props) {
-  const [choicesDraft, setChoicesDraft] = useState(() => (def.options ?? []).join(', '));
-  const optionsKey = (def.options ?? []).join('\u0000');
-  const [prevOptionsKey, setPrevOptionsKey] = useState(optionsKey);
-  if (optionsKey !== prevOptionsKey) {
-    setPrevOptionsKey(optionsKey);
-    if (parseChoices(choicesDraft).join('\u0000') !== optionsKey) {
-      setChoicesDraft((def.options ?? []).join(', '));
-    }
-  }
-
   const set = (patch: Partial<PropertyDef>) => onChange(normalizePropertyDef({ ...def, ...patch }));
   const options = def.options ?? [];
 
@@ -53,17 +42,13 @@ export function PropertyDefEditor({ def, onChange, onRemove }: Props) {
         />
       </div>
       {def.type === 'select' && (
-        <Field label="Choices (comma separated)">
-          <input
-            value={choicesDraft}
-            onChange={(e) => {
-              const raw = e.target.value;
-              setChoicesDraft(raw);
-              set({ options: parseChoices(raw) });
-            }}
-            onBlur={() => setChoicesDraft((def.options ?? []).join(', '))}
-          />
-        </Field>
+        <CommaListField
+          label="Choices (comma separated)"
+          items={options}
+          parse={parseChoices}
+          commitOnBlur
+          onChange={(nextOptions) => set({ options: nextOptions })}
+        />
       )}
       <div className="row2">
         {def.type === 'number' && <TextField label="Unit" value={def.unit ?? ''} onChange={(unit) => set({ unit: unit || undefined })} />}
