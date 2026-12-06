@@ -27,16 +27,23 @@ export interface RenderModuleOptions extends RenderOptions {
   selected?: Partial<Record<ModuleTab, string | undefined>>;
 }
 
-const activeUnmounts = new Set<() => void>();
+const activeUnmounts = new Set<{ unmountRoot(): void; restore(): void }>();
 
 export function cleanup(): void {
-  for (const fn of [...activeUnmounts]) {
-    fn();
+  for (const entry of [...activeUnmounts]) {
+    activeUnmounts.delete(entry);
+    entry.unmountRoot();
+    entry.restore();
   }
 }
 
-afterEach(() => {
-  cleanup();
+afterEach(async () => {
+  const entries = [...activeUnmounts];
+  if (entries.length === 0) return;
+  activeUnmounts.clear();
+  for (const entry of entries) entry.unmountRoot();
+  await new Promise((r) => setTimeout(r, 0));
+  for (const entry of entries) entry.restore();
 });
 
 function wrapStrict(element: ReactElement, strictMode?: boolean): ReactElement {
@@ -53,16 +60,26 @@ export async function render(element: ReactElement, options: RenderOptions = {})
   });
 
   let unmounted = false;
-  const unmount = () => {
+  let restored = false;
+  const unmountRoot = () => {
     if (unmounted) return;
     unmounted = true;
-    activeUnmounts.delete(unmount);
     act(() => {
       root.unmount();
     });
+  };
+  const restoreOnce = () => {
+    if (restored) return;
+    restored = true;
     restore();
   };
-  activeUnmounts.add(unmount);
+  const entry = { unmountRoot, restore: restoreOnce };
+  const unmount = () => {
+    activeUnmounts.delete(entry);
+    unmountRoot();
+    restoreOnce();
+  };
+  activeUnmounts.add(entry);
 
   return {
     doc,
@@ -77,13 +94,14 @@ export async function render(element: ReactElement, options: RenderOptions = {})
 }
 
 export async function renderModule(
-  element: ReactElement,
+  element: ReactElement | (() => ReactElement | Promise<ReactElement>),
   options: RenderModuleOptions = {},
 ): Promise<MountedModuleView> {
   const { doc, container, restore } = installFakeDom();
-  const [{ createRoot }, { useAppStore }] = await Promise.all([
+  const [{ createRoot }, { useAppStore }, resolvedElement] = await Promise.all([
     import('react-dom/client'),
     import('../state/store'),
+    typeof element === 'function' ? element() : element,
   ]);
   const prev = useAppStore.getState();
   const prevSnapshot = {
@@ -108,21 +126,31 @@ export async function renderModule(
 
   const root: Root = createRoot(container as unknown as Element);
   act(() => {
-    root.render(wrapStrict(element, options.strictMode));
+    root.render(wrapStrict(resolvedElement, options.strictMode));
   });
 
   let unmounted = false;
-  const unmount = () => {
+  let restored = false;
+  const unmountRoot = () => {
     if (unmounted) return;
     unmounted = true;
-    activeUnmounts.delete(unmount);
     act(() => {
       root.unmount();
     });
+  };
+  const restoreOnce = () => {
+    if (restored) return;
+    restored = true;
     useAppStore.setState(prevSnapshot);
     restore();
   };
-  activeUnmounts.add(unmount);
+  const entry = { unmountRoot, restore: restoreOnce };
+  const unmount = () => {
+    activeUnmounts.delete(entry);
+    unmountRoot();
+    restoreOnce();
+  };
+  activeUnmounts.add(entry);
 
   return {
     doc,

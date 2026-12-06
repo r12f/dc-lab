@@ -1,26 +1,129 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
-import { loadExampleProject } from './example-project';
+import { device, library, portGroup } from '../../test/builders';
+import { loadExampleProject } from '../../test/examples';
 import { newDesign } from '../design/factory';
 import type { Placement, RackDesign } from '../design/types';
+import type { Library } from '../library/library';
 import type { Project } from '../project/types';
-import { expandVirtualLinks } from '../topo/expand';
 import { setPhysicalTopoSections } from '../topo/edit';
+import { expandVirtualLinks } from '../topo/expand';
 import { parseVirtual } from '../topo/virtual';
-import { rackLabel } from '../layout/assign';
-import { estimateRackPairLengthM } from '../layout/cross-cables';
-import { computeColoFloorPlans, computeFloorPlan, floorWarnings } from '../layout/floor-plan';
+import { rackLabel } from './assign';
+import { estimateRackPairLengthM } from './cross-cables';
+import { withColo } from './factory';
+import { computeColoFloorPlans, computeFloorPlan, floorWarnings } from './floor-plan';
 import {
   evaluatePhysicalTopoMapping,
   solveMaxWeightAssignment,
   synthesizeDcLayoutFromTopo,
-} from '../layout/from-topo';
-import { infraGroups } from '../layout/infra';
-import { buildDcBom, computeDcMetrics } from '../layout/metrics';
-import { withColo } from '../layout/factory';
-import { tileWidthOf, type DesignLookup } from '../layout/tiles';
-import type { DcLayout, RackAssignment } from '../layout/types';
-import { Library } from '../library/library';
+} from './from-topo';
+import { infraGroups } from './infra';
+import { buildDcBom, computeDcMetrics } from './metrics';
+import { tileWidthOf, type DesignLookup } from './tiles';
+import type { DcLayout, RackAssignment } from './types';
+
+const SYNTH_DEVICES = [
+  device({
+    id: 'srv-2u',
+    name: '2U Server',
+    category: 'server',
+    height: { units: 2 },
+    power: { typicalW: 0, maxW: 0 },
+    psus: { count: 2, inlet: 'C14', ratedW: 0 },
+    ports: [
+      portGroup({ id: 'qsfp28', formFactor: 'QSFP28', count: 1, speedGbps: 100, lanes: 4, breakoutModes: ['2x50G', '4x25G', '4x10G'] }),
+      portGroup({ id: 'bmc', role: 'mgmt', formFactor: 'RJ45', count: 1, speedGbps: 1, lanes: 1 }),
+      portGroup({ id: 'lom', formFactor: 'RJ45', count: 2, speedGbps: 1, lanes: 1 }),
+    ],
+  }),
+  device({
+    id: 'gpu-lc-1u',
+    name: '1RU Liquid-Cooled GPU Tray',
+    category: 'server',
+    height: { units: 1 },
+    power: { typicalW: 6200, maxW: 7400 },
+    psus: undefined,
+    ports: [
+      portGroup({ id: 'be', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8, breakoutModes: ['2x400G', '4x200G'] }),
+      portGroup({ id: 'fe', formFactor: 'QSFP112', count: 2, speedGbps: 400, lanes: 4, breakoutModes: ['2x200G', '4x100G'] }),
+    ],
+  }),
+  device({
+    id: 'sw-osfp-64',
+    name: '64x800G OSFP Switch',
+    category: 'switch',
+    height: { units: 2 },
+    power: { typicalW: 1600, maxW: 2800 },
+    psus: { count: 2, inlet: 'C20', ratedW: 0 },
+    ports: [
+      portGroup({ id: 'osfp', formFactor: 'OSFP', count: 64, speedGbps: 800, lanes: 8, breakoutModes: ['2x400G', '4x200G', '8x100G'] }),
+      portGroup({ id: 'mgmt', role: 'mgmt', formFactor: 'RJ45', count: 1, speedGbps: 1, lanes: 1 }),
+    ],
+  }),
+  device({
+    id: 'sw-osfp-32',
+    name: '32x800G OSFP Switch',
+    category: 'switch',
+    height: { units: 1 },
+    power: { typicalW: 750, maxW: 1500 },
+    psus: { count: 2, inlet: 'C14', ratedW: 2000 },
+    ports: [
+      portGroup({
+        id: 'osfp',
+        formFactor: 'OSFP',
+        heatSink: 'IHS',
+        count: 32,
+        speedGbps: 800,
+        lanes: 8,
+        breakoutModes: ['2x400G', '4x200G', '8x100G'],
+      }),
+    ],
+  }),
+  device({
+    id: 'sw-qsfpdd-32',
+    name: '32x400G QSFP-DD Switch',
+    category: 'switch',
+    height: { units: 1 },
+    power: { typicalW: 0, maxW: 0 },
+    psus: { count: 2, inlet: 'C14', ratedW: 0 },
+    ports: [
+      portGroup({ id: 'qsfpdd', formFactor: 'QSFP-DD', count: 32, speedGbps: 400, lanes: 8, breakoutModes: ['2x200G', '4x100G', '8x50G'] }),
+    ],
+  }),
+  device({
+    id: 'fh-mpo8',
+    name: '2RU 96x MPO-8 Fiber Housing',
+    category: 'patch-panel',
+    height: { units: 2 },
+    ports: [1, 2, 3, 4].map((n) =>
+      portGroup({
+        id: `fc${n}`,
+        label: `FC${n}`,
+        formFactor: 'MPO-8',
+        count: 24,
+        speedGbps: 0,
+        lanes: 8,
+        cableGender: 'female',
+        passThrough: { rearId: `rc${n}`, rearLabel: `RC${n}`, rearCableGender: 'male' },
+      }),
+    ),
+  }),
+  device({
+    id: 'ps-110kw',
+    name: '3RU 110kW Power Shelf',
+    category: 'power-shelf',
+    height: { units: 3 },
+    power: { typicalW: 0, maxW: 0, capacityW: 109_800 },
+    psus: { count: 6, inlet: 'Busbar', ratedW: 18_300, layout: 'row' },
+  }),
+  device({
+    id: 'cdu-110kw',
+    name: 'In-Row CDU Sidecar 110kW',
+    category: 'cdu',
+    height: { units: 48 },
+    cooling: { capacityKw: 110, pumpW: 0 },
+  }),
+];
 
 function makePlacements(deviceId: string, positions: readonly number[], prefix: string): Placement[] {
   return positions.map((pos, idx) => ({
@@ -38,7 +141,7 @@ function makeServerRackDesign(id: string, name: string, serverCount: number): Ra
   return {
     ...newDesign(id, name, 'server-48ru-800'),
     abbr: 'SRV',
-    placements: makePlacements('server-2u-2s', positions, 'srv'),
+    placements: makePlacements('srv-2u', positions, 'srv'),
   };
 }
 
@@ -53,7 +156,7 @@ function makeSwitchRackDesign(
   return {
     ...newDesign(id, name, templateId),
     abbr,
-    placements: makePlacements('switch-64x800g-osfp', positions, 'sw'),
+    placements: makePlacements('sw-osfp-64', positions, 'sw'),
   };
 }
 
@@ -164,26 +267,14 @@ function buildNaiveTierRowMajorBaseline(
 }
 
 describe('synthesizeDcLayoutFromTopo', () => {
-  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
-    devices: [],
-    racks: [],
-    optics: [],
-    cableMedia: [],
-    variants: [],
-  });
+  const lib = library({ devices: SYNTH_DEVICES });
 
   let railProject: Project;
   let railLib: Library;
 
   beforeAll(async () => {
     railProject = await loadExampleProject();
-    railLib = new Library(
-      BUILTIN_CATALOG_FOR_TESTS,
-      railProject,
-      railProject.hiddenBuiltins,
-      railProject.builtinProperties,
-      railProject.builtinProfiles,
-    );
+    railLib = library(railProject);
   });
 
   it('packs 100 servers into 6 × 18-server racks, warns about 8 unused spares, and excludes spares via u ranges', () => {
@@ -253,13 +344,13 @@ describe('synthesizeDcLayoutFromTopo', () => {
   });
 
   it('supports co-located multi-tier racks with distinct deviceTypes (16x server + 2x tor) and shared deviceTypes (t0 + t1 in one switch rack)', () => {
-    // Case A: Distinct deviceTypes co-located in one Pod Rack (`16x server-2u-2s` + `2x switch-64x800g-osfp`).
+    // Case A: Distinct deviceTypes co-located in one Pod Rack (`16x srv-2u` + `2x sw-osfp-64`).
     const podRack: RackDesign = {
       ...newDesign('pod-rack', 'Co-located Pod Rack (16x Server + 2x ToR)', 'server-48ru-800'),
       abbr: 'POD',
       placements: [
-        ...makePlacements('server-2u-2s', Array.from({ length: 16 }, (_, i) => 1 + i * 2), 'srv'),
-        ...makePlacements('switch-64x800g-osfp', [41, 45], 'tor'),
+        ...makePlacements('srv-2u', Array.from({ length: 16 }, (_, i) => 1 + i * 2), 'srv'),
+        ...makePlacements('sw-osfp-64', [41, 45], 'tor'),
       ],
     };
     const spineRack = makeSwitchRackDesign('spine-rack', 'T1 Spine Rack', 'T1', 4);
@@ -273,7 +364,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 50',
-      '    device_type: server-2u-2s',
+      '    device_type: srv-2u',
       '    rack_design: pod-rack',
       '    partitions:',
       '      - { key: su, count: 2 }',
@@ -282,7 +373,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t0:',
       '    role: tor',
       '    count: 6',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: pod-rack',
       '    partitions:',
       '      - { key: su, count: 2 }',
@@ -292,7 +383,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t1:',
       '    role: spine',
       '    count: 4',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: spine-rack',
       '    ports:',
       '      down: osfp{1-6}',
@@ -347,7 +438,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     expect(evalA.byGroup.get('t0')).toHaveLength(6);
     expect(evalA.byGroup.get('t1')).toHaveLength(4);
 
-    // Case B: Two switch groups (`t0` and `t1`, both `switch-64x800g-osfp` and `role: switch`) sharing ONE 8-switch rack!
+    // Case B: Two switch groups (`t0` and `t1`, both `sw-osfp-64` and `role: switch`) sharing ONE 8-switch rack!
     const sharedSwRack = makeSwitchRackDesign('shared-sw-rack', 'Shared 8-Switch Rack', 'SW', 8);
     const designsB = [sharedSwRack];
     const lookupB: DesignLookup = (id) => designsB.find((d) => d.id === id);
@@ -359,7 +450,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t0:',
       '    role: switch',
       '    count: 18',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    partitions:',
       '      - { key: su, count: 3 }',
       '    ports:',
@@ -367,7 +458,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t1:',
       '    role: switch',
       '    count: 6',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    partitions:',
       '      - { key: plane, count: 2 }',
       '    ports:',
@@ -421,7 +512,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 512',
-      '    device_type: server-2u-2s',
+      '    device_type: srv-2u',
       '    partitions:',
       '      - { key: su, count: 8 }',
       '    ports:',
@@ -429,7 +520,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t0:',
       '    role: tor',
       '    count: 32',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    partitions:',
       '      - { key: su, count: 8 }',
       '      - { key: plane, count: 4, per: su }',
@@ -439,7 +530,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t1:',
       '    role: spine',
       '    count: 16',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    partitions:',
       '      - { key: plane, count: 4 }',
       '    ports:',
@@ -496,7 +587,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 512',
-      '    device_type: server-2u-2s',
+      '    device_type: srv-2u',
       '    partitions:',
       '      - { key: su, count: 8 }',
       '    ports:',
@@ -504,7 +595,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t0:',
       '    role: tor',
       '    count: 32',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    partitions:',
       '      - { key: su, count: 8 }',
       '    ports:',
@@ -560,13 +651,13 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  leaf:',
       '    role: leaf',
       '    count: 80',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    ports:',
       '      up: osfp{1-20}',
       '  spine:',
       '    role: spine',
       '    count: 20',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    ports:',
       '      down: osfp{1-80}',
       'topo:',
@@ -612,7 +703,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 64',
-      '    device_type: server-2u-2s',
+      '    device_type: srv-2u',
       '    ports:',
       '      nic: p{1-2}',
       '  mystery:',
@@ -642,7 +733,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
         'schema: dc-lab/topology@1',
         'name: power-overflow-check',
         'device_set_groups:',
-        '  t0: { role: tor, count: 8, device_type: switch-64x800g-osfp, ports: { up: osfp{1-4} } }',
+        '  t0: { role: tor, count: 8, device_type: sw-osfp-64, ports: { up: osfp{1-4} } }',
         'topo: []',
       ].join('\n'),
     );
@@ -871,7 +962,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 64',
-      '    device_type: server-2u-2s',
+      '    device_type: srv-2u',
       '    partitions:',
       '      - { key: su, sizes: { su_a: 32, su_b: 16, su_c: 16 } }',
       '    ports:',
@@ -879,7 +970,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t0:',
       '    role: tor',
       '    count: 32',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    partitions:',
       '      - { key: su, count: 4 }',
       '      - { key: plane, count: 8, per: su }',
@@ -889,7 +980,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t1:',
       '    role: leaf',
       '    count: 16',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    partitions:',
       '      - { key: plane, count: 4 }',
       '    ports:',
@@ -898,7 +989,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t2:',
       '    role: spine',
       '    count: 8',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    partitions:',
       '      - { key: plane, count: 2 }',
       '    ports:',
@@ -953,20 +1044,14 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
     // 2. Busbar IT rack needing BOTH external `power-rack-48ru` AND `cdu-rack-sidecar` sidecars
     const busbarServerDev = {
-      ...lib.devices.get('gpu-tray-1ru-lc-4x800g')!,
+      ...lib.devices.get('gpu-lc-1u')!,
       id: 'busbar-lc-server-1ru',
       name: '1OU Busbar Liquid-Cooled Compute Node',
       height: { units: 1, system: 'OU' as const },
       power: { typicalW: 3000, maxW: 3500 },
       psus: { count: 2, inlet: 'Busbar' as const, ratedW: 0 },
     };
-    const busbarLib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
-      devices: [busbarServerDev],
-      racks: [],
-      optics: [],
-      cableMedia: [],
-      variants: [],
-    });
+    const busbarLib = library({ devices: [...SYNTH_DEVICES, busbarServerDev] });
     const busbarItRack: RackDesign = {
       ...newDesign('busbar-it', 'Busbar Compute Rack', 'orv3-44ou'),
       abbr: 'CMP',
@@ -975,12 +1060,12 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const powerSidecar: RackDesign = {
       ...newDesign('pwr-sidecar', 'Power Sidecar Rack', 'power-rack-48ru'),
       abbr: 'PWR',
-      placements: makePlacements('power-shelf-mgx-110kw', [1, 5], 'ps'),
+      placements: makePlacements('ps-110kw', [1, 5], 'ps'),
     };
     const cduSidecar: RackDesign = {
       ...newDesign('cdu-sidecar', 'CDU Sidecar Rack', 'cdu-rack-sidecar'),
       abbr: 'CDU',
-      placements: makePlacements('cdu-in-row-sidecar-110kw', [1], 'cdu'),
+      placements: makePlacements('cdu-110kw', [1], 'cdu'),
     };
     const pwrDesigns = [busbarItRack, powerSidecar, cduSidecar];
     const pwrLookup: DesignLookup = (id) => pwrDesigns.find((d) => d.id === id);
@@ -1022,7 +1107,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 256',
-      '    device_type: server-2u-2s',
+      '    device_type: srv-2u',
       '    rack_design: rack-a',
       '    partitions:',
       '      - { key: su, count: 8 }',
@@ -1031,7 +1116,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t0:',
       '    role: tor',
       '    count: 32',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: rack-b',
       '    partitions:',
       '      - { key: su, count: 8 }',
@@ -1042,7 +1127,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t1:',
       '    role: leaf',
       '    count: 16',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: rack-c',
       '    partitions:',
       '      - { key: plane, count: 4 }',
@@ -1123,7 +1208,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 1024',
-      '    device_type: server-2u-2s',
+      '    device_type: srv-2u',
       '    rack_design: srv-320',
       '    partitions:',
       '      - { key: zone, count: 32 }',
@@ -1132,7 +1217,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  tor_sw:',
       '    role: tor',
       '    count: 128',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: tor-320',
       '    partitions:',
       '      - { key: zone, count: 32 }',
@@ -1143,7 +1228,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  leaf_sw:',
       '    role: leaf',
       '    count: 128',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: leaf-320',
       '    partitions:',
       '      - { key: lane, count: 4 }',
@@ -1226,7 +1311,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const liquidCompute: RackDesign = {
       ...newDesign('lc-cmp-1t', 'Liquid Compute Rack', 'mgx-48ru'),
       abbr: 'CMP',
-      placements: makePlacements('gpu-tray-1ru-lc-4x800g', [1, 2, 3, 4], 'gpu'),
+      placements: makePlacements('gpu-lc-1u', [1, 2, 3, 4], 'gpu'),
     };
     const wideSwitch2T = makeSwitchRackDesign(
       'air-sw-2t',
@@ -1238,7 +1323,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const cduSidecar: RackDesign = {
       ...newDesign('cdu-sc', 'CDU Sidecar', 'cdu-rack-sidecar'),
       abbr: 'CDU',
-      placements: makePlacements('cdu-in-row-sidecar-110kw', [1], 'cdu'),
+      placements: makePlacements('cdu-110kw', [1], 'cdu'),
     };
     const rackDesigns = [liquidCompute, wideSwitch2T, cduSidecar];
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
@@ -1258,14 +1343,14 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 32',
-      '    device_type: gpu-tray-1ru-lc-4x800g',
+      '    device_type: gpu-lc-1u',
       '    rack_design: lc-cmp-1t',
       '    ports:',
       '      nic: be{1-4}',
       '  tor:',
       '    role: tor',
       '    count: 4',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: air-sw-2t',
       '    ports:',
       '      down: osfp{1-32}',
@@ -1351,14 +1436,14 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 96',
-      '    device_type: gpu-tray-1ru-lc-4x800g',
+      '    device_type: gpu-lc-1u',
       '    rack_design: lc-cmp-1t',
       '    ports:',
       '      nic: be1',
       '  spine:',
       '    role: spine',
       '    count: 8',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: sp-1t',
       '    ports:',
       '      down: osfp{1-48}',
@@ -1380,7 +1465,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     // Verify `WeakMap` `RackGraph` cache invalidates when `rackDesigns` changes on the same `partialTopo` instance.
     const denserCompute: RackDesign = {
       ...liquidCompute,
-      placements: makePlacements('gpu-tray-1ru-lc-4x800g', [1, 2, 3, 4, 5, 6, 7, 8], 'gpu'),
+      placements: makePlacements('gpu-lc-1u', [1, 2, 3, 4, 5, 6, 7, 8], 'gpu'),
     };
     const updatedRes = synthesizeDcLayoutFromTopo({
       topo: partialTopo,
@@ -1606,26 +1691,20 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
   it('places 1-2 high-capacity row-scale CDU and Power sidecars at row ends while interleaving local 110 kW sidecars with zero warnings', () => {
     const highCapCduDev = {
-      ...lib.devices.get('cdu-in-row-sidecar-110kw')!,
+      ...lib.devices.get('cdu-110kw')!,
       id: 'cdu-row-scale-1500kw',
       name: 'Row-Scale Liquid CDU 1500kW',
       cooling: { capacityKw: 1500, pumpW: 0 },
     };
     const busbarGpuDev = {
-      ...lib.devices.get('gpu-tray-1ru-lc-4x800g')!,
+      ...lib.devices.get('gpu-lc-1u')!,
       id: 'busbar-lc-gpu-1ou',
       name: '1OU Busbar Liquid-Cooled GPU Node',
       height: { units: 1, system: 'OU' as const },
       power: { typicalW: 3000, maxW: 3500 },
       psus: { count: 2, inlet: 'Busbar' as const, ratedW: 0 },
     };
-    const customLib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
-      devices: [highCapCduDev, busbarGpuDev],
-      racks: [],
-      optics: [],
-      cableMedia: [],
-      variants: [],
-    });
+    const customLib = library({ devices: [...SYNTH_DEVICES, highCapCduDev, busbarGpuDev] });
 
     // 8 nodes × 3.5 kW = 28 kW max per compute rack; 6 racks/row = 168 kW max.
     const computeBusbarRack: RackDesign = {
@@ -1643,7 +1722,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const pwr220Rack: RackDesign = {
       ...newDesign('pwr-220', 'Row Power 220kW', 'power-rack-48ru'),
       abbr: 'PWR',
-      placements: makePlacements('power-shelf-mgx-110kw', [1, 5], 'ps'),
+      placements: makePlacements('ps-110kw', [1, 5], 'ps'),
     };
 
     // Case 1: 1 high-capacity CDU + 1 high-capacity Power Rack serving 6 compute racks -> both sit at north end (`[0, 1]`),
@@ -1669,7 +1748,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
         '  t0:',
         '    role: tor',
         '    count: 2',
-        '    device_type: switch-64x800g-osfp',
+        '    device_type: sw-osfp-64',
         '    ports:',
         '      down: osfp{1-48}',
         'topo:',
@@ -1706,13 +1785,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       id: 'cdu-row-scale-150kw',
       cooling: { capacityKw: 150, pumpW: 0 },
     };
-    const lib2 = new Library(BUILTIN_CATALOG_FOR_TESTS, {
-      devices: [cdu150Dev, busbarGpuDev],
-      racks: [],
-      optics: [],
-      cableMedia: [],
-      variants: [],
-    });
+    const lib2 = library({ devices: [...SYNTH_DEVICES, cdu150Dev, busbarGpuDev] });
     const cdu150Rack: RackDesign = {
       ...newDesign('cdu-150', 'Row CDU 150kW', 'cdu-rack-sidecar'),
       abbr: 'CDU',
@@ -1739,7 +1812,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
         '  t0:',
         '    role: tor',
         '    count: 2',
-        '    device_type: switch-64x800g-osfp',
+        '    device_type: sw-osfp-64',
         '    ports:',
         '      down: osfp{1-64}',
         'topo:',
@@ -1775,7 +1848,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const cdu110Rack: RackDesign = {
       ...newDesign('cdu-110', 'Local CDU 110kW', 'cdu-rack-sidecar'),
       abbr: 'CDU',
-      placements: makePlacements('cdu-in-row-sidecar-110kw', [1], 'cdu'),
+      placements: makePlacements('cdu-110kw', [1], 'cdu'),
     };
     const designsLocal = [computeBusbarRack, torAirRack, cdu110Rack, pwr220Rack];
     const lookupLocal: DesignLookup = (id) => designsLocal.find((d) => d.id === id);
@@ -1798,7 +1871,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
         '  t0:',
         '    role: tor',
         '    count: 4',
-        '    device_type: switch-64x800g-osfp',
+        '    device_type: sw-osfp-64',
         '    ports:',
         '      down: osfp{1-64}',
         'topo:',
@@ -1826,7 +1899,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const srvRack: RackDesign = {
       ...newDesign('srv-1t', '1-Tile Compute Rack', 'network-48ru-600'),
       abbr: 'SRV',
-      placements: makePlacements('server-2u-2s', Array.from({ length: 16 }, (_, i) => 1 + i * 2), 'srv'),
+      placements: makePlacements('srv-2u', Array.from({ length: 16 }, (_, i) => 1 + i * 2), 'srv'),
     };
     const torRack = makeSwitchRackDesign('tor-1t', '1-Tile ToR Rack', 'TOR', 4, 'network-48ru-600');
     const coreRack = makeSwitchRackDesign('core-1t', '1-Tile Core Rack', 'COR', 4, 'network-48ru-600');
@@ -1847,7 +1920,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 512',
-      '    device_type: server-2u-2s',
+      '    device_type: srv-2u',
       '    rack_design: srv-1t',
       '    partitions:',
       '      - { key: pod, count: 4 }',
@@ -1856,7 +1929,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t0:',
       '    role: tor',
       '    count: 32',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: tor-1t',
       '    partitions:',
       '      - { key: pod, count: 4 }',
@@ -1867,7 +1940,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  core:',
       '    role: spine',
       '    count: 16',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: core-1t',
       '    partitions:',
       '      - { key: plane, count: 8 }',
@@ -1959,7 +2032,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 512',
-      '    device_type: server-2u-2s',
+      '    device_type: srv-2u',
       '    rack_design: srv-1t',
       '    partitions:',
       '      - { key: su, count: 8 }',
@@ -1968,7 +2041,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t0:',
       '    role: tor',
       '    count: 32',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: tor-1t',
       '    partitions:',
       '      - { key: su, count: 8 }',
@@ -2004,7 +2077,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 192',
-      '    device_type: server-2u-2s',
+      '    device_type: srv-2u',
       '    rack_design: srv-1t',
       '    partitions:',
       '      - { key: su, sizes: { xl_1: 64, sm_1: 32, xl_2: 64, sm_2: 32 } }',
@@ -2013,7 +2086,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t0:',
       '    role: tor',
       '    count: 12',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: tor-1t',
       '    partitions:',
       '      - { key: su, sizes: { xl_1: 4, sm_1: 2, xl_2: 4, sm_2: 2 } }',
@@ -2048,14 +2121,14 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const computeRack: RackDesign = {
       ...newDesign('compute-rack', 'Compute Rack', 'mgx-48ru'),
       abbr: 'GPU',
-      placements: makePlacements('gpu-tray-1ru-lc-4x800g', [1, 2, 3, 4], 'gpu'),
+      placements: makePlacements('gpu-lc-1u', [1, 2, 3, 4], 'gpu'),
     };
     const torRack = makeSwitchRackDesign('tor-switch-rack', 'ToR Switch Rack', 'TOR', 1, 'network-48ru-600');
     const spineRack = makeSwitchRackDesign('spine-switch-rack', 'Spine Switch Rack', 'SPN', 2, 'network-48ru-600');
     const cduSidecar: RackDesign = {
       ...newDesign('cdu-sidecar', 'CDU Sidecar', 'cdu-rack-sidecar'),
       abbr: 'CDU',
-      placements: makePlacements('cdu-in-row-sidecar-110kw', [1], 'cdu'),
+      placements: makePlacements('cdu-110kw', [1], 'cdu'),
     };
     const rackDesigns = [computeRack, torRack, spineRack, cduSidecar];
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
@@ -2070,7 +2143,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 16',
-      '    device_type: gpu-tray-1ru-lc-4x800g',
+      '    device_type: gpu-lc-1u',
       '    rack_design: compute-rack',
       '    partitions:',
       '      - { key: su, count: 4 }',
@@ -2079,7 +2152,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t0:',
       '    role: tor',
       '    count: 8',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: tor-switch-rack',
       '    row_position: ends',
       '    partitions:',
@@ -2090,7 +2163,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  spine:',
       '    role: spine',
       '    count: 2',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: spine-switch-rack',
       '    ports:',
       '      down: etp{1-8}',
@@ -2148,7 +2221,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
     const dcBom = buildDcBom(lib, designs, res.layout);
     expect(dcBom.find((l) => l.itemTypeId === 'cdu-rack-sidecar')?.qty).toBe(2);
-    expect(dcBom.find((l) => l.itemTypeId === 'cdu-in-row-sidecar-110kw')?.qty).toBe(2);
+    expect(dcBom.find((l) => l.itemTypeId === 'cdu-110kw')?.qty).toBe(2);
 
     // Physical mapping & cable length parity: north pods (`su 1..2`) map to north TORs (`R02-01..04`) and
     // south pods (`su 3..4`) map to south TORs (`R02-17..20`).
@@ -2190,20 +2263,14 @@ describe('synthesizeDcLayoutFromTopo', () => {
     // Busbar + liquid multi-pod wide row (`3` pods × `28 kW = 84 kW` -> `1` CDU + `1` Power sidecar;
     // `4` pods × `28 kW = 112 kW` -> `2` CDUs + `2` Power sidecars) for both `center` and `ends`.
     const busbarDev = {
-      ...lib.devices.get('gpu-tray-1ru-lc-4x800g')!,
+      ...lib.devices.get('gpu-lc-1u')!,
       id: 'busbar-lc-node-1ou',
       name: '1OU Busbar Liquid-Cooled Compute Node',
       height: { units: 1, system: 'OU' as const },
       power: { typicalW: 3000, maxW: 3500 },
       psus: { count: 2, inlet: 'Busbar' as const, ratedW: 0 },
     };
-    const bbLib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
-      devices: [busbarDev],
-      racks: [],
-      optics: [],
-      cableMedia: [],
-      variants: [],
-    });
+    const bbLib = library({ devices: [...SYNTH_DEVICES, busbarDev] });
     const bbComputeRack: RackDesign = {
       ...newDesign('bb-cmp', 'Busbar Compute Rack', 'orv3-44ou'),
       abbr: 'GPU',
@@ -2212,7 +2279,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const pwrSidecar: RackDesign = {
       ...newDesign('pwr-sidecar', 'Power Sidecar', 'power-rack-48ru'),
       abbr: 'PWR',
-      placements: makePlacements('power-shelf-mgx-110kw', [1], 'ps'),
+      placements: makePlacements('ps-110kw', [1], 'ps'),
     };
     const bbDesigns = [bbComputeRack, torRack, cduSidecar, pwrSidecar];
     const bbLookup: DesignLookup = (id) => bbDesigns.find((d) => d.id === id);
@@ -2239,7 +2306,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
         '  t0:',
         '    role: tor',
         '    count: 3',
-        '    device_type: switch-64x800g-osfp',
+        '    device_type: sw-osfp-64',
         '    rack_design: tor-switch-rack',
         '    partitions:',
         '      - { key: su, count: 3 }',
@@ -2282,7 +2349,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
         '  t0:',
         '    role: tor',
         '    count: 8',
-        '    device_type: switch-64x800g-osfp',
+        '    device_type: sw-osfp-64',
         '    rack_design: tor-switch-rack',
         '    row_position: ends',
         '    partitions:',
@@ -2330,7 +2397,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       ).problems,
     ).toEqual([]);
 
-    // Built-in busbar GPU trays (`gpu-tray-1ru-lc-4x800g`, `psus: undefined`) in wide-row `acme-wide-row`
+    // Built-in busbar GPU trays (`gpu-lc-1u`, `psus: undefined`) in wide-row `acme-wide-row`
     // with both CDU (`110.0 kW`) and Power (`109.8 kW`) sidecars: sizes 2 CDUs + 2 Power sidecars row-wide (not 4 + 4)
     // while keeping `t0` (`row_position: ends`) pinned to `R02-01..04` and `R02-17..20`.
     const builtinBothDesigns = [computeRack, torRack, spineRack, cduSidecar, pwrSidecar];
@@ -2361,12 +2428,12 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const singleSwRack: RackDesign = {
       ...newDesign('switch-rack', 'Switch Rack', 'network-48ru-600'),
       abbr: 'SWR',
-      placements: makePlacements('switch-32x800g-osfp', [24], 'sw'),
+      placements: makePlacements('sw-osfp-32', [24], 'sw'),
     };
     const dualSwRack: RackDesign = {
       ...newDesign('dual-switch-rack', 'Dual Switch Rack', 'network-48ru-600'),
       abbr: 'DSW',
-      placements: makePlacements('switch-32x800g-osfp', [20, 24], 'sw'),
+      placements: makePlacements('sw-osfp-32', [20, 24], 'sw'),
     };
     const rackDesigns = [singleSwRack, dualSwRack];
     const designs: DesignLookup = (id) => rackDesigns.find((d) => d.id === id);
@@ -2382,7 +2449,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  ring:',
       '    role: switch',
       '    count: 8',
-      '    device_type: switch-32x800g-osfp',
+      '    device_type: sw-osfp-32',
       '    rack_design: switch-rack',
       '    ports:',
       '      peer:',
@@ -2439,7 +2506,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  grid:',
       '    role: switch',
       '    count: 16',
-      '    device_type: switch-32x800g-osfp',
+      '    device_type: sw-osfp-32',
       '    rack_design: dual-switch-rack',
       '    partitions:',
       '      - { key: x, count: 4 }',
@@ -2493,7 +2560,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
         '  solo:',
         '    role: switch',
         '    count: 1',
-        '    device_type: switch-32x800g-osfp',
+        '    device_type: sw-osfp-32',
         '    rack_design: switch-rack',
         '    ports:',
         '      peer: osfp{1-2}',
@@ -2519,7 +2586,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t1:',
       '    role: leaf',
       '    count: 4',
-      '    device_type: switch-32x800g-osfp',
+      '    device_type: sw-osfp-32',
       '    rack_design: dual-switch-rack',
       '    partitions:',
       '      - { key: plane, count: 2 }',
@@ -2528,7 +2595,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t2:',
       '    role: spine',
       '    count: 4',
-      '    device_type: switch-32x800g-osfp',
+      '    device_type: sw-osfp-32',
       '    rack_design: dual-switch-rack',
       '    ports:',
       '      down: osfp{1-2}',
@@ -2576,7 +2643,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  leaf:',
       '    role: leaf',
       '    count: 8',
-      '    device_type: switch-32x800g-osfp',
+      '    device_type: sw-osfp-32',
       '    rack_design: switch-rack',
       '    partitions:',
       '      - { key: pod, count: 4 }',
@@ -2586,7 +2653,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  spine:',
       '    role: spine',
       '    count: 8',
-      '    device_type: switch-32x800g-osfp',
+      '    device_type: sw-osfp-32',
       '    rack_design: dual-switch-rack',
       '    ports:',
       '      down: osfp1',
@@ -3159,13 +3226,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
 
   it('lays out the 512-SU reference topology onto the fixed 4 × 8 colo grid under 30,000 kW/colo in < 300 ms, beats both cross-colo baselines, and blocks on 4 × 6', async () => {
     const railProject = await loadExampleProject();
-    const railLib = new Library(
-      BUILTIN_CATALOG_FOR_TESTS,
-      railProject,
-      railProject.hiddenBuiltins,
-      railProject.builtinProperties,
-      railProject.builtinProfiles,
-    );
+    const railLib = library(railProject);
     const designs: DesignLookup = (id) => railProject.rackDesigns.find((d) => d.id === id);
 
     // Helper computing exact cross-rack total length on a 4 × 8 512-SU rail layout (`mpo8-4x4-shuffle-smf`)
@@ -3799,7 +3860,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 64',
-      '    device_type: server-2u-2s',
+      '    device_type: srv-2u',
       '    rack_design: srv-mc',
       '    partitions:',
       '      - { key: su, count: 2 }',
@@ -3808,7 +3869,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t0:',
       '    role: tor',
       '    count: 8',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: tor-mc',
       '    partitions:',
       '      - { key: su, count: 2 }',
@@ -3890,10 +3951,10 @@ describe('synthesizeDcLayoutFromTopo', () => {
         '  tiles_per_row: 8',
         '  row_power_kw: 500',
         'device_set_groups:',
-        '  server: { role: server, count: 96, device_type: server-2u-2s, rack_design: srv-mc, partitions: [{ key: su, count: 3 }], ports: { nic: p{1-4} } }',
-        '  t0: { role: tor, count: 12, device_type: switch-64x800g-osfp, rack_design: tor-mc, partitions: [{ key: su, count: 3 }], ports: { down: osfp{1-32}, up: osfp{33-40} } }',
-        '  t1: { role: leaf, count: 8, device_type: switch-64x800g-osfp, rack_design: t1-mc, partitions: [{ key: zone, count: 2 }], ports: { down: osfp{1-24}, up: osfp{25-32} } }',
-        '  t2: { role: core, count: 4, device_type: switch-64x800g-osfp, rack_design: t2-mc, ports: { down: osfp{1-16} } }',
+        '  server: { role: server, count: 96, device_type: srv-2u, rack_design: srv-mc, partitions: [{ key: su, count: 3 }], ports: { nic: p{1-4} } }',
+        '  t0: { role: tor, count: 12, device_type: sw-osfp-64, rack_design: tor-mc, partitions: [{ key: su, count: 3 }], ports: { down: osfp{1-32}, up: osfp{33-40} } }',
+        '  t1: { role: leaf, count: 8, device_type: sw-osfp-64, rack_design: t1-mc, partitions: [{ key: zone, count: 2 }], ports: { down: osfp{1-24}, up: osfp{25-32} } }',
+        '  t2: { role: core, count: 4, device_type: sw-osfp-64, rack_design: t2-mc, ports: { down: osfp{1-16} } }',
         'topo:',
         '  - { name: srv-t0, from: { group: server, key: "${su}", ports: nic }, to: { group: t0, key: "${su}", ports: down }, pattern: { type: mesh, per_pair: 1 } }',
         '  - { name: t0-t1, from: { group: t0, ports: up }, to: { group: t1, ports: down }, pattern: { type: round-robin, per_pair: 1 } }',
@@ -3939,7 +4000,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
   it('maps unmatched switch groups to unclaimed compatible rack designs instead of co-locating into claimed ToR racks and preserves pod colo stamps', () => {
     const acmeServerRack: RackDesign = {
       ...newDesign('acme-server-rack', 'Acme Server Rack', 'mgx-48ru', 'SRV'),
-      placements: makePlacements('gpu-tray-1ru-lc-4x800g', [1, 2, 3, 4, 5, 6, 7, 8], 'gpu'),
+      placements: makePlacements('gpu-lc-1u', [1, 2, 3, 4, 5, 6, 7, 8], 'gpu'),
     };
     const acmeTorRack = makeSwitchRackDesign('acme-tor-rack', 'Acme ToR Rack', 'TOR', 4, 'network-42ru-600');
     const acmeSpineRack = makeSwitchRackDesign('acme-spine-rack', 'Acme Spine Rack', 'SPN', 2, 'network-42ru-600');
@@ -3957,7 +4018,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 32',
-      '    device_type: gpu-tray-1ru-lc-4x800g',
+      '    device_type: gpu-lc-1u',
       '    partitions:',
       '      - { key: su, count: 4 }',
       '    ports:',
@@ -3965,7 +4026,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t0:',
       '    role: tor',
       '    count: 16',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    partitions:',
       '      - { key: su, count: 4 }',
       '    ports:',
@@ -3974,7 +4035,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t1:',
       '    role: leaf',
       '    count: 4',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    ports:',
       '      down: { ports: "osfp{1-16}", optic: osfp-800g-dr8-ihs }',
       'topo:',
@@ -4093,13 +4154,13 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t1:',
       '    role: leaf',
       '    count: 4',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    ports:',
       '      down: { ports: "osfp{1-16}", optic: osfp-800g-dr8-ihs }',
       '  t0:',
       '    role: tor',
       '    count: 16',
-      '    device_type: switch-64x800g-osfp',
+      '    device_type: sw-osfp-64',
       '    rack_design: acme-tor-rack',
       '    partitions:',
       '      - { key: su, count: 4 }',
@@ -4109,7 +4170,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  server:',
       '    role: server',
       '    count: 32',
-      '    device_type: gpu-tray-1ru-lc-4x800g',
+      '    device_type: gpu-lc-1u',
       '    partitions:',
       '      - { key: su, count: 4 }',
       '    ports:',
@@ -4179,8 +4240,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
         'schema: dc-lab/topology@1',
         'name: role-specificity',
         'device_set_groups:',
-        '  t0: { role: switch, count: 8, device_type: switch-64x800g-osfp, ports: { up: osfp{1-2} } }',
-        '  t1: { role: core, count: 2, device_type: switch-64x800g-osfp, ports: { down: osfp{1-8} } }',
+        '  t0: { role: switch, count: 8, device_type: sw-osfp-64, ports: { up: osfp{1-2} } }',
+        '  t1: { role: core, count: 2, device_type: sw-osfp-64, ports: { down: osfp{1-8} } }',
         'topo:',
         '  - { name: t0-t1, from: { group: t0, ports: up }, to: { group: t1, ports: down }, pattern: { type: mesh, per_pair: 1 } }',
       ].join('\n'),
@@ -4200,8 +4261,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const convergedPod: RackDesign = {
       ...newDesign('pod-rack', 'Converged Rack', 'server-48ru-800', 'CNV'),
       placements: [
-        ...makePlacements('server-2u-2s', Array.from({ length: 8 }, (_, i) => 1 + i * 2), 'srv'),
-        ...makePlacements('switch-64x800g-osfp', [41, 45], 'sw'),
+        ...makePlacements('srv-2u', Array.from({ length: 8 }, (_, i) => 1 + i * 2), 'srv'),
+        ...makePlacements('sw-osfp-64', [41, 45], 'sw'),
       ],
     };
     const upperRack = makeSwitchRackDesign('upper-rack', 'Fabric Rack', 'FAB', 2, 'network-42ru-600');
@@ -4210,9 +4271,9 @@ describe('synthesizeDcLayoutFromTopo', () => {
         'schema: dc-lab/topology@1',
         'name: converged-pod',
         'device_set_groups:',
-        '  t0: { role: tor, count: 4, device_type: switch-64x800g-osfp, ports: { down: osfp{1-8}, up: osfp{9-10} } }',
-        '  t1: { role: leaf, count: 2, device_type: switch-64x800g-osfp, ports: { down: osfp{1-4} } }',
-        '  server: { role: server, count: 16, device_type: server-2u-2s, ports: { nic: p{1-2} } }',
+        '  t0: { role: tor, count: 4, device_type: sw-osfp-64, ports: { down: osfp{1-8}, up: osfp{9-10} } }',
+        '  t1: { role: leaf, count: 2, device_type: sw-osfp-64, ports: { down: osfp{1-4} } }',
+        '  server: { role: server, count: 16, device_type: srv-2u, ports: { nic: p{1-2} } }',
         'topo:',
         '  - { name: srv-t0, from: { group: server, ports: nic }, to: { group: t0, ports: down }, pattern: { type: round-robin, per_pair: 1 } }',
         '  - { name: t0-t1, from: { group: t0, ports: up }, to: { group: t1, ports: down }, pattern: { type: mesh, per_pair: 1 } }',
@@ -4238,9 +4299,9 @@ describe('synthesizeDcLayoutFromTopo', () => {
         'schema: dc-lab/topology@1',
         'name: three-tier-two-racks',
         'device_set_groups:',
-        '  t0: { role: tor, count: 8, device_type: switch-64x800g-osfp, ports: { up: osfp{1-4} } }',
-        '  t1: { role: leaf, count: 4, device_type: switch-64x800g-osfp, ports: { down: osfp{1-8}, up: osfp{9-12} } }',
-        '  t2: { role: spine, count: 4, device_type: switch-64x800g-osfp, ports: { down: osfp{1-4} } }',
+        '  t0: { role: tor, count: 8, device_type: sw-osfp-64, ports: { up: osfp{1-4} } }',
+        '  t1: { role: leaf, count: 4, device_type: sw-osfp-64, ports: { down: osfp{1-8}, up: osfp{9-12} } }',
+        '  t2: { role: spine, count: 4, device_type: sw-osfp-64, ports: { down: osfp{1-4} } }',
         'topo:',
         '  - { name: t0-t1, from: { group: t0, ports: up }, to: { group: t1, ports: down }, pattern: { type: mesh, per_pair: 1 } }',
         '  - { name: t1-t2, from: { group: t1, ports: up }, to: { group: t2, ports: down }, pattern: { type: mesh, per_pair: 1 } }',
@@ -4310,8 +4371,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const acmeSwitchRack: RackDesign = {
       ...newDesign('acme-switch-rack', 'Acme Switch Rack', 'network-42ru-600', 'ASR'),
       placements: [
-        ...makePlacements('switch-32x400g-qsfpdd', [40], 'sw'),
-        ...makePlacements('fiber-housing-2ru-96xmpo8', [37], 'fh'),
+        ...makePlacements('sw-qsfpdd-32', [40], 'sw'),
+        ...makePlacements('fh-mpo8', [37], 'fh'),
       ],
     };
     const designs1x1 = [acmeSwitchRack];
@@ -4325,7 +4386,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t0:',
       '    role: tor',
       '    count: 2',
-      '    device_type: switch-32x400g-qsfpdd',
+      '    device_type: sw-qsfpdd-32',
       '    ports:',
       '      up:',
       '        ports: p{1-4}',
@@ -4333,14 +4394,14 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  fh0:',
       '    role: patch-panel',
       '    count: 2',
-      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    device_type: fh-mpo8',
       '    ports:',
       '      front: fc1/{1-4}',
       '      rear:  rc1/{1-4}',
       '  t1:',
       '    role: leaf',
       '    count: 2',
-      '    device_type: switch-32x400g-qsfpdd',
+      '    device_type: sw-qsfpdd-32',
       '    ports:',
       '      down:',
       '        ports: p{1-4}',
@@ -4348,7 +4409,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  fh1:',
       '    role: patch-panel',
       '    count: 2',
-      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    device_type: fh-mpo8',
       '    ports:',
       '      front: fc1/{1-4}',
       '      rear:  rc1/{1-4}',
@@ -4374,11 +4435,11 @@ describe('synthesizeDcLayoutFromTopo', () => {
       structuredYaml,
       // Explicitly pinned `rack_design` on all 4 groups:
       structuredYaml.replaceAll(
-        'device_type: switch-32x400g-qsfpdd',
-        'device_type: switch-32x400g-qsfpdd\n    rack_design: acme-switch-rack',
+        'device_type: sw-qsfpdd-32',
+        'device_type: sw-qsfpdd-32\n    rack_design: acme-switch-rack',
       ).replaceAll(
-        'device_type: fiber-housing-2ru-96xmpo8',
-        'device_type: fiber-housing-2ru-96xmpo8\n    rack_design: acme-switch-rack',
+        'device_type: fh-mpo8',
+        'device_type: fh-mpo8\n    rack_design: acme-switch-rack',
       ),
     ]) {
       const vTopo = parseVirtual(variantYaml);
@@ -4462,7 +4523,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
           .map((l) => [l.item, l.qty]),
       ).toEqual([
         ['Network Rack 42RU', 4],
-        ['2RU 96x MPO-8 Fiber Housing (24x 4P)', 4],
+        ['2RU 96x MPO-8 Fiber Housing', 4],
         ['32x400G QSFP-DD Switch', 4],
       ]);
     }
@@ -4473,11 +4534,11 @@ describe('synthesizeDcLayoutFromTopo', () => {
       'schema: dc-lab/topology@1',
       'name: acme-bridged-tiers',
       'device_set_groups:',
-      '  t0:  { role: tor,         count: 2, device_type: switch-32x400g-qsfpdd,       ports: { up:    { ports: "p{1-4}", optic: qsfpdd-400g-dr4 } } }',
-      '  fh0: { role: patch-panel, count: 2, device_type: fiber-housing-2ru-96xmpo8,   ports: { front: "fc1/{1-4}", rear: "rc1/{1-4}" } }',
-      '  t1:  { role: leaf,        count: 2, device_type: switch-32x400g-qsfpdd,       ports: { down:  { ports: "p{1-4}", optic: qsfpdd-400g-dr4 }, up: { ports: "p{5-8}", optic: qsfpdd-400g-dr4 } } }',
-      '  fh1: { role: patch-panel, count: 2, device_type: fiber-housing-2ru-96xmpo8,   ports: { front: "fc1/{1-4}", rear: "rc1/{1-4}" } }',
-      '  t2:  { role: spine,       count: 2, device_type: switch-32x400g-qsfpdd,       ports: { down:  { ports: "p{1-4}", optic: qsfpdd-400g-dr4 } } }',
+      '  t0:  { role: tor,         count: 2, device_type: sw-qsfpdd-32,       ports: { up:    { ports: "p{1-4}", optic: qsfpdd-400g-dr4 } } }',
+      '  fh0: { role: patch-panel, count: 2, device_type: fh-mpo8,   ports: { front: "fc1/{1-4}", rear: "rc1/{1-4}" } }',
+      '  t1:  { role: leaf,        count: 2, device_type: sw-qsfpdd-32,       ports: { down:  { ports: "p{1-4}", optic: qsfpdd-400g-dr4 }, up: { ports: "p{5-8}", optic: qsfpdd-400g-dr4 } } }',
+      '  fh1: { role: patch-panel, count: 2, device_type: fh-mpo8,   ports: { front: "fc1/{1-4}", rear: "rc1/{1-4}" } }',
+      '  t2:  { role: spine,       count: 2, device_type: sw-qsfpdd-32,       ports: { down:  { ports: "p{1-4}", optic: qsfpdd-400g-dr4 } } }',
       'topo:',
       '  - { name: t0-fh0, from: { group: t0,  ports: up },   to: { group: fh0, ports: front }, pattern: { type: round-robin, per_pair: 4 }, cable: mpo8-smf }',
       '  - { name: fh0-t1, from: { group: fh0, ports: rear }, to: { group: t1,  ports: down },  pattern: { type: mesh,        per_pair: 2 }, cable: mpo8-smf }',
@@ -4500,7 +4561,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
     });
     expect(bridgedRes.layout.assignments).toHaveLength(6);
     expect(bridgedRes.warnings).toHaveLength(1);
-    expect(bridgedRes.warnings[0]).toContain('has only 1 "switch-32x400g-qsfpdd" slot(s)');
+    expect(bridgedRes.warnings[0]).toContain('has only 1 "sw-qsfpdd-32" slot(s)');
 
     // 3. Multi-slot multi-device rack design (`4x switch + 4x fiber-housing`) across podded Tier 0 (`16`) + Spine Tier 1 (`8`):
     //    separates `(t0 + fh0)` (`4` racks) and `(t1 + fh1)` (`2` racks) = `6` racks with `0` spare devices (instead of `8` mixed racks),
@@ -4508,9 +4569,9 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const quadSwitchRack: RackDesign = {
       ...newDesign('acme-quad-switch-rack', 'Acme Quad Switch Rack', 'network-48ru-600-sidepods', 'QSR'),
       placements: [
-        ...makePlacements('switch-32x400g-qsfpdd', [40, 38, 36, 34], 'sw'),
-        ...makePlacements('fiber-housing-2ru-96xmpo8', [20, 17, 14, 11], 'fh'),
-        ...makePlacements('switch-64x800g-osfp', [1], 'oob'),
+        ...makePlacements('sw-qsfpdd-32', [40, 38, 36, 34], 'sw'),
+        ...makePlacements('fh-mpo8', [20, 17, 14, 11], 'fh'),
+        ...makePlacements('sw-osfp-64', [1], 'oob'),
       ],
     };
     const quadDesigns = [quadSwitchRack];
@@ -4522,24 +4583,24 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  t0:',
       '    role: tor',
       '    count: 16',
-      '    device_type: switch-32x400g-qsfpdd',
+      '    device_type: sw-qsfpdd-32',
       '    partitions: [ { key: su, count: 2 } ]',
       '    ports: { up: { ports: "p{1-16}", optic: qsfpdd-400g-dr4 } }',
       '  fh0:',
       '    role: patch-panel',
       '    count: 16',
-      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    device_type: fh-mpo8',
       '    partitions: [ { key: su, count: 2 } ]',
       '    ports: { front: "fc1/{1-16}", rear: "rc1/{1-16}" }',
       '  t1:',
       '    role: spine',
       '    count: 8',
-      '    device_type: switch-32x400g-qsfpdd',
+      '    device_type: sw-qsfpdd-32',
       '    ports: { down: { ports: "p{1-32}", optic: qsfpdd-400g-dr4 } }',
       '  fh1:',
       '    role: patch-panel',
       '    count: 8',
-      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    device_type: fh-mpo8',
       '    ports: { front: "fc1/{1-24},fc2/{1-8}", rear: "rc1/{1-24},rc2/{1-8}" }',
       'topo:',
       '  - { name: t0-fh0,  from: { group: t0,  key: "${su}", ports: up },   to: { group: fh0, key: "${su}", ports: front }, pattern: { type: round-robin, per_pair: 16 }, cable: mpo8-smf }',
