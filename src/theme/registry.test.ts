@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { THEMES, resolveTheme } from '../registry';
-import { themeToCssVars } from '../css-vars';
-import { contrastRatio } from '../color';
+import { THEMES, resolveTheme } from './registry';
+import { themeToCssVars } from './css-vars';
+import { contrastRatio } from './color';
 
 const HEX = /^#[0-9A-Fa-f]{6}$/;
 
@@ -15,7 +15,10 @@ describe('themes', () => {
     }
   });
   it('all themes expose the same variable names', () => {
-    const keys = (id: string) => Object.keys(themeToCssVars(resolveTheme(id, 'light'))).filter((k) => !k.startsWith('--palette-')).sort();
+    const keys = (id: string) =>
+      Object.keys(themeToCssVars(resolveTheme(id, 'light')))
+        .filter((k) => !k.startsWith('--palette-'))
+        .sort();
     for (const t of THEMES) expect(keys(t.id)).toEqual(keys('light'));
   });
   it('text on accent, panel text and focused tab text reach 4.5:1', () => {
