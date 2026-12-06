@@ -5,6 +5,7 @@ import { migrateRack } from '../project/migrate';
 import { normalizeProject } from '../project/serializer';
 import {
   equalSideSlots,
+  footprintTiles,
   isInternal,
   nextFreeSideSlot,
   normalizeSideElement,
@@ -160,5 +161,34 @@ describe('side elements and explicit unit-range slots', () => {
     expect(placementProblem(lib, design, panel, { kind: 'side', elementId: 'sidepod-l', slot: 3 })).toMatch(
       /overlaps slot 4/,
     );
+  });
+
+  it('computes half-tile footprint from body plus outside side elements while ignoring internal PDU bays', () => {
+    const el = (kind: 'sidepod' | 'pdu-bay', widthMm: number) => ({
+      id: kind,
+      name: kind,
+      side: 'left' as const,
+      widthMm,
+      depthMm: 1200,
+      slots: [{ position: 1, units: 48 }],
+      weightKg: 0,
+      faces: 'both' as const,
+      inside: kind === 'pdu-bay',
+    });
+    expect(
+      footprintTiles({
+        widthMm: 600,
+        depthMm: 1200,
+        sideElements: [el('pdu-bay', 100), el('sidepod', 300), el('sidepod', 300)],
+      }),
+    ).toEqual({ wide: 2, deep: 2 });
+    expect(footprintTiles({ widthMm: 750, depthMm: 1068, sideElements: [] })).toEqual({ wide: 1.5, deep: 2 });
+    expect(
+      footprintTiles({
+        widthMm: 600,
+        depthMm: 1200,
+        sideElements: [el('sidepod', 302), el('sidepod', 302)],
+      }).wide,
+    ).toBe(2.5);
   });
 });

@@ -338,7 +338,6 @@ describe('RackElevation click jitter and no-op mount drag', () => {
       y: unitTopY(geoRear, rack, 1) + geoRear.unitPx / 2,
     };
 
-    // Clear selection, then click SW1 on front with 1px jitter -> selects without mutating.
     act(() => {
       getSvg().querySelector('rect')!.dispatch('pointerdown', { bubbles: true, button: 0 });
     });
@@ -383,7 +382,6 @@ describe('RackElevation click jitter and no-op mount drag', () => {
       face: 'front',
     });
 
-    // Click dashed rear ghost with 1-4px jitter -> does not flip Face to rear.
     const rearPt = elevationPointToClient(getSvg(), rearUnit1Svg.x, rearUnit1Svg.y);
     for (const [jx, jy] of [
       [1, 0],
@@ -425,7 +423,6 @@ describe('RackElevation click jitter and no-op mount drag', () => {
     expect(getFaceSelectValue()).toBe('front');
     expect(getSw1DashArrayPairs()).toEqual([null, '4 2']);
 
-    // Drag out to RU 8 (shows preview) and release back on RU 1 front -> clean no-op.
     const frontUnit8Pt = elevationPointToClient(
       getSvg(),
       frontUnit1Svg.x,
@@ -471,7 +468,6 @@ describe('RackElevation click jitter and no-op mount drag', () => {
     expect(isDirty()).toBe(false);
     expect(getState().past).toHaveLength(baselinePastLen);
 
-    // Clamped no-op Bottom unit input (0 -> 1) preserves state and undo history.
     const bottomUnitInput = container
       .queryAll(
         (el) => el.tagName === 'LABEL' && el.closest('.inspector-inner') !== null && el.textContent.startsWith('Bottom unit'),
@@ -484,7 +480,6 @@ describe('RackElevation click jitter and no-op mount drag', () => {
     expect(isDirty()).toBe(false);
     expect(getState().past).toHaveLength(baselinePastLen);
 
-    // pointercancel mid-drag aborts cleanly.
     act(() => {
       getSw1Groups()[0]!.dispatch('pointerdown', {
         bubbles: true,
@@ -506,7 +501,6 @@ describe('RackElevation click jitter and no-op mount drag', () => {
     expect(isDirty()).toBe(false);
     expect(getState().past).toHaveLength(baselinePastLen);
 
-    // Intentional drag to RU 8 front commits 1 undo step; undo restores saved snapshot.
     act(() => {
       getSw1Groups()[0]!.dispatch('pointerdown', {
         bubbles: true,
@@ -542,7 +536,6 @@ describe('RackElevation click jitter and no-op mount drag', () => {
     expect(getState().project).toBe(savedSnapshot);
     expect(isDirty()).toBe(false);
 
-    // Intentional cross-panel drag from front to rear at RU 4 flips Face to rear.
     const rearUnit4Pt = elevationPointToClient(
       getSvg(),
       rearUnit1Svg.x,
@@ -579,7 +572,6 @@ describe('RackElevation click jitter and no-op mount drag', () => {
     expect(getFaceSelectValue()).toBe('rear');
     expect(getSw1DashArrayPairs()).toEqual(['4 2', null]);
 
-    // Side-mounted 0U PDU: same-bay drag is a clean no-op; opposite-bay drag moves cleanly.
     const pduItem = container.queryAll(
       (el) => el.classList.contains('palette-item') && el.textContent.includes(testPdu.name),
     )[0]!;

@@ -1634,4 +1634,144 @@ describe('TraceView and interactive tracing', () => {
     expect(exportedBadgeX - 0.75).toBeGreaterThanOrEqual(TRACE_BOX_MIN_XY);
     expect(errSpy).not.toHaveBeenCalled();
   });
+
+  it('renders SVG polylines per cable type, updates relabeled rack titles, and renders dual-receptacle trace totals', () => {
+    const sw400 = device({
+      id: 'sw-400',
+      category: 'switch',
+      ports: [portGroup({ id: 'qsfpdd', formFactor: 'QSFP-DD', count: 4, speedGbps: 400, lanes: 8 })],
+    });
+    const sw800 = device({
+      id: 'sw-800',
+      category: 'switch',
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8, breakoutModes: ['2x400G'] })],
+    });
+    const fh = device({
+      id: 'fh-mmc',
+      category: 'patch-panel',
+      ports: [
+        portGroup({
+          id: 'fm1',
+          label: 'FM1',
+          formFactor: 'MMC-16',
+          count: 4,
+          speedGbps: 0,
+          lanes: 16,
+          cableGender: 'male',
+          passThrough: { rearId: 'rm1', rearLabel: 'RM1', rearCableGender: 'female' },
+        }),
+      ],
+    });
+    const frame = rackFrame({ id: 'net-42', units: 42 });
+    const lib = library({ devices: [sw400, sw800, fh], racks: [frame] });
+
+    const d1 = rackDesign({
+      id: 'd1',
+      name: 'd1',
+      templateId: frame.id,
+      placements: [
+        { ...newPlacement('sw', sw400.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }), portSettings: { 'qsfpdd/1': { reach: 'DR4' } } },
+        newPlacement('sw2', sw400.id, 'SW2', { kind: 'rack', position: 3, face: 'front' }),
+        newPlacement('fh', fh.id, 'FH1', { kind: 'rack', position: 40, face: 'front' }),
+      ],
+      crossRack: [{ placementId: 'fh', portRef: 'rm1/1', connector: 1 }],
+      cables: [
+        { id: 'c1', from: [{ placementId: 'fh', portRef: 'fm1/1', connector: 1 }], to: [{ placementId: 'sw', portRef: 'qsfpdd/1', connector: 1 }], route: 'left', mediaId: 'mmc16-to-mpo8-smf', quantity: 1 },
+        { id: 'c2', from: [{ placementId: 'sw', portRef: 'qsfpdd/2' }], to: [{ placementId: 'sw2', portRef: 'qsfpdd/2' }], route: 'left', mediaId: 'dac-400g-qsfpdd', quantity: 1 },
+      ],
+    });
+    const d3 = rackDesign({
+      id: 'd3',
+      name: 'd3',
+      templateId: frame.id,
+      placements: [
+        { ...newPlacement('sw', sw400.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }), portSettings: { 'qsfpdd/1': { reach: 'DR4' } } },
+        newPlacement('fh', fh.id, 'FH1', { kind: 'rack', position: 40, face: 'front' }),
+      ],
+      crossRack: [{ placementId: 'fh', portRef: 'rm1/1', connector: 1 }],
+      cables: [
+        { id: 'c1', from: [{ placementId: 'fh', portRef: 'fm1/1', connector: 1 }], to: [{ placementId: 'sw', portRef: 'qsfpdd/1', connector: 1 }], route: 'left', mediaId: 'mmc16-to-mpo8-smf', quantity: 1 },
+      ],
+    });
+    const designs: DesignLookup = (id) => (id === 'd1' ? d1 : id === 'd3' ? d3 : undefined);
+    const layout = {
+      id: 'l',
+      assignments: [
+        { id: 'r1', rowId: 'x', startTile: 0, designId: 'd1', label: 'R1' },
+        { id: 'r3', rowId: 'x', startTile: 2, designId: 'd3', label: 'R3' },
+      ],
+      crossCables: [{ id: 'xc', mediaId: 'mmc-smf', from: [{ assignmentId: 'r1', placementId: 'fh', portRef: 'rm1/1', connector: 1 }], to: [{ assignmentId: 'r3', placementId: 'fh', portRef: 'rm1/1', connector: 1 }] }],
+    } as unknown as DcLayout;
+
+    const r = traceTopology(lib, designs, layout, { assignmentId: 'r1' });
+    const trace: TopoTrace = { id: 't', name: 'R1 → all', layoutId: 'l', a: { assignmentId: 'r1' }, ...r };
+    const d = traceDrawing(lib, designs, layout, trace);
+    const svg = renderToStaticMarkup(<TraceView lib={lib} designs={designs} layout={layout} trace={trace} />);
+    expect(svg.match(/<polyline/g)!.length).toBe(d.edges.length * 3);
+    const dacEdge = d.edges.find((e) => e.mediaId === 'dac-400g-qsfpdd')!;
+    expect(svg).toContain(`1 × ${dacEdge.media}`);
+
+    const layoutWithoutTrunk = {
+      ...layout,
+      assignments: layout.assignments.map((a) => (a.id === 'r1' ? { ...a, label: 'Core-01' } : a)),
+      crossCables: [],
+    } as unknown as DcLayout;
+    const svgAfterRelabel = renderToStaticMarkup(<TraceView lib={lib} designs={designs} layout={layoutWithoutTrunk} trace={trace} />);
+    expect(svgAfterRelabel).toContain('Core-01 → all ·');
+    expect(svgAfterRelabel).not.toContain('R1 → all ·');
+
+    const spine = rackDesign({
+      id: 'spine-rack',
+      name: 'Spine Rack',
+      templateId: frame.id,
+      placements: [
+        { ...newPlacement('sw1', sw800.id, 'SW1', { kind: 'rack', position: 40, face: 'front' }), groupSettings: { osfp: { mode: '2x400G', reach: '2xDR4' } } },
+        { ...newPlacement('sw2', sw800.id, 'SW2', { kind: 'rack', position: 38, face: 'front' }), groupSettings: { osfp: { mode: '2x400G', reach: '2xDR4' } } },
+      ],
+    });
+    const inRackPlan = planCable(
+      lib,
+      spine,
+      [{ placementId: 'sw1', portRef: 'osfp/1', connector: 1 }, { placementId: 'sw1', portRef: 'osfp/1', connector: 2 }],
+      [{ placementId: 'sw2', portRef: 'osfp/1', connector: 1 }, { placementId: 'sw2', portRef: 'osfp/1', connector: 2 }],
+      'mpo8-smf',
+      'left',
+    );
+    inRackPlan.runs.forEach((run, idx) => spine.cables.push({ id: `ir-${idx + 1}`, ...run }));
+    spine.crossRack = toggleCrossRack(
+      spine,
+      [{ placementId: 'sw1', portRef: 'osfp/2', connector: 1 }, { placementId: 'sw1', portRef: 'osfp/2', connector: 2 }],
+      lib,
+    ).crossRack;
+
+    const row = addRowAfter(newLayout('dc-spine', 'DC Spine'));
+    const baseSpineLayout: DcLayout = {
+      ...row.layout,
+      assignments: [
+        { id: 'r1', rowId: row.id!, startTile: 0, designId: 'spine-rack', label: 'Row1-01' },
+        { id: 'r2', rowId: row.id!, startTile: 1, designId: 'spine-rack', label: 'Row1-02' },
+      ],
+    };
+    const spineLookup: DesignLookup = (id) => (id === 'spine-rack' ? spine : undefined);
+    const xPlan = planCrossCables(
+      lib,
+      spineLookup,
+      baseSpineLayout,
+      [{ assignmentId: 'r1', placementId: 'sw1', portRef: 'osfp/2', connector: 1 }, { assignmentId: 'r1', placementId: 'sw1', portRef: 'osfp/2', connector: 2 }],
+      [{ assignmentId: 'r2', placementId: 'sw1', portRef: 'osfp/2', connector: 1 }, { assignmentId: 'r2', placementId: 'sw1', portRef: 'osfp/2', connector: 2 }],
+      'mpo8-smf',
+    );
+    const spineLayout: DcLayout = {
+      ...baseSpineLayout,
+      crossCables: xPlan.cables.map((c, idx) => ({ id: `xc-${idx + 1}`, ...c })),
+    };
+    const full = traceTopology(lib, spineLookup, spineLayout, { assignmentId: 'r1' });
+    const spineTrace: TopoTrace = { id: 'trace-spine', name: 'Row1-01 → all', layoutId: spineLayout.id, a: { assignmentId: 'r1' }, ...full };
+    const dualSvg = renderToStaticMarkup(
+      <TraceView lib={lib} designs={spineLookup} layout={spineLayout} trace={spineTrace} initialCollapsed={new Set()} />,
+    );
+    expect(dualSvg).toContain('Row1-01 → all · 4 devices · 6 cables · 6 ports');
+    expect(dualSvg).toContain('2 × MPO-8F to MPO-8F SMF patch (8F, Type B) · 2 ports · cross-rack');
+    expect(dualSvg).toContain('2 × MPO-8F to MPO-8F SMF patch (8F, Type B) · 2 ports<');
+  });
 });

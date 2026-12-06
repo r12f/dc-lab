@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { coerce, formatValue, normalizePropertyDef, parseChoices, valueOf } from './properties';
+import { coerce, formatValue, nextPropertyName, normalizePropertyDef, parseChoices, valueOf } from './properties';
 import type { PropertyDef } from './types';
 
 describe('custom property definitions and value coercion', () => {
@@ -47,5 +47,15 @@ describe('custom property definitions and value coercion', () => {
     const normalized = normalizePropertyDef(selectDef);
     expect(normalized.defaultValue).toBeUndefined();
     expect(normalized.unit).toBeUndefined();
+  });
+});
+
+describe('nextPropertyName', () => {
+  it('allocates Property N names without colliding across deletions, renames, whitespace, or case differences', () => {
+    expect(nextPropertyName([])).toBe('Property 1');
+    expect(nextPropertyName([{ name: 'Property 1' }])).toBe('Property 2');
+    expect(nextPropertyName([{ name: 'Property 2' }])).toBe('Property 3');
+    expect(nextPropertyName([{ name: '  property 2  ' }, { name: 'Property 3' }])).toBe('Property 4');
+    expect(nextPropertyName([{ name: 'Zone' }])).toBe('Property 2');
   });
 });

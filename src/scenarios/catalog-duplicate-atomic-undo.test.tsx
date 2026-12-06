@@ -113,7 +113,6 @@ describe('Atomic catalog item Duplicate + Undo/Redo across Devices, Optics & Cab
           el.queryAll((s) => s.classList.contains('sidebar-item-name') && s.textContent === name).length > 0,
       ).length > 0;
 
-    // A. Devices: project switch with Generic custom property + 2 vendor SKUs
     const swCopyName = `${sw.name} (copy)`;
     const swCopyId = `${sw.id}-copy`;
 
@@ -174,7 +173,6 @@ describe('Atomic catalog item Duplicate + Undo/Redo across Devices, Optics & Cab
       ['VendorB', 'SKU-SW-B', 'AT-SW-B'],
     ]);
 
-    // B. Optics & Cables: optic (Duplicate) and cable (Duplicate to edit)
     const optic = BUILTIN_CATALOG.optics[0]!;
     const opticCopyId = `${optic.id}-copy`;
     const opticCopyName = `${optic.name} (copy)`;
@@ -272,7 +270,6 @@ describe('Atomic catalog item Duplicate + Undo/Redo across Devices, Optics & Cab
     expect(getState().project.variants.filter((v) => v.itemId === cableCopyId)).toHaveLength(3);
     expect(getState().selected.optics).toBe(`cable:${cableCopyId}`);
 
-    // C. Racks: built-in rack frame with Generic custom property + 2 SKUs
     const rack = BUILTIN_CATALOG.racks[0]!;
     const rackCopyId = `${rack.id}-copy`;
     const rackCopyName = `${rack.name} (copy)`;

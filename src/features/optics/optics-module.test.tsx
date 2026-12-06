@@ -1,6 +1,8 @@
+import { act } from 'react';
 import { describe, expect, it } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
-import { genericVariantId } from '../../domain/items/types';
+import { genericVariantId, type ItemVariant } from '../../domain/items/types';
+import { CABLE_SCHEMA, OPTIC_SCHEMA, type CableMedia, type OpticDefinition } from '../../domain/optics/types';
 import { project } from '../../test/builders';
 import { renderModule } from '../../test/ui';
 import { toItemKey } from '../items/item-key';
@@ -49,5 +51,78 @@ describe('OpticsModule sidebar direct-attach cable grouping', () => {
     });
 
     expect(view.container.querySelector('button[aria-label="Duplicate"]')!.disabled).toBe(true);
+  });
+
+  it('renders overridden power on optic and active cable canvas drawings while keeping inherited placeholders at base specs', async () => {
+    const optic: OpticDefinition = {
+      schema: OPTIC_SCHEMA,
+      id: 'acme-800g-dr8',
+      name: 'Acme 800G OSFP DR8',
+      formFactor: 'OSFP',
+      reach: 'DR8',
+      reachM: 500,
+      speedGbps: 800,
+      packaging: 'module',
+      fiberConnector: 'MPO-12',
+      powerW: 14,
+    };
+    const cable: CableMedia = {
+      schema: CABLE_SCHEMA,
+      id: 'acme-aec-800g',
+      name: 'Acme 800G OSFP AEC',
+      type: 'aec',
+      speedGbps: 800,
+      powerWPerEnd: 3.5,
+      maxLengthM: 5,
+      color: '#0ea5e9',
+      mapping: 'straight',
+      ends: { a: { count: 1, connector: 'OSFP' }, b: { count: 1, connector: 'OSFP' } },
+    };
+    const opticSku: ItemVariant = {
+      id: 'acme-opt-100',
+      name: 'Acme OPT-100',
+      target: 'optic',
+      itemId: optic.id,
+      vendor: 'Acme',
+      model: 'OPT-100',
+      properties: {},
+      specs: { typicalW: 20 },
+    };
+    const cableSku: ItemVariant = {
+      id: 'acme-aec-100',
+      name: 'Acme AEC-100',
+      target: 'cable',
+      itemId: cable.id,
+      vendor: 'Acme',
+      model: 'AEC-100',
+      properties: {},
+      specs: { typicalW: 5 },
+    };
+
+    const view = await renderModule(<OpticsModule />, {
+      project: project({ optics: [optic], cableMedia: [cable], variants: [opticSku, cableSku] }),
+      tab: 'optics',
+      selected: { optics: toOpticCatalogKey({ catalog: 'optic', id: optic.id }) },
+    });
+
+    expect(view.container.textContent).toContain('Pluggable module · 14 W · 500 m');
+
+    act(() => {
+      view.getState().select('optics', toItemKey(opticSku.id));
+    });
+    expect(view.container.textContent).toContain('Pluggable module · 20 W · 500 m');
+    expect(view.container.textContent).not.toContain('Pluggable module · 14 W · 500 m');
+    expect(view.container.queryAll((el) => el.tagName === 'INPUT').map((el) => el.getAttribute('placeholder'))).toContain(
+      '14 (item type)',
+    );
+
+    act(() => {
+      view.getState().select('optics', toItemKey(cableSku.id));
+    });
+    expect(view.container.textContent).toContain('5 W per end');
+    expect(view.container.textContent).not.toContain('3.5 W per end');
+    expect(view.container.queryAll((el) => el.tagName === 'INPUT').map((el) => el.getAttribute('placeholder'))).toContain(
+      '3.5 (item type)',
+    );
   });
 });

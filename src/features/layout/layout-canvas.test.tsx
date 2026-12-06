@@ -1,8 +1,16 @@
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
-import { newAisle, newLayout, newRow, newTray, withColo } from '../../domain/layout/factory';
-import type { ViewRotation } from '../../domain/layout/types';
-import { library } from '../../test/builders';
+import { describe, expect, it, vi } from 'vitest';
+import { toggleCrossRack } from '../../domain/design/cross-rack';
+import { newPlacement } from '../../domain/design/placement';
+import { assignTiles } from '../../domain/layout/assign';
+import { planCrossCables } from '../../domain/layout/cross-cables';
+import { addDoor } from '../../domain/layout/doors';
+import { newAisle, newFacility, newFloatingTray, newLayout, newRow, newTray, withColo } from '../../domain/layout/factory';
+import { resizeRoom } from '../../domain/layout/geometry';
+import { addAisleAfter, addRowAfter, addTrayOver } from '../../domain/layout/insert';
+import type { DcLayout, ViewRotation } from '../../domain/layout/types';
+import { device, library, portGroup, rackDesign, rackFrame } from '../../test/builders';
+import { paint } from '../../theme/paint';
 import { LayoutCanvas } from './layout-canvas';
 import type { LayoutEditor } from './use-layout-editor';
 
@@ -109,6 +117,153 @@ describe('LayoutCanvas rotated resize and tray cursors', () => {
       expect(handleCursors).toEqual(['ns-resize', 'ew-resize']);
       expect(html).toMatch(/style="cursor:move"[^>]*>.*?data tray \(overhead\)/);
       expect(html).toMatch(/style="cursor:ew-resize"[^>]*>.*?data tray \(floating\)/);
+    }
+  });
+
+  it('highlights an out-of-room rack area border in danger paint after shrinking the room', () => {
+    const lib = library();
+    const withDoor = addDoor(newLayout('l1', 'Hall 1')).layout;
+    const base = withColo(withDoor, {
+      rows: [newRow('r1', 'Row 1'), newRow('r2', 'Row 2')],
+      aisles: [newAisle('a1')],
+      sequence: ['r1', 'a1', 'r2'],
+      facilities: [{ ...newFacility('pdu-1', 'pdu', 9500, 400, 'PDU 1') }],
+      trays: [newFloatingTray('ft-1', 'r1', 'r2', 14800)],
+    });
+    const shrunk = resizeRoom(base, { widthMm: 5000, depthMm: 10000 });
+    const svgHtml = renderToStaticMarkup(
+      <LayoutCanvas lib={lib} designs={() => undefined} layout={shrunk} editor={noopEditor} onSelect={() => {}} />,
+    );
+    expect(svgHtml).toContain(`stroke="${paint.danger}"`);
+  });
+
+  it('marks invalid imported racks with data-rack-problem and renders (unnamed row) for blank row names', () => {
+    const sw = device({ id: 'sw-1', category: 'switch' });
+    const frame = rackFrame({ id: 'net-42', units: 42 });
+    const lib = library({ devices: [sw], racks: [frame] });
+    const leaf = rackDesign({ id: 'leaf', name: 'Leaf Rack', templateId: frame.id, abbr: 'LF' });
+    const designs = (id: string) => (id === 'leaf' ? leaf : undefined);
+
+    const importedLayout: DcLayout = {
+      ...withColo(newLayout('dc-imp', 'Imported Hall'), {
+        rows: [newRow('r1', 'Row 1'), newRow('r2', 'Row 1'), newRow('r3', '')],
+        sequence: ['r1', 'r2', 'r3'],
+      }),
+      assignments: [
+        { id: 'a1', rowId: 'r1', startTile: 0, designId: 'leaf', label: '' },
+        { id: 'a2', rowId: 'r1', startTile: 1, designId: 'leaf', label: 'TOR-01' },
+        { id: 'a3', rowId: 'r2', startTile: 0, designId: 'leaf', label: 'TOR-01' },
+      ],
+    };
+
+    const canvasHtml = renderToStaticMarkup(
+      <LayoutCanvas lib={lib} designs={designs} layout={importedLayout} editor={noopEditor} onSelect={() => {}} />,
+    );
+    expect([...canvasHtml.matchAll(/data-rack-problem="true"/g)]).toHaveLength(3);
+    expect(canvasHtml).toContain('(unnamed row)');
+  });
+
+  it('draws a 5-point cross-rack trace polyline over a wide pod aisle tray', () => {
+    const sw = device({
+      id: 'sw-osfp',
+      category: 'switch',
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8 })],
+    });
+    const frame = rackFrame({ id: 'net-42', units: 42 });
+    const lib = library({ devices: [sw], racks: [frame] });
+    const design = rackDesign({
+      id: 'switch-rack',
+      name: 'Switch Rack',
+      templateId: frame.id,
+      abbr: 'SW',
+      placements: [
+        {
+          ...newPlacement('sw1', sw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+          groupSettings: { osfp: { reach: 'AOC' } },
+        },
+      ],
+    });
+    design.crossRack = toggleCrossRack(design, [{ placementId: 'sw1', portRef: 'osfp/1' }], lib).crossRack;
+    const designs = (id: string) => (id === design.id ? design : undefined);
+
+    let l: DcLayout = withColo(newLayout('pod-hall', 'Pod Hall'), {
+      room: { widthMm: 10000, depthMm: 10000 },
+      whitespace: { x: 3000, y: 2000, widthMm: 6000, depthMm: 6000 },
+    });
+    const r1 = addRowAfter(l);
+    l = r1.layout;
+    const a1 = addAisleAfter(l, r1.id, false);
+    l = a1.layout;
+    l = addTrayOver(l, a1.id).layout;
+    const r2 = addRowAfter(l, a1.id);
+    l = r2.layout;
+    const x1 = addAisleAfter(l, r2.id, true);
+    l = x1.layout;
+    l = addTrayOver(l, x1.id).layout;
+    const r3 = addRowAfter(l, x1.id);
+    l = r3.layout;
+    l = withColo(l, {
+      rows: l.colos[0]!.rows.map((r) => ({ ...r, tileCount: 3 })),
+      aisles: l.colos[0]!.aisles.map((a) => (a.id === a1.id ? { ...a, widthMm: 2400 } : a)),
+    });
+    l = assignTiles(
+      lib,
+      designs,
+      l,
+      [
+        { rowId: r2.id, tile: 0 },
+        { rowId: r3.id, tile: 0 },
+      ],
+      design.id,
+    ).layout;
+    const row2Rack = l.assignments.find((a) => a.rowId === r2.id)!;
+    const row3Rack = l.assignments.find((a) => a.rowId === r3.id)!;
+    const planned = planCrossCables(
+      lib,
+      designs,
+      l,
+      [{ assignmentId: row2Rack.id, placementId: 'sw1', portRef: 'osfp/1' }],
+      [{ assignmentId: row3Rack.id, placementId: 'sw1', portRef: 'osfp/1' }],
+      'aoc-800g',
+    );
+    l = { ...l, crossCables: [{ id: 'xc-1', ...planned.cables[0]! }] };
+
+    const canvasSvg = renderToStaticMarkup(
+      <LayoutCanvas lib={lib} designs={designs} layout={l} editor={noopEditor} onSelect={() => {}} />,
+    );
+    expect(canvasSvg).toContain('points="6600,2300 5400,2300 5400,4700 3600,4700 3600,5600"');
+  });
+
+  it('renders A/B and B-only crossSides badges without React duplicate-key warnings', () => {
+    const frame = rackFrame({ id: 'net-42', units: 42 });
+    const lib = library({ racks: [frame] });
+    const design = rackDesign({ id: 'tor-rack', name: 'Tor Rack', templateId: frame.id });
+    const lookup = (id: string) => (id === 'tor-rack' ? design : undefined);
+    const baseRow = addRowAfter(newLayout('dc-1', 'DC 1'));
+    const dcLayout: DcLayout = {
+      ...baseRow.layout,
+      assignments: [
+        { id: 'r', rowId: baseRow.id!, startTile: 0, designId: 'tor-rack', label: 'Row1-01' },
+        { id: 'r2', rowId: baseRow.id!, startTile: 1, designId: 'tor-rack', label: 'Row1-02' },
+      ],
+    };
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const sameRackSvg = renderToStaticMarkup(
+        <LayoutCanvas lib={lib} designs={lookup} layout={dcLayout} editor={noopEditor} onSelect={() => {}} crossSides={['r', 'r']} />,
+      );
+      expect(errSpy).not.toHaveBeenCalled();
+      expect(sameRackSvg).toContain('>A/B<');
+
+      const bOnlySvg = renderToStaticMarkup(
+        <LayoutCanvas lib={lib} designs={lookup} layout={dcLayout} editor={noopEditor} onSelect={() => {}} crossSides={[undefined, 'r2']} />,
+      );
+      expect(errSpy).not.toHaveBeenCalled();
+      expect(bOnlySvg).toContain('>B<');
+      expect(bOnlySvg).not.toContain('>A<');
+    } finally {
+      errSpy.mockRestore();
     }
   });
 });
