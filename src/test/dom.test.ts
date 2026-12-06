@@ -74,6 +74,19 @@ describe('fake DOM kit', () => {
     input.setSelectionRange(2, 5);
     expect(input.selectionStart).toBe(2);
     expect(input.selectionEnd).toBe(5);
+    input.value = 'abcdef';
+    expect(input.selectionStart).toBe(6);
+    expect(input.selectionEnd).toBe(6);
+
+    const textarea = doc.createElement('textarea');
+    textarea.value = 'hello world';
+    textarea.setSelectionRange(5, 5);
+    textarea.value = 'hello world';
+    expect(textarea.selectionStart).toBe(5);
+    expect(textarea.selectionEnd).toBe(5);
+    textarea.value = 'hello world!';
+    expect(textarea.selectionStart).toBe(12);
+    expect(textarea.selectionEnd).toBe(12);
 
     let clicks = 0;
     const btn = doc.createElement('button');
