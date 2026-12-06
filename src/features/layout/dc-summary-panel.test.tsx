@@ -304,6 +304,57 @@ describe('DcSummaryPanel', () => {
     expect(html).toContain('1 / 10');
   });
 
+  it('uses the raised vendor SKU Typical W demand floor in PDU feed and cooling load warnings', () => {
+    const sw = device({ id: 'edge-sw', name: 'Acme Edge Switch', power: { typicalW: 300, maxW: 500 } });
+    const frame = rackFrame({ id: 'rack-700', name: 'Acme 700W Rack', maxPowerW: 700 });
+    const lib = library({
+      devices: [sw],
+      racks: [frame],
+      variants: [
+        {
+          id: 'acme-sku-100',
+          name: 'Acme SKU-100',
+          target: 'device',
+          itemId: sw.id,
+          vendor: 'Acme',
+          model: 'SKU-100',
+          properties: {},
+          specs: { typicalW: 900 },
+        },
+      ],
+    });
+    const design = rackDesign({
+      id: 'edge-rack',
+      name: 'Edge Rack',
+      templateId: frame.id,
+      abbr: 'EDG',
+      placements: [newPlacement('sw1', sw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' })],
+      bomItems: { [sw.id]: 'acme-sku-100' },
+    });
+    const stepAisle = addAisleAfter(newLayout('dc-1', 'DC 1'));
+    const hotAisleId = stepAisle.id!;
+    const stepRow = addRowAfter(stepAisle.layout, hotAisleId);
+    const rowId = stepRow.id!;
+    const dcLayout: DcLayout = {
+      ...withColo(stepRow.layout, {
+        aisles: stepRow.layout.colos[0]!.aisles.map((a) => (a.id === hotAisleId ? { ...a, kind: 'hot' as const } : a)),
+        rows: stepRow.layout.colos[0]!.rows.map((r) => (r.id === rowId ? { ...r, frontFacing: 'east' as const, tileCount: 10 } : r)),
+        facilities: [
+          { ...newFacility('pdu-1', 'pdu', 0, 0, 'PDU 1'), capacityKw: 0.7, rowIds: [rowId] },
+          { ...newFacility('cooling-1', 'cooling', 2000, 0, 'Cooling 1'), capacityKw: 0.7, aisleIds: [hotAisleId] },
+        ],
+      }),
+      assignments: [{ id: 'a1', rowId, startTile: 0, designId: design.id, label: 'EDG1' }],
+    };
+
+    const html = renderToStaticMarkup(
+      <DcSummaryPanel lib={lib} designs={(id) => (id === design.id ? design : undefined)} layout={dcLayout} />,
+    );
+    expect(html).toContain('0.9 kW / 1 PDU');
+    expect(html).toContain('PDU 1: feeds 0.9 kW but max is 0.7 kW');
+    expect(html).toContain('Cooling 1: cools 0.9 kW but max is 0.7 kW');
+  });
+
   it('lists out-of-bounds rack warnings in DC totals when Row Tiles is reduced', () => {
     const sw = device({ id: 'sw-1', category: 'switch' });
     const frame = rackFrame({ id: 'net-42', units: 42 });

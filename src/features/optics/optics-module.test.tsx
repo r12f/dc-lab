@@ -1,6 +1,7 @@
 import { act } from 'react';
 import { describe, expect, it } from 'vitest';
-import type { ItemVariant } from '../../domain/items/types';
+import { BUILTIN_CATALOG } from '../../catalog';
+import { genericVariantId, type ItemVariant } from '../../domain/items/types';
 import { CABLE_SCHEMA, OPTIC_SCHEMA, type CableMedia, type OpticDefinition } from '../../domain/optics/types';
 import { project } from '../../test/builders';
 import { renderModule } from '../../test/ui';
@@ -39,6 +40,17 @@ describe('OpticsModule sidebar direct-attach cable grouping', () => {
     expect(dacSubtree).not.toContain('QSFP-DD<->QSFP56');
     expect(dacSubtree).not.toContain('QSFP28');
     expect(dacSubtree).not.toContain('SFP28');
+  });
+
+  it('disables Sidebar Duplicate when a Generic optic item is selected', async () => {
+    const customOptic = { ...structuredClone(BUILTIN_CATALOG.optics[0]!), id: 'new-optic', name: 'Acme 800G Optic' };
+    const view = await renderModule(<OpticsModule />, {
+      project: project({ optics: [customOptic] }),
+      tab: 'optics',
+      selected: { optics: toItemKey(genericVariantId(customOptic.id)) },
+    });
+
+    expect(view.container.querySelector('button[aria-label="Duplicate"]')!.disabled).toBe(true);
   });
 
   it('renders overridden power on optic and active cable canvas drawings while keeping inherited placeholders at base specs', async () => {

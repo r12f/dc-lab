@@ -1,34 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { buildRackBom } from '../bom/rack-bom';
-import { designIssues } from '../design/issues';
-import { computeRackMetrics } from '../design/metrics';
-import { synthesizeDcLayoutFromTopo } from '../layout/from-topo';
-import { Library, type CatalogSet } from '../library/library';
+import { BUILTIN_CATALOG } from '../catalog';
+import { buildRackBom } from '../domain/bom/rack-bom';
+import { designIssues } from '../domain/design/issues';
+import { computeRackMetrics } from '../domain/design/metrics';
+import { synthesizeDcLayoutFromTopo } from '../domain/layout/from-topo';
+import { Library, type CatalogSet } from '../domain/library/library';
 import {
   compareFolderPaths,
   isProjectFolderEntry,
   planFolderSave,
   PROJECT_FOLDER_ENTRY,
   PROJECT_FOLDER_SCHEMA,
-} from '../project/folder';
-import type { Project } from '../project/types';
-import { estimateTopoBom, topologyBom } from '../topo/bom';
-import { streamTopoConnectionsCsv } from '../topo/connections';
-import { deviceIdProblems } from '../topo/devices';
-import { DEFAULT_OPTIONS, layoutDiagram } from '../topo/diagram';
-import { hardwareProblems, topoHardware } from '../topo/hardware';
-import { parseVirtual } from '../topo/virtual';
-import { BUILTIN_CATALOG_FOR_TESTS, SHIPPED_CATALOG } from './catalog-fixture';
+} from '../domain/project/folder';
+import type { Project } from '../domain/project/types';
+import { estimateTopoBom, topologyBom } from '../domain/topo/bom';
+import { streamTopoConnectionsCsv } from '../domain/topo/connections';
+import { deviceIdProblems } from '../domain/topo/devices';
+import { DEFAULT_OPTIONS, layoutDiagram } from '../domain/topo/diagram';
+import { hardwareProblems, topoHardware } from '../domain/topo/hardware';
+import { parseVirtual } from '../domain/topo/virtual';
 import {
-  createRawDirectory,
   EXAMPLE_FILES_BY_REL_PATH,
-  exampleProjectDirectory,
   listExampleFolders,
   loadExampleFolder,
-  loadExampleProject,
-  loadProjectFromDirectory,
   RAIL_EXAMPLE_FOLDER,
-} from './example-project';
+} from '../test/examples';
 
 const EMPTY_BUILTIN_CATALOG: CatalogSet = {
   devices: [],
@@ -116,26 +112,9 @@ describe('examples/*/main.dclab.json', () => {
       }
     }
 
-    const topLevelFolders = [...new Set(allRelPaths.map((p) => p.split('/')[0]!))].sort(
-      compareFolderPaths,
-    );
+    const topLevelFolders = [...new Set(allRelPaths.map((p) => p.split('/')[0]!))].sort(compareFolderPaths);
     expect(topLevelFolders).toEqual(exampleFolders);
     expect(exampleFolders).toContain(RAIL_EXAMPLE_FOLDER);
-  });
-
-  it('rejects unknown example folder names, missing files, and folders with load problems', async () => {
-    expect(() => exampleProjectDirectory('nonexistent-example')).toThrow(
-      'Example project folder not found: examples/nonexistent-example',
-    );
-    await expect(loadExampleProject('nonexistent-example')).rejects.toThrow(
-      'Example project folder not found: examples/nonexistent-example',
-    );
-    const dir = createRawDirectory({ 'main.dclab.json': '{}\n' });
-    expect(await dir.list()).toEqual(['main.dclab.json']);
-    await expect(dir.read('missing.json')).rejects.toThrow('ENOENT: missing.json');
-    await expect(loadProjectFromDirectory(dir, 'examples/broken')).rejects.toThrow(
-      'Failed to load examples/broken: main.dclab.json: expected schema "dc-lab/project@2"',
-    );
   });
 
   for (const folderName of exampleFolders) {
@@ -144,7 +123,8 @@ describe('examples/*/main.dclab.json', () => {
       expect(problems).toEqual([]);
       expect(folder.entryPath).toBe(PROJECT_FOLDER_ENTRY);
       expect(folder.manifest.schema).toBe(PROJECT_FOLDER_SCHEMA);
-
+      expect(project.builtinProfiles).toEqual({});
+      expect(folder.manifest.builtinProfiles).toBeUndefined();
       expect(planFolderSave(folder, project)).toEqual({ writes: [], deletes: [] });
 
       const prefix = `${folderName}/`;
@@ -155,15 +135,8 @@ describe('examples/*/main.dclab.json', () => {
         .sort(compareFolderPaths);
       expect(folder.files.map((f) => f.path).sort(compareFolderPaths)).toEqual(diskDataFiles);
 
-      const lib = new Library(
-        BUILTIN_CATALOG_FOR_TESTS,
-        project,
-        project.hiddenBuiltins,
-        project.builtinProperties,
-        project.builtinProfiles,
-      );
       const shippedLib = new Library(
-        SHIPPED_CATALOG,
+        BUILTIN_CATALOG,
         project,
         project.hiddenBuiltins,
         project.builtinProperties,
@@ -171,8 +144,6 @@ describe('examples/*/main.dclab.json', () => {
       );
 
       for (const rd of project.rackDesigns) {
-        expect(computeRackMetrics(lib, rd).warnings).toEqual([]);
-        expect(designIssues(lib, rd).count).toBe(0);
         expect(computeRackMetrics(shippedLib, rd).warnings).toEqual([]);
         expect(designIssues(shippedLib, rd).count).toBe(0);
       }
@@ -183,9 +154,8 @@ describe('examples/*/main.dclab.json', () => {
         expect(v.problems).toEqual([]);
         expect(deviceIdProblems(v)).toEqual([]);
 
-        const hw = topoHardware(lib, v);
-        expect(hardwareProblems(lib, v, hw)).toEqual([]);
-        expect(hardwareProblems(shippedLib, v, topoHardware(shippedLib, v))).toEqual([]);
+        const hw = topoHardware(shippedLib, v);
+        expect(hardwareProblems(shippedLib, v, hw)).toEqual([]);
 
         layoutDiagram(v, DEFAULT_OPTIONS, {}, {});
         const t0 = performance.now();
@@ -212,9 +182,23 @@ describe('examples/*/main.dclab.json', () => {
       'racks/t1-spine-rack-8x64x800g.json',
       'topologies/rail-32plane-512su-8x100g.yaml',
     ]);
+    expect(project.devices.map((d) => d.id).sort()).toEqual(
+      [
+        'cdu-in-row-sidecar-110kw',
+        'console-server-48',
+        'gpu-tray-1ru-lc-4x800g',
+        'leak-tray',
+        'pdu-vertical-3ph',
+        'power-shelf-mgx-110kw',
+        'scaleup-switch-tray-1ru-lc',
+        'switch-48x1g-mgmt',
+        'switch-48x1g-4x100g-mgmt-dc',
+        'switch-64x800g-osfp',
+      ].sort(),
+    );
 
     const lib = new Library(
-      SHIPPED_CATALOG,
+      BUILTIN_CATALOG,
       project,
       project.hiddenBuiltins,
       project.builtinProperties,
@@ -228,7 +212,6 @@ describe('examples/*/main.dclab.json', () => {
       project.builtinProfiles,
     );
 
-    // Project copies shadow built-in optics, cables, and rack frames cleanly without duplicate-id problems.
     for (const o of project.optics) expect(lib.optics.sourceOf(o.id)).toBe('project');
     for (const c of project.cableMedia) expect(lib.cableMedia.sourceOf(c.id)).toBe('project');
     for (const r of project.racks) expect(lib.racks.sourceOf(r.id)).toBe('project');
@@ -247,7 +230,6 @@ describe('examples/*/main.dclab.json', () => {
 
     const byRackId = new Map(shippedSummary.racks.map((r) => [r.id, r]));
 
-    // 1. CDU Sidecar: 48/48 RU, 110 kW cooling capacity
     const cdu = byRackId.get('cdu-sidecar-110kw')!;
     expect(cdu.issueCount).toBe(0);
     expect(cdu.metrics).toMatchObject({
@@ -265,7 +247,6 @@ describe('examples/*/main.dclab.json', () => {
       { key: 'device:cdu-in-row-sidecar-110kw', itemTypeId: 'cdu-in-row-sidecar-110kw', qty: 1, kind: 'device' },
     ]);
 
-    // 2. GPU Compute Rack: 42/48 RU, 90 in-rack cables, 72 x osfp-800g-2xdr4
     const gpu = byRackId.get('nvl72-800g-compute-rack')!;
     expect(gpu.issueCount).toBe(0);
     expect(gpu.metrics).toMatchObject({
@@ -296,7 +277,6 @@ describe('examples/*/main.dclab.json', () => {
       { key: 'cable:cat6a@3', itemTypeId: 'cat6a', qty: 7, kind: 'cable' },
     ]);
 
-    // 3. T0 & T1 Switch Racks: 18/48 RU, 41 in-rack cables, 512 x osfp-800g-2xdr4-ihs each
     for (const id of ['t0-leaf-rack-8x64x800g', 't1-spine-rack-8x64x800g']) {
       const sw = byRackId.get(id)!;
       expect(sw.issueCount).toBe(0);
@@ -332,9 +312,8 @@ describe('examples/*/main.dclab.json', () => {
       ]);
     }
 
-    // 4. L12 Topology: 32-plane, 512-SU, 8x100G (stored as raw topology YAML DSL)
     expect(project.topologies).toHaveLength(1);
-    const topo = project.topologies[0];
+    const topo = project.topologies[0]!;
     expect(topo.id).toBe('rail-32plane-512su-8x100g');
     expect(
       EXAMPLE_FILES_BY_REL_PATH.get(`${RAIL_EXAMPLE_FOLDER}/topologies/rail-32plane-512su-8x100g.yaml`),
@@ -363,7 +342,6 @@ describe('examples/*/main.dclab.json', () => {
       { link: 't0-t1', links: 4_194_304, cableId: 'mpo8-4x4-shuffle-smf', qty: 262_144 },
     ]);
 
-    // 5. Generate Layout rack counts match with and without built-in catalogs
     const shippedLayout = summarizeGeneratedLayout(lib, project);
     const isolatedLayout = summarizeGeneratedLayout(isolatedLib, project);
     expect(shippedLayout).toEqual({
@@ -380,7 +358,7 @@ describe('examples/*/main.dclab.json', () => {
     expect(isolatedLayout).toEqual(shippedLayout);
   });
 
-  it('pins that example optics, cables, and rack_frames contain exactly the used built-in ids with no extras', async () => {
+  it('bundles only the built-in optics, cables, and rack frames required by the example', async () => {
     const { project } = await loadExampleFolder(RAIL_EXAMPLE_FOLDER);
 
     expect(project.optics.map((o) => o.id).sort(compareFolderPaths)).toEqual([
@@ -400,15 +378,13 @@ describe('examples/*/main.dclab.json', () => {
       'network-48ru-600-sidepods',
     ]);
 
-    // Every bundled catalog record matches the built-in JSON unchanged.
-    const builtinOptics = new Map(SHIPPED_CATALOG.optics.map((o) => [o.id, o]));
-    const builtinCables = new Map(SHIPPED_CATALOG.cableMedia.map((c) => [c.id, c]));
-    const builtinRacks = new Map(SHIPPED_CATALOG.racks.map((r) => [r.id, r]));
+    const builtinOptics = new Map(BUILTIN_CATALOG.optics.map((o) => [o.id, o]));
+    const builtinCables = new Map(BUILTIN_CATALOG.cableMedia.map((c) => [c.id, c]));
+    const builtinRacks = new Map(BUILTIN_CATALOG.racks.map((r) => [r.id, r]));
     for (const o of project.optics) expect(o).toEqual(builtinOptics.get(o.id));
     for (const c of project.cableMedia) expect(c).toEqual(builtinCables.get(c.id));
     for (const r of project.racks) expect(r).toEqual(builtinRacks.get(r.id));
 
-    // Minimality proof: removing any single bundled optic, cable, or rack frame changes the isolated evaluation.
     const baseline = summarizeExampleEvaluation(new Library(EMPTY_BUILTIN_CATALOG, project), project);
     for (const o of project.optics) {
       const reduced = { ...project, optics: project.optics.filter((x) => x.id !== o.id) };

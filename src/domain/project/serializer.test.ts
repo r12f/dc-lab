@@ -1,26 +1,37 @@
 import { describe, expect, it } from 'vitest';
+import { BUILTIN_CATALOG } from '../../catalog';
 import { device, library, portGroup, project, rackDesign, rackFrame } from '../../test/builders';
+import { buildRackBom } from '../bom/rack-bom';
 import { toggleCrossRack } from '../design/cross-rack';
 import { newPlacement } from '../design/placement';
 import { findProfile } from '../device/breakout';
 import { withPassThrough } from '../device/ports';
+import { genericVariantId, type ItemVariant } from '../items/types';
+import { effectiveCatalogProperties } from '../items/variants';
 import { crossPairLengths, estimateRackPairLengthM } from '../layout/cross-cables';
 import { computeFacilityLoads } from '../layout/facility-load';
 import { newAisle } from '../layout/factory';
 import { computeFloorPlan } from '../layout/floor-plan';
 import { buildDcBom, computeDcMetrics } from '../layout/metrics';
 import { LAYOUT_SCHEMA, type Colo } from '../layout/types';
+import { isActiveCable } from '../optics/cable-types';
+import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
+import { newPropertyDef } from '../properties/properties';
 import type { PropertyDef } from '../properties/types';
 import { footprintTiles } from '../rack/side-elements';
 import { topologyBom } from '../topo/bom';
+import { topoHardware } from '../topo/hardware';
 import { parseVirtual } from '../topo/virtual';
+import { migrateProjectJson } from './migrate';
 import {
   normalizeProject,
   normalizeProjectWithReport,
   parseOpenedFile,
   parseProjectFile,
+  serializeCatalogItem,
   serializeDevice,
   serializeProject,
+  serializeRack,
 } from './serializer';
 import type { Project } from './types';
 
@@ -542,6 +553,33 @@ describe('legacy layout migration', () => {
     });
     expect(p.layouts[0]!.colos[0]!.doors).toEqual([]);
   });
+
+  it('migrates legacy 2xDR4-2 reach and osfp-800g-2xdr4-2km optic references to 2xDR4+ and osfp-800g-2xdr4', () => {
+    const p = normalizeProject({
+      rackDesigns: [
+        {
+          id: 'd',
+          name: 'D',
+          templateId: 'x',
+          cables: [],
+          placements: [
+            {
+              id: 'p',
+              deviceId: 'x',
+              label: 'S',
+              mount: { kind: 'rack', position: 1, face: 'front' },
+              portSettings: {},
+              groupSettings: { osfp: { reach: '2xDR4-2', opticId: 'osfp-800g-2xdr4-2km' } },
+            },
+          ],
+        },
+      ],
+    });
+    expect(p.rackDesigns[0]!.placements[0]!.groupSettings.osfp).toEqual({
+      reach: '2xDR4+',
+      opticId: 'osfp-800g-2xdr4',
+    });
+  });
 });
 
 describe('passThroughOf stripping on serializeDevice and serializeProject', () => {
@@ -978,5 +1016,339 @@ describe('topologies in the project file', () => {
     });
     expect(topologyBom(t({ devices: { a: 'd' } }).source)).toBeUndefined();
     expect('bom' in t({ devices: { a: 'd' }, items: { d: 'i' } })).toBe(false);
+  });
+});
+
+describe('standalone catalog JSON export and legacy migrations', () => {
+  it('preserves child vendor Items, spec overrides, vendor-only propertyDefs, and Generic properties across standalone Export -> Open', () => {
+    const sw = device({ id: 'new-switch', name: 'Acme Edge Switch' });
+    const customRack = rackFrame({ id: 'new-rack', name: 'Acme Open Rack' });
+    const customOptic = { ...structuredClone(BUILTIN_CATALOG.optics[0]!), id: 'new-optic', name: 'Acme 800G Optic' };
+    const activeBaseCable = BUILTIN_CATALOG.cableMedia.find((c) => isActiveCable(c.type)) ?? BUILTIN_CATALOG.cableMedia[0]!;
+    const customCable = { ...structuredClone(activeBaseCable), id: 'new-aec', name: 'Acme 800G AEC' };
+
+    const zoneDef = { ...newPropertyDef('property-1', 'Zone', ['device', 'rack', 'optic', 'cable']), showInBom: true };
+    const vendorOnlyDef = { ...newPropertyDef('property-2', 'Qualification', ['device']), showInBom: true };
+
+    const variants: ItemVariant[] = [
+      {
+        id: genericVariantId('new-switch'),
+        name: 'Generic Acme Edge Switch',
+        target: 'device',
+        itemId: 'new-switch',
+        vendor: 'Generic',
+        model: 'Acme Edge Switch',
+        properties: { 'property-1': 'Hall-A' },
+        specs: { typicalW: 750 },
+      },
+      {
+        id: 'new-switch-item',
+        name: 'Acme SKU-100',
+        target: 'device',
+        itemId: 'new-switch',
+        vendor: 'Acme',
+        model: 'SKU-100',
+        specs: { typicalW: 900, maxW: 1100, weightKg: 14 },
+        properties: { 'property-1': 'Hall-B', 'property-2': 'Approved' },
+      },
+      {
+        id: 'new-rack-item',
+        name: 'Acme RACK-48',
+        target: 'rack',
+        itemId: 'new-rack',
+        vendor: 'Acme',
+        model: 'RACK-48',
+        properties: { 'property-1': 'Row-3' },
+      },
+      {
+        id: 'new-optic-item',
+        name: 'Acme OPT-800',
+        target: 'optic',
+        itemId: 'new-optic',
+        vendor: 'Acme',
+        model: 'OPT-800',
+        specs: { typicalW: 13.5 },
+        properties: { 'property-1': 'Cage-1' },
+      },
+      {
+        id: 'new-aec-item',
+        name: 'Acme AEC-800',
+        target: 'cable',
+        itemId: 'new-aec',
+        vendor: 'Acme',
+        model: 'AEC-800',
+        specs: { typicalW: 4.2 },
+        properties: { 'property-1': 'Tray-2' },
+      },
+    ];
+
+    const proj = project({
+      devices: [sw],
+      racks: [customRack],
+      optics: [customOptic],
+      cableMedia: [customCable],
+      propertyDefs: [zoneDef, vendorOnlyDef],
+      variants,
+    });
+    const lib = library(proj);
+
+    const devJson = serializeDevice(
+      sw,
+      effectiveCatalogProperties(lib.variants, sw.id),
+      proj.propertyDefs,
+      lib.variants.of(sw.id),
+    );
+    const openedDev = parseOpenedFile(devJson);
+    expect(openedDev.openedEntity).toEqual({ tab: 'devices', selectionId: 'new-switch' });
+    expect(openedDev.project.devices[0]).not.toHaveProperty('variants');
+    expect(openedDev.project.propertyDefs.map((d) => [d.id, d.name])).toEqual([
+      ['property-1', 'Zone'],
+      ['property-2', 'Qualification'],
+    ]);
+    const devLib = library(openedDev.project);
+    expect(devLib.variants.of('new-switch')).toEqual([
+      expect.objectContaining({
+        id: 'new-switch--generic',
+        vendor: 'Generic',
+        model: 'Acme Edge Switch',
+        properties: { 'property-1': 'Hall-A' },
+        specs: { typicalW: 750 },
+      }),
+      expect.objectContaining({
+        id: 'new-switch-item',
+        vendor: 'Acme',
+        model: 'SKU-100',
+        specs: { typicalW: 900, maxW: 1100, weightKg: 14 },
+        properties: { 'property-1': 'Hall-B', 'property-2': 'Approved' },
+      }),
+    ]);
+
+    const rackJson = serializeRack(
+      customRack,
+      effectiveCatalogProperties(lib.variants, customRack.id, customRack.properties),
+      proj.propertyDefs,
+      lib.variants.of(customRack.id),
+    );
+    const rackLib = library(parseOpenedFile(rackJson).project);
+    expect(rackLib.variants.of('new-rack').map((v) => [v.vendor, v.model, v.properties?.['property-1']])).toEqual([
+      ['Generic', 'Acme Open Rack', undefined],
+      ['Acme', 'RACK-48', 'Row-3'],
+    ]);
+
+    const opticJson = serializeCatalogItem(
+      OPTIC_SCHEMA,
+      customOptic,
+      effectiveCatalogProperties(lib.variants, customOptic.id),
+      proj.propertyDefs,
+      lib.variants.of(customOptic.id),
+    );
+    const opticLib = library(parseOpenedFile(opticJson).project);
+    expect(opticLib.variants.of('new-optic').map((v) => [v.vendor, v.model, v.specs?.typicalW])).toEqual([
+      ['Generic', 'Acme 800G Optic', undefined],
+      ['Acme', 'OPT-800', 13.5],
+    ]);
+
+    const cableJson = serializeCatalogItem(
+      CABLE_SCHEMA,
+      customCable,
+      effectiveCatalogProperties(lib.variants, customCable.id),
+      proj.propertyDefs,
+      lib.variants.of(customCable.id),
+    );
+    const cableLib = library(parseOpenedFile(cableJson).project);
+    expect(cableLib.variants.of('new-aec').map((v) => [v.vendor, v.model, v.specs?.typicalW])).toEqual([
+      ['Generic', 'Acme 800G AEC', undefined],
+      ['Acme', 'AEC-800', 4.2],
+    ]);
+  });
+
+  it('reconstructs missing propertyDefs and Generic vendor/model when opening legacy standalone dc-lab/device@1 JSON', () => {
+    const rawSw = {
+      ...device({ id: 'new-switch', name: 'Acme Edge Switch' }),
+      schema: 'dc-lab/device@1',
+      properties: { 'property-1': 'Hall-A', 'lead-weeks': 6, approved: true },
+    };
+    const { project: openedProject, kind } = parseOpenedFile(JSON.stringify(rawSw));
+    expect(kind).toBe('item');
+    expect(openedProject.propertyDefs).toEqual([
+      { id: 'property-1', name: 'Property 1', appliesTo: ['device'], type: 'text', showInBom: true },
+      { id: 'lead-weeks', name: 'Lead weeks', appliesTo: ['device'], type: 'number', showInBom: true },
+      { id: 'approved', name: 'Approved', appliesTo: ['device'], type: 'boolean', showInBom: true },
+    ]);
+
+    const lib = library(openedProject);
+    const generic = lib.variants.defaultOf('new-switch')!;
+    expect(generic.vendor).toBe('Generic');
+    expect(generic.model).toBe('Acme Edge Switch');
+    expect(generic.properties).toEqual({ 'property-1': 'Hall-A', 'lead-weeks': 6, approved: true });
+
+    const design = rackDesign({
+      id: 'd1',
+      name: 'Edge Rack',
+      templateId: BUILTIN_CATALOG.racks[0]!.id,
+      placements: [newPlacement('p1', 'new-switch', 'SW1', { kind: 'rack', position: 1, face: 'front' })],
+    });
+    const bomLine = buildRackBom(lib, design).find((l) => l.kind === 'device')!;
+    expect(bomLine.vendorModel).toBe('Generic Acme Edge Switch');
+    expect(bomLine.properties).toEqual({ 'property-1': 'Hall-A', 'lead-weeks': 6, approved: true });
+  });
+
+  it('migrates legacy gpu-tray-1ru-lc references across all six project sites', () => {
+    const tray1600 = device({
+      id: 'gpu-tray-1ru-lc-4x1600g',
+      name: '1RU Liquid-Cooled GPU Compute Tray',
+      category: 'server',
+      height: { units: 1 },
+      psus: undefined,
+      ports: [
+        portGroup({ id: 'be', formFactor: 'OSFP', count: 4, speedGbps: 1600, lanes: 8, breakoutModes: ['1x1600G', '2x800G'] }),
+        portGroup({ id: 'fe', formFactor: 'QSFP112', count: 2, speedGbps: 400, lanes: 4 }),
+      ],
+    });
+    const topoBlockYaml = [
+      'topology: mgx-pod',
+      'version: 1',
+      'device_set_groups:',
+      '  compute:',
+      '    role: GPU tray',
+      '    count: 72',
+      '    device_type: gpu-tray-1ru-lc   # legacy tray id',
+      '    ports:',
+      '      be: p{1-4}',
+      '      fe: fe{1-2}',
+      '  aux: { role: Canary, count: 2, device_type: gpu-tray-1ru-lc, ports: { be: p{1-4} } }',
+      '',
+    ].join('\n');
+
+    const raw = {
+      name: 'Legacy MGX Project',
+      hiddenBuiltins: ['gpu-tray-1ru-lc', 'gpu-tray-1ru-lc--generic'],
+      variants: [
+        {
+          id: 'gpu-tray-1ru-lc--generic',
+          name: 'Legacy Generic Tray',
+          target: 'device',
+          itemId: 'gpu-tray-1ru-lc',
+          vendor: 'Generic',
+          model: 'Legacy Generic Tray',
+          properties: { sku: 'GEN-1' },
+        },
+        {
+          id: 'custom-tray-v1',
+          name: 'Custom Tray SKU',
+          target: 'device',
+          itemId: 'gpu-tray-1ru-lc',
+          vendor: 'Custom',
+          model: 'CT-1',
+        },
+      ],
+      builtinProperties: {
+        'gpu-tray-1ru-lc': { assetTag: 'OLD-TYPE' },
+        'gpu-tray-1ru-lc--generic': { sku: 'OLD-GENERIC' },
+      },
+      builtinProfiles: {
+        'gpu-tray-1ru-lc': {
+          defaultProfileId: 'be-2x800g',
+          breakoutProfiles: [
+            { id: 'default', name: 'Default', groupDefaults: {}, overrides: {} },
+            {
+              id: 'be-2x800g',
+              name: 'Dual-plane 2x800G',
+              groupDefaults: { be: { mode: '2x800G', reach: '2xDR4-2' } },
+              overrides: {},
+            },
+          ],
+        },
+      },
+      rackDesigns: [
+        {
+          id: 'r1',
+          name: 'MGX Rack 1',
+          templateId: 'mgx-48ru',
+          placements: [
+            {
+              id: 't1',
+              deviceId: 'gpu-tray-1ru-lc',
+              label: 'SRV1',
+              mount: { kind: 'rack', position: 1, face: 'front' },
+              portSettings: {},
+              groupSettings: {},
+            },
+          ],
+          bomItems: { 'gpu-tray-1ru-lc': 'gpu-tray-1ru-lc--generic' },
+          bomSiAdjustable: { 'gpu-tray-1ru-lc': true },
+          cables: [],
+        },
+      ],
+      topologies: [
+        {
+          id: 'topo-1',
+          name: 'MGX Pod',
+          source: topoBlockYaml,
+          bom: { items: { 'gpu-tray-1ru-lc': 'gpu-tray-1ru-lc--generic' } },
+        },
+        {
+          id: 'topo-draft',
+          name: 'Draft',
+          source:
+            '# comment: device_type: gpu-tray-1ru-lc\ndevice_set_groups:\n  broken: [unclosed\n  c:\n    device_type: "gpu-tray-1ru-lc" # keep comment\n  proto:\n    device_type: constructor\n',
+          bom: {
+            devices: { c: 'gpu-tray-1ru-lc' },
+            items: { 'gpu-tray-1ru-lc': 'custom-tray-v1' },
+          },
+        },
+      ],
+    };
+
+    const migratedRaw = migrateProjectJson({
+      ...raw,
+      hiddenBuiltins: [...raw.hiddenBuiltins, 'constructor', 'constructor--generic'],
+    });
+    expect(migratedRaw.hiddenBuiltins).toEqual([
+      'gpu-tray-1ru-lc-4x1600g',
+      'gpu-tray-1ru-lc-4x1600g--generic',
+      'constructor',
+      'constructor--generic',
+    ]);
+
+    const normalized = normalizeProject({ ...raw, devices: [tray1600] });
+    expect(normalized.rackDesigns[0]!.placements[0]!.deviceId).toBe('gpu-tray-1ru-lc-4x1600g');
+    expect(normalized.variants.map((v) => [v.id, v.itemId])).toEqual([
+      ['gpu-tray-1ru-lc-4x1600g--generic', 'gpu-tray-1ru-lc-4x1600g'],
+      ['custom-tray-v1', 'gpu-tray-1ru-lc-4x1600g'],
+    ]);
+    expect(normalized.builtinProperties).toEqual({});
+    expect(normalized.variants.find((v) => v.id === 'gpu-tray-1ru-lc-4x1600g--generic')?.properties).toEqual({
+      assetTag: 'OLD-TYPE',
+      sku: 'GEN-1',
+    });
+    expect(normalized.rackDesigns[0]!.bomItems).toEqual({
+      'gpu-tray-1ru-lc-4x1600g': 'gpu-tray-1ru-lc-4x1600g--generic',
+    });
+    expect(normalized.rackDesigns[0]!.bomSiAdjustable).toEqual({ 'gpu-tray-1ru-lc-4x1600g': true });
+    expect(normalized.builtinProfiles).toEqual({});
+    const mergedTray = normalized.devices.find((d) => d.id === 'gpu-tray-1ru-lc-4x1600g')!;
+    expect(mergedTray.defaultProfileId).toBe('be-2x800g');
+    expect(mergedTray.breakoutProfiles[1]!.groupDefaults.be!.reach).toBe('2xDR4+');
+
+    expect(topologyBom(normalized.topologies[0]!.source)?.items).toEqual({
+      'gpu-tray-1ru-lc-4x1600g': 'gpu-tray-1ru-lc-4x1600g--generic',
+    });
+    expect(topologyBom(normalized.topologies[1]!.source)?.items).toEqual({
+      'gpu-tray-1ru-lc-4x1600g': 'custom-tray-v1',
+    });
+
+    const migratedSrc = normalized.topologies[0]!.source;
+    expect(migratedSrc).toContain('    device_type: gpu-tray-1ru-lc-4x1600g   # legacy tray id');
+    expect(migratedSrc).toContain('device_type: gpu-tray-1ru-lc-4x1600g, ports:');
+    expect(migratedSrc).not.toMatch(/gpu-tray-1ru-lc(?!-4x1600g)/);
+    expect(normalized.topologies[1]!.source).toContain('# comment: device_type: gpu-tray-1ru-lc');
+    expect(normalized.topologies[1]!.source).toContain('device_type: "gpu-tray-1ru-lc-4x1600g" # keep comment');
+    expect(normalized.topologies[1]!.source).toContain('device_type: constructor\n');
+
+    const vt = parseVirtual(migratedSrc);
+    expect(vt.problems).toEqual([]);
+    const hw = topoHardware(library(normalized), vt);
+    for (const g of hw.values()) expect(g.problems).toEqual([]);
   });
 });

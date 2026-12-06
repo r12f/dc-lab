@@ -14,7 +14,7 @@ import type { RackDesign } from '../domain/design/types';
 import { newPortGroup, newProfile } from '../domain/device/factory';
 import { DEVICE_TEMPLATES } from '../domain/device/templates';
 import { slugify, uniqueId } from '../domain/ids';
-import { newCable, newOptic } from '../domain/optics/factory';
+import { genericVariantId, type ItemVariant } from '../domain/items/types';
 import {
   crossCablePowerByAssignment,
   crossEndKey,
@@ -24,13 +24,12 @@ import {
   usedCrossEnds,
 } from '../domain/layout/cross-cables';
 import { newFacility, newLayout, withColo } from '../domain/layout/factory';
-import { createUiSlice, type UiSlice } from './ui-slice';
 import { addRowAfter } from '../domain/layout/insert';
 import { buildDcBom, computeDcMetrics } from '../domain/layout/metrics';
 import { traceTopology } from '../domain/layout/topo-trace';
 import type { DcLayout } from '../domain/layout/types';
-import { genericVariantId, type ItemVariant } from '../domain/items/types';
 import { isActiveCable } from '../domain/optics/cable-types';
+import { newCable, newOptic } from '../domain/optics/factory';
 import type { CableMedia, OpticDefinition } from '../domain/optics/types';
 import { newPropertyDef } from '../domain/properties/properties';
 import { newRack } from '../domain/rack/types';
@@ -42,6 +41,7 @@ import { computeCablingLayout } from '../features/designer/cabling-view';
 import { device, library, portGroup, project, rackDesign, rackFrame } from '../test/builders';
 import { createProjectSlice, type ProjectSlice } from './project-slice';
 import { useAppStore } from './store';
+import { createUiSlice, type UiSlice } from './ui-slice';
 
 function storeLibrary() {
   return library(useAppStore.getState().project);
@@ -864,6 +864,166 @@ describe('projectSlice reconciliation and cleanup', () => {
     expect(updated.cables).toEqual([]);
     expect(buildRackBom(finalLib, updated).filter((l) => l.kind === 'cable')).toEqual([]);
     expect(buildDcBom(finalLib, (id) => (id === updated.id ? updated : undefined), store.getState().project.layouts[0]!).filter((l) => l.kind === 'cable')).toEqual([]);
+  });
+
+  it('strips active cable power and child variant typicalW when switching a custom cable from AEC to copper DAC', () => {
+    const store = create<ProjectSlice>()((...a) => createProjectSlice(...a));
+    const aecCopy: CableMedia = {
+      ...structuredClone(BUILTIN_CATALOG.cableMedia.find((c) => c.id === 'aec-800g')!),
+      id: 'aec-800g-copy',
+      name: '800G OSFP AEC (copy)',
+      powerWPerEnd: 10,
+    };
+    store.getState().upsert('cableMedia', aecCopy);
+    store.getState().upsert('variants', {
+      id: 'aec-800g-copy-sku',
+      name: 'Acme SKU',
+      target: 'cable',
+      itemId: aecCopy.id,
+      vendor: 'Acme',
+      model: 'SKU-1',
+      specs: { typicalW: 12 },
+      properties: {},
+    });
+
+    store.getState().upsert('cableMedia', { ...aecCopy, type: 'copper-dac' });
+
+    const savedCable = store.getState().project.cableMedia.find((c) => c.id === aecCopy.id)!;
+    const savedVariant = store.getState().project.variants.find((v) => v.id === 'aec-800g-copy-sku')!;
+    expect(savedCable.powerWPerEnd).toBeUndefined();
+    expect(savedVariant.specs?.typicalW).toBeUndefined();
+  });
+
+  it('purges stored values on removePropertyDef and prunes incompatible values on property type or choices changes', () => {
+    const store = create<ProjectSlice>()((...a) => createProjectSlice(...a));
+    const sw = device({ id: 'sw-800g', name: 'Test 800G Switch', power: { typicalW: 1600, maxW: 2800 } });
+    store.getState().setProject(project({ devices: [sw] }));
+
+    const customRack = rackFrame({
+      id: 'custom-rack',
+      name: 'Custom Rack',
+      properties: { 'property-1': 'StaleRackText' },
+    });
+    store.getState().upsert('racks', customRack);
+    store.getState().upsert('variants', {
+      id: 'sw-acme',
+      name: 'Acme SKU-SW-1',
+      target: 'device',
+      itemId: sw.id,
+      vendor: 'Acme',
+      model: 'SKU-SW-1',
+      properties: { 'property-1': 'StaleText' },
+    });
+    store.getState().setBuiltinProperty('network-42ru-600', 'property-1', 'StaleBuiltin');
+
+    store.getState().upsertPropertyDef(newPropertyDef('property-1', 'Property 1', ['device', 'rack']));
+    store.getState().removePropertyDef('property-1');
+    expect(store.getState().project.variants[0]!.properties).toEqual({});
+    expect(store.getState().project.racks[0]!.properties).toBeUndefined();
+    expect(store.getState().project.builtinProperties).toEqual({});
+
+    store.getState().upsertPropertyDef({
+      id: 'property-1',
+      name: 'Property 1',
+      appliesTo: ['device', 'rack'],
+      type: 'number',
+      unit: 'days',
+      showInBom: true,
+    });
+
+    const p = store.getState().project;
+    const lib = library(p);
+    const design = rackDesign({
+      id: 'd1',
+      name: 'New rack design',
+      templateId: 'network-42ru-600',
+      placements: [newPlacement('sw1', sw.id, 'SW1', { kind: 'rack', position: 10, face: 'front' })],
+      bomItems: { [sw.id]: 'sw-acme' },
+    });
+    const csv = bomTreeToCsv(buildRackBomTree(lib, design)!, p.propertyDefs);
+    expect(csv).not.toContain('StaleText');
+    expect(csv).toContain('2,Test 800G Switch,Switch,Acme SKU-SW-1,,1,,1600,1600,SW1');
+
+    store.getState().upsertPropertyDef({
+      id: 'tier',
+      name: 'Tier',
+      appliesTo: ['device'],
+      type: 'select',
+      options: ['Tier 1', 'Tier 2'],
+      showInBom: true,
+    });
+    store.getState().upsert('variants', {
+      ...store.getState().project.variants[0]!,
+      properties: { tier: 'Tier 2' },
+    });
+    store.getState().upsert('variants', {
+      id: 'sw-acme-2',
+      name: 'Acme SKU-SW-2',
+      target: 'device',
+      itemId: sw.id,
+      vendor: 'Acme',
+      model: 'SKU-SW-2',
+      properties: { tier: 'Tier 1' },
+    });
+
+    store.getState().upsertPropertyDef({
+      id: 'tier',
+      name: 'Tier',
+      appliesTo: ['device'],
+      type: 'select',
+      options: ['Tier 1'],
+      showInBom: true,
+    });
+    expect(store.getState().project.variants.find((v) => v.id === 'sw-acme')!.properties).toEqual({});
+    expect(store.getState().project.variants.find((v) => v.id === 'sw-acme-2')!.properties).toEqual({ tier: 'Tier 1' });
+
+    store.getState().upsertPropertyDef({
+      id: 'tier',
+      name: 'Tier',
+      appliesTo: ['device'],
+      type: 'number',
+      showInBom: true,
+    });
+    expect(store.getState().project.variants.find((v) => v.id === 'sw-acme-2')!.properties).toEqual({});
+  });
+
+  it('keeps the materialized Generic item model synced on custom device rename and Rack BOM tree CSV export', () => {
+    const store = create<ProjectSlice>()((...a) => createProjectSlice(...a));
+    const sw = device({ id: 'new-switch', name: 'Initial Switch Name', power: { typicalW: 300, maxW: 500 } });
+    const zoneDef = { ...newPropertyDef('property-1', 'Zone', ['device']), showInBom: true };
+    store.getState().setProject(
+      project({
+        devices: [sw],
+        propertyDefs: [zoneDef],
+        variants: [
+          {
+            id: genericVariantId(sw.id),
+            name: 'Generic Initial Switch Name',
+            target: 'device',
+            itemId: sw.id,
+            vendor: 'Generic',
+            model: 'Initial Switch Name',
+            properties: { 'property-1': 'Hall-A' },
+          },
+        ],
+      }),
+    );
+
+    store.getState().upsert('devices', { ...sw, name: 'Acme Edge Switch' });
+    const updatedProject = store.getState().project;
+    const updatedLib = library(updatedProject);
+    const syncedGeneric = updatedLib.variants.defaultOf(sw.id)!;
+    expect(syncedGeneric.vendor).toBe('Generic');
+    expect(syncedGeneric.model).toBe('Acme Edge Switch');
+
+    const design = rackDesign({
+      id: 'd1',
+      name: 'Edge Rack',
+      templateId: BUILTIN_CATALOG.racks[0]!.id,
+      placements: [newPlacement('p1', sw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' })],
+    });
+    const csv = bomTreeToCsv(buildRackBomTree(updatedLib, design)!, updatedProject.propertyDefs);
+    expect(csv).toContain('2,Acme Edge Switch,Switch,Generic Acme Edge Switch,Hall-A,1,,300,300,SW1');
   });
 
   it('clears stored custom property values for unchecked targets across Generic variants, vendor SKUs, racks, and builtinProperties with atomic Undo/Redo', () => {

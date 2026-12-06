@@ -2056,6 +2056,30 @@ topo:
       orientLinkCable(lib, vCpo800, vCpo800.links[0], lib.cableMedia.get('mmc16-2x-to-mpo8-4x-shuffle-smf')!, hwCpo).problem,
     ).toContain('carries at most 0 lanes per receptacle pair');
   });
+
+  it('resolves unprefixed p1..p4 to the first data group and explicit group prefixes while excluding mgmt ports from dataPorts', () => {
+    const multiGroupServer = device({
+      id: 'multi-group-gpu-server',
+      category: 'server',
+      height: { units: 8 },
+      ports: [
+        portGroup({ id: 'be', face: 'rear', role: 'data', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8 }),
+        portGroup({ id: 'fe', face: 'rear', role: 'data', formFactor: 'QSFP112', count: 4, speedGbps: 400, lanes: 4 }),
+        portGroup({ id: 'ibmgmt', face: 'rear', role: 'data', formFactor: 'QSFP28', count: 2, speedGbps: 100, lanes: 4 }),
+        portGroup({ id: 'bmc', face: 'rear', role: 'mgmt', formFactor: 'RJ45', count: 1, speedGbps: 1, lanes: 1 }),
+        portGroup({ id: 'lom', face: 'rear', role: 'mgmt', formFactor: 'RJ45', count: 1, speedGbps: 10, lanes: 1 }),
+      ],
+    });
+    const data = dataPorts(multiGroupServer);
+    expect(data).toHaveLength(10);
+    expect(data.every((p) => p.group.role === 'data')).toBe(true);
+    expect(cageOf(multiGroupServer, data, 'p1')?.ref).toBe('be/1');
+    expect(cageOf(multiGroupServer, data, 'p4')?.ref).toBe('be/4');
+    expect(cageOf(multiGroupServer, data, 'fe1')?.ref).toBe('fe/1');
+    expect(cageOf(multiGroupServer, data, 'fe2')?.ref).toBe('fe/2');
+    expect(cageOf(multiGroupServer, data, 'ibmgmt1')?.ref).toBe('ibmgmt/1');
+    expect(cageOf(multiGroupServer, data, 'ibmgmt2')?.ref).toBe('ibmgmt/2');
+  });
 });
 
 function makeSharedCageDevices() {

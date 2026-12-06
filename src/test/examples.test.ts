@@ -6,6 +6,7 @@ import {
   listExampleFolders,
   loadExampleFolder,
   loadExampleProject,
+  loadProjectFromDirectory,
 } from './examples';
 
 describe('example project loader', () => {
@@ -29,5 +30,10 @@ describe('example project loader', () => {
     expect(await dir.list()).toEqual(['a.txt']);
     expect((await dir.read('a.txt')).text).toBe('hello');
     await expect(dir.read('missing.txt')).rejects.toThrow('ENOENT: missing.txt');
+
+    const brokenDir = createRawDirectory({ 'main.dclab.json': '{}\n' });
+    await expect(loadProjectFromDirectory(brokenDir, 'examples/broken')).rejects.toThrow(
+      'Failed to load examples/broken: main.dclab.json: expected schema "dc-lab/project@2"',
+    );
   });
 });

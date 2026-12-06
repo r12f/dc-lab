@@ -4,10 +4,10 @@ import { describe, expect, it } from 'vitest';
 import type { ViewFilter } from '../../domain/design/device-filter';
 import { newPlacement } from '../../domain/design/placement';
 import { onFace } from '../../domain/rack/side-elements';
-import { rackGeometry, unitTopY } from '../../drawing/rack-geometry';
-import { device, library, portGroup, rackDesign } from '../../test/builders';
+import { rackGeometry, sideSlotRect, unitTopY } from '../../drawing/rack-geometry';
+import { device, library, portGroup, project, rackDesign } from '../../test/builders';
 import type { FakeElement } from '../../test/dom';
-import { render } from '../../test/ui';
+import { click, clickButton, render, renderModule, setInputValue } from '../../test/ui';
 import { estimateElevationTextWidth, rackDeviceOnFace, RackElevation } from './rack-elevation';
 import { CableTypeMenu } from './device-filter-menu';
 
@@ -257,5 +257,507 @@ describe('RackElevation', () => {
       svg.dispatch('pointerup', { bubbles: true, button: 0, pointerId: 1, clientX: 200, clientY: 200 });
     });
     expect(moved).toHaveLength(1);
+  });
+});
+
+describe('RackElevation click jitter and no-op mount drag', () => {
+  const testSwitch = device({
+    id: 'sw-test',
+    name: 'Test 800G Switch',
+    category: 'switch',
+    height: { units: 2 },
+    psus: { count: 2, inlet: 'C20', ratedW: 2000 },
+  });
+  const testPdu = device({
+    id: 'pdu-0u-test',
+    name: 'Test 0U Vertical PDU',
+    category: 'pdu',
+    height: { units: 0 },
+    power: { typicalW: 0, maxW: 0, capacityW: 34_600 },
+  });
+
+  async function mountDesignerWithProjectMenu() {
+    const view = await renderModule(
+      async () => {
+        const [{ ProjectMenu }, { DesignerModule }] = await Promise.all([
+          import('../../app/project-menu'),
+          import('./designer-module'),
+        ]);
+        return (
+          <>
+            <ProjectMenu />
+            <DesignerModule />
+          </>
+        );
+      },
+      {
+        project: project({ devices: [testSwitch, testPdu] }),
+        tab: 'designer',
+      },
+    );
+
+    clickButton(
+      view.container,
+      (el) => el.closest('.sidebar-head') !== null && el.textContent.trim() === '+ New',
+      '+ New rack design',
+    );
+    const nameInput = view.container.queryAll(
+      (el) => el.tagName === 'INPUT' && el.closest('.sidebar') !== null && el.value === 'New rack design',
+    )[0]!;
+    setInputValue(nameInput, 'Acme Compute Rack');
+    clickButton(view.container, 'Create');
+
+    act(() => {
+      view.container
+        .queryAll((el) => el.classList.contains('palette-item') && el.textContent.includes(testSwitch.name))[0]!
+        .dispatch('dblclick', { bubbles: true });
+    });
+
+    return view;
+  }
+
+  it('keeps Face, clean saved state, and undo history intact on 1-4px clicks and no-op drags, while committing intentional moves', async () => {
+    const view = await mountDesignerWithProjectMenu();
+    const { container, getState } = view;
+
+    const zoomOutBtn = container.querySelector('button[aria-label="Zoom out"]')!;
+    click(zoomOutBtn);
+    click(zoomOutBtn);
+    click(zoomOutBtn);
+    expect(container.querySelector('.zoom-level')!.textContent.trim()).toBe('67%');
+
+    clickButton(
+      container,
+      (el) => el.closest('.inspector') !== null && el.textContent.trim() === 'Device',
+      'Device tab',
+    );
+
+    act(() => {
+      getState().bindFile({ name: 'untitled-project.dclab.json' }, getState().project);
+    });
+
+    const isDirty = () => container.querySelectorAll('.file-dirty').length > 0;
+    const getFaceSelectValue = () =>
+      container
+        .queryAll(
+          (el) => el.tagName === 'LABEL' && el.closest('.inspector-inner') !== null && el.textContent.startsWith('Face'),
+        )[0]!
+        .querySelector('select')!.value;
+    const getSw1Groups = () =>
+      container
+        .queryAll((el) => el.tagName === 'title' && el.textContent.startsWith('SW1 —'))
+        .map((t) => t.parentElement!);
+    const getSw1DashArrayPairs = () =>
+      getSw1Groups().map((g) => g.querySelector('rect')!.getAttribute('stroke-dasharray'));
+
+    const savedSnapshot = getState().project;
+    const baselinePastLen = getState().past.length;
+    expect(isDirty()).toBe(false);
+    expect(getFaceSelectValue()).toBe('front');
+    expect(getSw1DashArrayPairs()).toEqual([null, '4 2']);
+
+    const lib = library(savedSnapshot);
+    const design0 = savedSnapshot.rackDesigns[0]!;
+    const rack = lib.racks.get(design0.templateId)!;
+    const geoFront = rackGeometry({ ...rack, sideElements: rack.sideElements.filter((e) => onFace(e, 'front')) }, 0);
+    const geoRear = rackGeometry({ ...rack, sideElements: rack.sideElements.filter((e) => onFace(e, 'rear')) }, 0);
+    const panelW = geoFront.width + 20;
+    const getSvg = () => container.querySelector('svg.drawing')!;
+
+    const frontUnit1Svg = {
+      x: geoFront.originX + geoFront.railW + geoFront.bodyW / 2,
+      y: unitTopY(geoFront, rack, 1) + geoFront.unitPx / 2,
+    };
+    const rearUnit1Svg = {
+      x: panelW + geoRear.originX + geoRear.railW + geoRear.bodyW / 2,
+      y: unitTopY(geoRear, rack, 1) + geoRear.unitPx / 2,
+    };
+
+    act(() => {
+      getSvg().querySelector('rect')!.dispatch('pointerdown', { bubbles: true, button: 0 });
+    });
+    expect(container.querySelector('button[aria-label="Delete device"]')!.disabled).toBe(true);
+
+    const frontPt = elevationPointToClient(getSvg(), frontUnit1Svg.x, frontUnit1Svg.y);
+    act(() => {
+      getSw1Groups()[0]!.dispatch('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerId: 11,
+        clientX: frontPt.clientX,
+        clientY: frontPt.clientY,
+      });
+    });
+    act(() => {
+      getSvg().dispatch('pointermove', {
+        bubbles: true,
+        buttons: 1,
+        pointerId: 11,
+        clientX: frontPt.clientX + 1,
+        clientY: frontPt.clientY,
+      });
+    });
+    act(() => {
+      getSvg().dispatch('pointerup', {
+        bubbles: true,
+        button: 0,
+        pointerId: 11,
+        clientX: frontPt.clientX + 1,
+        clientY: frontPt.clientY,
+      });
+    });
+
+    expect(container.querySelector('button[aria-label="Delete device"]')!.disabled).toBe(false);
+    expect(getState().project).toBe(savedSnapshot);
+    expect(isDirty()).toBe(false);
+    expect(getState().past).toHaveLength(baselinePastLen);
+    expect(getState().project.rackDesigns[0]!.placements[0]!.mount).toEqual({
+      kind: 'rack',
+      position: 1,
+      face: 'front',
+    });
+
+    const rearPt = elevationPointToClient(getSvg(), rearUnit1Svg.x, rearUnit1Svg.y);
+    for (const [jx, jy] of [
+      [1, 0],
+      [2, 2],
+      [0, 4],
+    ] as const) {
+      act(() => {
+        getSw1Groups()[1]!.dispatch('pointerdown', {
+          bubbles: true,
+          button: 0,
+          pointerId: 12,
+          clientX: rearPt.clientX,
+          clientY: rearPt.clientY,
+        });
+      });
+      act(() => {
+        getSvg().dispatch('pointermove', {
+          bubbles: true,
+          buttons: 1,
+          pointerId: 12,
+          clientX: rearPt.clientX + jx,
+          clientY: rearPt.clientY + jy,
+        });
+      });
+      act(() => {
+        getSvg().dispatch('pointerup', {
+          bubbles: true,
+          button: 0,
+          pointerId: 12,
+          clientX: rearPt.clientX + jx,
+          clientY: rearPt.clientY + jy,
+        });
+      });
+    }
+
+    expect(getState().project).toBe(savedSnapshot);
+    expect(isDirty()).toBe(false);
+    expect(getState().past).toHaveLength(baselinePastLen);
+    expect(getFaceSelectValue()).toBe('front');
+    expect(getSw1DashArrayPairs()).toEqual([null, '4 2']);
+
+    const frontUnit8Pt = elevationPointToClient(
+      getSvg(),
+      frontUnit1Svg.x,
+      unitTopY(geoFront, rack, 8) + geoFront.unitPx / 2,
+    );
+    act(() => {
+      getSw1Groups()[0]!.dispatch('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerId: 13,
+        clientX: frontPt.clientX,
+        clientY: frontPt.clientY,
+      });
+      getSvg().dispatch('pointermove', {
+        bubbles: true,
+        buttons: 1,
+        pointerId: 13,
+        clientX: frontUnit8Pt.clientX,
+        clientY: frontUnit8Pt.clientY,
+      });
+    });
+    expect(getSw1Groups()[0]!.getAttribute('opacity')).toBe('0.4');
+    expect(container.queryAll((el) => el.tagName === 'rect' && el.getAttribute('data-export') === 'skip')).toHaveLength(1);
+
+    act(() => {
+      getSvg().dispatch('pointermove', {
+        bubbles: true,
+        buttons: 1,
+        pointerId: 13,
+        clientX: frontPt.clientX + 6,
+        clientY: frontPt.clientY,
+      });
+      getSvg().dispatch('pointerup', {
+        bubbles: true,
+        button: 0,
+        pointerId: 13,
+        clientX: frontPt.clientX + 6,
+        clientY: frontPt.clientY,
+      });
+    });
+    expect(getSw1Groups()[0]!.getAttribute('opacity')).toBe('1');
+    expect(getState().project).toBe(savedSnapshot);
+    expect(isDirty()).toBe(false);
+    expect(getState().past).toHaveLength(baselinePastLen);
+
+    const bottomUnitInput = container
+      .queryAll(
+        (el) => el.tagName === 'LABEL' && el.closest('.inspector-inner') !== null && el.textContent.startsWith('Bottom unit'),
+      )[0]!
+      .querySelector('input')!;
+    act(() => bottomUnitInput.focus());
+    setInputValue(bottomUnitInput, '0');
+    act(() => bottomUnitInput.blur());
+    expect(getState().project).toBe(savedSnapshot);
+    expect(isDirty()).toBe(false);
+    expect(getState().past).toHaveLength(baselinePastLen);
+
+    act(() => {
+      getSw1Groups()[0]!.dispatch('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerId: 14,
+        clientX: frontPt.clientX,
+        clientY: frontPt.clientY,
+      });
+      getSvg().dispatch('pointermove', {
+        bubbles: true,
+        buttons: 1,
+        pointerId: 14,
+        clientX: frontUnit8Pt.clientX,
+        clientY: frontUnit8Pt.clientY,
+      });
+      getSvg().dispatch('pointercancel', { bubbles: true, pointerId: 14 });
+    });
+    expect(getState().project).toBe(savedSnapshot);
+    expect(isDirty()).toBe(false);
+    expect(getState().past).toHaveLength(baselinePastLen);
+
+    act(() => {
+      getSw1Groups()[0]!.dispatch('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerId: 15,
+        clientX: frontPt.clientX,
+        clientY: frontPt.clientY,
+      });
+      getSvg().dispatch('pointermove', {
+        bubbles: true,
+        buttons: 1,
+        pointerId: 15,
+        clientX: frontUnit8Pt.clientX,
+        clientY: frontUnit8Pt.clientY,
+      });
+      getSvg().dispatch('pointerup', {
+        bubbles: true,
+        button: 0,
+        pointerId: 15,
+        clientX: frontUnit8Pt.clientX,
+        clientY: frontUnit8Pt.clientY,
+      });
+    });
+    expect(getState().project.rackDesigns[0]!.placements[0]!.mount).toEqual({
+      kind: 'rack',
+      position: 8,
+      face: 'front',
+    });
+    expect(isDirty()).toBe(true);
+    expect(getState().past).toHaveLength(baselinePastLen + 1);
+
+    act(() => getState().undo());
+    expect(getState().project).toBe(savedSnapshot);
+    expect(isDirty()).toBe(false);
+
+    const rearUnit4Pt = elevationPointToClient(
+      getSvg(),
+      rearUnit1Svg.x,
+      unitTopY(geoRear, rack, 4) + geoRear.unitPx / 2,
+    );
+    act(() => {
+      getSw1Groups()[0]!.dispatch('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerId: 16,
+        clientX: frontPt.clientX,
+        clientY: frontPt.clientY,
+      });
+      getSvg().dispatch('pointermove', {
+        bubbles: true,
+        buttons: 1,
+        pointerId: 16,
+        clientX: rearUnit4Pt.clientX,
+        clientY: rearUnit4Pt.clientY,
+      });
+      getSvg().dispatch('pointerup', {
+        bubbles: true,
+        button: 0,
+        pointerId: 16,
+        clientX: rearUnit4Pt.clientX,
+        clientY: rearUnit4Pt.clientY,
+      });
+    });
+    expect(getState().project.rackDesigns[0]!.placements[0]!.mount).toEqual({
+      kind: 'rack',
+      position: 4,
+      face: 'rear',
+    });
+    expect(getFaceSelectValue()).toBe('rear');
+    expect(getSw1DashArrayPairs()).toEqual(['4 2', null]);
+
+    const pduItem = container.queryAll(
+      (el) => el.classList.contains('palette-item') && el.textContent.includes(testPdu.name),
+    )[0]!;
+    act(() => {
+      pduItem.dispatch('dblclick', { bubbles: true });
+    });
+    const afterPduProject = getState().project;
+    const pduPlacement = afterPduProject.rackDesigns[0]!.placements.find((p) => p.mount.kind === 'side')!;
+    act(() => {
+      getState().bindFile({ name: 'untitled-project.dclab.json' }, afterPduProject);
+    });
+    const pduPastLen = getState().past.length;
+
+    const srcBox = geoRear.sideBoxes.find(
+      (b) => pduPlacement.mount.kind === 'side' && b.element.id === pduPlacement.mount.elementId,
+    )!;
+    const dstBox = geoRear.sideBoxes.find((b) => b.element.id !== srcBox.element.id)!;
+    const srcSlotRect = sideSlotRect(srcBox, 1)!;
+    const dstSlotRect = sideSlotRect(dstBox, 1)!;
+
+    const pduStartPt = elevationPointToClient(
+      getSvg(),
+      panelW + srcSlotRect.x + srcSlotRect.w / 2,
+      srcSlotRect.y + srcSlotRect.h / 2,
+    );
+    const pduSameSlotLowerPt = elevationPointToClient(
+      getSvg(),
+      panelW + srcSlotRect.x + srcSlotRect.w / 2,
+      srcSlotRect.y + srcSlotRect.h / 2 + 40,
+    );
+    const pduOtherBayPt = elevationPointToClient(
+      getSvg(),
+      panelW + dstSlotRect.x + dstSlotRect.w / 2,
+      dstSlotRect.y + dstSlotRect.h / 2 + 30,
+    );
+
+    const findPduGroup = () =>
+      container
+        .queryAll((el) => el.tagName === 'title' && el.textContent.startsWith(`${pduPlacement.label} —`))[0]!
+        .parentElement!;
+
+    act(() => {
+      findPduGroup().dispatch('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerId: 21,
+        clientX: pduStartPt.clientX,
+        clientY: pduStartPt.clientY,
+      });
+      getSvg().dispatch('pointermove', {
+        bubbles: true,
+        buttons: 1,
+        pointerId: 21,
+        clientX: pduSameSlotLowerPt.clientX,
+        clientY: pduSameSlotLowerPt.clientY,
+      });
+      getSvg().dispatch('pointerup', {
+        bubbles: true,
+        button: 0,
+        pointerId: 21,
+        clientX: pduSameSlotLowerPt.clientX,
+        clientY: pduSameSlotLowerPt.clientY,
+      });
+    });
+    expect(getState().project).toBe(afterPduProject);
+    expect(isDirty()).toBe(false);
+    expect(getState().past).toHaveLength(pduPastLen);
+    expect(container.querySelectorAll('.toolbar-msg')).toHaveLength(0);
+
+    act(() => {
+      findPduGroup().dispatch('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerId: 22,
+        clientX: pduStartPt.clientX,
+        clientY: pduStartPt.clientY,
+      });
+      getSvg().dispatch('pointermove', {
+        bubbles: true,
+        buttons: 1,
+        pointerId: 22,
+        clientX: pduOtherBayPt.clientX,
+        clientY: pduOtherBayPt.clientY,
+      });
+      getSvg().dispatch('pointerup', {
+        bubbles: true,
+        button: 0,
+        pointerId: 22,
+        clientX: pduOtherBayPt.clientX,
+        clientY: pduOtherBayPt.clientY,
+      });
+    });
+    expect(getState().project.rackDesigns[0]!.placements.find((p) => p.id === pduPlacement.id)!.mount).toEqual({
+      kind: 'side',
+      elementId: dstBox.element.id,
+      slot: 1,
+    });
+  });
+
+  it('does not flip Face from front to rear when clicking a rear ghost device with 1px jitter at 100% zoom', async () => {
+    const view = await mountDesignerWithProjectMenu();
+    const { container, getState } = view;
+    const lib = library(getState().project);
+    const design0 = getState().project.rackDesigns[0]!;
+    const rack = lib.racks.get(design0.templateId)!;
+    const geoFront = rackGeometry({ ...rack, sideElements: rack.sideElements.filter((e) => onFace(e, 'front')) }, 0);
+    const geoRear = rackGeometry({ ...rack, sideElements: rack.sideElements.filter((e) => onFace(e, 'rear')) }, 0);
+    const panelW = geoFront.width + 20;
+    const svgEl = container.querySelector('svg.drawing')!;
+    const rearPt = elevationPointToClient(
+      svgEl,
+      panelW + geoRear.originX + geoRear.railW + geoRear.bodyW / 2,
+      unitTopY(geoRear, rack, 1) + geoRear.unitPx / 2,
+    );
+    const [, rearGhostGroup] = container
+      .queryAll((el) => el.tagName === 'title' && el.textContent.startsWith('SW1 —'))
+      .map((t) => t.parentElement!);
+    expect(rearGhostGroup).toBeDefined();
+
+    act(() => {
+      rearGhostGroup!.dispatch('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerId: 31,
+        clientX: rearPt.clientX,
+        clientY: rearPt.clientY,
+      });
+    });
+    act(() => {
+      svgEl.dispatch('pointermove', {
+        bubbles: true,
+        buttons: 1,
+        pointerId: 31,
+        clientX: rearPt.clientX + 1,
+        clientY: rearPt.clientY,
+      });
+    });
+    act(() => {
+      svgEl.dispatch('pointerup', {
+        bubbles: true,
+        button: 0,
+        pointerId: 31,
+        clientX: rearPt.clientX + 1,
+        clientY: rearPt.clientY,
+      });
+    });
+
+    expect(getState().project.rackDesigns[0]!.placements[0]!.mount).toEqual({
+      kind: 'rack',
+      position: 1,
+      face: 'front',
+    });
   });
 });
