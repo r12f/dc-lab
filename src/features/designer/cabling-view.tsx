@@ -21,6 +21,7 @@ import { LEG_STYLE, modeColor, roleColor, type LegStyle } from '../devices/drawi
 import { useTheme } from '../../theme/use-theme';
 import { ROLE_TRAITS } from '../../domain/device/roles';
 import { Button } from '../../ui/button';
+import { CanvasSubbar } from '../../ui/canvas-frame';
 import { isEditableEscapeTarget, useEscapeLayer } from '../../ui/escape-layer';
 import { SelectField } from '../../ui/fields';
 import type { DesignEditor } from './use-design-editor';
@@ -825,36 +826,40 @@ export function CablingView({ ref, lib, design, editor, selectedCableId, onSelec
 
   return (
     <div className="cabling-view">
-      <div className="cabling-bar">
-        <SelectField label={`Cable (${cables.length} fit)`} value={media?.id ?? ''}
-          options={cables.length ? cables.map((m) => ({ value: m.id, label: m.name })) : [{ value: '', label: 'No cable fits the selection' }]}
-          disabled={!cables.length} onChange={setMediaId} />
-        <SelectField<CableRoute | 'auto'> label="Route" value={route}
-          options={[{ value: 'auto', label: 'auto (shorter)' }, { value: 'left', label: 'Left side' }, { value: 'right', label: 'Right side' }]}
-          onChange={setRoute} />
-        <span className="muted">{`A ${a.length} · B ${b.length}`}</span>
-        <Button variant="primary" disabled={!plan || !!plan.error} onClick={assign}>
-          {plan && !plan.error ? `Assign ${plan.runs.length} cable${plan.runs.length > 1 ? 's' : ''}` : 'Assign'}
-        </Button>
-        <Button disabled={!activeSelection.length} onClick={markCrossRack}
-          title="Cross-rack ports leave the rack: no in-rack cable; DC Layout assigns trunk cables to them">
-          {allCross ? 'Unmark cross-rack' : 'Mark cross-rack'}
-        </Button>
-        <Button disabled={!activeSelection.length} onClick={clearSelection}>Clear</Button>
-        {assignError && <span className="warn">{assignError}</span>}
-        {!assignError && planOverLength && <span className="warn">{planOverLength}</span>}
-        {unmounted.length > 0 && (
-          <span className="warn">
-            {lib.racks.get(design.templateId)
-              ? `⚠ ${unmounted.length} unmounted (${unmounted.map((p) => p.label).join(', ')}) — remount in Elevation`
-              : `⚠ Unknown rack template "${design.templateId}" — select a Rack template in the inspector`}
+      <CanvasSubbar>
+        <div className="cabling-bar">
+          <SelectField label={`Cable (${cables.length} fit)`} value={media?.id ?? ''}
+            options={cables.length ? cables.map((m) => ({ value: m.id, label: m.name })) : [{ value: '', label: 'No cable fits the selection' }]}
+            disabled={!cables.length} onChange={setMediaId} />
+          <SelectField<CableRoute | 'auto'> label="Route" value={route}
+            options={[{ value: 'auto', label: 'auto (shorter)' }, { value: 'left', label: 'Left side' }, { value: 'right', label: 'Right side' }]}
+            onChange={setRoute} />
+          <span className="cabling-count muted">{`A ${a.length} · B ${b.length}`}</span>
+          <Button variant="primary" disabled={!plan || !!plan.error} onClick={assign}>
+            {plan && !plan.error ? `Assign ${plan.runs.length} cable${plan.runs.length > 1 ? 's' : ''}` : 'Assign'}
+          </Button>
+          <Button disabled={!activeSelection.length} onClick={markCrossRack}
+            title="Cross-rack ports leave the rack: no in-rack cable; DC Layout assigns trunk cables to them">
+            {allCross ? 'Unmark cross-rack' : 'Mark cross-rack'}
+          </Button>
+          <Button disabled={!activeSelection.length} onClick={clearSelection}>Clear</Button>
+          {assignError && <span className="warn">{assignError}</span>}
+          {!assignError && planOverLength && <span className="warn">{planOverLength}</span>}
+          {unmounted.length > 0 && (
+            <span className="warn">
+              {lib.racks.get(design.templateId)
+                ? `⚠ ${unmounted.length} unmounted (${unmounted.map((p) => p.label).join(', ')}) — remount in Elevation`
+                : `⚠ Unknown rack template "${design.templateId}" — select a Rack template in the inspector`}
+            </span>
+          )}
+          {message && <span className="muted">{message}</span>}
+          <span className="cabling-status">
+            <span className="muted">{`${cross.size} cross-rack`}</span>
+            {hover && <span className="cabling-hover muted" title={hover}>{hover}</span>}
           </span>
-        )}
-        {message && <span className="muted">{message}</span>}
-        <span className="muted">{`${cross.size} cross-rack`}</span>
-        {hover && <span className="muted">{hover}</span>}
-      </div>
-      <p className="muted">Front and rear side by side (power inlets and PDU outlets included). Press on a connector and drag to select several; drag from a selected one to deselect. Selected devices are split into [A] and [B]; the cable repeats in port order. Click a cabled connector to open its run.</p>
+        </div>
+        <p className="cabling-help muted">Front and rear side by side (power inlets and PDU outlets included). Press on a connector and drag to select several; drag from a selected one to deselect. Selected devices are split into [A] and [B]; the cable repeats in port order. Click a cabled connector to open its run.</p>
+      </CanvasSubbar>
       <svg ref={ref} viewBox={`0 0 ${width} ${height}`} width={width} className="drawing" style={{ touchAction: 'none' }}>
         {/* Clicking empty space clears the highlighted run and the connector selection. */}
         <rect width={width} height={height} fill={paint.paper} onPointerDown={() => { drag.current = undefined; onSelectCable(undefined); setSelection([]); }} />

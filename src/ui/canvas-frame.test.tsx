@@ -1,7 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { render } from '../test/ui';
 import { Button } from './button';
-import { CanvasFrame } from './canvas-frame';
+import { CanvasFrame, CanvasSubbar } from './canvas-frame';
 
 describe('CanvasFrame toolbar wrapping and overflow safety', () => {
   it('keeps heading tooltip, groups zoom and maximize controls in .toolbar-zoom, and omits bare spacer/separator nodes', () => {
@@ -63,5 +64,50 @@ describe('CanvasFrame toolbar wrapping and overflow safety', () => {
     expect(clusterRule).toContain('flex: none');
 
     expect(css).not.toContain('.toolbar-sep');
+
+    const subbarRule = /(?:^|\n)\.canvas-subbar\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(subbarRule).toContain('min-width: 0');
+    expect(css).toContain('.canvas-subbar:empty { display: none; }');
+
+    const cablingBarRule = /(?:^|\n)\.cabling-bar\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(cablingBarRule).toContain('flex-wrap: wrap');
+    expect(cablingBarRule).toContain('min-width: 0');
+
+    const cablingFieldRule = /(?:^|\n)\.cabling-bar\s+\.field\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(cablingFieldRule).toContain('min-width: 0');
+    expect(cablingFieldRule).toContain('max-width: 100%');
+
+    const cablingBtnRule = /(?:^|\n)\.cabling-bar\s+\.btn\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
+    expect(cablingBtnRule).toContain('white-space: nowrap');
+  });
+
+  it('portals CanvasSubbar content out of .canvas-scroll and falls back inline when rendered standalone', async () => {
+    const view = await render(
+      <CanvasFrame title="Rack" exportName="rack">
+        {(svgRef) => (
+          <div>
+            <CanvasSubbar>
+              <div className="subbar-probe">Docked tools</div>
+            </CanvasSubbar>
+            <svg ref={svgRef} />
+          </div>
+        )}
+      </CanvasFrame>,
+    );
+
+    const frame = view.container.querySelector('.canvas-frame')!;
+    const subbar = frame.querySelector('.canvas-subbar')!;
+    const probe = frame.querySelector('.subbar-probe')!;
+    expect(probe.closest('.canvas-subbar') === subbar).toBe(true);
+    expect(probe.closest('.canvas-scroll') === null).toBe(true);
+
+    const standaloneHtml = renderToStaticMarkup(
+      <div className="standalone">
+        <CanvasSubbar>
+          <div className="subbar-probe">Inline tools</div>
+        </CanvasSubbar>
+      </div>,
+    );
+    expect(standaloneHtml).toContain('Inline tools');
   });
 });

@@ -1,10 +1,21 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { exportSvg } from '../io/export-svg';
 import { Button } from './button';
 import { UndoButton } from './undo-button';
 import { useMaximize } from '../state/maximize';
 import { useAppStore } from '../state/store';
+
+const CanvasSubbarHostContext = createContext<HTMLElement | null>(null);
+
+/**
+ * Renders view-specific controls in `CanvasFrame`'s docked sub-bar (outside `.canvas-scroll` and CSS `zoom`),
+ * falling back to inline rendering when mounted standalone without a `CanvasFrame`.
+ */
+export function CanvasSubbar({ children }: { children: ReactNode }) {
+  const host = useContext(CanvasSubbarHostContext);
+  return host ? createPortal(children, host) : <>{children}</>;
+}
 
 interface Props {
   title: string;
@@ -53,6 +64,7 @@ export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, 
   const [zoom, setZoom] = useState(1);
   const [appliedFitKey, setAppliedFitKey] = useState<string | undefined>(undefined);
   const [exportPortal, setExportPortal] = useState<{ element: ReactElement; host: HTMLElement } | null>(null);
+  const [subbarHost, setSubbarHost] = useState<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   if (fitKey !== appliedFitKey) {
@@ -120,8 +132,11 @@ export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, 
             onClick={() => setMaximized(!maximized)}>{maximized ? '⤡' : '⤢'}</Button>
         </span>
       </div>
+      <div className="canvas-subbar" ref={setSubbarHost} />
       <div className="canvas-scroll" ref={scrollRef}>
-        <div className="canvas-zoom" style={{ zoom }}>{children(svgRef, zoom)}</div>
+        <CanvasSubbarHostContext value={subbarHost}>
+          <div className="canvas-zoom" style={{ zoom }}>{children(svgRef, zoom)}</div>
+        </CanvasSubbarHostContext>
       </div>
       {exportPortal && createPortal(exportPortal.element, exportPortal.host)}
     </div>
