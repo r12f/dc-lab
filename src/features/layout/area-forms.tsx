@@ -63,7 +63,7 @@ export function TrayForm({ trays, colo: coloProp, layout, editor }: { trays: Cab
         <div className="row3">
           <BatchSelect<CableTray['kind']> label="Floating tray" value={common(trays, 'kind')}
             options={[{ value: 'data', label: 'Data' }, { value: 'power', label: 'Power' }]} onChange={(kind) => set({ kind })} />
-          <BatchNumber label="Width mm" value={common(trays, 'widthMm')} min={50} onChange={(widthMm) => set({ widthMm })} />
+          <BatchNumber label="Width mm" value={common(trays, 'widthMm')} min={50} commitOnBlur onChange={(widthMm) => set({ widthMm })} />
           {one && <BatchNumber label="Y mm (north edge)" value={one.y} min={0} max={Math.max(0, colo.room.depthMm - one.widthMm)} onChange={(y) => set({ y })} />}
         </div>
         {one && (
@@ -152,8 +152,8 @@ export function FacilityForm({ lib, facilities, colo: coloProp, layout, editor }
         </div>
       )}
       <div className="row3">
-        <BatchNumber label="Width mm" value={common(facilities, 'widthMm')} min={1} onChange={(widthMm) => set({ widthMm })} />
-        <BatchNumber label="Depth mm" value={common(facilities, 'depthMm')} min={1} onChange={(depthMm) => set({ depthMm })} />
+        <BatchNumber label="Width mm" value={common(facilities, 'widthMm')} min={1} commitOnBlur onChange={(widthMm) => set({ widthMm })} />
+        <BatchNumber label="Depth mm" value={common(facilities, 'depthMm')} min={1} commitOnBlur onChange={(depthMm) => set({ depthMm })} />
         <BatchNumber
           label={`Max power kW${itemMax !== undefined && !capacityMixed && sharedCapacity === undefined ? ` (item: ${itemMax})` : ''}`}
           value={sharedCapacity}

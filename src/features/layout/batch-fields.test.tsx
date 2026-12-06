@@ -1,10 +1,11 @@
 import { act, useState } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { newAisle, newFacility, newLayout, newRow, newTray, withColo } from '../../domain/layout/factory';
 import type { DcLayout } from '../../domain/layout/types';
 import { library, project } from '../../test/builders';
 import type { FakeElement } from '../../test/dom';
-import { findByLabel, renderModule, setInputValue } from '../../test/ui';
+import { findByLabel, render, renderModule, setInputValue } from '../../test/ui';
+import { BatchNumber } from './batch-fields';
 import { LayoutInspector } from './layout-inspector';
 import type { LayoutSelection } from './selection';
 import { useLayoutEditor } from './use-layout-editor';
@@ -120,5 +121,139 @@ describe('BatchNumber field editing', () => {
     typeField(offsetInput, '-300');
     expect(offsetInput.value).toBe('-300');
     expect(getState().project.layouts[0]!.colos[0]!.trays[0]!.offsetMm).toBe(-300);
+  });
+
+  it('defers commits with commitOnBlur until blur, Enter, Ctrl+S, or native change, reverts on Escape/invalid/below-min, and handles max, mixed, and onClear', async () => {
+    const commits: number[] = [];
+
+    function Harness() {
+      const [val, setVal] = useState(20000);
+      return (
+        <BatchNumber
+          label="Room width mm"
+          value={val}
+          min={1}
+          max={50000}
+          commitOnBlur
+          onChange={(next) => {
+            commits.push(next);
+            setVal(next);
+          }}
+        />
+      );
+    }
+
+    const view = await render(<Harness />);
+    const input = findByLabel(view.container, 'Room width mm', 'input', { exact: true })!;
+    expect(input.value).toBe('20000');
+
+    act(() => input.focus());
+    setInputValue(input, '');
+    setInputValue(input, '2');
+    setInputValue(input, '24');
+    setInputValue(input, '24000');
+    expect(input.value).toBe('24000');
+    expect(commits).toEqual([]);
+
+    act(() => {
+      input.dispatch('change', { bubbles: true });
+      input.blur();
+    });
+    expect(commits).toEqual([24000]);
+    expect(input.value).toBe('24000');
+
+    act(() => input.focus());
+    setInputValue(input, '24000');
+    act(() => input.blur());
+    expect(commits).toEqual([24000]);
+
+    act(() => input.focus());
+    setInputValue(input, '26000');
+    act(() => {
+      input.dispatch('keydown', { key: 'Enter', bubbles: true });
+    });
+    expect(commits).toEqual([24000, 26000]);
+    expect(input.value).toBe('26000');
+    act(() => input.blur());
+    expect(commits).toEqual([24000, 26000]);
+
+    act(() => input.focus());
+    setInputValue(input, '2');
+    act(() => {
+      input.dispatch('keydown', { key: 'Escape', bubbles: true });
+    });
+    expect(input.value).toBe('26000');
+    act(() => input.blur());
+    expect(commits).toEqual([24000, 26000]);
+
+    act(() => input.focus());
+    setInputValue(input, '28000');
+    act(() => {
+      input.dispatch('keydown', { key: 's', ctrlKey: true, bubbles: true });
+    });
+    expect(commits).toEqual([24000, 26000, 28000]);
+    act(() => input.blur());
+    expect(commits).toEqual([24000, 26000, 28000]);
+
+    for (const invalid of ['', '0', '-50', 'abc']) {
+      act(() => input.focus());
+      setInputValue(input, invalid);
+      act(() => input.blur());
+      expect(input.value).toBe('28000');
+      expect(commits).toEqual([24000, 26000, 28000]);
+    }
+
+    act(() => input.focus());
+    setInputValue(input, '99999');
+    act(() => input.blur());
+    expect(commits).toEqual([24000, 26000, 28000, 50000]);
+    expect(input.value).toBe('50000');
+    view.unmount();
+
+    const onMixedChange = vi.fn();
+    const onMixedClear = vi.fn();
+    const mixedView = await render(
+      <BatchNumber
+        label="Width mm"
+        value={undefined}
+        mixed
+        min={1}
+        commitOnBlur
+        onChange={onMixedChange}
+        onClear={onMixedClear}
+      />,
+    );
+    const mixedInput = findByLabel(mixedView.container, 'Width mm', 'input', { exact: true })!;
+    expect(mixedInput.placeholder).toBe('mixed');
+    act(() => {
+      mixedInput.focus();
+      mixedInput.blur();
+    });
+    expect(onMixedChange).not.toHaveBeenCalled();
+    expect(onMixedClear).not.toHaveBeenCalled();
+
+    act(() => mixedInput.focus());
+    setInputValue(mixedInput, '1');
+    setInputValue(mixedInput, '');
+    act(() => mixedInput.blur());
+    expect(onMixedClear).toHaveBeenCalledTimes(1);
+
+    act(() => mixedInput.focus());
+    setInputValue(mixedInput, '1600');
+    act(() => mixedInput.blur());
+    expect(onMixedChange).toHaveBeenCalledWith(1600);
+    mixedView.unmount();
+
+    const onSingleClear = vi.fn();
+    const optView = await render(
+      <BatchNumber label="Max power kW" value={450} min={0} commitOnBlur onChange={() => {}} onClear={onSingleClear} />,
+    );
+    const optInput = findByLabel(optView.container, 'Max power kW', 'input', { exact: true })!;
+    act(() => optInput.focus());
+    setInputValue(optInput, '');
+    expect(onSingleClear).not.toHaveBeenCalled();
+    act(() => optInput.blur());
+    expect(onSingleClear).toHaveBeenCalledTimes(1);
+    optView.unmount();
   });
 });
