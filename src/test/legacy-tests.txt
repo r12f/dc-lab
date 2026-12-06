@@ -132,7 +132,6 @@ src/domain/__tests__/power-cable-editor.test.tsx
 src/domain/__tests__/project-file-and-device-export.test.tsx
 src/domain/__tests__/project-folder-browser.test.tsx
 src/domain/__tests__/project-folder.test.ts
-src/domain/__tests__/project-item-rename.test.tsx
 src/domain/__tests__/properties.test.ts
 src/domain/__tests__/qsfp28-breakout.test.ts
 src/domain/__tests__/rack-bom-tree-breakout-portcables.test.tsx
@@ -162,7 +161,6 @@ src/domain/__tests__/topo-complete-source.test.tsx
 src/domain/__tests__/topo-connections-export-scale.test.tsx
 src/domain/__tests__/topo-connections-stream.test.ts
 src/domain/__tests__/topo-connections.test.ts
-src/domain/__tests__/topo-dc-and-rack-spec.test.tsx
 src/domain/__tests__/topo-deleted-group-view-cleanup.test.tsx
 src/domain/__tests__/topo-deleted-refs-no-hijack.test.tsx
 src/domain/__tests__/topo-devices.test.ts
@@ -172,7 +170,6 @@ src/domain/__tests__/topo-duplicate-links-and-positive-counts.test.tsx
 src/domain/__tests__/topo-edit.test.ts
 src/domain/__tests__/topo-export-error-and-lock.test.tsx
 src/domain/__tests__/topo-generate-layout-undo.test.tsx
-src/domain/__tests__/topo-generate-layout.test.tsx
 src/domain/__tests__/topo-group-drag-bounds.test.tsx
 src/domain/__tests__/topo-group-header-click-jitter-and-noop-drag.test.tsx
 src/domain/__tests__/topo-group-panel-perf.test.tsx
@@ -186,15 +183,11 @@ src/domain/__tests__/topo-multiconnector-passive-housing.test.tsx
 src/domain/__tests__/topo-multivar-diagram.test.tsx
 src/domain/__tests__/topo-ocs-and-native-fiber.test.tsx
 src/domain/__tests__/topo-overlapping-active-ports.test.tsx
-src/domain/__tests__/topo-partition-controls.test.tsx
 src/domain/__tests__/topo-partition-rename.test.tsx
 src/domain/__tests__/topo-partitions.test.ts
 src/domain/__tests__/topo-rack-design-power-devices-empty-cages.test.tsx
-src/domain/__tests__/topo-resize-perf.test.tsx
 src/domain/__tests__/topo-scale-perf.test.tsx
-src/domain/__tests__/topo-shared-cage-pool-optics.test.tsx
 src/domain/__tests__/topo-shuffle-pair-capacity.test.tsx
-src/domain/__tests__/topo-sidepod-patch-panels.test.tsx
 src/domain/__tests__/topo-single-device-sets-and-captions.test.tsx
 src/domain/__tests__/topo-spec-example.test.ts
 src/domain/__tests__/topo-trace-collapsed-counts-and-bounds.test.tsx
@@ -202,7 +195,6 @@ src/domain/__tests__/topo-trace-header-click-jitter.test.tsx
 src/domain/__tests__/topo-trace-left-drag-bounds.test.tsx
 src/domain/__tests__/topo-trace-port-any.test.tsx
 src/domain/__tests__/topo-trace.test.tsx
-src/domain/__tests__/topo-ui.test.tsx
 src/domain/__tests__/topo-uneven-map-filter-port-demand.test.tsx
 src/domain/__tests__/topo-unnamed-duplicate-link-bom.test.tsx
 src/domain/__tests__/trunk-catalog.test.ts
@@ -213,5 +205,4 @@ src/domain/__tests__/units.test.ts
 src/domain/__tests__/unmounted-placements-metrics-bom-topo.test.tsx
 src/domain/__tests__/vendor-item-max-power-and-pdu-input.test.tsx
 src/domain/__tests__/vendor-item-spec-overrides-ui.test.tsx
-src/domain/__tests__/yaml.test.ts
 src/domain/__tests__/zero-u-mount.test.ts
