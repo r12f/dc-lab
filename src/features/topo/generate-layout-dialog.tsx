@@ -257,11 +257,15 @@ export function GenerateLayoutDialog({
     parsedTilesPerRow.ok &&
     parsedRowPowerKw.ok;
 
+  const hasColoGrid = parsedColoRows.value !== undefined || parsedColoColumns.value !== undefined;
+  const coloRows = hasColoGrid ? (parsedColoRows.value ?? 1) : undefined;
+  const coloColumns = hasColoGrid ? (parsedColoColumns.value ?? 1) : undefined;
+
   const dcSpec: DcFloorplanSpec = useMemo(
     () => ({
       ...(virtual.dc?.id !== undefined ? { id: virtual.dc.id } : {}),
-      ...(parsedColoRows.value !== undefined ? { coloRows: parsedColoRows.value } : {}),
-      ...(parsedColoColumns.value !== undefined ? { coloColumns: parsedColoColumns.value } : {}),
+      ...(coloRows !== undefined ? { coloRows } : {}),
+      ...(coloColumns !== undefined ? { coloColumns } : {}),
       ...(parsedColoPowerKw.value !== undefined ? { coloPowerKw: parsedColoPowerKw.value } : {}),
       ...(parsedRowBlocks.value !== undefined ? { rowBlocks: parsedRowBlocks.value } : {}),
       ...(parsedRowsPerBlock.value !== undefined ? { rowsPerBlock: parsedRowsPerBlock.value } : {}),
@@ -270,8 +274,8 @@ export function GenerateLayoutDialog({
     }),
     [
       virtual.dc?.id,
-      parsedColoRows.value,
-      parsedColoColumns.value,
+      coloRows,
+      coloColumns,
       parsedColoPowerKw.value,
       parsedRowBlocks.value,
       parsedRowsPerBlock.value,

@@ -525,7 +525,8 @@ describe('GenerateLayoutDialog and buildGeneratedLayoutCommit', () => {
       expect(confirmedCommit).toBeUndefined();
 
       setInputValue(coloRowsInput, '1');
-      expect(container.textContent).toContain('dc.colo_rows and dc.colo_columns go together');
+      expect(container.textContent).not.toContain('dc.colo_rows and dc.colo_columns go together');
+      expect(container.textContent).toContain('needs 2 colos, the DC has 1 (1 × 1)');
       expect(findButtonByText(container, 'Generate')!.disabled).toBe(true);
 
       setInputValue(coloColumnsInput, '2');
@@ -1541,5 +1542,101 @@ describe('GenerateLayoutDialog and buildGeneratedLayoutCommit', () => {
       commit.synthesis.mapping,
     );
     expect(evalRes.problems).toEqual([]);
+  });
+
+  it('defaults blank Colo columns or Colo rows to 1 when only one grid field is set and writes both keys back to YAML', async () => {
+    const swDev = makeSw800();
+    const switchRack = rackDesign({
+      id: 'switch-rack',
+      name: 'Switch Rack',
+      templateId: 'network-42ru-600',
+      abbr: 'SW',
+      placements: [newPlacement('sw-1', swDev.id, 'SW1', { kind: 'rack', position: 1, face: 'front' })],
+    });
+    const rackDesigns = [switchRack];
+    const lib = library({ devices: [swDev] });
+
+    const source = [
+      'schema: dc-lab/topology@1',
+      'name: two-hall-grid',
+      'device_set_groups:',
+      '  t0:',
+      '    role: tor',
+      '    count: 4',
+      `    device_type: ${swDev.id}`,
+      '    ports:',
+      '      up: osfp{1-4}',
+      'topo: []',
+      '',
+    ].join('\n');
+    const topo: Topology = { id: 'two-hall-grid', source };
+    const virtual = parseVirtual(source);
+    expect(virtual.problems).toEqual([]);
+
+    let confirmedCommit: GeneratedLayoutCommit | undefined;
+    const { container } = await render(
+      <GenerateLayoutDialog
+        topo={topo}
+        virtual={virtual}
+        lib={lib}
+        rackDesigns={rackDesigns}
+        existingLayouts={[]}
+        onCancel={() => {}}
+        onConfirm={(c) => {
+          confirmedCommit = c;
+        }}
+      />,
+    );
+
+    const findInputByAria = (aria: string) =>
+      container.queryAll((el) => el.tagName === 'INPUT' && el.getAttribute('aria-label') === aria)[0]!;
+
+    const coloRowsInput = findInputByAria('Dialog colo rows');
+    const coloColumnsInput = findInputByAria('Dialog colo columns');
+
+    setInputValue(coloRowsInput, '2');
+    expect(coloColumnsInput.value).toBe('');
+    expect(container.textContent).not.toContain('dc.colo_rows and dc.colo_columns go together');
+    expect(container.textContent).toContain('2 colos ×');
+    expect(findButtonByText(container, 'Generate')!.disabled).toBe(false);
+
+    click(findButtonByText(container, 'Generate')!);
+    expect(confirmedCommit).toBeDefined();
+    expect(confirmedCommit!.layout.colos.map((c) => c.name)).toEqual(['C01', 'C02']);
+    expect(confirmedCommit!.layout.colos[1]!.x).toBe(confirmedCommit!.layout.colos[0]!.x);
+    expect(confirmedCommit!.layout.colos[1]!.y).toBeGreaterThan(confirmedCommit!.layout.colos[0]!.y);
+    const rowsOnlyParsed = parseVirtual(confirmedCommit!.nextSource);
+    expect(rowsOnlyParsed.problems).toEqual([]);
+    expect(rowsOnlyParsed.dc).toEqual({ coloRows: 2, coloColumns: 1 });
+
+    confirmedCommit = undefined;
+    setInputValue(coloRowsInput, '');
+    setInputValue(coloColumnsInput, '2');
+    expect(coloRowsInput.value).toBe('');
+    expect(container.textContent).not.toContain('dc.colo_rows and dc.colo_columns go together');
+    expect(container.textContent).toContain('2 colos ×');
+    expect(findButtonByText(container, 'Generate')!.disabled).toBe(false);
+
+    click(findButtonByText(container, 'Generate')!);
+    expect(confirmedCommit).toBeDefined();
+    expect(confirmedCommit!.layout.colos.map((c) => c.name)).toEqual(['C01', 'C02']);
+    expect(confirmedCommit!.layout.colos[1]!.x).toBeGreaterThan(confirmedCommit!.layout.colos[0]!.x);
+    expect(confirmedCommit!.layout.colos[1]!.y).toBe(confirmedCommit!.layout.colos[0]!.y);
+    const colsOnlyParsed = parseVirtual(confirmedCommit!.nextSource);
+    expect(colsOnlyParsed.problems).toEqual([]);
+    expect(colsOnlyParsed.dc).toEqual({ coloRows: 1, coloColumns: 2 });
+
+    setInputValue(coloRowsInput, '0');
+    expect(findButtonByText(container, 'Generate')!.disabled).toBe(true);
+    expect(container.textContent).toContain('must be positive integers');
+
+    confirmedCommit = undefined;
+    setInputValue(coloRowsInput, '');
+    setInputValue(coloColumnsInput, '');
+    expect(findButtonByText(container, 'Generate')!.disabled).toBe(false);
+    click(findButtonByText(container, 'Generate')!);
+    expect(confirmedCommit).toBeDefined();
+    expect(confirmedCommit!.layout.colos).toHaveLength(1);
+    expect(topoDoc(confirmedCommit!.nextSource).dc).toBeUndefined();
   });
 });
