@@ -38,6 +38,10 @@ After `npm run build`, the workflow packages `dc-lab-vX.Y.Z.zip` with the compil
 dc-lab-vX.Y.Z.zip
 ├── index.html
 ├── favicon.ico / favicon.svg / apple-touch-icon.png / icon-192.png / icon-512.png
+├── catalog/
+│   ├── optics.json
+│   ├── cables.json
+│   └── rack_frames.json
 ├── assets/
 │   ├── index-<hash>.js
 │   └── index-<hash>.css

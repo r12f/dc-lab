@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import process from 'node:process';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { builtinCatalogPlugin } from './scripts/builtin-catalog.mjs';
 
 function runGit(args: string[]): string {
   try {
@@ -16,12 +17,12 @@ const appCommit = process.env.APP_COMMIT?.trim() || runGit(['rev-parse', '--shor
 
 export default defineConfig({
   base: './',
-  plugins: [react()],
+  plugins: [react(), builtinCatalogPlugin()],
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
     __APP_COMMIT__: JSON.stringify(appCommit),
   },
   // Listen on IPv4 and IPv6 so both http://localhost:5199 and http://127.0.0.1:5199 work.
   server: { host: true, port: 5199, strictPort: true },
-  test: { environment: 'node' },
+  test: { environment: 'node', setupFiles: ['./src/test-setup.ts'] },
 } as never);

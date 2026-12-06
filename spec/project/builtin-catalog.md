@@ -1,12 +1,16 @@
 # Built-in catalog
 
-> Bundled read-only L10/L11 optics, cables, and rack frames loaded at build time · Level: project · UI: `optics.left.tree`, `racks.left.tree`, `devices.right.source` (see [`spec/app/ui-map.md`](../app/ui-map.md))
+> Read-only L10/L11 optics, cables, and rack frames shipped as merged `catalog/*.json` files and loaded at runtime · Level: project · UI: `optics.left.tree`, `racks.left.tree`, `devices.right.source` (see [`spec/app/ui-map.md`](../app/ui-map.md))
 
 ## Concepts
 
 DC Lab ships a **built-in catalog** of generic optics, cables, and rack frames so projects can wire and rack equipment without defining common physical interconnect and enclosure standards by hand. Devices are not part of the built-in catalog (`BUILTIN_CATALOG.devices = []`); every device comes from the open project's `devices/*` files (created from templates in `src/domain/device/templates.ts` or imported).
 
-- **One JSON file per item**: `src/catalog/<kind>/<id>.json` (`optics`, `cables`, `racks`), loaded eagerly at build time via Vite's `import.meta.glob('./<kind>/*.json', { eager: true })` in `src/catalog/index.ts`.
+- **Source layout (one JSON file per item)**: `src/catalog/optics/*.json`, `src/catalog/cables/*.json`, and `src/catalog/racks/*.json` keep one JSON file per item in the source tree.
+- **Merged runtime files**: The Vite plugin in `scripts/builtin-catalog.mjs` merges each source directory into one project-format catalog file next to `index.html`: `catalog/optics.json` (`dc-lab/optic@1`), `catalog/cables.json` (`dc-lab/cable@1`), and `catalog/rack_frames.json` (`dc-lab/rack@1`). Each merged file has `{ "schema": "...", "items": [...] }` with `items` sorted by `id` and per-item `schema` omitted. `npm run build` emits these files under `dist/catalog/`, and `npm run dev` serves the same URLs directly from the live source tree.
+- **Runtime load**: Before rendering `<App />`, `src/main.tsx` shows a minimal `Loading catalog…` screen and calls `loadBuiltinCatalog()` (`src/catalog/loader.ts`), which fetches `./catalog/optics.json`, `./catalog/cables.json`, and `./catalog/rack_frames.json` in parallel with `cache: 'no-cache'`. Once loaded, `BUILTIN_CATALOG` is populated in place so all downstream consumers keep synchronous access without bundling catalog JSON into `dist/assets/*.js`.
+- **Server-side replacement**: Because the app loads `./catalog/*.json` relative to the page at runtime, anyone hosting GitHub Pages or the release zip on an HTTP server can replace those files to customize the built-in catalog without rebuilding the app.
+- **Test setup**: Vitest initializes `BUILTIN_CATALOG` directly from `src/catalog/{optics,cables,racks}/*.json` in `src/test-setup.ts`, so unit tests run synchronously against the source tree.
 - **Generic capability names**: Built-in items represent technical capability classes (e.g. `800G OSFP 2xDR4+ RHS`, `Network Rack 48RU`), never vendor brand names or vendor SKUs. Concrete vendor products belong in project `items` (`ItemVariant`, `dc-lab/item@1`).
 - **Read-only with shadowing**: Built-in definitions cannot be edited or deleted directly. Duplicating a built-in copies it into the project with a new ID; saving a project item with the same `id` shadows the built-in in `Library`.
 - **Project-side overlays**: Custom property values on built-in racks, optics, cables, and their synthesized `Generic` items are stored inside the project manifest (`main.dclab.yaml`) under `builtinProperties` without copying the item definition.
@@ -56,7 +60,15 @@ Schema IDs in `src/catalog/`: `dc-lab/optic@1`, `dc-lab/cable@1`, `dc-lab/rack@1
 | `Library.cableMedia` | `ItemCollection<CableMedia>` | yes | — | Built-in cables shadowed by `project.cableMedia`. |
 | `Library.variants` | `VariantIndex` | yes | — | Synthesized `<id>--generic` item plus project `variants` per item type, with `builtinProperties` merged on untouched built-in generics. |
 
-### Bundled inventory (`131` items total)
+### Merged file mapping
+
+| Kind | Source files | Runtime URL | File `schema` | `CatalogSet` key |
+|---|---|---|---|---|
+| Optics | `src/catalog/optics/*.json` | `./catalog/optics.json` | `dc-lab/optic@1` | `optics` |
+| Cables | `src/catalog/cables/*.json` | `./catalog/cables.json` | `dc-lab/cable@1` | `cableMedia` |
+| Rack frames | `src/catalog/racks/*.json` | `./catalog/rack_frames.json` | `dc-lab/rack@1` | `racks` |
+
+### Shipped inventory (`131` items total)
 
 Counts verified directly from `src/catalog/*/*.json`. No built-in devices ship in the app (`BUILTIN_CATALOG.devices = []`); example projects define the devices they use under `devices/`, and unit test fixtures live under `src/domain/__tests__/fixtures/catalog-devices/`.
 
@@ -115,6 +127,8 @@ All 82 built-in optics use `packaging: "module"` and carry placeholder `powerW: 
 6. **Pass-through twin derivation**: `Library` applies `withPassThrough` to every device on construction so pass-through fiber housings expose both front and rear port groups in views and cabling checks without storing the rear twin on disk.
 7. **Alert-color compliance**: No cable JSON under `src/catalog/cables/*.json` may use saturated red, orange, or yellow hex colors (enforced by `src/domain/__tests__/no-alert-colors.test.ts`).
 8. **Illustrative placeholder data**: Built-in catalog power, weight, and dimension numbers are generic placeholders (all 82 built-in optics and 6 built-in active cables ship with `0 W`). Designs intended for procurement or facility engineering must override values via project copies or vendor `Items`.
+9. **Merge validation at build and in dev**: `scripts/builtin-catalog.mjs` rejects unparsable JSON, non-object files, missing or empty `id`, mismatched `schema`, or duplicate `id` values. Each error names the offending source file, fails `npm run build`, and returns HTTP `500` (with Vite error logging and overlay) in `npm run dev`.
+10. **Graceful runtime failure**: If a runtime `./catalog/*.json` fetch fails (missing file, HTTP error, network error) or returns invalid JSON, a mismatched `schema`, a non-array `items` field, an item missing `id` or `name`, or a duplicate `id`, the app still opens. That kind's built-in list stays empty (`[]`), the other kinds still load normally, and `CatalogErrorBanner` renders an app-level `role="alert"` message naming each failed file and its reason.
 
 ## UI
 
@@ -127,7 +141,7 @@ All 82 built-in optics use `packaging: "module"` and carry placeholder `powerW: 
 
 ## Decisions
 
-- **Static JSON files bundled via Vite `import.meta.glob`** (initial architecture, expanded in PR #3, #4): Keeps built-in hardware inspectable as plain JSON matching the exact project schema with zero runtime fetch latency and full static hosting compatibility on GitHub Pages.
+- **Per-item source JSON merged into runtime `catalog/*.json` files**: Keeps source diffs small and reviewable (one file per item) while letting static hosts (GitHub Pages or the release zip) replace `catalog/optics.json`, `catalog/cables.json`, or `catalog/rack_frames.json` without rebuilding, using the same `{ schema, items }` format as project catalog files. Fetching in parallel before mounting `<App />` keeps all downstream `BUILTIN_CATALOG` consumers synchronous.
 - **No built-in devices**: Equipment definitions vary by deployment and belong in each project's `devices/` folder rather than in the app bundle, while standards-based optics, cables, and rack frames stay built-in.
 - **Generic capability naming without vendor brands**: Keeps the public catalog vendor-neutral while letting users layer private vendor SKUs, pricing, lead times, and datasheet power/weight overrides via `dc-lab/item@1` variants in their own project folders.
 - **Undeletable built-ins with shadowing reconciliation** (PR #53): Preventing built-in deletion avoids broken references across shared example projects and topologies, while allowing project shadowing gives full override power with safe rollback on delete.
@@ -137,7 +151,11 @@ All 82 built-in optics use `packaging: "module"` and carry placeholder `powerW: 
 ## Code & tests
 
 **Source**
-- `src/catalog/index.ts` — `BUILTIN_CATALOG` Vite glob loader (`devices: []`)
+- `scripts/builtin-catalog.mjs` — Vite plugin and catalog merge helper emitting `catalog/{optics,cables,rack_frames}.json`
+- `src/catalog/index.ts` — mutable runtime `BUILTIN_CATALOG` container (`devices: []`), file specs, and load error state
+- `src/catalog/loader.ts` — parallel `./catalog/*.json` fetcher and boundary validator (`loadBuiltinCatalog`, `parseBuiltinCatalogJson`)
+- `src/test-setup.ts` — Vitest setup file populating `BUILTIN_CATALOG` from source files
+- `src/app/catalog-error-banner.tsx` — app-level error banner for failed runtime catalog loads
 - `src/catalog/optics/*.json` (`82` files), `src/catalog/cables/*.json` (`37` files), `src/catalog/racks/*.json` (`12` files)
 - `src/domain/library/library.ts` — `ItemCollection`, `CatalogSet`, `Library`
 - `src/domain/items/variants.ts` — `VariantIndex`, `Generic` synthesis, spec override helpers
@@ -145,6 +163,7 @@ All 82 built-in optics use `packaging: "module"` and carry placeholder `powerW: 
 - `src/state/file-slice.ts` — `selectItemSource` (`Built-in` & synthesized Generic resolution)
 
 **Tests**
+- `src/domain/__tests__/builtin-catalog-runtime.test.tsx`
 - `src/domain/__tests__/no-builtin-devices.test.tsx`
 - `src/domain/__tests__/builtin-delete.test.ts`
 - `src/domain/__tests__/builtin-profiles.test.ts`
