@@ -1,11 +1,9 @@
 # Legacy test files in src/domain/__tests__/ pending migration to colocated unit tests or src/scenarios/.
 # Do not add new entries; remove each entry when migrating or deleting its file.
-src/domain/__tests__/active-cable-bom-power.test.ts
 src/domain/__tests__/autosave-merge.test.ts
 src/domain/__tests__/bom-run-item-si.test.ts
 src/domain/__tests__/bom-tree-csv.test.ts
 src/domain/__tests__/brand-assets.test.ts
-src/domain/__tests__/breakout-portcable-dc-bom-qty-and-watts.test.tsx
 src/domain/__tests__/breakout.test.ts
 src/domain/__tests__/builtin-catalog-runtime.test.tsx
 src/domain/__tests__/builtin-delete.test.ts
@@ -29,15 +27,10 @@ src/domain/__tests__/connector-slots.test.ts
 src/domain/__tests__/cpo-laser-and-deleted-optic-cleanup.test.tsx
 src/domain/__tests__/cpo-npo-templates-and-topo.test.tsx
 src/domain/__tests__/cross-cable-counts-and-swapped-ends.test.tsx
-src/domain/__tests__/cross-trunk-partial.test.ts
 src/domain/__tests__/custom-properties-editing-and-cleanup.test.tsx
 src/domain/__tests__/custom-properties-target-uncheck.test.tsx
 src/domain/__tests__/custom-properties-unique-names-and-bom-keys.test.tsx
-src/domain/__tests__/dc-bom-facility-sku-undo.test.tsx
-src/domain/__tests__/dc-colos.test.tsx
 src/domain/__tests__/dc-overview-colo-double-click.test.tsx
-src/domain/__tests__/dc-overview-colos.test.tsx
-src/domain/__tests__/delete-custom-catalog-cleanup.test.ts
 src/domain/__tests__/deleted-rack-template-recovery-and-no-hijack.test.tsx
 src/domain/__tests__/designer-cable-switch-and-port-selection.test.tsx
 src/domain/__tests__/designer-cabling-and-cable-selection-shortcuts.test.tsx
@@ -53,10 +46,7 @@ src/domain/__tests__/escape-layer-precedence.test.tsx
 src/domain/__tests__/examples.test.ts
 src/domain/__tests__/face-rows.test.ts
 src/domain/__tests__/facility-item-empty-hint.test.tsx
-src/domain/__tests__/facility-item-selector.test.tsx
 src/domain/__tests__/facility-kind-switch.test.tsx
-src/domain/__tests__/facility-sequential-names-and-warnings.test.tsx
-src/domain/__tests__/facility-unknown-device.test.tsx
 src/domain/__tests__/feed-lines-south-row-labels-and-rotation.test.tsx
 src/domain/__tests__/fiber-cable-names.test.ts
 src/domain/__tests__/footprint-tiles.test.ts
@@ -71,11 +61,6 @@ src/domain/__tests__/inspector-item-source.test.tsx
 src/domain/__tests__/item-power-override.test.ts
 src/domain/__tests__/item-variants.test.ts
 src/domain/__tests__/layout-batch-number-and-add-tray.test.tsx
-src/domain/__tests__/layout-blocks.test.ts
-src/domain/__tests__/layout-drop-perf.test.tsx
-src/domain/__tests__/layout-duplicate-racks.test.ts
-src/domain/__tests__/layout-insert.test.ts
-src/domain/__tests__/layout-multi-assign.test.ts
 src/domain/__tests__/layout-room-resize-bounds-and-warnings.test.tsx
 src/domain/__tests__/layout-row-rename-bounds-bom.test.tsx
 src/domain/__tests__/layout-serves-virtualized-inspector.test.tsx
@@ -122,7 +107,6 @@ src/domain/__tests__/reach-connector.test.ts
 src/domain/__tests__/rear-mirror.test.ts
 src/domain/__tests__/recent-files.test.ts
 src/domain/__tests__/release-version.test.ts
-src/domain/__tests__/repeatable-placements-metrics-topo-trace.test.tsx
 src/domain/__tests__/segmented.test.tsx
 src/domain/__tests__/server-catalog.test.ts
 src/domain/__tests__/shrunk-rack-unmounted-and-bounds.test.tsx
@@ -152,9 +136,6 @@ src/domain/__tests__/topo-resize-perf.test.tsx
 src/domain/__tests__/topo-shared-cage-pool-optics.test.tsx
 src/domain/__tests__/topo-shuffle-pair-capacity.test.tsx
 src/domain/__tests__/topo-sidepod-patch-panels.test.tsx
-src/domain/__tests__/topo-trace-collapsed-counts-and-bounds.test.tsx
-src/domain/__tests__/topo-trace-left-drag-bounds.test.tsx
-src/domain/__tests__/topo-trace-port-any.test.tsx
 src/domain/__tests__/topo-trace.test.tsx
 src/domain/__tests__/topo-ui.test.tsx
 src/domain/__tests__/topo-unnamed-duplicate-link-bom.test.tsx
