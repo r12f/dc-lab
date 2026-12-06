@@ -697,6 +697,43 @@ export function validateDslKeysInSpec(
   return errors;
 }
 
+function stripInlineCodeSpans(line: string): string {
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === '`') {
+      i = skipInlineCodeSpan(line, i);
+      continue;
+    }
+    out += line[i];
+    i += 1;
+  }
+  return out;
+}
+
+const AUTOSAVE_MENTION_RE = /\bauto[-\s]?sav(?:e|es|ed|ing)\b/i;
+const NEGATED_AUTOSAVE_RE =
+  /\b(?:never|not|no|nothing|don't|doesn't|does not|do not|without)\b[^.?!;]*\bauto[-\s]?sav(?:e|es|ed|ing)\b/i;
+
+export function validateNoProjectAutosaveClaims(docs: ReadonlyMap<string, string>): string[] {
+  const errors: string[] = [];
+
+  for (const [file, markdown] of docs) {
+    forEachNonFenceLine(markdown, (line, lineNumber) => {
+      const prose = stripInlineCodeSpans(line);
+      if (!AUTOSAVE_MENTION_RE.test(prose)) return;
+
+      for (const sentence of prose.split(/(?<=[.?!;])\s+/)) {
+        if (AUTOSAVE_MENTION_RE.test(sentence) && !NEGATED_AUTOSAVE_RE.test(sentence)) {
+          errors.push(`${file}:${lineNumber}: prose claims project autosave (${sentence.trim()})`);
+        }
+      }
+    });
+  }
+
+  return errors;
+}
+
 function exportedKeyConstantNames(mod: Readonly<Record<string, unknown>>): string[] {
   return Object.entries(mod)
     .filter(([name, value]) => /^[A-Z0-9_]+_KEYS$/.test(name) && Array.isArray(value))
@@ -843,5 +880,27 @@ describe('docs sync: relative links, schema IDs, and topology DSL keys', () => {
     expect(validateDslKeysInSpec(dslMarkdown, addedPatternSubkey).some((e) => e.includes('PATTERN_KEYS sub-key "stride"'))).toBe(
       true,
     );
+  });
+
+  it('never claims project autosave in docs prose and states in README.md that unsaved edits are discarded on reload', () => {
+    expect(validateNoProjectAutosaveClaims(DOC_FILES)).toEqual([]);
+
+    const readme = DOC_FILES.get('README.md') ?? '';
+    expect(readme).toMatch(/\b(?:never|not|no|nothing)\b[^.?!\n]*\bauto[-\s]?sav/i);
+    expect(readme).toMatch(/\breload/i);
+    expect(readme).toMatch(/\bunsaved\b/i);
+
+    const synthetic = new Map<string, string>([
+      [
+        'README.md',
+        [
+          'Projects are never autosaved to `localStorage`. Only the active tab (`dc-lab:autosave`) survives.',
+          'Read [spec/project/project-folder.md](spec/project/project-folder.md) for autosave merge behavior.',
+        ].join('\n'),
+      ],
+    ]);
+    const errors = validateNoProjectAutosaveClaims(synthetic);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('README.md:2:');
   });
 });
