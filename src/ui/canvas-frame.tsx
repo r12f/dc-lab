@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { exportSvg } from '../io/export-svg';
 import { Button } from './button';
@@ -7,6 +7,9 @@ import { useMaximize } from '../state/maximize';
 import { useAppStore } from '../state/store';
 
 const CanvasSubbarHostContext = createContext<HTMLElement | null>(null);
+const noopSubscribe = () => () => {};
+const isClientSnapshot = () => true;
+const isServerSnapshot = () => false;
 
 /**
  * Renders view-specific controls in `CanvasFrame`'s docked sub-bar (outside `.canvas-scroll` and CSS `zoom`),
@@ -58,6 +61,7 @@ export function stepZoom(zoom: number, dir: 1 | -1): number {
  * the drawing, so the scroll area grows with it and pointer mapping (getScreenCTM) stays correct.
  */
 export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, drawingWidthPx, renderExportSvg, children }: Props) {
+  const isClient = useSyncExternalStore(noopSubscribe, isClientSnapshot, isServerSnapshot);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const maximized = useMaximize((s) => s.maximized);
   const setMaximized = useMaximize((s) => s.setMaximized);
@@ -78,6 +82,13 @@ export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, 
     }
   }
 
+  const awaitingInitialFit =
+    isClient &&
+    fitKey !== undefined &&
+    fitKey !== appliedFitKey &&
+    Boolean(drawingWidthPx && drawingWidthPx > 0) &&
+    scrollRef.current === null;
+
   // Ctrl+wheel zooms the canvas instead of the page: needs a non-passive native listener (React's onWheel is
   // passive, so preventDefault would not stop the browser zoom).
   useEffect(() => {
@@ -95,7 +106,11 @@ export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, 
     if (fitKey === undefined || fitKey === appliedFitKey) return;
     const el = scrollRef.current;
     const w = drawingWidthPx || Number(svgRef.current?.getAttribute('width'));
-    if (!el || !el.clientWidth || !w) return;
+    if (!el || !w) return;
+    if (!el.clientWidth) {
+      if (drawingWidthPx && drawingWidthPx > 0) setAppliedFitKey(fitKey);
+      return;
+    }
     setAppliedFitKey(fitKey);
     setZoom(fitZoom(el.clientWidth - 32, w));
   }, [fitKey, appliedFitKey, drawingWidthPx]);
@@ -135,7 +150,7 @@ export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, 
       <div className="canvas-subbar" ref={setSubbarHost} />
       <div className="canvas-scroll" ref={scrollRef}>
         <CanvasSubbarHostContext value={subbarHost}>
-          <div className="canvas-zoom" style={{ zoom }}>{children(svgRef, zoom)}</div>
+          {!awaitingInitialFit && <div className="canvas-zoom" style={{ zoom }}>{children(svgRef, zoom)}</div>}
         </CanvasSubbarHostContext>
       </div>
       {exportPortal && createPortal(exportPortal.element, exportPortal.host)}

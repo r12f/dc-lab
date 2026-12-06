@@ -26,6 +26,7 @@ import { loadExampleProject } from '../../test/examples';
 import { cleanup, click, clickButton, findButtonByText, renderModule, setInputValue, setSelectValue } from '../../test/ui';
 import { buildGeneratedLayoutCommit } from '../topo/generate-layout-dialog';
 import { planPointToClient } from './plan-point';
+import { setRowRenderListener } from './row-drawing';
 
 const mountLayoutModule = (options: Parameters<typeof renderModule>[1]) =>
   renderModule(
@@ -2368,5 +2369,53 @@ describe('LayoutModule DC overview colo double-click and trace lifecycle', () =>
     clickButton(container, 'Layout');
     expect(container.querySelector('[data-dc-plan]') !== null).toBe(true);
     expect(errSpy).not.toHaveBeenCalled();
+  });
+
+  it('mounts a remembered large colo floor plan directly at low-zoom LOD on tab return without a 100 % pass', async () => {
+    const { App } = await import('../../app/app');
+    const { frame, sw, srv, swRack } = makeOpticalRackFixture();
+    const baseColo = newColo('colo-1', 'C01', 0, 0);
+    const largeColo: Colo = {
+      ...baseColo,
+      room: { widthMm: 50_000, depthMm: 20_000 },
+      whitespace: { x: 1000, y: 1000, widthMm: 48_000, depthMm: 18_000 },
+      rows: [{ ...newRow('r1', 'Row 1'), tileCount: 6 }],
+      sequence: ['r1'],
+    };
+    const layout: DcLayout = {
+      ...newLayout('dc-large', 'Large Campus'),
+      colos: [largeColo],
+      assignments: [{ id: 'rk-1', rowId: 'r1', startTile: 0, designId: swRack.id, label: 'C01-Row1-01' }],
+    };
+
+    const { container } = await renderModule(<App />, {
+      project: project({
+        name: 'Large Tab Return Project',
+        devices: [sw, srv],
+        racks: [frame],
+        rackDesigns: [swRack],
+        layouts: [layout],
+      }),
+      tab: 'layout',
+      selected: { layout: layout.id, designer: swRack.id },
+    });
+
+    clickColoInSidebar(container, 'C01');
+    expect(container.querySelector('.zoom-level')?.textContent).toBe('25%');
+
+    clickButton(container, 'Rack Designer');
+
+    const renderedRows: string[] = [];
+    setRowRenderListener((rowId) => renderedRows.push(rowId));
+    try {
+      clickButton(container, 'DC Layout');
+    } finally {
+      setRowRenderListener(undefined);
+    }
+
+    expect(renderedRows).toEqual(['r1']);
+    expect(container.querySelector('.zoom-level')?.textContent).toBe('25%');
+    expect(container.querySelector('.canvas-zoom')?.style.zoom).toBe('0.25');
+    expect(container.querySelector('[data-rack-assignment]') === null).toBe(true);
   });
 });
