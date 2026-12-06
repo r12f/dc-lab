@@ -597,4 +597,176 @@ describe('in-rack cable assignment', () => {
       ),
     ).toBe(true);
   });
+
+  it('splits multi-device selections across grouped, reversed, interleaved, homogeneous, PDU, and server-first breakout orders', () => {
+    const rack = rackFrame({
+      id: 'rk-48-split',
+      units: 48,
+      sideElements: [
+        {
+          id: 'pdu-bay-l',
+          name: 'PDU bay L',
+          side: 'left',
+          widthMm: 100,
+          depthMm: 1000,
+          slots: [{ position: 1, units: 48 }],
+          weightKg: 5,
+          accepts: ['pdu'],
+          faces: 'rear',
+          inside: true,
+        },
+      ],
+    });
+    const gpuTray = device({
+      id: 'gpu-tray',
+      category: 'server',
+      height: { units: 1 },
+      ports: [
+        portGroup({
+          id: 'be',
+          formFactor: 'OSFP',
+          heatSink: 'RHS',
+          count: 4,
+          speedGbps: 800,
+          lanes: 8,
+          breakoutModes: ['1x800G', '2x400G'],
+        }),
+      ],
+    });
+    const swOsfp = device({
+      id: 'sw-osfp-split',
+      category: 'switch',
+      height: { units: 2 },
+      psus: { count: 2, inlet: 'C20', ratedW: 2000 },
+      ports: [
+        portGroup({
+          id: 'osfp',
+          formFactor: 'OSFP',
+          heatSink: 'IHS',
+          count: 8,
+          speedGbps: 800,
+          lanes: 8,
+          breakoutModes: ['1x800G', '2x400G'],
+        }),
+      ],
+    });
+    const pdu3ph = device({
+      id: 'pdu-c19',
+      category: 'pdu',
+      height: { units: 0 },
+      ports: [
+        portGroup({ id: 'bank-a-c19', role: 'outlet', formFactor: 'C19', count: 3, bank: 'A', phase: 'L1', breakerA: 20 }),
+        portGroup({ id: 'bank-b-c19', role: 'outlet', formFactor: 'C19', count: 3, bank: 'B', phase: 'L2', breakerA: 20 }),
+      ],
+    });
+    const srv100 = device({
+      id: 'srv-qsfp28',
+      category: 'server',
+      height: { units: 2 },
+      ports: [portGroup({ id: 'qsfp28', formFactor: 'QSFP28', count: 2, speedGbps: 100, lanes: 4 })],
+    });
+    const tor400 = device({
+      id: 'tor-qsfpdd',
+      category: 'switch',
+      height: { units: 1 },
+      ports: [
+        portGroup({
+          id: 'qsfpdd',
+          formFactor: 'QSFP-DD',
+          count: 8,
+          speedGbps: 400,
+          lanes: 8,
+          breakoutModes: ['1x400G', '4x100G'],
+        }),
+      ],
+    });
+    const splitLib = library({ racks: [rack], devices: [gpuTray, swOsfp, pdu3ph, srv100, tor400] });
+
+    const railRack = rackDesign({
+      id: 'd-rail',
+      templateId: rack.id,
+      placements: [
+        ...[1, 2, 3, 4].map((i) => ({
+          ...newPlacement(`srv${i}`, gpuTray.id, `SRV${i}`, { kind: 'rack', position: i, face: 'front' }),
+          groupSettings: { be: { opticId: 'osfp-800g-2xdr4' } },
+        })),
+        ...[1, 2, 3, 4].map((i) => ({
+          ...newPlacement(`sw${i}`, swOsfp.id, `SW${i}`, { kind: 'rack', position: 20 + i * 2, face: 'front' }),
+          groupSettings: { osfp: { opticId: 'osfp-800g-2xdr4-ihs' } },
+        })),
+      ],
+    });
+    const srvEps = [1, 2, 3, 4].map((i) => ({ placementId: `srv${i}`, portRef: 'be/1', connector: 1 }));
+    const swEps = [1, 2, 3, 4].map((i) => ({ placementId: `sw${i}`, portRef: 'osfp/1', connector: 1 }));
+    const interleaved = [0, 1, 2, 3].flatMap((k) => [srvEps[k]!, swEps[k]!]);
+
+    for (const sel of [[...srvEps, ...swEps], [...swEps, ...srvEps], interleaved]) {
+      const split = splitSelection(sel, splitLib, railRack);
+      expect(split.a).toHaveLength(4);
+      expect(split.b).toHaveLength(4);
+      const fits = applicableCables(splitLib, railRack, split.a, split.b).map((m) => m.id);
+      expect(fits).toContain('mpo8-4x4-shuffle-smf');
+      expect(fits).toContain('mpo8-smf');
+
+      const shufflePlan = planCable(splitLib, railRack, split.a, split.b, 'mpo8-4x4-shuffle-smf', 'auto');
+      expect(shufflePlan.error).toBeUndefined();
+      expect(shufflePlan.runs).toHaveLength(1);
+    }
+
+    const mid = splitSelection([...srvEps, swEps[0]!, swEps[1]!], splitLib, railRack);
+    expect(mid.a.map((e) => e.placementId)).toEqual(['srv1', 'srv2', 'srv3', 'srv4']);
+    expect(mid.b.map((e) => e.placementId)).toEqual(['sw1', 'sw2']);
+
+    const swRack = rackDesign({
+      id: 'd-sw8',
+      templateId: rack.id,
+      placements: [
+        newPlacement('pdu-a', pdu3ph.id, 'PDU-A', { kind: 'side', elementId: 'pdu-bay-l', slot: 1 }),
+        ...Array.from({ length: 8 }, (_, i) =>
+          newPlacement(`sw${i + 1}`, swOsfp.id, `SW${i + 1}`, { kind: 'rack', position: 4 + i * 3, face: 'front' }),
+        ),
+      ],
+    });
+    const eightSwPorts = Array.from({ length: 8 }, (_, i) => ({ placementId: `sw${i + 1}`, portRef: 'osfp/1' }));
+    const swSplit = splitSelection(eightSwPorts, splitLib, swRack);
+    expect([swSplit.a.length, swSplit.b.length]).toEqual([4, 4]);
+    expect(applicableCables(splitLib, swRack, swSplit.a, swSplit.b).map((m) => m.id)).toContain('dac-800g');
+
+    const psuInlets = [1, 2, 3, 4].map((i) => ({ placementId: `sw${i}`, portRef: 'psu/1' }));
+    const pduOutlets = [
+      { placementId: 'pdu-a', portRef: 'bank-a-c19/1' },
+      { placementId: 'pdu-a', portRef: 'bank-a-c19/2' },
+      { placementId: 'pdu-a', portRef: 'bank-a-c19/3' },
+      { placementId: 'pdu-a', portRef: 'bank-b-c19/1' },
+    ];
+    const pduSplit = splitSelection([...psuInlets, ...pduOutlets], splitLib, swRack);
+    expect([pduSplit.a.length, pduSplit.b.length]).toEqual([4, 4]);
+    expect(applicableCables(splitLib, swRack, pduSplit.a, pduSplit.b).map((m) => m.id)).toEqual(['power-c19-c20']);
+
+    const brkRack = rackDesign({
+      id: 'd-brk-order',
+      templateId: rack.id,
+      placements: [
+        ...[1, 2, 3, 4].map((i) => ({
+          ...newPlacement(`srv${i}`, srv100.id, `SRV${i}`, { kind: 'rack', position: (i - 1) * 2 + 1, face: 'front' }),
+          groupSettings: { qsfp28: { reach: 'DR1', opticId: 'qsfp28-100g-dr' } },
+        })),
+        {
+          ...newPlacement('tor1', tor400.id, 'TOR1', { kind: 'rack', position: 40, face: 'front' }),
+          groupSettings: { qsfpdd: { opticId: 'qsfpdd-400g-dr4' } },
+        },
+      ],
+    });
+    const srvLc = [1, 2, 3, 4].map((i) => ({ placementId: `srv${i}`, portRef: 'qsfp28/1' }));
+    const torMpo = [{ placementId: 'tor1', portRef: 'qsfpdd/1' }];
+    const brkSplit = splitSelection([...srvLc, ...torMpo], splitLib, brkRack);
+    expect([brkSplit.a.length, brkSplit.b.length]).toEqual([4, 1]);
+    expect(applicableCables(splitLib, brkRack, brkSplit.a, brkSplit.b).map((m) => m.id)).toContain(
+      'mpo12-4xlc-smf-breakout',
+    );
+    const brkPlan = planCable(splitLib, brkRack, brkSplit.a, brkSplit.b, 'mpo12-4xlc-smf-breakout', 'auto');
+    expect(brkPlan.error).toBeUndefined();
+    expect(brkPlan.reversed).toBe(true);
+    expect(brkPlan.runs).toHaveLength(1);
+  });
 });

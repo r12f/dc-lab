@@ -9,9 +9,10 @@ import type { CableRun, RackDesign } from '../../domain/design/types';
 import { newLayout } from '../../domain/layout/factory';
 import { addRowAfter } from '../../domain/layout/insert';
 import { tracePortKey, traceTopology } from '../../domain/layout/topo-trace';
-import { device, library, portGroup, rackDesign } from '../../test/builders';
+import { device, library, portGroup, rackDesign, rackFrame } from '../../test/builders';
 import { clickButton, render, setSelectValue } from '../../test/ui';
 import { CableEditor } from './cable-editor';
+import { CablesPanel } from './cables-panel';
 import { DesignInspector, type InspectorTab } from './design-inspector';
 import type { DesignEditor } from './use-design-editor';
 
@@ -210,5 +211,75 @@ describe('CableEditor', () => {
     expect(liveDesign.cables[0]!.from).toHaveLength(1);
     expect(liveDesign.cables[0]!.to).toHaveLength(1);
     expect(cableIssues(lib, liveDesign, liveDesign.cables[0]!)).toEqual([]);
+  });
+
+  it('displays power cords with psu/1..n Port options, omits 0F used on non-fiber cables, and keeps fiber counts on SMF', () => {
+    const rack = rackFrame({
+      id: 'rk-pwr',
+      units: 42,
+      sideElements: [
+        { id: 'pdu-bay-l', name: 'PDU bay L', side: 'left', widthMm: 100, depthMm: 1000, slots: [{ position: 1, units: 42 }], weightKg: 5, accepts: ['pdu'], faces: 'rear', inside: true },
+      ],
+    });
+    const srv = device({
+      id: 'srv-pwr',
+      category: 'server',
+      height: { units: 2 },
+      psus: { count: 2, inlet: 'C14', ratedW: 1200 },
+      ports: [portGroup({ id: 'qsfp28', formFactor: 'QSFP28', count: 2, speedGbps: 100, lanes: 4 })],
+    });
+    const pdu0u = device({
+      id: 'pdu-0u-pwr',
+      category: 'pdu',
+      height: { units: 0 },
+      ports: [portGroup({ id: 'bank-a', role: 'outlet', formFactor: 'C13', count: 6, bank: 'A', phase: 'L1', breakerA: 20 })],
+    });
+    const pwrLib = library({ racks: [rack], devices: [srv, pdu0u] });
+    const powerRun: CableRun = {
+      id: 'run-pwr',
+      mediaId: 'power-c13-c14',
+      from: [{ placementId: 'srv1', portRef: 'psu/1' }],
+      to: [{ placementId: 'pdu1', portRef: 'bank-a/1' }],
+      route: 'left',
+      quantity: 1,
+    };
+    const d = rackDesign({
+      id: 'net-pod',
+      templateId: rack.id,
+      placements: [
+        newPlacement('pdu1', pdu0u.id, 'PDU1', { kind: 'side', elementId: 'pdu-bay-l', slot: 1 }),
+        newPlacement('srv1', srv.id, 'SRV1', { kind: 'rack', position: 10, face: 'front' }),
+      ],
+      cables: [powerRun],
+    });
+
+    const html = renderToStaticMarkup(<CableEditor lib={pwrLib} design={d} editor={noopEditor} c={powerRun} />);
+    expect(html).toMatch(/<option value="power-c13-c14"[^>]*selected=""[^>]*>C13-C14 power cord/);
+    expect(html).toContain('value="power-c19-c20"');
+    expect(html).toMatch(/<option value="psu\/1"[^>]*selected=""[^>]*>psu\/1<\/option>/);
+    expect(html).toContain('<option value="psu/2">psu/2</option>');
+    expect(html).toContain('A 1x C13 · B 1x C14 · straight');
+    expect(html).not.toContain('0F used');
+
+    const dacHtml = renderToStaticMarkup(
+      <CableEditor lib={pwrLib} design={d} editor={noopEditor} c={{ ...powerRun, id: 'run-dac', mediaId: 'dac-100g' }} />,
+    );
+    expect(dacHtml).not.toContain('0F used');
+
+    const fiberHtml = renderToStaticMarkup(
+      <CableEditor
+        lib={pwrLib}
+        design={d}
+        editor={noopEditor}
+        c={{ ...powerRun, id: 'run-smf', mediaId: 'mpo12-4xlc-smf-breakout' }}
+      />,
+    );
+    expect(fiberHtml).toContain('A 1x MPO-12F · B 4x LC · straight · 8F used');
+
+    const panelHtml = renderToStaticMarkup(
+      <CablesPanel lib={pwrLib} design={d} editor={noopEditor} selectedId={powerRun.id} onSelect={() => {}} />,
+    );
+    expect(panelHtml).toContain('SRV1 psu/1 → PDU1');
+    expect(panelHtml).toMatch(/<option value="power-c13-c14"[^>]*selected=""/);
   });
 });

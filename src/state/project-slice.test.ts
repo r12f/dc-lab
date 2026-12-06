@@ -29,7 +29,10 @@ import { addRowAfter } from '../domain/layout/insert';
 import { buildDcBom, computeDcMetrics } from '../domain/layout/metrics';
 import { traceTopology } from '../domain/layout/topo-trace';
 import type { DcLayout } from '../domain/layout/types';
+import { genericVariantId, type ItemVariant } from '../domain/items/types';
+import { isActiveCable } from '../domain/optics/cable-types';
 import type { CableMedia, OpticDefinition } from '../domain/optics/types';
+import { newPropertyDef } from '../domain/properties/properties';
 import { newRack } from '../domain/rack/types';
 import { estimateTopoBom, linkPickKey } from '../domain/topo/bom';
 import { setGroupField, setLinkField } from '../domain/topo/edit';
@@ -861,6 +864,111 @@ describe('projectSlice reconciliation and cleanup', () => {
     expect(updated.cables).toEqual([]);
     expect(buildRackBom(finalLib, updated).filter((l) => l.kind === 'cable')).toEqual([]);
     expect(buildDcBom(finalLib, (id) => (id === updated.id ? updated : undefined), store.getState().project.layouts[0]!).filter((l) => l.kind === 'cable')).toEqual([]);
+  });
+
+  it('clears stored custom property values for unchecked targets across Generic variants, vendor SKUs, racks, and builtinProperties with atomic Undo/Redo', () => {
+    const store = createSliceStore();
+    const sw = device({ id: 'new-switch', name: 'Fabric Switch', category: 'switch' });
+    const customRack = {
+      ...structuredClone(BUILTIN_CATALOG.racks[0]!),
+      id: 'new-rack',
+      name: 'Liquid Rack',
+      properties: { 'property-1': 'LegacyRackProp' },
+    };
+    const customOptic = { ...structuredClone(BUILTIN_CATALOG.optics[0]!), id: 'new-optic', name: '800G Optic' };
+    const activeCable = BUILTIN_CATALOG.cableMedia.find((c) => isActiveCable(c.type)) ?? BUILTIN_CATALOG.cableMedia[0]!;
+    const customCable = { ...structuredClone(activeCable), id: 'new-cable', name: '800G Active Cable' };
+
+    store.getState().upsert('devices', sw);
+    store.getState().upsert('racks', customRack);
+    store.getState().upsert('optics', customOptic);
+    store.getState().upsert('cableMedia', customCable);
+    store.getState().upsertPropertyDef({
+      ...newPropertyDef('property-1', 'Coolant Loop', ['device', 'rack', 'optic', 'cable']),
+      showInBom: true,
+    });
+
+    const seedVariants: ItemVariant[] = [
+      { id: genericVariantId('new-switch'), name: 'Generic Fabric Switch', target: 'device', itemId: 'new-switch', vendor: 'Generic', model: 'Fabric Switch', properties: { 'property-1': 'DevGeneric' } },
+      { id: 'dev-sku-1', name: 'VendorA SW-1', target: 'device', itemId: 'new-switch', vendor: 'VendorA', model: 'SW-1', properties: { 'property-1': 'DevSku' } },
+      { id: genericVariantId('new-rack'), name: 'Generic Liquid Rack', target: 'rack', itemId: 'new-rack', vendor: 'Generic', model: 'Liquid Rack', properties: { 'property-1': 'Primary' } },
+      { id: 'rack-sku-1', name: 'VendorA RK-1', target: 'rack', itemId: 'new-rack', vendor: 'VendorA', model: 'RK-1', properties: { 'property-1': 'RackSku' } },
+      { id: genericVariantId('new-optic'), name: 'Generic 800G Optic', target: 'optic', itemId: 'new-optic', vendor: 'Generic', model: '800G Optic', properties: { 'property-1': 'OpticGeneric' } },
+      { id: 'optic-sku-1', name: 'VendorA OP-1', target: 'optic', itemId: 'new-optic', vendor: 'VendorA', model: 'OP-1', properties: { 'property-1': 'OpticSku' } },
+      { id: genericVariantId('new-cable'), name: 'Generic 800G Active Cable', target: 'cable', itemId: 'new-cable', vendor: 'Generic', model: '800G Active Cable', properties: { 'property-1': 'CableGeneric' } },
+      { id: 'cable-sku-1', name: 'VendorA CB-1', target: 'cable', itemId: 'new-cable', vendor: 'VendorA', model: 'CB-1', properties: { 'property-1': 'CableSku' } },
+    ];
+    for (const v of seedVariants) store.getState().upsert('variants', v);
+
+    const builtinDevId = 'builtin-dev-prop-test';
+    const builtinRackId = BUILTIN_CATALOG.racks[0]!.id;
+    const builtinOpticId = BUILTIN_CATALOG.optics[0]!.id;
+    const builtinCableId = BUILTIN_CATALOG.cableMedia[0]!.id;
+
+    store.getState().setBuiltinProperty(genericVariantId(builtinDevId), 'property-1', 'BuiltinDev');
+    store.getState().setBuiltinProperty(genericVariantId(builtinRackId), 'property-1', 'BuiltinRack');
+    store.getState().setBuiltinProperty(builtinRackId, 'property-1', 'LegacyBuiltinRack');
+    store.getState().setBuiltinProperty(genericVariantId(builtinOpticId), 'property-1', 'BuiltinOptic');
+    store.getState().setBuiltinProperty(genericVariantId(builtinCableId), 'property-1', 'BuiltinCable');
+
+    store.getState().upsertPropertyDef({
+      ...newPropertyDef('property-1', 'Coolant Loop', ['device', 'optic', 'cable']),
+      showInBom: true,
+    });
+    let p = store.getState().project;
+    expect(p.racks.find((r) => r.id === 'new-rack')!.properties).toBeUndefined();
+    expect(p.variants.find((v) => v.id === genericVariantId('new-rack'))!.properties).toEqual({});
+    expect(p.variants.find((v) => v.id === 'rack-sku-1')!.properties).toEqual({});
+    expect(p.builtinProperties[genericVariantId(builtinRackId)]).toBeUndefined();
+    expect(p.builtinProperties[builtinRackId]).toBeUndefined();
+
+    expect(p.variants.find((v) => v.id === genericVariantId('new-switch'))!.properties).toEqual({ 'property-1': 'DevGeneric' });
+    expect(p.variants.find((v) => v.id === 'dev-sku-1')!.properties).toEqual({ 'property-1': 'DevSku' });
+    expect(p.variants.find((v) => v.id === genericVariantId('new-optic'))!.properties).toEqual({ 'property-1': 'OpticGeneric' });
+    expect(p.variants.find((v) => v.id === 'optic-sku-1')!.properties).toEqual({ 'property-1': 'OpticSku' });
+    expect(p.variants.find((v) => v.id === genericVariantId('new-cable'))!.properties).toEqual({ 'property-1': 'CableGeneric' });
+    expect(p.variants.find((v) => v.id === 'cable-sku-1')!.properties).toEqual({ 'property-1': 'CableSku' });
+    expect(p.builtinProperties[genericVariantId(builtinDevId)]).toEqual({ 'property-1': 'BuiltinDev' });
+    expect(p.builtinProperties[genericVariantId(builtinOpticId)]).toEqual({ 'property-1': 'BuiltinOptic' });
+    expect(p.builtinProperties[genericVariantId(builtinCableId)]).toEqual({ 'property-1': 'BuiltinCable' });
+
+    store.getState().undo();
+    p = store.getState().project;
+    expect(p.propertyDefs[0]!.appliesTo).toEqual(['device', 'rack', 'optic', 'cable']);
+    expect(p.variants.find((v) => v.id === genericVariantId('new-rack'))!.properties).toEqual({ 'property-1': 'Primary' });
+    expect(p.variants.find((v) => v.id === 'rack-sku-1')!.properties).toEqual({ 'property-1': 'RackSku' });
+    expect(p.builtinProperties[genericVariantId(builtinRackId)]).toEqual({ 'property-1': 'BuiltinRack' });
+
+    store.getState().redo();
+    p = store.getState().project;
+    expect(p.propertyDefs[0]!.appliesTo).toEqual(['device', 'optic', 'cable']);
+    expect(p.variants.find((v) => v.id === genericVariantId('new-rack'))!.properties).toEqual({});
+    expect(p.builtinProperties[genericVariantId(builtinRackId)]).toBeUndefined();
+
+    store.getState().upsertPropertyDef({
+      ...newPropertyDef('property-1', 'Coolant Loop', ['device', 'rack', 'optic', 'cable']),
+      showInBom: true,
+    });
+    p = store.getState().project;
+    expect(p.variants.find((v) => v.id === genericVariantId('new-rack'))!.properties).toEqual({});
+    expect(p.variants.find((v) => v.id === 'rack-sku-1')!.properties).toEqual({});
+    expect(p.builtinProperties[genericVariantId(builtinRackId)]).toBeUndefined();
+
+    store.getState().upsertPropertyDef({
+      ...newPropertyDef('property-1', 'Coolant Loop', ['device']),
+      showInBom: true,
+    });
+    p = store.getState().project;
+    expect(p.variants.find((v) => v.id === genericVariantId('new-optic'))!.properties).toEqual({});
+    expect(p.variants.find((v) => v.id === 'optic-sku-1')!.properties).toEqual({});
+    expect(p.variants.find((v) => v.id === genericVariantId('new-cable'))!.properties).toEqual({});
+    expect(p.variants.find((v) => v.id === 'cable-sku-1')!.properties).toEqual({});
+    expect(p.builtinProperties).toEqual({ [genericVariantId(builtinDevId)]: { 'property-1': 'BuiltinDev' } });
+
+    store.getState().upsertPropertyDef({ ...newPropertyDef('property-1', 'Coolant Loop', []), showInBom: true });
+    p = store.getState().project;
+    expect(p.variants.every((v) => Object.keys(v.properties ?? {}).length === 0)).toBe(true);
+    expect(p.builtinProperties).toEqual({});
   });
 });
 
