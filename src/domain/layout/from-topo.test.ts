@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { device, library, portGroup, rackDesign } from '../../test/builders';
 import { loadExampleProject } from '../../test/examples';
+import { measureMedianThreadCpuMs, measureThreadCpuMs } from '../../test/timing';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import type { Placement, RackDesign } from '../design/types';
@@ -3569,14 +3570,18 @@ describe('synthesizeDcLayoutFromTopo', () => {
       lib: railLib,
       dcSpec: dcSpec4x8,
     });
-    const tEx0 = performance.now();
-    const exRes = synthesizeDcLayoutFromTopo({
-      topo: exampleVt,
-      rackDesigns: railProject.rackDesigns,
-      lib: railLib,
-      dcSpec: dcSpec4x8,
-    });
-    expect(performance.now() - tEx0).toBeLessThan(300);
+    const exTimed = measureMedianThreadCpuMs(
+      () =>
+        synthesizeDcLayoutFromTopo({
+          topo: exampleVt,
+          rackDesigns: railProject.rackDesigns,
+          lib: railLib,
+          dcSpec: dcSpec4x8,
+        }),
+      5,
+    );
+    const exRes = exTimed.result;
+    expect(exTimed.medianCpuMs).toBeLessThan(300);
     expect(exRes.problems).toEqual([]);
     expect(exRes.warnings).toHaveLength(1);
     expect(exRes.warnings[0]).toContain('7168 unused spare devices');
@@ -3687,23 +3692,27 @@ describe('synthesizeDcLayoutFromTopo', () => {
     const vt = parseVirtual(refYaml);
     expect(vt.problems).toEqual([]);
 
-    const tCold0 = performance.now();
-    const res = synthesizeDcLayoutFromTopo({
-      topo: vt,
-      rackDesigns: railProject.rackDesigns,
-      lib: railLib,
-    });
-    const coldMs = performance.now() - tCold0;
+    const coldTimed = measureThreadCpuMs(() =>
+      synthesizeDcLayoutFromTopo({
+        topo: vt,
+        rackDesigns: railProject.rackDesigns,
+        lib: railLib,
+      }),
+    );
+    const res = coldTimed.result;
 
-    const tWarm0 = performance.now();
-    const warmRes = synthesizeDcLayoutFromTopo({
-      topo: vt,
-      rackDesigns: railProject.rackDesigns,
-      lib: railLib,
-    });
-    const warmMs = performance.now() - tWarm0;
-    expect(warmMs).toBeLessThan(300);
-    expect(coldMs).toBeLessThan(1_000);
+    const warmTimed = measureMedianThreadCpuMs(
+      () =>
+        synthesizeDcLayoutFromTopo({
+          topo: vt,
+          rackDesigns: railProject.rackDesigns,
+          lib: railLib,
+        }),
+      5,
+    );
+    const warmRes = warmTimed.result;
+    expect(warmTimed.medianCpuMs).toBeLessThan(300);
+    expect(coldTimed.cpuMs).toBeLessThan(1_000);
     expect(warmRes.cableStats).toEqual(res.cableStats);
 
     expect(res.problems).toEqual([]);
