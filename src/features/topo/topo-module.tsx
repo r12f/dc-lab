@@ -189,7 +189,6 @@ export const TopoDiagramPane = memo(function TopoDiagramPane({
           >
             Generate Layout
           </Button>
-          <span className="toolbar-sep" />
         </>
       }
       viewControls={<DiagramMenu topo={virtual} options={options} onChange={onOptionsChange} onResetView={onResetView} />}
