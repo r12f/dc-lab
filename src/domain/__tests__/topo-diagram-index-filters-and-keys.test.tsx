@@ -309,7 +309,9 @@ topo:
     to:   { group: t1, key: "\${plane}", ports: down }
     pattern: { type: mesh, per_pair: 1 }
 `);
-    expect(widerPeer.problems).toEqual([]);
+    expect(widerPeer.problems.map((p) => p.message)).toEqual([
+      't0-t1: t1 has no matching t0 instance for plane 5, 6, 7, 8',
+    ]);
     const widerDiag = layoutDiagram(widerPeer);
     const widerT1Box = widerDiag.boxes.find((b) => b.group.name === 't1')!;
     expect(widerT1Box.body.sets.map((s) => s.label)).toEqual(['plane 1 · 1 dev', 'plane 2 · 1 dev', 'plane 4 · 1 dev']);

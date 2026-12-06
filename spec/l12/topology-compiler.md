@@ -124,7 +124,7 @@ YAML source (dc-lab/topology@1)
 9. **Slicing (`sliceTopo`, `MAX_SHOWN = 3`)**:
    - Every shown level draws at most 3 values — first, second, and last — with `…` marking skipped ranges.
    - A mapped link slices the first, second, and last `to` values, and for each of those the first, second, and last `from` values mapping onto it in `map` order.
-   - Keyed links without a `map` propagate matching slices across chains of linked groups (including flat-nested inner partitions and `.index` bounds) so drawn links always have both endpoints drawn.
+   - Keyed links without a `map` propagate matching slices across chains of linked groups (including flat-nested inner partitions and `.index` bounds) so drawn links always have both endpoints drawn, while preserving each group's full partition domain so omitted unmatched sets render a trailing `…`.
 10. **Set-box rule and caption format**:
     - Every shown partition key draws set boxes `<key> <value> · <n> dev`, including one-device sets; each innermost set draws at most three devices (`1`, `2`, `…`, `<n>`, or `1` for a one-device set).
     - The header caption reads `by <captionText>`: per shown key `<key> <drawn sets> x <devices per drawn set>`, joined by ` › ` (for example, `t0` with `su: 4` and `plane: 32, per: su` across 128 devices split by `su › plane` has caption `su 4 x 32 › plane 32 x 1` and draws `su 1 · 32 dev` › `plane 1 · 1 dev`, `plane 2 · 1 dev`, `…`, `plane 32 · 1 dev` › device `1`; split by `plane` alone, the caption reads `plane 32 x 4` with `4` devices per set). An uneven `sizes` key or an inner key whose set sizes vary across an uneven outer key shows its key name only (for example, `pod › plane`). No split shows `devices`.

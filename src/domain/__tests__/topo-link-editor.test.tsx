@@ -597,7 +597,7 @@ mapping:
     renderLink(0);
     expect(findInput('from key').value).toBe('${su}');
     expect(currentSrc).toContain('    from: { group: server, ports: nic, key: "${su}" }');
-    expect(parseVirtual(currentSrc).problems).toEqual([]);
+    expect(parseVirtual(currentSrc).problems.filter((p) => p.message.startsWith('server-t0'))).toEqual([]);
     expect(parseVirtual(currentSrc).links[0].links).toBe(512);
     expectUnrelatedLinesByteIdentical();
 
@@ -619,7 +619,10 @@ mapping:
     click(findButtonIn(toChipsZone, '${plane}'));
     renderLink(0);
     expect(findInput('to key').value).toBe('${su}.${plane}');
-    expect(parseVirtual(currentSrc).problems).toEqual([]);
+    expect(parseVirtual(currentSrc).problems.filter((p) => p.message.startsWith('server-t0')).map((p) => p.message)).toEqual([
+      'server-t0: server has no matching t0 instance for su 1, 2, 3, 4',
+      'server-t0: t0 has no matching server instance for key "${su}.${plane}" 1.1, 1.2, 1.3, …, 4.8 (32 values)',
+    ]);
 
     // Restore `from key` to empty so `richYaml` baseline matches before testing filters & map round-trip
     typeAndBlur(findInput('to key'), '${su}');

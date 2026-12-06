@@ -792,7 +792,7 @@ topo:
       const explicit = allValues(g, 'su');
       const sEntry = sl.get(g.name)?.get('su');
       expect(sEntry?.values).toEqual(['1', '2', '4']);
-      expect(sEntry?.order).toEqual(['1', '2', '3', '4']);
+      expect(sEntry?.order).toEqual(explicit);
       expect(drawnValues(sl, g, 'su')).toEqual(withGaps(sEntry!.values, sEntry!.order));
       expect(drawnValues(new Map(), g, 'su')).toEqual(withGaps(pick(explicit), explicit));
     }

@@ -276,9 +276,8 @@ export function numericSpanWithGaps(start: number, end: number): (string | null)
   return withNumericSpanGaps(pickNumericSpan(start, end), start, end);
 }
 
-function makeNumericKeySlice(count: number): KeySlice {
+function makeNumericKeySliceForValues(values: string[], count: number): KeySlice {
   const len = Math.max(0, Math.trunc(count));
-  const values = pickNumericRange(len);
   let cachedOrder: string[] | undefined;
   return {
     values,
@@ -288,6 +287,11 @@ function makeNumericKeySlice(count: number): KeySlice {
       return cachedOrder;
     },
   };
+}
+
+function makeNumericKeySlice(count: number): KeySlice {
+  const len = Math.max(0, Math.trunc(count));
+  return makeNumericKeySliceForValues(pickNumericRange(len), len);
 }
 
 /** Values in `order` with null wherever values of it are skipped (before, between, after). */
@@ -843,17 +847,26 @@ export function sliceTopo(v: VirtualTopo, nesting: Map<string, string[]>): Slice
             const pa = ga.partitions.find((x) => x.key === ka);
             const pb = gb.partitions.find((x) => x.key === kb);
             if (pa && !pa.sizes && pb && !pb.sizes) {
-              const shared = makeNumericKeySlice(Math.min(pa.count, pb.count));
-              a.set(ka, shared);
-              b.set(kb, shared);
-              changed = true;
-            } else {
-              const inB = new Set(allValues(gb, kb));
-              const common = allValues(ga, ka).filter((x) => inB.has(x));
-              if (common.length > 0) {
-                const shared: KeySlice = { values: pick(common), order: common };
+              const commonCount = Math.min(pa.count, pb.count);
+              if (pa.count === pb.count) {
+                const shared = makeNumericKeySlice(commonCount);
                 a.set(ka, shared);
                 b.set(kb, shared);
+              } else {
+                const values = pickNumericRange(commonCount);
+                a.set(ka, makeNumericKeySliceForValues(values, pa.count));
+                b.set(kb, makeNumericKeySliceForValues(values, pb.count));
+              }
+              changed = true;
+            } else {
+              const orderA = allValues(ga, ka);
+              const orderB = allValues(gb, kb);
+              const inB = new Set(orderB);
+              const common = orderA.filter((x) => inB.has(x));
+              if (common.length > 0) {
+                const values = pick(common);
+                a.set(ka, { values, order: orderA });
+                b.set(kb, { values, order: orderB });
                 changed = true;
               }
             }
