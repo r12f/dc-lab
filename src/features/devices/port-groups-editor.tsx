@@ -155,7 +155,7 @@ function PortGroupForm({
       <div className="row3">
         <SelectField label="Form factor" value={group.formFactor} options={formFactorOptions(group.formFactor)}
           onChange={(formFactor) => set({ formFactor })} />
-        <NumberField label="Count" value={group.count} min={0} onChange={(count) => set({ count })} />
+        <NumberField label="Count" value={group.count} min={0} commitOnBlur onChange={(count) => set({ count })} />
         <NumberField label="Speed G" value={group.speedGbps} min={0} onChange={(speedGbps) => set({ speedGbps })} />
       </div>
       <div className="row3">
@@ -220,7 +220,7 @@ function PortGroupForm({
       )}
       {isFiber && (
         <div className="row2">
-          <NumberField label="Connectors per port" value={group.connectorsPerPort ?? 1} min={1}
+          <NumberField label="Connectors per port" value={group.connectorsPerPort ?? 1} min={1} commitOnBlur
             onChange={(n) => set({ connectorsPerPort: n > 1 ? n : undefined })} />
           <SelectField<ConnectorLayout> label="Connector layout" value={group.connectorLayout ?? 'side-by-side'}
             options={[
