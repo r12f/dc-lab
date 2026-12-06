@@ -20,7 +20,7 @@ const rawDocFiles = import.meta.glob(['../../README.md', '../../AGENT.md', '../.
   eager: true,
 }) as Record<string, string>;
 
-const domainModules = import.meta.glob(['../domain/**/*.ts', '!../domain/__tests__/**', '!../domain/**/*.test.ts'], {
+const domainModules = import.meta.glob(['../domain/**/*.ts', '!../domain/**/*.test.ts'], {
   eager: true,
 }) as Record<string, Record<string, unknown>>;
 
