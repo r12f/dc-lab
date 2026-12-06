@@ -4311,7 +4311,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       ...newDesign('acme-switch-rack', 'Acme Switch Rack', 'network-42ru-600', 'ASR'),
       placements: [
         ...makePlacements('switch-32x400g-qsfpdd', [40], 'sw'),
-        ...makePlacements('fiber-housing-2ru-96xmpo8', [37], 'fh'),
+        ...makePlacements('fiber-housing-2ru-144xmpo8', [37], 'fh'),
       ],
     };
     const designs1x1 = [acmeSwitchRack];
@@ -4333,7 +4333,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  fh0:',
       '    role: patch-panel',
       '    count: 2',
-      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    device_type: fiber-housing-2ru-144xmpo8',
       '    ports:',
       '      front: fc1/{1-4}',
       '      rear:  rc1/{1-4}',
@@ -4348,7 +4348,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  fh1:',
       '    role: patch-panel',
       '    count: 2',
-      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    device_type: fiber-housing-2ru-144xmpo8',
       '    ports:',
       '      front: fc1/{1-4}',
       '      rear:  rc1/{1-4}',
@@ -4377,8 +4377,8 @@ describe('synthesizeDcLayoutFromTopo', () => {
         'device_type: switch-32x400g-qsfpdd',
         'device_type: switch-32x400g-qsfpdd\n    rack_design: acme-switch-rack',
       ).replaceAll(
-        'device_type: fiber-housing-2ru-96xmpo8',
-        'device_type: fiber-housing-2ru-96xmpo8\n    rack_design: acme-switch-rack',
+        'device_type: fiber-housing-2ru-144xmpo8',
+        'device_type: fiber-housing-2ru-144xmpo8\n    rack_design: acme-switch-rack',
       ),
     ]) {
       const vTopo = parseVirtual(variantYaml);
@@ -4462,7 +4462,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
           .map((l) => [l.item, l.qty]),
       ).toEqual([
         ['Network Rack 42RU', 4],
-        ['2RU 96x MPO-8 Fiber Housing (24x 4P)', 4],
+        ['2RU 144x MPO-8 Fiber Housing (24x 6P)', 4],
         ['32x400G QSFP-DD Switch', 4],
       ]);
     }
@@ -4474,9 +4474,9 @@ describe('synthesizeDcLayoutFromTopo', () => {
       'name: acme-bridged-tiers',
       'device_set_groups:',
       '  t0:  { role: tor,         count: 2, device_type: switch-32x400g-qsfpdd,       ports: { up:    { ports: "p{1-4}", optic: qsfpdd-400g-dr4 } } }',
-      '  fh0: { role: patch-panel, count: 2, device_type: fiber-housing-2ru-96xmpo8,   ports: { front: "fc1/{1-4}", rear: "rc1/{1-4}" } }',
+      '  fh0: { role: patch-panel, count: 2, device_type: fiber-housing-2ru-144xmpo8,   ports: { front: "fc1/{1-4}", rear: "rc1/{1-4}" } }',
       '  t1:  { role: leaf,        count: 2, device_type: switch-32x400g-qsfpdd,       ports: { down:  { ports: "p{1-4}", optic: qsfpdd-400g-dr4 }, up: { ports: "p{5-8}", optic: qsfpdd-400g-dr4 } } }',
-      '  fh1: { role: patch-panel, count: 2, device_type: fiber-housing-2ru-96xmpo8,   ports: { front: "fc1/{1-4}", rear: "rc1/{1-4}" } }',
+      '  fh1: { role: patch-panel, count: 2, device_type: fiber-housing-2ru-144xmpo8,   ports: { front: "fc1/{1-4}", rear: "rc1/{1-4}" } }',
       '  t2:  { role: spine,       count: 2, device_type: switch-32x400g-qsfpdd,       ports: { down:  { ports: "p{1-4}", optic: qsfpdd-400g-dr4 } } }',
       'topo:',
       '  - { name: t0-fh0, from: { group: t0,  ports: up },   to: { group: fh0, ports: front }, pattern: { type: round-robin, per_pair: 4 }, cable: mpo8-smf }',
@@ -4509,7 +4509,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       ...newDesign('acme-quad-switch-rack', 'Acme Quad Switch Rack', 'network-48ru-600-sidepods', 'QSR'),
       placements: [
         ...makePlacements('switch-32x400g-qsfpdd', [40, 38, 36, 34], 'sw'),
-        ...makePlacements('fiber-housing-2ru-96xmpo8', [20, 17, 14, 11], 'fh'),
+        ...makePlacements('fiber-housing-2ru-144xmpo8', [20, 17, 14, 11], 'fh'),
         ...makePlacements('switch-64x800g-osfp', [1], 'oob'),
       ],
     };
@@ -4528,7 +4528,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  fh0:',
       '    role: patch-panel',
       '    count: 16',
-      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    device_type: fiber-housing-2ru-144xmpo8',
       '    partitions: [ { key: su, count: 2 } ]',
       '    ports: { front: "fc1/{1-16}", rear: "rc1/{1-16}" }',
       '  t1:',
@@ -4539,7 +4539,7 @@ describe('synthesizeDcLayoutFromTopo', () => {
       '  fh1:',
       '    role: patch-panel',
       '    count: 8',
-      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    device_type: fiber-housing-2ru-144xmpo8',
       '    ports: { front: "fc1/{1-24},fc2/{1-8}", rear: "rc1/{1-24},rc2/{1-8}" }',
       'topo:',
       '  - { name: t0-fh0,  from: { group: t0,  key: "${su}", ports: up },   to: { group: fh0, key: "${su}", ports: front }, pattern: { type: round-robin, per_pair: 16 }, cable: mpo8-smf }',

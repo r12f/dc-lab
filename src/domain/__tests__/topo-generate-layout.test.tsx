@@ -2359,7 +2359,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       ...newDesign('acme-switch-rack', 'Acme Switch Rack', 'network-42ru-600', 'ASR'),
       placements: [
         newPlacement('sw1', 'switch-32x400g-qsfpdd', 'SW1', { kind: 'rack', position: 40, face: 'front' }),
-        newPlacement('fh1', 'fiber-housing-2ru-96xmpo8', 'FH1', { kind: 'rack', position: 37, face: 'front' }),
+        newPlacement('fh1', 'fiber-housing-2ru-144xmpo8', 'FH1', { kind: 'rack', position: 37, face: 'front' }),
       ],
     };
     const rackDesigns = [acmeSwitchRack];
@@ -2382,7 +2382,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       '  fh0:',
       '    role: patch-panel',
       '    count: 2',
-      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    device_type: fiber-housing-2ru-144xmpo8',
       '    ports:',
       '      front: fc1/{1-4}',
       '      rear:  rc1/{1-4}',
@@ -2399,7 +2399,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
       '  fh1:',
       '    role: patch-panel',
       '    count: 2',
-      '    device_type: fiber-housing-2ru-96xmpo8',
+      '    device_type: fiber-housing-2ru-144xmpo8',
       '    ports:',
       '      front: fc1/{1-4}',
       '      rear:  rc1/{1-4}',
@@ -2464,7 +2464,7 @@ describe('Topo Builder Generate Layout toolbar, modal preview, YAML write-back, 
     const dcBom = buildDcBom(lib, designs, commit.layout);
     expect(dcBom.filter((l) => l.kind === 'rack' || l.kind === 'device').map((l) => [l.item, l.qty])).toEqual([
       ['Network Rack 42RU', 4],
-      ['2RU 96x MPO-8 Fiber Housing (24x 4P)', 4],
+      ['2RU 144x MPO-8 Fiber Housing (24x 6P)', 4],
       ['32x400G QSFP-DD Switch', 4],
     ]);
 

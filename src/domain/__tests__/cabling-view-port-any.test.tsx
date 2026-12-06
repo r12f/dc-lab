@@ -329,7 +329,7 @@ describe('Rack Designer Cabling view support for unbound (`Port: any`) and multi
     //    skips `osfp/1..2`, wires `osfp/3..10` <-> `PP1 fc1/1..12` (2 assemblies × 8 fiber pairs = 16 polylines).
     let convDesign = newDesign('d-conv', 'Conversion Rack', 'network-42ru-600');
     convDesign.placements.push(
-      newPlacement('pp1', 'fiber-housing-2ru-96xmpo8', 'PP1', { kind: 'rack', position: 40, face: 'front' }),
+      newPlacement('pp1', 'fiber-housing-2ru-144xmpo8', 'PP1', { kind: 'rack', position: 40, face: 'front' }),
       {
         ...newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 20, face: 'front' }),
         groupSettings: { osfp: { opticId: 'osfp-800g-dr4-ihs' } },

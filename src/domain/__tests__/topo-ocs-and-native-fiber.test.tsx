@@ -168,9 +168,9 @@ device_set_groups:
   spine:
     role: spine
     count: 1
-    device_type: gpu-tray-1ru-lc-4x400g
+    device_type: gpu-tray-1ru-lc-4x800g
     ports:
-      down: { ports: be1, optic: osfp-400g-dr4 }
+      down: { ports: fe1, optic: qsfp112-400g-dr4 }
   ocs:
     role: ocs
     count: 1

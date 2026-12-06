@@ -291,7 +291,7 @@ topo:
 
 describe('expandTopoConnections — BUILTIN_CATALOG_FOR_TESTS hardware, custom deviceIds, filter, and CSV', () => {
   const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
-  const optic400 = 'osfp-400g-dr4';
+  const optic400 = 'qsfp112-400g-dr4';
   const optic800 = 'osfp-800g-2xdr4-ihs';
   const cableMpo = 'mpo12-smf';
 
@@ -299,9 +299,9 @@ describe('expandTopoConnections — BUILTIN_CATALOG_FOR_TESTS hardware, custom d
   gpu:
     role: compute
     count: 2
-    device_type: gpu-tray-1ru-lc-4x400g
+    device_type: gpu-tray-1ru-lc-4x800g
     ports:
-      be: { ports: be{1-2}, optic: ${optic400} }
+      fe: { ports: fe{1-2}, optic: ${optic400} }
   leaf:
     role: leaf
     count: 2
@@ -310,7 +310,7 @@ describe('expandTopoConnections — BUILTIN_CATALOG_FOR_TESTS hardware, custom d
       down: { ports: "etp1{a,b}", optic: ${optic800} }
 topo:
   - name: gpu-leaf
-    from: { group: gpu, ports: be }
+    from: { group: gpu, ports: fe }
     to:   { group: leaf, ports: down }
     pattern: { type: mesh, per_pair: 1 }
     cable: ${cableMpo}
@@ -333,9 +333,9 @@ topo:
       fromDeviceId: 'dc1-gpu-01',
       fromGroup: 'gpu',
       fromRole: 'compute',
-      fromPool: 'be',
-      fromPoolPort: 'be1',
-      fromDevicePort: 'be/1',
+      fromPool: 'fe',
+      fromPoolPort: 'fe1',
+      fromDevicePort: 'fe/1',
       fromMode: '1x400G',
       fromOpticId: optic400,
       fromOpticName: lib.optics.get(optic400)!.name,
@@ -397,7 +397,7 @@ topo:
     ]);
 
     const mismatch = parseVirtual(`device_set_groups:
-  g:  { role: server, count: 1, device_type: gpu-tray-1ru-lc-4x400g, ports: { p: be1 } }
+  g:  { role: server, count: 1, device_type: gpu-tray-1ru-lc-4x800g, ports: { p: fe1 } }
   sw: { role: spine,  count: 1, device_type: switch-64x800g-osfp,     ports: { p: etp1 } }
 topo:
   - { name: bad-speed, from: { group: g, ports: p }, to: { group: sw, ports: p }, pattern: { type: mesh, per_pair: 1 } }
@@ -426,7 +426,7 @@ topo:
     const csv = connectionsToCsv([trickyRow]);
     const headerLine = csv.split('\n')[0];
     expect(headerLine).toBe(CONNECTION_CSV_HEADERS.join(','));
-    expect(csv).toContain('1,"tier, ""alpha""",gpu-1,gpu,compute,be,be1,be/1,1x400G,"Optic\nLine2"');
+    expect(csv).toContain('1,"tier, ""alpha""",gpu-1,gpu,compute,fe,fe1,fe/1,1x400G,"Optic\nLine2"');
     expect(csv).toContain(',400G,gpu-leaf-01,"Patch, ""SMF"""');
   });
 });

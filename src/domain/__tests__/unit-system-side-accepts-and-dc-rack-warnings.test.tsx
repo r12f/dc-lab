@@ -241,9 +241,9 @@ describe('RU/OU unit-system & SideElement Accepts invalidation across Rack Desig
 
     // 9. Reverse direction (`OU` device in an `RU` rack):
     const ouPowerShelf = {
-      ...structuredClone(BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.id === 'power-shelf-mgx-33kw')!),
-      id: 'acme-power-shelf-33kw-ou',
-      name: 'Acme 1OU Power Shelf 33kW',
+      ...structuredClone(BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.id === 'power-shelf-mgx-110kw')!),
+      id: 'acme-power-shelf-110kw-ou',
+      name: 'Acme 1OU Power Shelf 110kW',
       height: { units: 1, system: 'OU' as const },
     };
     const libOuShelf = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), devices: [ouPowerShelf] });

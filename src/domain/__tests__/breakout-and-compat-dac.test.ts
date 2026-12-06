@@ -55,7 +55,7 @@ describe('Breakout DACs and backward-compatible cage DAC/AEC/AOC connections', (
     ]);
 
     // Backward-compatible QSFP112 and QSFP-DD cages running 1x200G also accept the 2x200G QSFP56 breakout plugs
-    const trayFe = lib.devices.get('gpu-tray-1ru-lc-4x400g')!.ports.find((g) => g.id === 'fe')!;
+    const trayFe = lib.devices.get('gpu-tray-1ru-lc-4x800g')!.ports.find((g) => g.id === 'fe')!;
     expect(trayFe.formFactor).toBe('QSFP112');
     expect(reachOptions(lib, trayFe, '1x200G')).toContain('DAC');
     expect(directAttachCables(lib, trayFe, '1x200G').map((c) => c.id)).toContain('dac-400g-qsfpdd-2x200g');
@@ -77,7 +77,7 @@ describe('Breakout DACs and backward-compatible cage DAC/AEC/AOC connections', (
         groupSettings: { nic: { reach: '' } },
       },
       {
-        ...newPlacement('srv2', 'gpu-tray-1ru-lc-4x400g', 'SRV2', { kind: 'rack', position: 14, face: 'front' }),
+        ...newPlacement('srv2', 'gpu-tray-1ru-lc-4x800g', 'SRV2', { kind: 'rack', position: 14, face: 'front' }),
         groupSettings: { fe: { mode: '1x100G', reach: 'DAC', cableId: 'dac-100g' }, be: { mode: '1x200G', reach: '' } },
       },
       newPlacement('sw2', 'switch-64x100g-qsfp28', 'SW2', { kind: 'rack', position: 44, face: 'front' }),
@@ -116,13 +116,13 @@ describe('Breakout DACs and backward-compatible cage DAC/AEC/AOC connections', (
     });
 
     // Breakout DAC also fits 2x QSFP112 @ 1x200G ports (backward-compatible cages on breakout end)
-    const trayFe200_1 = { placementId: 'srv2', portRef: 'fe/3' };
-    const trayFe200_2 = { placementId: 'srv2', portRef: 'fe/4' };
+    const trayFe200_1 = { placementId: 'srv2', portRef: 'fe/1' };
+    const trayFe200_2 = { placementId: 'srv2', portRef: 'fe/2' };
     const dWith200Fe = {
       ...d,
       placements: d.placements.map((p) =>
         p.id === 'srv2'
-          ? { ...p, portSettings: { 'fe/3': { mode: '1x200G', reach: '' }, 'fe/4': { mode: '1x200G', reach: '' } } }
+          ? { ...p, portSettings: { 'fe/1': { mode: '1x200G', reach: '' }, 'fe/2': { mode: '1x200G', reach: '' } } }
           : p,
       ),
     };
@@ -178,7 +178,7 @@ describe('Breakout DACs and backward-compatible cage DAC/AEC/AOC connections', (
         groupSettings: { nic: { reach: 'DAC', cableId: 'dac-400g-qsfpdd-2x200g' } },
       },
       {
-        ...newPlacement('srv2', 'gpu-tray-1ru-lc-4x400g', 'SRV2', { kind: 'rack', position: 14, face: 'front' }),
+        ...newPlacement('srv2', 'gpu-tray-1ru-lc-4x800g', 'SRV2', { kind: 'rack', position: 14, face: 'front' }),
         groupSettings: { fe: { mode: '1x100G', reach: 'DAC', cableId: 'dac-100g' } },
       },
     );
@@ -188,10 +188,10 @@ describe('Breakout DACs and backward-compatible cage DAC/AEC/AOC connections', (
       { placementId: 'srv2', portRef: 'fe/1' },
     ];
 
-    // Unwired on `rackSrv`: 2x 200G QSFP56 ports share 1x `dac-400g-qsfpdd-2x200g` (not 2!), and 4x 100G fe ports use 4x `dac-100g`.
+    // Unwired on `rackSrv`: 2x 200G QSFP56 ports share 1x `dac-400g-qsfpdd-2x200g` (not 2!), and 2x 100G fe ports use 2x `dac-100g`.
     const srvBom = buildRackBom(lib, rackSrv);
     expect(srvBom.find((l) => l.key === 'portcable:dac-400g-qsfpdd-2x200g')?.qty).toBe(1);
-    expect(srvBom.find((l) => l.key === 'portcable:dac-100g')?.qty).toBe(4);
+    expect(srvBom.find((l) => l.key === 'portcable:dac-100g')?.qty).toBe(2);
     const srvTreeLines = treeLines(buildRackBomTree(lib, rackSrv));
     expect(srvTreeLines.find((l) => l.itemTypeId === 'dac-400g-qsfpdd-2x200g')?.qty).toBe(1);
 
@@ -234,7 +234,7 @@ describe('Breakout DACs and backward-compatible cage DAC/AEC/AOC connections', (
     expect(crossDac100.error).toBeUndefined();
     expect(crossDac100.cables).toHaveLength(1);
 
-    // Once wired cross-rack, the shared `portcable:dac-400g-qsfpdd-2x200g` is deducted to 0 and `portcable:dac-100g` drops from 4 to 3
+    // Once wired cross-rack, the shared `portcable:dac-400g-qsfpdd-2x200g` is deducted to 0 and `portcable:dac-100g` drops from 2 to 1
     const wiredLayout = {
       ...layout,
       crossCables: [
@@ -244,7 +244,7 @@ describe('Breakout DACs and backward-compatible cage DAC/AEC/AOC connections', (
     };
     const dcBom = buildDcBom(lib, designs, wiredLayout);
     expect(dcBom.find((l) => l.key === 'portcable:dac-400g-qsfpdd-2x200g')).toBeUndefined();
-    expect(dcBom.find((l) => l.key === 'portcable:dac-100g')?.qty).toBe(3);
+    expect(dcBom.find((l) => l.key === 'portcable:dac-100g')?.qty).toBe(1);
     expect(dcBom.filter((l) => l.notes.includes('cross-rack')).map((l) => [l.itemTypeId, l.qty])).toEqual([
       ['dac-100g', 1],
       ['dac-400g-qsfpdd-2x200g', 1],

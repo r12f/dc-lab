@@ -586,7 +586,7 @@ describe('cross cabling panel', () => {
 
     let mpoRack = newDesign('mpo-rack', 'MPO Spine Rack', 'network-48ru-600', 'MPO');
     mpoRack.placements.push(
-      newPlacement('pp1', 'fiber-housing-2ru-96xmpo8', 'PP1', { kind: 'rack', position: 44, face: 'front' }),
+      newPlacement('pp1', 'fiber-housing-2ru-144xmpo8', 'PP1', { kind: 'rack', position: 44, face: 'front' }),
       {
         ...newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 40, face: 'front' }),
         breakoutProfileId: 'all-2x400g',

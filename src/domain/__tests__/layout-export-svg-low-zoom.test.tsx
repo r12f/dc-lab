@@ -676,7 +676,7 @@ describe('DC Layout Export SVG at low canvas zoom (<= 35%)', () => {
       ...newDesign('acme-compute-rack', 'Acme Compute Rack', 'network-42ru-600'),
       abbr: 'ACR',
     };
-    const torPlacement = newPlacement('tor-1', 'switch-32x100g-qsfp28', 'TOR-1', {
+    const torPlacement = newPlacement('tor-1', 'switch-64x100g-qsfp28', 'TOR-1', {
       kind: 'rack',
       position: 1,
       face: 'front',

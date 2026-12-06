@@ -483,7 +483,7 @@ describe('DC Layout Topo tracing with multi-end breakout cables on pass-through 
     const mpo8SwitchRack: RackDesign = {
       ...newDesign('d-sw-mpo8', 'MPO8 Switch Rack', 'network-48ru-600', 'SWM'),
       placements: [
-        newPlacement('pp1', 'fiber-housing-2ru-96xmpo8', 'PP1', { kind: 'rack', position: 45, face: 'front' }),
+        newPlacement('pp1', 'fiber-housing-2ru-144xmpo8', 'PP1', { kind: 'rack', position: 45, face: 'front' }),
         {
           ...newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 30, face: 'front' }),
           groupSettings: { osfp: { mode: '1x800G', reach: 'DR4', opticId: 'osfp-800g-dr4-ihs' } },

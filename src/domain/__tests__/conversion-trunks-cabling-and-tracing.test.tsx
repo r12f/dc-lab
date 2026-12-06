@@ -573,7 +573,7 @@ describe('Straight non-multiple conversion trunks across Optics & Cables, Rack D
 
     const design = newDesign('d-conv', 'Conversion Rack', 'network-42ru-600', 'CNV');
     design.placements.push(
-      newPlacement('pp1', 'fiber-housing-2ru-96xmpo8', 'PP1', { kind: 'rack', position: 40, face: 'front' }),
+      newPlacement('pp1', 'fiber-housing-2ru-144xmpo8', 'PP1', { kind: 'rack', position: 40, face: 'front' }),
       {
         ...newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 20, face: 'front' }),
         groupSettings: { osfp: { opticId: 'osfp-800g-dr4-ihs' } },
@@ -668,7 +668,7 @@ describe('Straight non-multiple conversion trunks across Optics & Cables, Rack D
     const trunk = build4xMpo12To6xMpo8Trunk('straight');
     const rackDesign = newDesign('d-rack', 'New rack design', 'network-42ru-600', 'NRD');
     rackDesign.placements.push(
-      newPlacement('pp1', 'fiber-housing-2ru-96xmpo8', 'PP1', { kind: 'rack', position: 40, face: 'front' }),
+      newPlacement('pp1', 'fiber-housing-2ru-144xmpo8', 'PP1', { kind: 'rack', position: 40, face: 'front' }),
       {
         ...newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 20, face: 'front' }),
         groupSettings: { osfp: { opticId: 'osfp-800g-dr4-ihs' } },
@@ -839,7 +839,7 @@ describe('Straight non-multiple conversion trunks across Optics & Cables, Rack D
     // Cross-rack conversion trunk between two racks (6 MPO-8 ports in Rack A -> 4 MPO-12 ports in Rack B, reversed).
     const crossRackA: RackDesign = {
       ...newDesign('d-ca', 'Housing Rack', 'network-42ru-600', 'HSR'),
-      placements: [newPlacement('pp1', 'fiber-housing-2ru-96xmpo8', 'PP1', { kind: 'rack', position: 40, face: 'front' })],
+      placements: [newPlacement('pp1', 'fiber-housing-2ru-144xmpo8', 'PP1', { kind: 'rack', position: 40, face: 'front' })],
       crossRack: [1, 2, 3, 4, 5, 6].map((i) => ({ placementId: 'pp1', portRef: `fc1/${i}` })),
     };
     const crossRackB: RackDesign = {

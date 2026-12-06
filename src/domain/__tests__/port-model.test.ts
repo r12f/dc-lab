@@ -19,8 +19,8 @@ describe('form factor compatibility', () => {
     expect(moduleFits('QSFP28', 'QSFP-DD')).toBe(false);
   });
   it('cage offers native speeds of compatible older modules', () => {
-    const g = dev('switch-32x800g-qsfpdd').ports[0];
-    expect(modesOf(g)).toEqual(expect.arrayContaining(['1x800G', '2x400G', '1x400G', '1x200G', '1x100G', '1x40G']));
+    const g = dev('switch-32x400g-qsfpdd').ports[0];
+    expect(modesOf(g)).toEqual(expect.arrayContaining(['1x400G', '2x200G', '1x200G', '1x100G', '1x40G']));
   });
 });
 
@@ -38,12 +38,18 @@ describe('speed and reach are independent', () => {
     expect(r?.optic?.id).toBe('osfp-800g-2xfr4-ihs');
     expect(r?.autoOptic).toBe(true);
   });
-  it('QSFP28 LR4 module goes into an 800G QSFP-DD cage at 100G', () => {
-    const q = dev('switch-32x800g-qsfpdd');
-    const r = resolvePort(lib, q, 'qdd/1', findProfile(q, 'mixed-compat'));
+  it('QSFP28 LR4 module goes into a QSFP-DD cage at 100G', () => {
+    const q = dev('switch-32x400g-qsfpdd');
+    const mixedCompat = {
+      id: 'mixed-compat',
+      name: 'Mixed compat',
+      groupDefaults: { qsfpdd: { reach: 'DR4' } },
+      overrides: { 'qsfpdd/1': { mode: '1x100G', reach: 'LR4' } },
+    };
+    const r = resolvePort(lib, q, 'qsfpdd/1', mixedCompat);
     expect(r?.mode).toBe('1x100G');
     expect(r?.optic?.id).toBe('qsfp28-100g-lr4');
-    expect(resolvePort(lib, q, 'qdd/3', findProfile(q, 'mixed-compat'))?.optic?.id).toBe('qsfpdd-800g-2xfr4');
+    expect(resolvePort(lib, q, 'qsfpdd/3', mixedCompat)?.optic?.id).toBe('qsfpdd-400g-dr4');
   });
   it('cables follow the module fiber connector', () => {
     const fr4 = lib.optics.get('osfp-800g-2xfr4');

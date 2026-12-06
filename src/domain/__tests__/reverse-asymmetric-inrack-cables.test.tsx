@@ -54,7 +54,7 @@ describe('Reverse-oriented asymmetric and breakout in-rack cables (bound ports a
     const baseRack = newDesign('fiber-rack', 'Fiber Rack', 'network-42ru-600', 'FBR');
     baseRack.placements.push(
       newPlacement('pp1', 'fiber-housing-80xmmc16', 'PP1', { kind: 'rack', position: 1, face: 'front' }),
-      newPlacement('pp2', 'fiber-housing-2ru-96xmpo8', 'PP2', { kind: 'rack', position: 2, face: 'front' }),
+      newPlacement('pp2', 'fiber-housing-2ru-144xmpo8', 'PP2', { kind: 'rack', position: 2, face: 'front' }),
     );
 
     const states: { name: string; run: CableRun }[] = [
@@ -165,13 +165,13 @@ describe('Reverse-oriented asymmetric and breakout in-rack cables (bound ports a
       from: [{ placementId: 'pp2', portRef: '' }],
       to: [{ placementId: 'pp1', portRef: '' }],
       route: 'left',
-      quantity: 96,
+      quantity: 144,
     };
     const withOver = { ...baseRack, cables: [boundFirst, overAny] };
     expect(isCompatibleCableRun(lib, withOver, boundFirst)).toBe(true);
     expect(isCompatibleCableRun(lib, withOver, overAny)).toBe(false);
     expect(cableIssues(lib, withOver, overAny)).toContain(
-      'A PP2 needs 96 compatible in-rack port(s) for MMC-16M to MPO-8F SMF harness (8F, Type B), only 95 available (1 already connected)',
+      'A PP2 needs 144 compatible in-rack port(s) for MMC-16M to MPO-8F SMF harness (8F, Type B), only 143 available (1 already connected)',
     );
   });
 
@@ -424,7 +424,7 @@ describe('Reverse-oriented asymmetric and breakout in-rack cables (bound ports a
         ...newDesign('d-y', 'Y-Cable Rack', 'network-42ru-600', 'YCB'),
         placements: [
           newPlacement('pp1', 'fiber-housing-80xmmc16', 'PP1', { kind: 'rack', position: 1, face: 'front' }),
-          newPlacement('pp2', 'fiber-housing-2ru-96xmpo8', 'PP2', { kind: 'rack', position: 2, face: 'front' }),
+          newPlacement('pp2', 'fiber-housing-2ru-144xmpo8', 'PP2', { kind: 'rack', position: 2, face: 'front' }),
         ],
       };
       // PP2 selected on canvas -> + Cable starts with A = PP2 (2x MPO-8F side) and B = PP1 (1x MMC-16M side)
@@ -610,12 +610,17 @@ describe('Reverse-oriented asymmetric and breakout in-rack cables (bound ports a
     const dacAecRack = newDesign('pod', 'Pod Rack', 'network-48ru-600', 'POD');
     dacAecRack.placements.push(
       {
-        ...newPlacement('gpu1', 'gpu-tray-1ru-lc-4x400g', 'GPU1', { kind: 'rack', position: 1, face: 'front' }),
+        ...newPlacement('gpu1', 'gpu-tray-1ru-lc-4x800g', 'GPU1', { kind: 'rack', position: 1, face: 'front' }),
         portSettings: {
           'fe/1': { mode: '1x200G', reach: 'AEC', cableId: breakoutAec.id },
           'fe/2': { mode: '1x200G', reach: 'AEC', cableId: breakoutAec.id },
-          'fe/3': { mode: '1x200G', reach: 'DAC', cableId: 'dac-400g-qsfpdd-2x200g' },
-          'fe/4': { mode: '1x200G', reach: 'DAC', cableId: 'dac-400g-qsfpdd-2x200g' },
+        },
+      },
+      {
+        ...newPlacement('gpu2', 'gpu-tray-1ru-lc-4x800g', 'GPU2', { kind: 'rack', position: 2, face: 'front' }),
+        portSettings: {
+          'fe/1': { mode: '1x200G', reach: 'DAC', cableId: 'dac-400g-qsfpdd-2x200g' },
+          'fe/2': { mode: '1x200G', reach: 'DAC', cableId: 'dac-400g-qsfpdd-2x200g' },
         },
       },
       {
@@ -644,8 +649,8 @@ describe('Reverse-oriented asymmetric and breakout in-rack cables (bound ports a
         id: 'c-dac-rev',
         mediaId: 'dac-400g-qsfpdd-2x200g',
         from: [
-          { placementId: 'gpu1', portRef: 'fe/3' },
-          { placementId: 'gpu1', portRef: 'fe/4' },
+          { placementId: 'gpu2', portRef: 'fe/1' },
+          { placementId: 'gpu2', portRef: 'fe/2' },
         ],
         to: [{ placementId: 'sw1', portRef: 'qsfpdd/2' }],
         route: 'right',
@@ -659,7 +664,7 @@ describe('Reverse-oriented asymmetric and breakout in-rack cables (bound ports a
       expect(cableIssues(customLib, dacAecRack, run)).toEqual([]);
     }
 
-    // Port-attached cables on fe/1..4 and qsfpdd/1..2 are fully deducted (no double-billing)
+    // Port-attached cables on gpu1/gpu2 fe/1..2 and qsfpdd/1..2 are fully deducted (no double-billing)
     const podBom = buildRackBom(customLib, dacAecRack);
     expect(podBom.find((l) => l.key === `portcable:${breakoutAec.id}`)).toBeUndefined();
     expect(podBom.find((l) => l.key === 'portcable:dac-400g-qsfpdd-2x200g')).toBeUndefined();
@@ -669,12 +674,12 @@ describe('Reverse-oriented asymmetric and breakout in-rack cables (bound ports a
     expect(compatibleWiredLegsByPort(customLib, dacAecRack, 'sw1').get('qsfpdd/1')).toBe(1);
 
     // Busbar GPU1 draws 2 * 10 W = 20 W (2x QSFP56 side), AC-cord SW1 draws 1 * 10 W = 10 W (1x QSFP-DD side)
-    const gpuDef = customLib.devices.get('gpu-tray-1ru-lc-4x400g')!;
+    const gpuDef = customLib.devices.get('gpu-tray-1ru-lc-4x800g')!;
     const swDef = customLib.devices.get('switch-32x400g-qsfpdd')!;
     const metrics = computeRackMetrics(customLib, dacAecRack);
-    expect(metrics.busbarTypicalW).toBe(gpuDef.power.typicalW + 20);
+    expect(metrics.busbarTypicalW).toBe(2 * gpuDef.power.typicalW + 20);
     expect(metrics.cordTypicalW).toBe(swDef.power.typicalW + 10);
-    expect(metrics.typicalW).toBe(gpuDef.power.typicalW + swDef.power.typicalW + 30);
+    expect(metrics.typicalW).toBe(2 * gpuDef.power.typicalW + swDef.power.typicalW + 30);
 
     // 2. MPO-12F -> 4x LC SMF breakout & 68-pin -> 8x RJ45 octal console cable in reverse B -> A order
     const optConsoleRack = newDesign('opt-con', 'Optical & Console Rack', 'network-48ru-600', 'OCN');

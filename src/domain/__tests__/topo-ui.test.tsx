@@ -408,10 +408,10 @@ device_set_groups:
     id_format: "{dc.id}-gpu-{device.index:3}"
     partitions:
       - { key: su, count: 4 }
-    device_type: gpu-tray-1ru-lc-4x400g
+    device_type: gpu-tray-1ru-lc-4x800g
     ports:
-      be: { ports: "be{1-4}", optic: osfp-400g-dr4 }
-      fe: { ports: "fe{1-4}", optic: qsfp112-400g-dr4-2km }
+      be: { ports: "be{1-2}{a,b}", optic: osfp-800g-2xdr4 }
+      fe: { ports: "fe{1-2}", optic: qsfp112-400g-dr4-2km }
   be_sw:
     role: rail-leaf
     count: 8
@@ -429,7 +429,7 @@ device_set_groups:
       - { key: su, count: 4 }
     device_type: switch-64x800g-osfp
     ports:
-      down: { ports: "osfp{1-32}{a,c}", optic: osfp-800g-2xdr4-ihs }
+      down: { ports: "osfp{1-16}{a,b}", optic: osfp-800g-2xdr4-ihs }
   core_leaf:
     role: core-leaf
     count: 8
@@ -448,7 +448,7 @@ device_set_groups:
       peer: osfp{33-48}
 topo:
   - { name: srv-be, from: { group: srv, key: "\${su}", ports: be }, to: { group: be_sw, key: "\${su}", ports: down }, pattern: { type: mesh, per_pair: 2 }, cable: mpo12-smf }
-  - { name: srv-fe, from: { group: srv, key: "\${su}", ports: fe }, to: { group: fe_sw, key: "\${su}", ports: down }, pattern: { type: mesh, per_pair: 2 }, cable: mpo12-smf }
+  - { name: srv-fe, from: { group: srv, key: "\${su}", ports: fe }, to: { group: fe_sw, key: "\${su}", ports: down }, pattern: { type: mesh, per_pair: 1 }, cable: mpo12-smf }
   - { name: be-spine, from: { group: core_leaf, ports: up }, to: { group: spine, ports: down }, pattern: { type: mesh, per_pair: 4 }, cable: aec-800g }
   - { name: peer-link, from: { group: core_leaf, ports: peer }, to: { group: spine, ports: peer }, pattern: { type: mesh, per_pair: 2 } }
 `;
@@ -519,8 +519,8 @@ topo:
       // 5. Selecting `aec-800g` on `peer-link` via `<select aria-label="Cable for peer-link">` rewrites `topo[3].cable` in YAML,
       //    and picking a distinct 9W/end SKU (`aec-generic-800g-5m-pn`) on `peer-link` keeps `be-spine` on its 6W/end SKU.
       const bom0 = estimateTopoBom(lib, v, settings);
-      // Initial Cables stat = 256 + 256 + 64 + 0 = 576
-      expect(html0).toContain('<div class="stat-label">Cables</div><div class="stat-value">576</div>');
+      // Initial Cables stat = 256 + 128 + 64 + 0 = 448
+      expect(html0).toContain('<div class="stat-label">Cables</div><div class="stat-value">448</div>');
 
       const connTree0 = TopoConnectionsSection({
         lib,
@@ -585,7 +585,7 @@ topo:
         totalW: 576,
       });
 
-      // Verify `StatGrid` `Cables` (256 + 256 + 64 + 32 = 608) and `Typical power` (Device BOM power + 768 + 576, zero double-counting).
+      // Verify `StatGrid` `Cables` (256 + 128 + 64 + 32 = 480) and `Typical power` (Device BOM power + 768 + 576, zero double-counting).
       const expectedDevicePower = bom2.lines.reduce((w, l) => w + lineTotalW(l), 0);
       const expectedTotalPower = expectedDevicePower + 768 + 576;
       const html2 = renderToStaticMarkup(
@@ -600,7 +600,7 @@ topo:
           onChange={() => {}}
         />,
       );
-      expect(html2).toContain('<div class="stat-label">Cables</div><div class="stat-value">608</div>');
+      expect(html2).toContain('<div class="stat-label">Cables</div><div class="stat-value">480</div>');
       expect(html2).toContain(`<div class="stat-label">Typical power</div><div class="stat-value">${formatPower(expectedTotalPower)}</div>`);
 
       // 6. Unified `Export BOM CSV` (`<filename>-bom.csv`) and `Export Connections CSV` (`<filename>-connections.csv`) in `.topo-bom-head`.
@@ -635,7 +635,7 @@ topo:
       expect(downloads[1].text).toContain(',Optic,');
       expect(downloads[1].text).toContain('MPO-12F to MPO-12F SMF patch (12F, Type B)');
       expect(downloads[1].text).toContain('Generic Fiber Co FBR-MPO12-SMF-5M,256,srv-be 256,0,0');
-      expect(downloads[1].text).toContain('Generic Fiber Co FBR-MPO12-SMF-30M,256,srv-fe 256,0,0');
+      expect(downloads[1].text).toContain('Generic Fiber Co FBR-MPO12-SMF-30M,128,srv-fe 128,0,0');
       expect(downloads[1].text).toContain('800G OSFP AEC,Cable,Generic Optics Co CAB-AEC-800G-2M,64,be-spine 64,12,768');
       expect(downloads[1].text).toContain('800G OSFP AEC,Cable,Generic Interconnect Co CAB-AEC-800G-5M,32,peer-link 32,18,576');
 
@@ -664,8 +664,8 @@ topo:
       expect(downloads[2].filename).toBe('cluster-su-connections.csv');
       const csvLines = downloads[2].text.split('\n');
       expect(csvLines[0]).toMatch(/,Speed,Cable ID,Cable,Cable PN$/);
-      expect(csvLines).toHaveLength(609); // header + all 608 connections
-      expect(downloads[2].text).toContain('srv-be,dc9-gpu-001,srv,compute,be,be1,be/1,1x400G,');
+      expect(csvLines).toHaveLength(481); // header + all 480 connections
+      expect(downloads[2].text).toContain('srv-be,dc9-gpu-001,srv,compute,be,be1a,be/1 (lane a),2x400G,');
       expect(downloads[2].text).toContain(',srv-be-001,"MPO-12F to MPO-12F SMF patch (12F, Type B)",Generic Fiber Co FBR-MPO12-SMF-5M');
       expect(downloads[2].text).toContain(',srv-fe-001,"MPO-12F to MPO-12F SMF patch (12F, Type B)",Generic Fiber Co FBR-MPO12-SMF-30M');
       expect(downloads[2].text).toContain('be-spine,dc9-core-leaf-01,core_leaf,core-leaf,up,osfp5,osfp/5,1x800G,,dc9-spine-02');
@@ -733,7 +733,7 @@ device_set_groups:
   server:
     role: server
     count: 4
-    device_type: gpu-tray-1ru-lc-4x400g
+    device_type: gpu-tray-1ru-lc-4x800g
     ports:
       nic: { ports: "fe1{a-d}", optic: qsfp112-400g-dr4 }
   t0:
@@ -751,7 +751,7 @@ topo:
         [],
         {},
         {
-          'gpu-tray-1ru-lc-4x400g': {
+          'gpu-tray-1ru-lc-4x800g': {
             defaultProfileId: 'default',
             breakoutProfiles: [
               { id: 'default', name: 'Default', groupDefaults: {}, overrides: {} },

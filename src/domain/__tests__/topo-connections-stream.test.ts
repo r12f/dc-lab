@@ -48,7 +48,7 @@ function makeRichTestLib(): Library {
           { id: 'all-8x100g', name: 'All 8x100G, 2xDR4+', groupDefaults: { osfp: { mode: '8x100G', reach: '2xDR4+' } }, overrides: {} },
         ],
       },
-      'gpu-tray-1ru-lc-4x400g': {
+      'gpu-tray-1ru-lc-4x800g': {
         defaultProfileId: 'default',
         breakoutProfiles: [
           { id: 'default', name: 'Default', groupDefaults: {}, overrides: {} },
@@ -96,7 +96,7 @@ device_set_groups:
   srv400:
     role: server
     count: 12
-    device_type: gpu-tray-1ru-lc-4x400g
+    device_type: gpu-tray-1ru-lc-4x800g
     id_format: "{dc.id}-pod{pod:2}-s{set.device.index:2}"
     partitions:
       - { key: pod, count: 3 }
@@ -188,7 +188,7 @@ device_set_groups:
   s2x2:
     role: server
     count: 4
-    device_type: gpu-tray-1ru-lc-4x400g
+    device_type: gpu-tray-1ru-lc-4x800g
     partitions:
       - { key: su, count: 2 }
     ports:

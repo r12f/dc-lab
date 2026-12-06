@@ -305,7 +305,7 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
     const inBoundsOverlap = newDesign('overlap-stack', 'Network Rack', 'network-42ru-600', 'NET');
     inBoundsOverlap.placements.push(
       { ...newPlacement('bp1', 'blanking-panel', 'BP1', { kind: 'rack', position: 2, face: 'front' }), repeat: 4 },
-      newPlacement('sw1', 'switch-32x100g-qsfp28', 'SW1', { kind: 'rack', position: 5, face: 'front' }),
+      newPlacement('sw1', 'switch-64x100g-qsfp28', 'SW1', { kind: 'rack', position: 5, face: 'front' }),
     );
     expect(
       placementProblem(lib, inBoundsOverlap, lib.devices.get('blanking-panel')!, inBoundsOverlap.placements[0]!.mount, 'bp1'),
@@ -343,7 +343,7 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
     const caseBDesign = newDesign('case-b', 'Rear Switch Rack', 'network-42ru-600', 'RSW');
     caseBDesign.placements.push(
       { ...newPlacement('bp1', 'blanking-panel', 'BP1', { kind: 'rack', position: 1, face: 'front' }), repeat: 42 },
-      newPlacement('sw1', 'switch-32x100g-qsfp28', 'SW1', { kind: 'rack', position: 44, face: 'rear' }),
+      newPlacement('sw1', 'switch-64x100g-qsfp28', 'SW1', { kind: 'rack', position: 44, face: 'rear' }),
     );
     expect(recoveryMount(lib, caseBDesign, caseBDesign.placements[1]!)).toEqual({
       kind: 'rack',
@@ -354,7 +354,7 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
     const bothFacesOpen = newDesign('both-faces', 'Both Open', 'network-42ru-600', 'BTH');
     bothFacesOpen.placements.push(
       { ...newPlacement('rear-bp', 'blanking-panel', 'BP1', { kind: 'rack', position: 1, face: 'rear' }), repeat: 2 },
-      newPlacement('sw1', 'switch-32x100g-qsfp28', 'SW1', { kind: 'rack', position: 44, face: 'rear' }),
+      newPlacement('sw1', 'switch-64x100g-qsfp28', 'SW1', { kind: 'rack', position: 44, face: 'rear' }),
     );
     // Front U1 is free, Rear U1–U2 are occupied and Rear U3 is free -> preserves `face: 'rear'` at U3:
     expect(recoveryMount(lib, bothFacesOpen, bothFacesOpen.placements[1]!)).toEqual({
@@ -368,7 +368,7 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
     rearFullFrontOpen.placements.push(
       { ...newPlacement('front-bp', 'blanking-panel', 'BPF1', { kind: 'rack', position: 1, face: 'front' }), repeat: 4 },
       { ...newPlacement('rear-bp', 'blanking-panel', 'BPR1', { kind: 'rack', position: 1, face: 'rear' }), repeat: 42 },
-      newPlacement('sw1', 'switch-32x100g-qsfp28', 'SW1', { kind: 'rack', position: 44, face: 'rear' }),
+      newPlacement('sw1', 'switch-64x100g-qsfp28', 'SW1', { kind: 'rack', position: 44, face: 'rear' }),
     );
     expect(recoveryMount(lib, rearFullFrontOpen, rearFullFrontOpen.placements[2]!)).toEqual({
       kind: 'rack',
@@ -393,12 +393,12 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
     const frontFullRearOpen = newDesign('front-full', 'Front Full', 'network-42ru-600', 'FFL');
     frontFullRearOpen.placements.push(
       { ...newPlacement('front-bp', 'blanking-panel', 'BPF1', { kind: 'rack', position: 1, face: 'front' }), repeat: 42 },
-      newPlacement('rear-sw', 'switch-32x100g-qsfp28', 'SW2', { kind: 'rack', position: 1, face: 'rear' }),
-      newPlacement('sw1', 'switch-32x100g-qsfp28', 'SW1', { kind: 'rack', position: 44, face: 'front' }),
+      newPlacement('rear-sw', 'switch-64x100g-qsfp28', 'SW2', { kind: 'rack', position: 1, face: 'rear' }),
+      newPlacement('sw1', 'switch-64x100g-qsfp28', 'SW1', { kind: 'rack', position: 44, face: 'front' }),
     );
     expect(recoveryMount(lib, frontFullRearOpen, frontFullRearOpen.placements[2]!)).toEqual({
       kind: 'rack',
-      position: 2,
+      position: 3,
       face: 'rear',
     });
     const fallbackToRearHtml = renderToStaticMarkup(
@@ -414,7 +414,7 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
         onError={() => {}}
       />,
     );
-    expect(fallbackToRearHtml).toContain('Move to free unit (2, Rear)');
+    expect(fallbackToRearHtml).toContain('Move to free unit (3, Rear)');
 
     // 6. End-to-end UI flow in `DesignerModule` + `useAppStore`: clicking `Move to free unit (...)` relocates Case A and Case B cleanly:
     type Listener = (ev: Record<string, unknown>) => void;
@@ -713,7 +713,7 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
       await act(async () => {
         useAppStore.getState().select('designer', 'case-b');
       });
-      await clickButtonByText('SW1 · 32x100G QSFP28 Switch ⚠');
+      await clickButtonByText('SW1 · 64x100G QSFP28 Switch ⚠');
       expect(
         container.querySelectorAll((el) => el.tagName === 'BUTTON' && el.textContent.startsWith('Move to free unit')).map((b) => b.textContent),
       ).toEqual(['Move to free unit (1)']);

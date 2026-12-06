@@ -437,7 +437,7 @@ device_set_groups:
     partitions:
       - { key: pod, count: 4 }
       - { key: su, count: 4, per: [pod] }
-    device_type: gpu-tray-1ru-lc-4x400g
+    device_type: gpu-tray-1ru-lc-4x800g
     ports:
       nic: { ports: "fe1{a-d}", optic: qsfp112-400g-dr4 }
   t0:
@@ -505,7 +505,7 @@ describe('Topo Builder splitter resize isolation and compatibleLinkCables memoiz
     const project: Project = {
       ...emptyProject(),
       builtinProfiles: {
-        'gpu-tray-1ru-lc-4x400g': {
+        'gpu-tray-1ru-lc-4x800g': {
           defaultProfileId: 'default',
           breakoutProfiles: [
             { id: 'default', name: 'Default', groupDefaults: {}, overrides: {} },
@@ -668,7 +668,7 @@ describe('Topo Builder splitter resize isolation and compatibleLinkCables memoiz
       [],
       {},
       {
-        'gpu-tray-1ru-lc-4x400g': {
+        'gpu-tray-1ru-lc-4x800g': {
           defaultProfileId: 'default',
           breakoutProfiles: [
             { id: 'default', name: 'Default', groupDefaults: {}, overrides: {} },

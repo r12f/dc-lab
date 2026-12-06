@@ -43,8 +43,8 @@ describe('Rack Designer CablingView port cabled status and run click-select unde
     const { CablingView, computeCablingLayout } = await import('../../features/designer/cabling-view');
     const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
-    const sw1 = newPlacement('p-1', 'switch-32x100g-qsfp28', 'SW1', { kind: 'rack', position: 1, face: 'front' });
-    const sw2 = newPlacement('p-2', 'switch-32x100g-qsfp28', 'SW2', { kind: 'rack', position: 2, face: 'front' });
+    const sw1 = newPlacement('p-1', 'switch-64x100g-qsfp28', 'SW1', { kind: 'rack', position: 1, face: 'front' });
+    const sw2 = newPlacement('p-2', 'switch-64x100g-qsfp28', 'SW2', { kind: 'rack', position: 3, face: 'front' });
     const design: RackDesign = {
       ...newDesign('d-dac', 'Leaf Rack', 'network-42ru-600', 'LF'),
       placements: [sw1, sw2],
@@ -443,9 +443,9 @@ describe('Rack Designer CablingView port cabled status and run click-select unde
 
     try {
       const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
-      const sw1 = newPlacement('p-1', 'switch-32x100g-qsfp28', 'SW1', { kind: 'rack', position: 1, face: 'front' });
-      const sw2 = newPlacement('p-2', 'switch-32x100g-qsfp28', 'SW2', { kind: 'rack', position: 2, face: 'front' });
-      const sw3 = newPlacement('p-3', 'switch-32x100g-qsfp28', 'SW3', { kind: 'rack', position: 3, face: 'front' });
+      const sw1 = newPlacement('p-1', 'switch-64x100g-qsfp28', 'SW1', { kind: 'rack', position: 1, face: 'front' });
+      const sw2 = newPlacement('p-2', 'switch-64x100g-qsfp28', 'SW2', { kind: 'rack', position: 3, face: 'front' });
+      const sw3 = newPlacement('p-3', 'switch-64x100g-qsfp28', 'SW3', { kind: 'rack', position: 5, face: 'front' });
       let liveDesign: RackDesign = reconcileDesignPorts(lib, {
         ...newDesign('d-live', 'Leaf Rack', 'network-42ru-600', 'LF'),
         placements: [sw1, sw2, sw3],

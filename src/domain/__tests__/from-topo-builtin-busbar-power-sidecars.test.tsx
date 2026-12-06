@@ -256,9 +256,7 @@ describe('Generate DC Layout Power Rack sidecars for built-in busbar-fed GPU tra
     const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
     const builtinBusbarIds = [
-      'gpu-tray-1ru-lc-4x400g',
       'gpu-tray-1ru-lc-4x800g',
-      'gpu-tray-1ru-lc-4x1600g',
       'scaleup-switch-tray-1ru-lc',
       'switch-48x1g-4x100g-mgmt-dc',
       'switch-64x1600g-osfp',
@@ -284,8 +282,6 @@ describe('Generate DC Layout Power Rack sidecars for built-in busbar-fed GPU tra
       'server-2u-2s',
       'gpu-server-8ru-4x800g',
       'switch-64x800g-osfp',
-      'switch-64x800g-osfp-4psu',
-      'switch-72x1600g-osfp',
       'switch-32x800g-osfp',
       'switch-48x1g-4x100g-mgmt',
       'switch-48x1g-mgmt',
@@ -293,7 +289,6 @@ describe('Generate DC Layout Power Rack sidecars for built-in busbar-fed GPU tra
       'pdu-vertical-3ph',
       'pdu-horizontal-2ru-3ph',
       'power-shelf-mgx-110kw',
-      'power-shelf-mgx-33kw',
       'cdu-in-rack-7kw',
       'cdu-in-row-sidecar-110kw',
       'fiber-housing-2ru-144xmpo8',
@@ -319,9 +314,9 @@ describe('Generate DC Layout Power Rack sidecars for built-in busbar-fed GPU tra
       ),
     };
     const pwrSidecar: RackDesign = {
-      ...newDesign('pwr-33', 'Power Sidecar 33kW', 'power-rack-48ru', 'PWR'),
+      ...newDesign('pwr-110', 'Power Sidecar 110kW', 'power-rack-48ru', 'PWR'),
       placements: [
-        newPlacement('ps-1', 'power-shelf-mgx-33kw', 'PS1', {
+        newPlacement('ps-1', 'power-shelf-mgx-110kw', 'PS1', {
           kind: 'rack',
           position: 1,
           face: 'front',
@@ -359,7 +354,7 @@ describe('Generate DC Layout Power Rack sidecars for built-in busbar-fed GPU tra
       rackDesigns: mgmtDesigns,
       lib,
     });
-    expect(mgmtRes.layout.assignments.filter((a) => a.designId === 'pwr-33')).toHaveLength(1);
+    expect(mgmtRes.layout.assignments.filter((a) => a.designId === 'pwr-110')).toHaveLength(1);
     expect(mgmtRes.layout.assignments.filter((a) => a.designId === 'cdu-110')).toHaveLength(0);
     expect(computeDcMetrics(lib, mgmtLookup, mgmtRes.layout).warnings).toEqual([]);
   });
@@ -428,15 +423,15 @@ describe('Generate DC Layout Power Rack sidecars for built-in busbar-fed GPU tra
     });
     expect(selfRes.layout.assignments.filter((a) => a.designId === 'pwr-220')).toHaveLength(0);
 
-    // 2. Undersized in-rack power shelf (8 GPU trays = 59.2 kW max, 1 × 33 kW power shelf = 33.0 kW < 59.2 kW) -> needs Power Sidecar.
+    // 2. Undersized in-rack power shelf (16 GPU trays = 118.4 kW max, 1 × 110 kW power shelf = 109.8 kW < 118.4 kW) -> needs Power Sidecar.
     const underPoweredCompute: RackDesign = {
       ...newDesign('cmp-under', 'Under-Powered Compute Rack', 'mgx-48ru', 'GPU'),
       placements: [
-        newPlacement('ps-small', 'power-shelf-mgx-33kw', 'PS1', { kind: 'rack', position: 1, face: 'front' }),
-        ...Array.from({ length: 8 }, (_, i) =>
+        newPlacement('ps-small', 'power-shelf-mgx-110kw', 'PS1', { kind: 'rack', position: 1, face: 'front' }),
+        ...Array.from({ length: 16 }, (_, i) =>
           newPlacement(`g-${i + 1}`, 'gpu-tray-1ru-lc-4x800g', `GPU${i + 1}`, {
             kind: 'rack',
-            position: 2 + i,
+            position: 4 + i,
             face: 'front',
           }),
         ),

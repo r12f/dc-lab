@@ -56,7 +56,7 @@ describe('cross-rack trunk on fewer connectors than its legs', () => {
 
     let ppAndSw = newDesign('pp-sw', 'Housing & Switch Rack', 'network-48ru-600', 'PSW');
     ppAndSw.placements.push(
-      newPlacement('pp1', 'fiber-housing-2ru-96xmpo8', 'PP1', { kind: 'rack', position: 44, face: 'front' }),
+      newPlacement('pp1', 'fiber-housing-2ru-144xmpo8', 'PP1', { kind: 'rack', position: 44, face: 'front' }),
       {
         ...newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 40, face: 'front' }),
         breakoutProfileId: 'all-2x400g',
@@ -230,7 +230,7 @@ describe('cross-rack trunk on fewer connectors than its legs', () => {
     };
     const mpo8Rack: RackDesign = {
       ...newDesign('d-m8', 'MPO-8 Housing Rack', 'network-42ru-600', 'M8'),
-      placements: [newPlacement('pp1', 'fiber-housing-2ru-96xmpo8', 'PP1', { kind: 'rack', position: 40, face: 'front' })],
+      placements: [newPlacement('pp1', 'fiber-housing-2ru-144xmpo8', 'PP1', { kind: 'rack', position: 40, face: 'front' })],
       crossRack: [1, 2, 3, 4, 5, 6].map((i) => ({ placementId: 'pp1', portRef: `fc1/${i}`, connector: 1 })),
     };
     const convLookup = (id: string) => (id === mpo12Rack.id ? mpo12Rack : id === mpo8Rack.id ? mpo8Rack : undefined);

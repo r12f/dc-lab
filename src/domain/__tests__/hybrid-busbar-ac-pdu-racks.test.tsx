@@ -396,13 +396,20 @@ describe('hybrid DC busbar + AC PDU racks across Rack Designer, Generate DC Layo
     );
     expect(acOverSummaryHtml).toContain('Max AC power 40.80 kW exceeds supply capacity 34.60 kW');
 
-    // 2. Undersized in-rack busbar shelf: 1 × 33kW Power Shelf (33.00 kW < 59.20 kW busbar) + 2 × 8RU Server (20.40 kW <= 34.60 kW AC PDU).
+    // 2. Undersized in-rack busbar shelf: 1 × 110kW Power Shelf (109.80 kW < 118.40 kW busbar across 16 trays) + 2 × 8RU Server (20.40 kW <= 34.60 kW AC PDU).
     const busbarOverloadedHybrid: RackDesign = {
       ...hybridRack,
       id: 'hybrid-busbar-under',
       placements: [
         ...hybridRack.placements,
-        newPlacement('ps-small', 'power-shelf-mgx-33kw', 'PS1', {
+        ...Array.from({ length: 8 }, (_, i) =>
+          newPlacement(`gpu-${i + 9}`, 'gpu-tray-1ru-lc-4x800g', `GPU${i + 9}`, {
+            kind: 'rack',
+            position: 25 + i,
+            face: 'front',
+          }),
+        ),
+        newPlacement('ps-small', 'power-shelf-mgx-110kw', 'PS1', {
           kind: 'rack',
           position: 45,
           face: 'front',
@@ -410,13 +417,13 @@ describe('hybrid DC busbar + AC PDU racks across Rack Designer, Generate DC Layo
       ],
     };
     const bbOverM = computeRackMetrics(lib, busbarOverloadedHybrid);
-    expect(bbOverM.busbarMaxW).toBe(59_200);
-    expect(bbOverM.busbarSupplyCapacityW).toBe(33_000);
+    expect(bbOverM.busbarMaxW).toBe(118_400);
+    expect(bbOverM.busbarSupplyCapacityW).toBe(109_800);
     expect(bbOverM.cordMaxW).toBe(20_400);
     expect(bbOverM.cordSupplyCapacityW).toBe(34_600);
-    expect(bbOverM.warnings).toEqual(['Max busbar power 59.20 kW exceeds supply capacity 33.00 kW']);
+    expect(bbOverM.warnings).toEqual(['Max busbar power 118.40 kW exceeds supply capacity 109.80 kW']);
 
-    // Unserved busbar demand per rack = 59.20 - 33.00 = 26.20 kW; across 2 racks = 52.40 kW (fits a single 109.8 kW shelf sidecar).
+    // Unserved busbar demand per rack = 118.40 - 109.80 = 8.60 kW; across 2 racks = 17.20 kW (fits a single 109.8 kW shelf sidecar).
     const singleShelfPwr: RackDesign = {
       ...powerSidecar,
       id: 'pwr-110',
@@ -436,7 +443,7 @@ describe('hybrid DC busbar + AC PDU racks across Rack Designer, Generate DC Layo
         'device_set_groups:',
         '  server:',
         '    role: server',
-        '    count: 16',
+        '    count: 32',
         '    device_type: gpu-tray-1ru-lc-4x800g',
         '    ports:',
         '      nic: be1',
@@ -454,7 +461,7 @@ describe('hybrid DC busbar + AC PDU racks across Rack Designer, Generate DC Layo
       {
         role: 'power',
         capacityKw: 109.8,
-        loadKw: 52.4,
+        loadKw: 17.2,
         ok: true,
       },
     ]);

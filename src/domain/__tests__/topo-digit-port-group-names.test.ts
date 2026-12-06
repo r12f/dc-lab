@@ -19,7 +19,7 @@ import { DEFAULT_OPTIONS, layoutDiagram } from '../topo/diagram';
 const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
 describe('Topo Builder port pools targeting port groups whose id ends in a digit', () => {
-  it('resolves qsfp28{1-16} on switch-32x100g-qsfp28 to qsfp28/1..qsfp28/16 with zero problems, BOM cages, and CSV mapping', () => {
+  it('resolves qsfp28{1-16} on switch-64x100g-qsfp28 to qsfp28/1..qsfp28/16 with zero problems, BOM cages, and CSV mapping', () => {
     const source = `schema: dc-lab/topology@1
 name: Acme 100G pod
 
@@ -34,7 +34,7 @@ device_set_groups:
   t0:
     role: tor
     count: 1
-    device_type: switch-32x100g-qsfp28
+    device_type: switch-64x100g-qsfp28
     ports:
       down: qsfp28{1-16}
 
@@ -157,7 +157,7 @@ device_set_groups:
   t0:
     role: tor
     count: 1
-    device_type: switch-32x100g-qsfp28
+    device_type: switch-64x100g-qsfp28
     ports:
       a: qsfp281
       b: qsfp28/1
@@ -171,8 +171,7 @@ device_set_groups:
     const cases: [string, string, string][] = [
       ['server-2u-2s', 'qsfp281', 'qsfp28/1'],
       ['server-2u-2s', 'qsfp28/1', 'qsfp28/1'],
-      ['switch-32x100g-qsfp28', 'qsfp2801', 'qsfp28/1'],
-      ['switch-32x100g-qsfp28', 'qsfp2832', 'qsfp28/32'],
+      ['switch-64x100g-qsfp28', 'qsfp2801', 'qsfp28/1'],
       ['switch-64x100g-qsfp28', 'qsfp2864', 'qsfp28/64'],
       ['switch-48x25g-8x100g', 'sfp2848', 'sfp28/48'],
       ['switch-48x25g-8x100g', 'qsfp288', 'qsfp28/8'],
@@ -181,7 +180,6 @@ device_set_groups:
       ['console-server-48', 'uplink-rj45/2', 'uplink-rj45/2'],
       ['fiber-housing-2ru-144xmpo8', 'fc436', 'fc4/36'],
       ['fiber-housing-2ru-144xmpo8', 'rc312', 'rc3/12'],
-      ['fiber-housing-2ru-96xmpo8', 'fc324', 'fc3/24'],
       ['fiber-housing-2ru-288xmmc16', 'ft818', 'ft8/18'],
       ['fiber-housing-2ru-288xmmc16', 'fb39', 'fb3/9'],
       ['fiber-housing-2ru-288xmmc16', 'rt11', 'rt1/1'],
@@ -194,14 +192,14 @@ device_set_groups:
       expect(cageOf(d, dataPorts(d), portName)?.ref, `${deviceId}:${portName}`).toBe(expectedRef);
     }
 
-    // Generic sequential prefix `qsfp{1-32}` still resolves element `qsfp28` to data port 28 (`qsfp28/28`).
-    const sw32 = lib.devices.get('switch-32x100g-qsfp28')!;
-    const sw32Data = dataPorts(sw32);
-    expect(cageOf(sw32, sw32Data, 'qsfp28')?.ref).toBe('qsfp28/28');
+    // Generic sequential prefix `qsfp{1-64}` still resolves element `qsfp28` to data port 28 (`qsfp28/28`).
+    const sw64 = lib.devices.get('switch-64x100g-qsfp28')!;
+    const sw64Data = dataPorts(sw64);
+    expect(cageOf(sw64, sw64Data, 'qsfp28')?.ref).toBe('qsfp28/28');
 
     // Out-of-range digit-ending group ports never fall back to positional data ports.
-    expect(cageOf(sw32, sw32Data, 'qsfp280')).toBeUndefined();
-    expect(cageOf(sw32, sw32Data, 'qsfp2833')).toBeUndefined();
+    expect(cageOf(sw64, sw64Data, 'qsfp280')).toBeUndefined();
+    expect(cageOf(sw64, sw64Data, 'qsfp2865')).toBeUndefined();
     const sw48 = lib.devices.get('switch-48x25g-8x100g')!;
     expect(cageOf(sw48, dataPorts(sw48), 'qsfp289')).toBeUndefined();
     const fh = lib.devices.get('fiber-housing-2ru-144xmpo8')!;
@@ -216,7 +214,7 @@ device_set_groups:
       [],
       {},
       {
-        'switch-32x100g-qsfp28': {
+        'switch-64x100g-qsfp28': {
           breakoutProfiles: [
             { id: 'all-4x25g', name: 'All 4x25G', groupDefaults: { qsfp28: { mode: '4x25G' } }, overrides: {} },
           ],
@@ -231,7 +229,7 @@ device_set_groups:
   t0:
     role: tor
     count: 1
-    device_type: switch-32x100g-qsfp28
+    device_type: switch-64x100g-qsfp28
     ports:
       down: qsfp28{1-16}{a-d}
 `;
@@ -241,7 +239,7 @@ device_set_groups:
     expect(hw.get('t0')?.ports.get('qsfp281a')).toMatchObject({ cage: 'qsfp28/1', mode: '4x25G', fanout: 4, speedGbps: 25 });
     expect(hw.get('t0')?.ports.get('qsfp2816d')).toMatchObject({ cage: 'qsfp28/16', mode: '4x25G', fanout: 4, speedGbps: 25 });
 
-    const dev = breakoutLib.devices.get('switch-32x100g-qsfp28')!;
+    const dev = breakoutLib.devices.get('switch-64x100g-qsfp28')!;
     const groupIds = dev.ports.map((p) => p.id);
     const layout = portLayout(v.groups[0], groupIds);
     expect(layout.cols).toHaveLength(16);

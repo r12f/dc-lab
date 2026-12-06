@@ -599,7 +599,7 @@ describe('DC Layout Topo tracing collapsed cable/port counts and header/legend S
     const design = newDesign('new-rack-design', 'New rack design', 'network-42ru-600');
     for (let i = 1; i <= 12; i++) {
       design.placements.push(
-        newPlacement(`sw${i}`, 'switch-32x100g-qsfp28', `SW${i}`, {
+        newPlacement(`sw${i}`, 'switch-64x100g-qsfp28', `SW${i}`, {
           kind: 'rack',
           position: i * 2,
           face: 'front',
@@ -965,7 +965,7 @@ describe('DC Layout Topo tracing collapsed cable/port counts and header/legend S
     const design = newDesign('multi-media-rack', 'Multi Media Rack', 'network-42ru-600');
     for (let i = 1; i <= 7; i++) {
       design.placements.push(
-        newPlacement(`sw${i}`, 'switch-32x100g-qsfp28', `SW${i}`, { kind: 'rack', position: i * 2, face: 'front' }),
+        newPlacement(`sw${i}`, 'switch-64x100g-qsfp28', `SW${i}`, { kind: 'rack', position: i * 2, face: 'front' }),
       );
     }
     customMedia.forEach((m, idx) => {

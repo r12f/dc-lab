@@ -327,8 +327,8 @@ describe('Rack Designer (designer.canvas.viewport) and DC Layout (layout.right.c
   it('keeps compatible cables selectable and surfaces exact A/B mismatch, fanout, occupied, and cross-rack errors in domain planners', () => {
     const d = newDesign('d-q28', 'New rack design', 'network-42ru-600');
     d.placements.push(
-      newPlacement('sw1', 'switch-32x100g-qsfp28', 'SW1', { kind: 'rack', position: 1, face: 'front' }),
-      newPlacement('sw2', 'switch-32x100g-qsfp28', 'SW2', { kind: 'rack', position: 2, face: 'front' }),
+      newPlacement('sw1', 'switch-64x100g-qsfp28', 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+      newPlacement('sw2', 'switch-64x100g-qsfp28', 'SW2', { kind: 'rack', position: 3, face: 'front' }),
     );
     const ep = (placementId: string, idx: number, connector?: number): CableEndpoint => ({
       placementId,
@@ -420,7 +420,7 @@ describe('Rack Designer (designer.canvas.viewport) and DC Layout (layout.right.c
     }
     for (let i = 1; i <= 3; i++) {
       multi.placements.push(
-        newPlacement(`sw${i}`, 'switch-32x100g-qsfp28', `SW${i}`, { kind: 'rack', position: 20 + i, face: 'front' }),
+        newPlacement(`sw${i}`, 'switch-64x100g-qsfp28', `SW${i}`, { kind: 'rack', position: 20 + i * 2, face: 'front' }),
       );
     }
     const split = splitSelection(
@@ -566,8 +566,8 @@ describe('Rack Designer (designer.canvas.viewport) and DC Layout (layout.right.c
       let liveDesign: RackDesign = {
         ...newDesign('d-repro', 'New rack design', 'network-42ru-600'),
         placements: [
-          newPlacement('sw1', 'switch-32x100g-qsfp28', 'SW1', { kind: 'rack', position: 1, face: 'front' }),
-          newPlacement('sw2', 'switch-32x100g-qsfp28', 'SW2', { kind: 'rack', position: 2, face: 'front' }),
+          newPlacement('sw1', 'switch-64x100g-qsfp28', 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+          newPlacement('sw2', 'switch-64x100g-qsfp28', 'SW2', { kind: 'rack', position: 3, face: 'front' }),
         ],
       };
       let selectedCableId: string | undefined;
