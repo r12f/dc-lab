@@ -88,8 +88,7 @@ export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, 
   return (
     <div className="canvas-frame">
       <div className="canvas-toolbar">
-        <h2>{title}</h2>
-        <div className="spacer" />
+        <h2 title={title}>{title}</h2>
         {toolbar}
         <Button onClick={() => {
           const fullZoomElement = renderExportSvg?.(zoom);
@@ -110,14 +109,14 @@ export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, 
           }
           if (svgRef.current) exportSvg(svgRef.current, exportName);
         }}>Export SVG</Button>
-        {/* View controls (filters, zoom, maximize) follow. */}
-        <span className="toolbar-sep" />
         {viewControls}
-        <Button aria-label="Zoom out" title="Zoom out (Ctrl+wheel)" disabled={zoom <= ZOOM_STEPS[0]} onClick={() => setZoom((z) => stepZoom(z, -1))}>−</Button>
-        <Button aria-label="Reset zoom" title="Reset zoom to 100 %" className="zoom-level" onClick={() => setZoom(1)}>{`${Math.round(zoom * 100)}%`}</Button>
-        <Button aria-label="Zoom in" title="Zoom in (Ctrl+wheel)" disabled={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]} onClick={() => setZoom((z) => stepZoom(z, 1))}>+</Button>
-        <Button aria-label={maximized ? 'Restore panels' : 'Maximize'} title={maximized ? 'Restore panels (Esc)' : 'Maximize: hide the module tabs and side panels'}
-          onClick={() => setMaximized(!maximized)}>{maximized ? '⤡' : '⤢'}</Button>
+        <span className="toolbar-zoom">
+          <Button aria-label="Zoom out" title="Zoom out (Ctrl+wheel)" disabled={zoom <= ZOOM_STEPS[0]} onClick={() => setZoom((z) => stepZoom(z, -1))}>−</Button>
+          <Button aria-label="Reset zoom" title="Reset zoom to 100 %" className="zoom-level" onClick={() => setZoom(1)}>{`${Math.round(zoom * 100)}%`}</Button>
+          <Button aria-label="Zoom in" title="Zoom in (Ctrl+wheel)" disabled={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1]} onClick={() => setZoom((z) => stepZoom(z, 1))}>+</Button>
+          <Button aria-label={maximized ? 'Restore panels' : 'Maximize'} title={maximized ? 'Restore panels (Esc)' : 'Maximize: hide the module tabs and side panels'}
+            onClick={() => setMaximized(!maximized)}>{maximized ? '⤡' : '⤢'}</Button>
+        </span>
       </div>
       <div className="canvas-scroll" ref={scrollRef}>
         <div className="canvas-zoom" style={{ zoom }}>{children(svgRef, zoom)}</div>

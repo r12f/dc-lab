@@ -219,15 +219,18 @@ export function DesignerModule() {
               <>
                 {message && <span className="toolbar-msg">{message}</span>}
                 {issueCount > 0 && <span className="toolbar-msg error" title="Marked in red on the rack">{`⚠ ${issueCount} problem${issueCount > 1 ? 's' : ''}`}</span>}
-                <Button variant={view === 'elevation' ? 'primary' : 'default'} onClick={() => setView('elevation')}>Elevation</Button>
-                <Button variant={view === 'cabling' ? 'primary' : 'default'} onClick={() => setView('cabling')}>Cabling</Button>
-                <span className="toolbar-sep" />
-                <Button disabled={!elevationPlacement} onClick={duplicateSelected}
-                  aria-label="Duplicate device"
-                  title={elevationPlacement ? `Duplicate ${elevationPlacement.label} (Ctrl+D)` : view === 'cabling' ? 'Select a device in Elevation to duplicate it' : 'Select a device to duplicate it'}>⧉</Button>
-                <Button variant="danger" disabled={!elevationPlacement} onClick={deleteSelected}
-                  aria-label="Delete device"
-                  title={elevationPlacement ? `Delete ${elevationPlacement.label} (Del)` : view === 'cabling' ? 'Select a device in Elevation to delete it' : 'Select a device to delete it'}>✕</Button>
+                <span className="toolbar-cluster">
+                  <Button variant={view === 'elevation' ? 'primary' : 'default'} onClick={() => setView('elevation')}>Elevation</Button>
+                  <Button variant={view === 'cabling' ? 'primary' : 'default'} onClick={() => setView('cabling')}>Cabling</Button>
+                </span>
+                <span className="toolbar-cluster">
+                  <Button disabled={!elevationPlacement} onClick={duplicateSelected}
+                    aria-label="Duplicate device"
+                    title={elevationPlacement ? `Duplicate ${elevationPlacement.label} (Ctrl+D)` : view === 'cabling' ? 'Select a device in Elevation to duplicate it' : 'Select a device to duplicate it'}>⧉</Button>
+                  <Button variant="danger" disabled={!elevationPlacement} onClick={deleteSelected}
+                    aria-label="Delete device"
+                    title={elevationPlacement ? `Delete ${elevationPlacement.label} (Del)` : view === 'cabling' ? 'Select a device in Elevation to delete it' : 'Select a device to delete it'}>✕</Button>
+                </span>
               </>
             }
           >
