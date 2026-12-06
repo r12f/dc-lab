@@ -142,7 +142,6 @@ fieldset.plain { border: 0; padding: 0; margin: 0; min-width: 0; }
 .table .num { text-align: right; }
 .table tr.group td { font-weight: 600; background: var(--surface-panel-alt); }
 .table tr.active td { background: color-mix(in srgb, var(--accent) 16%, transparent); font-weight: 600; }
-.bom-tree td:first-child { white-space: nowrap; }
 .table tr.warn td { color: var(--danger); }
 .subtabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); }
 .subtabs button { font: inherit; background: none; color: var(--muted); border: 0; padding: 6px 10px; cursor: pointer; border-bottom: 2px solid transparent; }
@@ -270,10 +269,14 @@ p.warn { color: var(--danger); margin: 4px 0; font-size: 12px; }
 .device-filter-list .check .muted { overflow: hidden; text-overflow: ellipsis; }
 .row-actions { display: flex; gap: 4px; }
 
+.bom-tree td:first-child { min-width: 11em; }
+.bom-tree th.num, .bom-tree td.num { white-space: nowrap; }
+.bom-tree .bom-item { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+.bom-tree .bom-item-label { min-width: 0; overflow-wrap: anywhere; }
 .bom-tree .bom-pick { width: 100%; min-width: 9em; font: inherit; }
 /* Fixed-width caret slot (empty on leaves) so rows of one level share the same text indent. */
-.bom-tree .bom-caret { display: inline-block; box-sizing: border-box; width: 16px; height: 16px; margin-right: 6px;
-  line-height: 14px; text-align: center; vertical-align: middle; font-size: 13px; font-weight: 600; color: var(--text); }
+.bom-tree .bom-caret { display: inline-block; flex: none; box-sizing: border-box; width: 16px; height: 16px; margin-top: 1px;
+  line-height: 14px; text-align: center; font-size: 13px; font-weight: 600; color: var(--text); }
 .bom-tree .bom-caret:not(:empty) { border: 1px solid var(--border); border-radius: 3px; }
 .bom-tree .bom-caret:not(:empty):hover { background: var(--surface-hover); }
 
