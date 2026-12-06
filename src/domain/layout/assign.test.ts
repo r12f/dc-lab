@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nextSequentialLabel, sequentialLabelAllocator } from './assign';
+import { nextSequentialLabel, rackLabel, sequentialLabelAllocator } from './assign';
 
 describe('sequential label allocator', () => {
   it('matches stateless nextSequentialLabel across sparse gaps and repeated bases', () => {
@@ -23,5 +23,10 @@ describe('sequential label allocator', () => {
       expect(allocSeq(base)).toBe(expected);
     }
     expect(usedLabels).toEqual(oracleLabels);
+  });
+
+  it('falls back to Row when rowName is empty or whitespace', () => {
+    expect(rackLabel('', 0)).toBe('Row-01');
+    expect(rackLabel('   ', 1)).toBe('Row-02');
   });
 });

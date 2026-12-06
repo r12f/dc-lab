@@ -134,4 +134,41 @@ describe('DC metrics and BOM', () => {
     expect(metrics.rows[0]!.hasProblem).toBe(true);
     expect(metrics.warnings).toContain('Row1-01: unknown rack design');
   });
+
+  it('flags imported blank and duplicate row names and rack labels', () => {
+    const sw = device({ id: 'sw-1', category: 'switch' });
+    const frame = rackFrame({ id: 'net-42', units: 42 });
+    const lib = library({ devices: [sw], racks: [frame] });
+    const leaf = rackDesign({
+      id: 'leaf',
+      name: 'Leaf Rack',
+      templateId: frame.id,
+      abbr: 'LF',
+      placements: [
+        { id: 'sw1', deviceId: sw.id, label: 'SW1', mount: { kind: 'rack', position: 40, face: 'front' }, portSettings: {}, groupSettings: {} },
+      ],
+    });
+    const designs = (id: string) => (id === 'leaf' ? leaf : undefined);
+
+    const importedLayout: DcLayout = {
+      ...withColo(newLayout('dc-imp', 'Imported Hall'), {
+        rows: [newRow('r1', 'Row 1'), newRow('r2', 'Row 1'), newRow('r3', '')],
+        sequence: ['r1', 'r2', 'r3'],
+      }),
+      assignments: [
+        { id: 'a1', rowId: 'r1', startTile: 0, designId: 'leaf', label: '' },
+        { id: 'a2', rowId: 'r1', startTile: 1, designId: 'leaf', label: 'TOR-01' },
+        { id: 'a3', rowId: 'r2', startTile: 0, designId: 'leaf', label: 'TOR-01' },
+      ],
+    };
+
+    const metrics = computeDcMetrics(lib, designs, importedLayout);
+    expect(metrics.warnings).toEqual([
+      'Duplicate row name "Row 1"',
+      'Row 1 tile 1: rack label cannot be empty',
+      'Duplicate rack label "TOR-01"',
+      'Unnamed row: row name cannot be empty',
+    ]);
+    expect(metrics.rows.every((r) => r.hasProblem)).toBe(true);
+  });
 });

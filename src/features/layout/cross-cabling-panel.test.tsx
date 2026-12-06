@@ -5,7 +5,7 @@ import { toggleCrossRack } from '../../domain/design/cross-rack';
 import { newPlacement } from '../../domain/design/placement';
 import type { RackDesign } from '../../domain/design/types';
 import { assignTiles } from '../../domain/layout/assign';
-import { applicableCrossCables, crossRackLayout, estimateRackPairLengthM } from '../../domain/layout/cross-cables';
+import { applicableCrossCables, crossRackLayout, estimateRackPairLengthM, planCrossCables } from '../../domain/layout/cross-cables';
 import { newLayout, withColo } from '../../domain/layout/factory';
 import { addAisleAfter, addRowAfter, addTrayOver } from '../../domain/layout/insert';
 import { traceTopology } from '../../domain/layout/topo-trace';
@@ -605,5 +605,210 @@ describe('CrossCablingPanel', () => {
 
     const traced = traceTopology(lib, designs, liveLayout, { assignmentId: rackA!.id }, { assignmentId: rackB!.id });
     expect(traced.links.filter((l) => l.kind === 'cross')).toHaveLength(5);
+  });
+
+  it('falls back to a non-empty rack label in Set A/B controls when an imported assignment has a blank label', () => {
+    const sw = device({
+      id: 'sw-osfp',
+      category: 'switch',
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8 })],
+    });
+    const frame = rackFrame({ id: 'net-42', units: 42 });
+    const lib = library({ devices: [sw], racks: [frame] });
+    const leaf = rackDesign({
+      id: 'leaf',
+      name: 'Leaf Rack',
+      templateId: frame.id,
+      abbr: 'LF',
+      placements: [newPlacement('sw1', sw.id, 'SW1', { kind: 'rack', position: 40, face: 'front' })],
+      crossRack: [{ placementId: 'sw1', portRef: 'osfp/1' }],
+    });
+    const designs = (id: string) => (id === 'leaf' ? leaf : undefined);
+
+    const importedLayout: DcLayout = {
+      ...withColo(newLayout('dc-imp', 'Imported Hall'), {
+        rows: [
+          { id: 'r1', name: 'Row 1', tileCount: 20, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 400, frontFacing: 'west' },
+          { id: 'r2', name: 'Row 1', tileCount: 20, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 400, frontFacing: 'west' },
+        ],
+        sequence: ['r1', 'r2'],
+      }),
+      assignments: [{ id: 'a1', rowId: 'r1', startTile: 0, designId: 'leaf', label: '' }],
+    };
+
+    const cablingHtml = renderToStaticMarkup(
+      <CrossCablingPanel
+        lib={lib}
+        designs={designs}
+        layout={importedLayout}
+        selectedRackId="a1"
+        sides={{ a: 'a1' }}
+        onSides={() => {}}
+        onChange={() => {}}
+      />,
+    );
+    expect(cablingHtml).toContain('Set A = C01-Row1-01');
+    expect(cablingHtml).toContain('Set B = C01-Row1-01');
+    expect(cablingHtml).toContain('C01-Row1-01 · Leaf Rack');
+  });
+
+  it('surfaces unrouted direct fallback warnings when cross-row cables have no connected tray route', () => {
+    const sw = device({
+      id: 'sw-osfp',
+      category: 'switch',
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8 })],
+    });
+    const frame = rackFrame({ id: 'net-42', units: 42 });
+    const lib = library({ devices: [sw], racks: [frame] });
+    const design = rackDesign({
+      id: 'switch-rack',
+      name: 'Switch Rack',
+      templateId: frame.id,
+      abbr: 'SW',
+      placements: [
+        {
+          ...newPlacement('sw1', sw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+          groupSettings: { osfp: { reach: 'AOC' } },
+        },
+      ],
+    });
+    design.crossRack = toggleCrossRack(design, [{ placementId: 'sw1', portRef: 'osfp/1' }], lib).crossRack;
+    const designs = (id: string) => (id === design.id ? design : undefined);
+
+    let l: DcLayout = withColo(newLayout('pod-hall', 'Pod Hall'), {
+      room: { widthMm: 10000, depthMm: 10000 },
+      whitespace: { x: 3000, y: 2000, widthMm: 6000, depthMm: 6000 },
+    });
+    const r1 = addRowAfter(l);
+    l = r1.layout;
+    const a1 = addAisleAfter(l, r1.id, false);
+    l = a1.layout;
+    l = addTrayOver(l, a1.id).layout;
+    const r2 = addRowAfter(l, a1.id);
+    l = r2.layout;
+    const x1 = addAisleAfter(l, r2.id, true);
+    l = x1.layout;
+    const r3 = addRowAfter(l, x1.id);
+    l = r3.layout;
+    l = withColo(l, {
+      rows: l.colos[0]!.rows.map((r) => ({ ...r, tileCount: 3 })),
+      aisles: l.colos[0]!.aisles.map((a) => (a.id === a1.id ? { ...a, widthMm: 2400 } : a)),
+    });
+    l = assignTiles(
+      lib,
+      designs,
+      l,
+      [
+        { rowId: r2.id, tile: 0 },
+        { rowId: r3.id, tile: 0 },
+      ],
+      design.id,
+    ).layout;
+    const row2Rack = l.assignments.find((a) => a.rowId === r2.id)!;
+    const row3Rack = l.assignments.find((a) => a.rowId === r3.id)!;
+    const planned = planCrossCables(
+      lib,
+      designs,
+      l,
+      [{ assignmentId: row2Rack.id, placementId: 'sw1', portRef: 'osfp/1' }],
+      [{ assignmentId: row3Rack.id, placementId: 'sw1', portRef: 'osfp/1' }],
+      'aoc-800g',
+    );
+    l = { ...l, crossCables: [{ id: 'xc-1', ...planned.cables[0]! }] };
+
+    const crossPanelHtml = renderToStaticMarkup(
+      <CrossCablingPanel
+        lib={lib}
+        designs={designs}
+        layout={l}
+        sides={{ a: row2Rack.id, b: row3Rack.id }}
+        onSides={() => {}}
+        onChange={() => {}}
+      />,
+    );
+    expect(crossPanelHtml).toContain('11 m direct fallback');
+    expect(crossPanelHtml).toContain('No connected data tray route (11 m direct fallback)');
+    expect(crossPanelHtml).toContain('C01-Row2-01 ↔ C01-Row3-01: no connected data tray route (1 cable, 11 m direct fallback)');
+  });
+
+  it('warns and disables Assign on identical A/B sides and frees surviving ports when a peer device is deleted', () => {
+    const sw = device({
+      id: 'sw-400',
+      category: 'switch',
+      ports: [portGroup({ id: 'qsfpdd', formFactor: 'QSFP-DD', count: 4, speedGbps: 400, lanes: 8 })],
+    });
+    const frame = rackFrame({ id: 'net-42', units: 42 });
+    const lib = library({ devices: [sw], racks: [frame] });
+    const torRack = rackDesign({
+      id: 'tor-rack',
+      name: 'Tor Rack',
+      templateId: frame.id,
+      placements: [newPlacement('p-1', sw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' })],
+      crossRack: [{ placementId: 'p-1', portRef: 'qsfpdd/1' }],
+    });
+    const leafRack = rackDesign({
+      id: 'leaf-rack',
+      name: 'Leaf Rack',
+      templateId: frame.id,
+      placements: [
+        newPlacement('p-1', sw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+        newPlacement('p-2', sw.id, 'SW2', { kind: 'rack', position: 3, face: 'front' }),
+      ],
+      crossRack: [
+        { placementId: 'p-1', portRef: 'qsfpdd/1' },
+        { placementId: 'p-2', portRef: 'qsfpdd/1' },
+      ],
+    });
+    const lookup = (id: string) => (id === 'tor-rack' ? torRack : id === 'leaf-rack' ? leafRack : undefined);
+    const baseRow = addRowAfter(newLayout('dc-1', 'DC 1'));
+    const dcLayout: DcLayout = {
+      ...baseRow.layout,
+      assignments: [
+        { id: 'r', rowId: baseRow.id!, startTile: 0, designId: 'tor-rack', label: 'Row1-01' },
+        { id: 'r2', rowId: baseRow.id!, startTile: 1, designId: 'leaf-rack', label: 'Row1-02' },
+      ],
+    };
+
+    const sameSideHtml = renderToStaticMarkup(
+      <CrossCablingPanel
+        lib={lib}
+        designs={lookup}
+        layout={dcLayout}
+        selectedRackId="r"
+        sides={{ a: 'r', b: 'r' } as CrossSides}
+        onSides={() => {}}
+        onChange={() => {}}
+      />,
+    );
+    expect(sameSideHtml).toContain('Cross-rack cables must connect two different racks');
+    expect(sameSideHtml).toMatch(/<button[^>]*disabled=""[^>]*>Assign<\/button>/);
+
+    const planned = planCrossCables(
+      lib,
+      lookup,
+      dcLayout,
+      [{ assignmentId: 'r', placementId: 'p-1', portRef: 'qsfpdd/1' }],
+      [{ assignmentId: 'r2', placementId: 'p-2', portRef: 'qsfpdd/1' }],
+      'dac-400g-qsfpdd',
+    );
+    const wiredLayout: DcLayout = { ...dcLayout, crossCables: [{ id: 'xc-1', ...planned.cables[0]! }] };
+    const leafWithoutSw2: RackDesign = {
+      ...leafRack,
+      placements: leafRack.placements.filter((p) => p.id !== 'p-2'),
+      crossRack: leafRack.crossRack?.filter((e) => e.placementId !== 'p-2'),
+    };
+    const lookupAfterDelete = (id: string) => (id === 'tor-rack' ? torRack : id === 'leaf-rack' ? leafWithoutSw2 : undefined);
+
+    const panelAfterDeleteHtml = renderToStaticMarkup(
+      <CrossCablingPanel
+        lib={lib}
+        designs={lookupAfterDelete}
+        layout={wiredLayout}
+        sides={{ a: 'r', b: 'r2' }}
+        onSides={() => {}}
+        onChange={() => {}}
+      />,
+    );
+    expect(panelAfterDeleteHtml).not.toContain('— cabled');
   });
 });

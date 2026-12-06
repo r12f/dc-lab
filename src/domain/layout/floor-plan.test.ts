@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { newAisle, newFloatingTray, newLayout, newRow, newTray, withColo } from './factory';
-import { computeFloorPlan, floorWarnings, nearestAisle, reorderTo, tileRect, trayRect } from './floor-plan';
+import { computeFloorPlan, floorWarnings, nearestAisle, reorderTo, tileRect, trayRect, trayRunsEastWest } from './floor-plan';
+import { addAisleAfter, addRowAfter, addTrayOver } from './insert';
 import type { DcLayout } from './types';
 
 function sampleLayout(): DcLayout {
@@ -65,5 +66,58 @@ describe('floor plan', () => {
       trays: [...sampleLayout().colos[0]!.trays, newFloatingTray('ft-out', 'r1', 'r2', 16400)],
     });
     expect(floorWarnings(outOfRoom)).toContain('Floating tray ft-out extends outside the room');
+  });
+
+  it('keeps pod aisle overhead trays running north-south even when aisle width exceeds row depth, and cross aisle trays east-west in narrow rack areas', () => {
+    const buildHall = (coldAisleWidthMm: number, tileCount: number) => {
+      let l: DcLayout = withColo(newLayout('pod-hall', 'Pod Hall'), {
+        room: { widthMm: 10000, depthMm: 10000 },
+        whitespace: { x: 3000, y: 2000, widthMm: 6000, depthMm: 6000 },
+      });
+      const r1 = addRowAfter(l);
+      l = r1.layout;
+      const a1 = addAisleAfter(l, r1.id, false);
+      l = a1.layout;
+      const t1 = addTrayOver(l, a1.id);
+      l = t1.layout;
+      const r2 = addRowAfter(l, a1.id);
+      l = r2.layout;
+      const x1 = addAisleAfter(l, r2.id, true);
+      l = x1.layout;
+      const tx = addTrayOver(l, x1.id);
+      l = tx.layout;
+      l = addRowAfter(l, x1.id).layout;
+      l = withColo(l, {
+        rows: l.colos[0]!.rows.map((r) => ({ ...r, tileCount })),
+        aisles: l.colos[0]!.aisles.map((a) => (a.id === a1.id ? { ...a, widthMm: coldAisleWidthMm } : a)),
+      });
+      return { layout: l, crossTrayId: tx.id! };
+    };
+
+    const narrow = buildHall(1200, 3);
+    const narrowPlan = computeFloorPlan(narrow.layout);
+    expect(floorWarnings(narrow.layout)).toEqual([]);
+    expect(trayRunsEastWest(narrowPlan, narrow.layout.colos[0]!.trays[0]!)).toBe(false);
+    expect(trayRunsEastWest(narrowPlan, narrow.layout.colos[0]!.trays[1]!)).toBe(true);
+    expect(trayRect(narrowPlan, narrow.layout.colos[0]!.trays[0]!)).toEqual({ x: 4500, y: 2000, widthMm: 600, depthMm: 1800 });
+
+    const wide = buildHall(2400, 3);
+    const widePlan = computeFloorPlan(wide.layout);
+    expect(floorWarnings(wide.layout)).toEqual([]);
+    expect(trayRunsEastWest(widePlan, wide.layout.colos[0]!.trays[0]!)).toBe(false);
+    expect(trayRect(widePlan, wide.layout.colos[0]!.trays[0]!)).toEqual({ x: 5100, y: 2000, widthMm: 600, depthMm: 1800 });
+
+    const singleTile = buildHall(2400, 1);
+    const singleTilePlan = computeFloorPlan(singleTile.layout);
+    expect(trayRunsEastWest(singleTilePlan, singleTile.layout.colos[0]!.trays[0]!)).toBe(false);
+    expect(trayRect(singleTilePlan, singleTile.layout.colos[0]!.trays[0]!)).toEqual({ x: 5100, y: 2000, widthMm: 600, depthMm: 600 });
+
+    const narrowWs = withColo(narrow.layout, {
+      whitespace: { ...narrow.layout.colos[0]!.whitespace, widthMm: 1200 },
+    });
+    const narrowWsPlan = computeFloorPlan(narrowWs);
+    const crossTray = narrowWs.colos[0]!.trays.find((t) => t.id === narrow.crossTrayId)!;
+    expect(trayRunsEastWest(narrowWsPlan, crossTray)).toBe(true);
+    expect(trayRect(narrowWsPlan, crossTray)).toMatchObject({ widthMm: 1200, depthMm: 600 });
   });
 });

@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { device, library, rackDesign, rackFrame } from '../../test/builders';
+import { bomToCsv } from '../bom/csv';
 import { newPlacement } from '../design/placement';
 import type { RackDesign } from '../design/types';
-import { computeFacilityLoads, facilityCapacityKw, pruneFacilityLinks, rowHotAisle } from './facility-load';
+import {
+  computeFacilityLoads,
+  facilityCapacityKw,
+  normalizeFacilityForKind,
+  pruneFacilityLinks,
+  rowHotAisle,
+} from './facility-load';
 import { newFacility, newLayout, withColo } from './factory';
-import { computeDcMetrics } from './metrics';
-import type { DcLayout, Row } from './types';
+import { buildDcBom, buildDcBomGroups, computeDcMetrics } from './metrics';
+import type { DcLayout, Facility, Row } from './types';
 
 const loadServer = device({
   id: 'load-100',
@@ -117,5 +124,104 @@ describe('facility load calculation', () => {
     const p = pruneFacilityLinks(withColo(l, { rows: l.colos[0]!.rows.filter((r) => r.id !== 'r2'), aisles: [] }));
     expect(p.colos[0]!.facilities[0]!.rowIds).toEqual(['r1']);
     expect(p.colos[0]!.facilities[2]!.aisleIds).toEqual([]);
+  });
+
+  it('normalizes facility deviceId, rowIds, and aisleIds when switching between cooling, pdu, and other', () => {
+    const cduDev = device({
+      id: 'cdu-110',
+      name: 'CDU Sidecar 110kW',
+      category: 'cdu',
+      cooling: { capacityKw: 110, pumpW: 500 },
+    });
+    const floorPdu = device({
+      id: 'dc-pdu-floor',
+      name: 'Floor DC PDU',
+      category: 'dc-pdu',
+      power: { typicalW: 0, maxW: 0, capacityW: 300_000 },
+    });
+    const facLib = library({ devices: [cduDev, floorPdu] });
+
+    const coolingFac: Facility = {
+      ...newFacility('f1', 'cooling', 0, 0),
+      name: 'CRAH',
+      deviceId: cduDev.id,
+      aisleIds: ['h1'],
+    };
+
+    const asPdu = normalizeFacilityForKind(facLib, { ...coolingFac, kind: 'pdu' });
+    expect(asPdu.deviceId).toBeUndefined();
+    expect(asPdu.aisleIds).toBeUndefined();
+    expect(asPdu.rowIds).toBeUndefined();
+
+    const pduFac: Facility = {
+      ...asPdu,
+      deviceId: floorPdu.id,
+      rowIds: ['r1'],
+    };
+    expect(normalizeFacilityForKind(facLib, pduFac)).toEqual(pduFac);
+
+    const asCooling = normalizeFacilityForKind(facLib, { ...pduFac, kind: 'cooling' });
+    expect(asCooling.deviceId).toBeUndefined();
+    expect(asCooling.rowIds).toBeUndefined();
+
+    const asOther = normalizeFacilityForKind(facLib, { ...pduFac, kind: 'other', aisleIds: ['h1'] });
+    expect(asOther.deviceId).toBeUndefined();
+    expect(asOther.rowIds).toBeUndefined();
+    expect(asOther.aisleIds).toBeUndefined();
+  });
+
+  it('ignores incompatible or Other-kind facility deviceId in facilityCapacityKw, computeDcMetrics, and buildDcBom', () => {
+    const cduDev = device({
+      id: 'cdu-110',
+      name: 'CDU Sidecar 110kW',
+      category: 'cdu',
+      cooling: { capacityKw: 110, pumpW: 500 },
+    });
+    const floorPdu = device({
+      id: 'dc-pdu-floor',
+      name: 'Floor DC PDU',
+      category: 'dc-pdu',
+      power: { typicalW: 0, maxW: 0, capacityW: 300_000 },
+    });
+    const facLib = library({ devices: [cduDev, floorPdu] });
+    const noDesigns = () => undefined;
+
+    const cduInPdu: Facility = {
+      ...newFacility('f1', 'pdu', 0, 0),
+      name: 'CRAH',
+      deviceId: cduDev.id,
+    };
+    const cduInOther: Facility = {
+      ...newFacility('f2', 'other', 1000, 0),
+      name: 'Zone-1',
+      deviceId: cduDev.id,
+    };
+    const pduInCooling: Facility = {
+      ...newFacility('f3', 'cooling', 2000, 0),
+      name: 'Cool-1',
+      deviceId: floorPdu.id,
+    };
+
+    const layout: DcLayout = withColo(newLayout('dc-1', 'New DC layout'), {
+      rows: [{ id: 'r1', name: 'Row 1', tileCount: 6, tileWidthMm: 600, tileDepthMm: 1200, powerBudgetKw: 100, frontFacing: 'east' }],
+      aisles: [{ id: 'h1', kind: 'hot', widthMm: 1200 }],
+      sequence: ['h1', 'r1'],
+      facilities: [cduInPdu, cduInOther, pduInCooling],
+    });
+
+    expect(facilityCapacityKw(facLib, cduInPdu)).toBeUndefined();
+    expect(facilityCapacityKw(facLib, cduInOther)).toBeUndefined();
+    expect(facilityCapacityKw(facLib, pduInCooling)).toBeUndefined();
+
+    const metrics = computeDcMetrics(facLib, noDesigns, layout);
+    expect(metrics.typicalW).toBe(0);
+    expect(metrics.maxW).toBe(0);
+    expect(metrics.weightKg).toBe(0);
+
+    const bomGroups = buildDcBomGroups(facLib, noDesigns, layout);
+    expect(bomGroups.dc.facilities).toEqual([]);
+    const csv = bomToCsv(buildDcBom(facLib, noDesigns, layout));
+    expect(csv).not.toContain(cduDev.name);
+    expect(csv).not.toContain(floorPdu.name);
   });
 });
