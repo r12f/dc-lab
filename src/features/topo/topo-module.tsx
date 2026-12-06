@@ -433,14 +433,21 @@ export function TopoModule() {
   const topoDisplayName = topo ? topologyName(topo.source) : '';
   const view = useMemo(() => pruneDiagramView(rawView, docGroupSet), [rawView, docGroupSet]);
   // Each box names its device type as the Devices module does (an id it lacks: as written, flagged in the problems).
-  const devices = useMemo(
-    () =>
-      Object.fromEntries(
-        virtual.groups.filter((g) => g.deviceType).map((g) => [g.name, lib.devices.get(g.deviceType)?.name ?? g.deviceType!]),
-      ),
-    [virtual, lib],
+  const { devices, devicePortGroups } = useMemo(() => {
+    const names: Record<string, string> = {};
+    const groupIds: Record<string, readonly string[]> = {};
+    for (const g of virtual.groups) {
+      if (!g.deviceType) continue;
+      const dev = lib.devices.get(g.deviceType);
+      names[g.name] = dev?.name ?? g.deviceType;
+      if (dev) groupIds[g.name] = dev.ports.map((p) => p.id);
+    }
+    return { devices: names, devicePortGroups: groupIds };
+  }, [virtual, lib]);
+  const diagram = useMemo(
+    () => layoutDiagram(virtual, options, view, devices, devicePortGroups),
+    [virtual, options, view, devices, devicePortGroups],
   );
-  const diagram = useMemo(() => layoutDiagram(virtual, options, view, devices), [virtual, options, view, devices]);
 
   const topoRef = useRef(topo);
   topoRef.current = topo;

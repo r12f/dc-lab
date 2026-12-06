@@ -587,9 +587,14 @@ export function groupDevices(b: GroupBox): DevBox[] {
 }
 
 /** Port grids of a group: pools facing up on top, the rest at the bottom; both the same layout. */
-function portGrids(g: VGroup, v: VirtualTopo, facesUp: (pool: string) => boolean): PortGrid[] {
+function portGrids(
+  g: VGroup,
+  v: VirtualTopo,
+  facesUp: (pool: string) => boolean,
+  portGroupIds?: readonly string[],
+): PortGrid[] {
   if (!Object.keys(g.pools).length) return [];
-  const layout = portLayout(g);
+  const layout = portLayout(g, portGroupIds);
   const use = portUse(g, v);
   const grids: PortGrid[] = [];
   for (const side of ['top', 'bottom'] as const) {
@@ -615,7 +620,13 @@ function portGrids(g: VGroup, v: VirtualTopo, facesUp: (pool: string) => boolean
  * partition keys and shows its port grids; each link spec draws device-to-device lines between the drawn devices.
  * `devices`: group name -> its device type's name, shown in the box header.
  */
-export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTIONS, view: DiagramView = {}, devices: Record<string, string> = {}): TopoDiagram {
+export function layoutDiagram(
+  v: VirtualTopo,
+  o: DiagramOptions = DEFAULT_OPTIONS,
+  view: DiagramView = {},
+  devices: Record<string, string> = {},
+  portGroupsByGroup: Readonly<Record<string, readonly string[]>> = {},
+): TopoDiagram {
   const collapsed = new Set(view.collapsed ?? []);
   const tier = tiers(v);
   const nesting = new Map(v.groups.map((g) => { const s = shownNesting(g, o, v); return [g.name, s ? s.split('>') : []]; }));
@@ -634,7 +645,10 @@ export function layoutDiagram(v: VirtualTopo, o: DiagramOptions = DEFAULT_OPTION
     const model = models.get(group.name);
     const body = folded ? { label: '', x: 0, y: 0, w: 0, h: 0, sets: [], devices: [], ellipses: [] } : buildLevel(group, keys, undefined, group.count, {}, slice, model);
     const caption = groupCaption(group, keys, model);
-    const grids = o.ports && !folded ? portGrids(group, v, (pool) => up.has(`${group.name}\u0000${pool}`)) : [];
+    const grids =
+      o.ports && !folded
+        ? portGrids(group, v, (pool) => up.has(`${group.name}\u0000${pool}`), portGroupsByGroup[group.name])
+        : [];
     const top = grids.find((q) => q.side === 'top'); const bottom = grids.find((q) => q.side === 'bottom');
     const device = Object.hasOwn(devices, group.name) ? devices[group.name] : undefined;
     const head = M.head + (device ? M.headLine : 0);

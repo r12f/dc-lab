@@ -203,6 +203,79 @@ export function portNumber(name: string): { prefix: string; n: number; lane?: nu
   return m ? { prefix: m[1], n: Number(m[2]), ...(m[3] ? { lane: m[3].charCodeAt(0) - 97 } : {}) } : undefined;
 }
 
+export interface GroupPortCandidate {
+  readonly groupId: string;
+  readonly prefix: string;
+  readonly n: number;
+  readonly lane?: number;
+}
+
+export type GroupPortMatch =
+  | { readonly kind: 'group'; readonly groupId: string; readonly prefix: string; readonly n: number; readonly lane?: number }
+  | { readonly kind: 'ambiguous'; readonly candidates: readonly GroupPortCandidate[] }
+  | { readonly kind: 'fallback'; readonly parsed: { prefix: string; n: number; lane?: number } }
+  | { readonly kind: 'none' };
+
+/**
+ * Matches a pool port name against a device's port group ids before falling back to generic `portNumber`:
+ * delimited `<groupId><sep><n>[lane]` (`/`, `.`, `_`, `-`) and undelimited `<groupId><n>[lane]` (including ids ending
+ * in a digit such as `qsfp28` or `fc2`). Multiple positive matches report `'ambiguous'` rather than guessing.
+ */
+export function matchPoolPort(
+  name: string,
+  groupIds: { has(id: string): boolean; keys(): IterableIterator<string> },
+): GroupPortMatch {
+  const fallback = portNumber(name);
+  const candidates: GroupPortCandidate[] = [];
+
+  if (fallback && fallback.prefix) {
+    const last = fallback.prefix.charCodeAt(fallback.prefix.length - 1);
+    if (last === 47 || last === 46 || last === 95 || last === 45) {
+      const stripped = fallback.prefix.replace(/[/._-]+$/, '');
+      if (stripped && groupIds.has(stripped)) {
+        candidates.push({
+          groupId: stripped,
+          prefix: fallback.prefix,
+          n: fallback.n,
+          ...(fallback.lane !== undefined ? { lane: fallback.lane } : {}),
+        });
+      }
+    }
+  }
+
+  for (const id of groupIds.keys()) {
+    if (!id || !name.startsWith(id)) continue;
+    const rest = name.slice(id.length);
+    const m = /^(\d+)([a-z])?$/.exec(rest);
+    if (!m) continue;
+    const n = Number(m[1]);
+    const lane = m[2] ? m[2].charCodeAt(0) - 97 : undefined;
+    candidates.push({
+      groupId: id,
+      prefix: id,
+      n,
+      ...(lane !== undefined ? { lane } : {}),
+    });
+  }
+
+  const toGroup = (c: GroupPortCandidate): GroupPortMatch => ({
+    kind: 'group',
+    groupId: c.groupId,
+    prefix: c.prefix,
+    n: c.n,
+    ...(c.lane !== undefined ? { lane: c.lane } : {}),
+  });
+
+  if (candidates.length === 1) return toGroup(candidates[0]);
+  if (candidates.length > 1) {
+    const positive = candidates.filter((c) => c.n >= 1);
+    if (positive.length > 1) return { kind: 'ambiguous', candidates: positive };
+    return toGroup(positive[0] ?? candidates[0]);
+  }
+  if (fallback) return { kind: 'fallback', parsed: fallback };
+  return { kind: 'none' };
+}
+
 /** A pool: a string or (nested) list of entries, in order. */
 export function poolPorts(v: YamlValue | undefined): string[] {
   if (typeof v === 'string') return expandPorts(v);

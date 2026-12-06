@@ -1,4 +1,4 @@
-import { linkPoolDemands, maxPoolNeed, type VGroup, type VirtualTopo } from './virtual';
+import { linkPoolDemands, matchPoolPort, maxPoolNeed, type VGroup, type VirtualTopo } from './virtual';
 
 /** Ports without a lane suffix are laid out in rows of this many, in pool order. */
 const FALLBACK_COLS = 64;
@@ -10,17 +10,34 @@ export interface PortLayout {
   cells: { port: string; col: number; row: number }[];
 }
 
+function parseLayoutPort(
+  port: string,
+  groupIds: ReadonlySet<string> | undefined,
+): { prefix: string; n: number; lane: string } | undefined {
+  if (groupIds && groupIds.size > 0) {
+    const matched = matchPoolPort(port, groupIds);
+    if (matched.kind === 'ambiguous') return undefined;
+    if (matched.kind === 'group') {
+      if (matched.lane === undefined) return undefined;
+      return { prefix: matched.prefix, n: matched.n, lane: String.fromCharCode(97 + matched.lane) };
+    }
+  }
+  const m = /^(.*?)(\d+)([a-z]+)$/.exec(port);
+  return m ? { prefix: m[1], n: Number(m[2]), lane: m[3] } : undefined;
+}
+
 /** Layout of every port a group's pools name (the full cage: every column x lane, listed or not). */
-export function portLayout(g: VGroup): PortLayout {
+export function portLayout(g: VGroup, portGroupIds?: readonly string[]): PortLayout {
   const ports = [...new Set(Object.values(g.poolNames).flat())];
-  const parsed = ports.map((port) => /^(.*?)(\d+)([a-z]+)$/.exec(port));
-  if (ports.length && parsed.every(Boolean)) {
-    const lanes = [...new Set(parsed.map((m) => m![3]))].sort((a, b) => a.length - b.length || a.localeCompare(b));
+  const groupIds = portGroupIds && portGroupIds.length > 0 ? new Set(portGroupIds) : undefined;
+  const parsed = ports.map((port) => parseLayoutPort(port, groupIds));
+  if (ports.length && parsed.every((p): p is { prefix: string; n: number; lane: string } => p !== undefined)) {
+    const lanes = [...new Set(parsed.map((m) => m.lane))].sort((a, b) => a.length - b.length || a.localeCompare(b));
     const nums = new Map<string, number[]>();
     for (const m of parsed) {
-      const list = nums.get(m![1]) ?? [];
-      list.push(Number(m![2]));
-      nums.set(m![1], list);
+      const list = nums.get(m.prefix) ?? [];
+      list.push(m.n);
+      nums.set(m.prefix, list);
     }
     const cols: string[] = [];
     for (const [prefix, ns] of nums) for (let n = Math.min(...ns); n <= Math.max(...ns); n++) cols.push(`${prefix}${n}`);
