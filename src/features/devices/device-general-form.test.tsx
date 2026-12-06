@@ -182,4 +182,19 @@ describe('DeviceGeneralForm Repeatable checkbox and InfoTip', () => {
     expect(isAnchorInViewport({ left: 1180, top: -20, right: 1196, bottom: 0 }, viewport)).toBe(false);
     expect(isAnchorInViewport({ left: 1180, top: 720, right: 1196, bottom: 736 }, viewport)).toBe(false);
   });
+
+  it('enforces min=1 Height on non-0U categories and min=0 on 0U-capable categories', () => {
+    const sw = device({ id: 'sw', category: 'switch', height: { units: 1 } });
+    const vPdu = device({ id: 'vpdu', category: 'pdu', height: { units: 0 } });
+
+    const swHtml = renderToStaticMarkup(<DeviceGeneralForm device={sw} onChange={() => {}} />);
+    expect(swHtml).toMatch(/<span class="field-label">Height<\/span><input type="number"[^>]*min="1"/);
+
+    const pduHtml = renderToStaticMarkup(<DeviceGeneralForm device={vPdu} onChange={() => {}} />);
+    expect(pduHtml).toMatch(/<span class="field-label">Height<\/span><input type="number"[^>]*min="0"/);
+    expect(pduHtml).not.toContain('Repeatable');
+
+    const dcPdu = device({ id: 'dcpdu', category: 'dc-pdu', height: { units: 0 } });
+    expect(renderToStaticMarkup(<DeviceGeneralForm device={dcPdu} onChange={() => {}} />)).not.toContain('Repeatable');
+  });
 });
