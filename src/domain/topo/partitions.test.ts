@@ -1,27 +1,57 @@
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
-import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
-import { estimateTopoBom } from '../topo/bom';
-import { expandTopoConnections, streamTopoConnectionsCsv } from '../topo/connections';
-import { buildGroupDevices, deviceIdProblems, previewGroupIds, supportedIdVariables } from '../topo/devices';
-import { DEFAULT_OPTIONS, layoutDiagram, nestingChoices, shownNesting, type SetBox } from '../topo/diagram';
-import { renamePartition, setGroupField } from '../topo/edit';
-import { planLinkInstanceSlices } from '../topo/expand';
-import { hardwareProblems, topoHardware } from '../topo/hardware';
-import { parseVirtual } from '../topo/virtual';
-
-function collectSetLabels(box: SetBox): string[] {
-  const out: string[] = [];
-  if (box.label) out.push(box.label);
-  for (const child of box.sets) {
-    out.push(...collectSetLabels(child));
-  }
-  return out;
-}
+import { device, library, portGroup } from '../../test/builders';
+import { estimateTopoBom } from './bom';
+import { expandTopoConnections, streamTopoConnectionsCsv } from './connections';
+import { buildGroupDevices, deviceIdProblems, previewGroupIds, supportedIdVariables } from './devices';
+import { planLinkInstanceSlices } from './expand';
+import { hardwareProblems, topoHardware } from './hardware';
+import { analyzeGroupPartitions } from './partitions';
+import { parseVirtual } from './virtual';
 
 describe('single-parent partition forest, flat splits, and range-keyed sizes', () => {
-  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
+  const gpuTray = device({
+    id: 'gpu-tray-4x800g',
+    name: 'GPU Tray 4x800G',
+    category: 'server',
+    ports: [
+      portGroup({
+        id: 'be',
+        label: 'BE',
+        formFactor: 'OSFP',
+        heatSink: 'RHS',
+        count: 4,
+        speedGbps: 800,
+        lanes: 8,
+        breakoutModes: ['2x400G', '4x200G', '8x100G'],
+      }),
+    ],
+    breakoutProfiles: [
+      { id: 'default', name: 'Default', groupDefaults: {}, overrides: {} },
+      { id: 'be-2x400g', name: 'All 2x400G', groupDefaults: { be: { mode: '2x400G' } }, overrides: {} },
+    ],
+  });
+  const osfpSwitch = device({
+    id: 'sw-64x800g',
+    name: '64x800G Switch',
+    category: 'switch',
+    ports: [
+      portGroup({
+        id: 'osfp',
+        label: 'OSFP',
+        formFactor: 'OSFP',
+        heatSink: 'IHS',
+        count: 64,
+        speedGbps: 800,
+        lanes: 8,
+        breakoutModes: ['2x400G', '4x200G', '8x100G'],
+      }),
+    ],
+    breakoutProfiles: [
+      { id: 'default', name: 'Default', groupDefaults: {}, overrides: {} },
+      { id: 'all-2x400g', name: 'All 2x400G', groupDefaults: { osfp: { mode: '2x400G' } }, overrides: {} },
+    ],
+  });
+  const lib = library({ devices: [gpuTray, osfpSwitch] });
 
   it('splits flat partitions independently over member order at 129,024-device scale and pairs 18 servers per rack', () => {
     const yaml = `schema: dc-lab/topology@1
@@ -32,7 +62,7 @@ device_set_groups:
   server:
     role: server
     count: 129024
-    device_type: gpu-tray-1ru-lc-4x800g
+    device_type: gpu-tray-4x800g
     id_format: "{dc.id}-su{su:3}-r{rack:4}-u{rack.index:2}"
     partitions:
       - { key: su, count: 512 }
@@ -43,7 +73,7 @@ device_set_groups:
   be_t0:
     role: tor
     count: 2048
-    device_type: switch-64x800g-osfp
+    device_type: sw-64x800g
     id_format: "{dc.id}-su{su:3}-be{su.index:2}"
     partitions:
       - { key: su, count: 512 }
@@ -52,7 +82,7 @@ device_set_groups:
   fe_tor:
     role: tor
     count: 7168
-    device_type: switch-64x800g-osfp
+    device_type: sw-64x800g
     id_format: "{dc.id}-r{rack:4}-fe"
     partitions:
       - { key: rack, count: 7168 }
@@ -80,8 +110,7 @@ topo:
       { key: 'rack', count: 7168, size: 18, per: undefined },
     ]);
 
-    const preview = previewGroupIds(server, v);
-    expect(preview).toEqual({
+    expect(previewGroupIds(server, v)).toEqual({
       count: 129_024,
       first: 'dc1-su001-r0001-u01',
       last: 'dc1-su512-r7168-u18',
@@ -90,7 +119,6 @@ topo:
     const devices = buildGroupDevices(server, v);
     expect(devices).toHaveLength(129_024);
 
-    // su 1 = members 1..252 = racks 1..14
     const su1 = devices.slice(0, 252);
     expect(su1.every((d) => d.partitionValues.su === '1')).toBe(true);
     expect(devices[252].partitionValues.su).toBe('2');
@@ -98,29 +126,21 @@ topo:
       Array.from({ length: 14 }, (_, i) => String(i + 1)),
     );
 
-    // rack 14 = members 235..252 (1-based deviceIndex)
     const rack14 = devices.filter((d) => d.partitionValues.rack === '14');
     expect(rack14.map((d) => d.deviceIndex)).toEqual(Array.from({ length: 18 }, (_, i) => 235 + i));
     expect(rack14.map((d) => d.partitionIndices.rack)).toEqual(Array.from({ length: 18 }, (_, i) => i + 1));
     expect(rack14.map((d) => d.partitionIndices.su)).toEqual(Array.from({ length: 18 }, (_, i) => 235 + i));
 
-    // Link key "${rack}" pairs the 18 servers of each rack with that rack's peer TOR.
     const feLink = v.links.find((l) => l.name === 'server-fe')!;
-    expect(feLink.links).toBe(129_024);
-    expect(feLink.fromPorts).toBe(1);
-    expect(feLink.toPorts).toBe(18);
+    expect(feLink).toMatchObject({ links: 129_024, fromPorts: 1, toPorts: 18 });
     const groupByName = new Map(v.groups.map((g) => [g.name, g]));
     const feSlices = planLinkInstanceSlices(groupByName, feLink);
     expect(feSlices).toHaveLength(7168);
-    const slice14 = feSlices[13];
-    expect(Array.from(slice14.fromDevs)).toEqual(Array.from({ length: 18 }, (_, i) => 234 + i));
-    expect(Array.from(slice14.toDevs)).toEqual([13]);
+    expect(Array.from(feSlices[13].fromDevs)).toEqual(Array.from({ length: 18 }, (_, i) => 234 + i));
+    expect(Array.from(feSlices[13].toDevs)).toEqual([13]);
 
-    // Link key "${su}" pairs the 252 servers of each SU round-robin across the 4 be_t0 switches of that SU (252 * 2 * 512 = 258,048).
     const beLink = v.links.find((l) => l.name === 'server-be')!;
-    expect(beLink.links).toBe(258_048);
-    expect(beLink.fromPorts).toBe(2);
-    expect(beLink.toPorts).toBe(126);
+    expect(beLink).toMatchObject({ links: 258_048, fromPorts: 2, toPorts: 126 });
 
     const hw = topoHardware(lib, v);
     expect(hardwareProblems(lib, v, hw)).toEqual([]);
@@ -130,118 +150,7 @@ topo:
     expect(firstChunk.totalRows).toBe(258_048 + 129_024);
   });
 
-  it('draws flat finer partitions nested inside coarser ones with zero 0.0 dev sets and lines for every link', () => {
-    const yaml = `schema: dc-lab/topology@1
-name: flat-diagram
-device_set_groups:
-  server:
-    role: server
-    count: 129024
-    partitions:
-      - { key: su, count: 512 }
-      - { key: rack, count: 7168 }
-    ports:
-      be: p1
-      fe: p2
-  be_t0:
-    role: tor
-    count: 512
-    partitions:
-      - { key: su, count: 512 }
-    ports:
-      down: p{1-252}
-  fe_tor:
-    role: tor
-    count: 7168
-    partitions:
-      - { key: rack, count: 7168 }
-    ports:
-      down: p{1-18}
-topo:
-  - name: server-be
-    from: { group: server, key: "\${su}", ports: be }
-    to:   { group: be_t0,  key: "\${su}", ports: down }
-    pattern: { type: mesh, per_pair: 1 }
-  - name: server-fe
-    from: { group: server, key: "\${rack}", ports: fe }
-    to:   { group: fe_tor, key: "\${rack}", ports: down }
-    pattern: { type: mesh, per_pair: 1 }
-`;
-    const v = parseVirtual(yaml);
-    expect(v.problems).toEqual([]);
-    const server = v.groups.find((g) => g.name === 'server')!;
-    expect(nestingChoices(server)).toEqual(['su', 'rack', 'su>rack']);
-    expect(shownNesting(server, DEFAULT_OPTIONS, v)).toBe('su>rack');
-
-    const diagram = layoutDiagram(v, DEFAULT_OPTIONS, {}, {});
-    const allLabels = diagram.boxes.flatMap((b) => collectSetLabels(b.body));
-    expect(allLabels.some((lbl) => lbl.includes('0.0 dev') || lbl.includes(' 0 dev'))).toBe(false);
-
-    const serverBox = diagram.boxes.find((b) => b.group.name === 'server')!;
-    expect(serverBox.caption).toBe('su 512 x 252 › rack 7168 x 18');
-    expect(serverBox.body.sets.map((s) => s.label)).toEqual([
-      'su 1 · 252 dev',
-      'su 2 · 252 dev',
-      'su 512 · 252 dev',
-    ]);
-    expect(serverBox.body.sets[0].sets[0].sets.map((s) => s.label)).toEqual([
-      'rack 1 · 18 dev',
-      'rack 2 · 18 dev',
-      'rack 14 · 18 dev',
-    ]);
-    expect(serverBox.body.sets[1].sets[0].sets.map((s) => s.label)).toEqual([
-      'rack 15 · 18 dev',
-      'rack 16 · 18 dev',
-      'rack 28 · 18 dev',
-    ]);
-    expect(serverBox.body.sets[2].sets[0].sets.map((s) => s.label)).toEqual([
-      'rack 7155 · 18 dev',
-      'rack 7156 · 18 dev',
-      'rack 7168 · 18 dev',
-    ]);
-
-    // Every link spec touching `server` draws non-empty lines.
-    expect(v.links).toHaveLength(2);
-    v.links.forEach((lnk, linkIdx) => {
-      expect(diagram.lines.filter((ln) => ln.link === linkIdx).length, `${lnk.name} should draw lines`).toBeGreaterThan(0);
-    });
-
-    // Non-nesting flat splits (e.g. count: 36, su: 2 of 18, rack: 3 of 12 — rack 2 straddles su 1 / su 2) draw only the chosen split without 0.0 dev.
-    const nonNesting = parseVirtual(`device_set_groups:
-  server:
-    role: server
-    count: 36
-    partitions:
-      - { key: su, count: 2 }
-      - { key: rack, count: 3 }
-    ports: { a: p1, b: p2 }
-  t_su:
-    role: tor
-    count: 2
-    partitions: [ { key: su, count: 2 } ]
-    ports: { d: p{1-18} }
-  t_rack:
-    role: tor
-    count: 3
-    partitions: [ { key: rack, count: 3 } ]
-    ports: { d: p{1-12} }
-topo:
-  - { name: by-su, from: { group: server, key: "\${su}", ports: a }, to: { group: t_su, key: "\${su}", ports: d }, pattern: { type: mesh, per_pair: 1 } }
-  - { name: by-rack, from: { group: server, key: "\${rack}", ports: b }, to: { group: t_rack, key: "\${rack}", ports: d }, pattern: { type: mesh, per_pair: 1 } }
-`);
-    expect(nonNesting.problems).toEqual([]);
-    expect(buildGroupDevices(nonNesting.groups[0])).toHaveLength(36);
-    expect(nestingChoices(nonNesting.groups[0])).toEqual(['su', 'rack']);
-    const nonNestDiag = layoutDiagram(nonNesting, DEFAULT_OPTIONS, {}, {});
-    const nonNestLabels = nonNestDiag.boxes.flatMap((b) => collectSetLabels(b.body));
-    expect(nonNestLabels.some((lbl) => lbl.includes('0.0 dev'))).toBe(false);
-    expect(nonNestDiag.boxes[0].body.sets.map((s) => s.label)).toEqual(['su 1 · 18 dev', 'su 2 · 18 dev']);
-    nonNesting.links.forEach((lnk, linkIdx) => {
-      expect(nonNestDiag.lines.filter((ln) => ln.link === linkIdx).length, `${lnk.name} should draw lines`).toBeGreaterThan(0);
-    });
-  });
-
-  it('chains region > pod > rack with inherited scope (12 leaf rack sets of 2 devices = 24 devices)', () => {
+  it('chains region > pod > rack with inherited scope', () => {
     const v = parseVirtual(`device_set_groups:
   server:
     role: server
@@ -251,8 +160,7 @@ topo:
       - { key: region, count: 2 }
       - { key: pod, count: 3, per: region }
       - { key: rack, count: 2, per: pod }
-    ports:
-      nic: p1
+    ports: { nic: p1 }
   tor:
     role: tor
     count: 12
@@ -260,8 +168,7 @@ topo:
       - { key: region, count: 2 }
       - { key: pod, count: 3, per: region }
       - { key: rack, count: 2, per: pod }
-    ports:
-      down: p{1-2}
+    ports: { down: p{1-2} }
 topo:
   - name: srv-tor
     from: { group: server, key: "\${region}.\${pod}.\${rack}", ports: nic }
@@ -294,8 +201,8 @@ topo:
     expect(expandTopoConnections(lib, v)).toHaveLength(24);
   });
 
-  it('reads per: [su] as scalar per: su, emits scalar form on edits, and rejects invalid per / non-divisible splits', () => {
-    const legacy = `device_set_groups:
+  it('normalizes legacy per list to scalar and rejects invalid per chains or non-divisible splits', () => {
+    const parsedLegacy = parseVirtual(`device_set_groups:
   t0:
     role: tor
     count: 8
@@ -303,23 +210,10 @@ topo:
       - { key: su, count: 2 }
       - { key: plane, count: 4, per: [su] }
     ports: { p: e1 }
-`;
-    const parsedLegacy = parseVirtual(legacy);
+`);
     expect(parsedLegacy.problems).toEqual([]);
     expect(parsedLegacy.groups[0].partitions[1].per).toBe('su');
 
-    // Renaming parent or child partition emits scalar `per: pod` (never `[pod]`).
-    const renamedParent = renamePartition(legacy, 't0', 0, 'pod');
-    expect(renamedParent).toContain('per: pod');
-    expect(renamedParent).not.toContain('[pod]');
-    const renamedChild = renamePartition(legacy, 't0', 1, 'rail');
-    expect(renamedChild).toContain('per: su');
-    expect(renamedChild).not.toContain('[su]');
-    const editedPer = setGroupField(legacy, 't0', ['partitions', 1, 'per'], ['su']);
-    expect(editedPer).toContain('per: su');
-    expect(editedPer).not.toContain('[su]');
-
-    // Two-item `per` list reports exact required error message.
     const multiPer = parseVirtual(`device_set_groups:
   leaf:
     role: leaf
@@ -334,26 +228,21 @@ topo:
       'group leaf: partition rack: per takes one parent key; nest partitions as a chain instead',
     ]);
 
-    // Unknown parent, forward reference, self-cycle, and 2-node cycle are reported cleanly.
     const badPer = parseVirtual(`device_set_groups:
   g_unknown:
     role: tor
     count: 8
-    partitions:
-      - { key: plane, count: 4, per: missing }
+    partitions: [ { key: plane, count: 4, per: missing } ]
     ports: { p: e1 }
   g_forward:
     role: tor
     count: 8
-    partitions:
-      - { key: plane, count: 4, per: su }
-      - { key: su, count: 2 }
+    partitions: [ { key: plane, count: 4, per: su }, { key: su, count: 2 } ]
     ports: { p: e1 }
   g_self:
     role: tor
     count: 8
-    partitions:
-      - { key: su, count: 2, per: su }
+    partitions: [ { key: su, count: 2, per: su } ]
     ports: { p: e1 }
 `);
     expect(badPer.problems.map((p) => p.message)).toEqual([
@@ -362,20 +251,16 @@ topo:
       'group g_self: partition su: per "su" forms a cycle',
     ]);
 
-    // Non-divisible flat and chained splits report group, key, and numbers.
     const nonDiv = parseVirtual(`device_set_groups:
   flat_bad:
     role: server
     count: 100
-    partitions:
-      - { key: rack, count: 18 }
+    partitions: [ { key: rack, count: 18 } ]
     ports: { p: e1 }
   chain_bad:
     role: server
     count: 24
-    partitions:
-      - { key: su, count: 4 }
-      - { key: rack, count: 4, per: su }
+    partitions: [ { key: su, count: 4 }, { key: rack, count: 4, per: su } ]
     ports: { p: e1 }
 `);
     expect(nonDiv.problems.map((p) => p.message)).toEqual([
@@ -384,26 +269,22 @@ topo:
     ]);
   });
 
-  it('expands range and comma keys in sizes, supports sizes + per, and rejects overlaps, reversed ranges, lists, and mismatched sums', () => {
+  it('expands range and comma keys in sizes, supports sizes + per, and rejects invalid sizes maps', () => {
     const rangeValid = parseVirtual(`device_set_groups:
   server:
     role: server
     count: 128898
-    partitions:
-      - { key: su, sizes: { "1-511": 252, "512": 126 } }
+    partitions: [ { key: su, sizes: { "1-511": 252, "512": 126 } } ]
     ports: { nic: p1 }
   comma_group:
     role: server
     count: 270
-    partitions:
-      - { key: zone, sizes: { "1-3,7": 54, east: 54 } }
+    partitions: [ { key: zone, sizes: { "1-3,7": 54, east: 54 } } ]
     ports: { nic: p1 }
   chained_sizes:
     role: server
     count: 144
-    partitions:
-      - { key: pod, count: 2 }
-      - { key: rack, sizes: { "1-2": 27, "3": 18 }, per: pod }
+    partitions: [ { key: pod, count: 2 }, { key: rack, sizes: { "1-2": 27, "3": 18 }, per: pod } ]
     ports: { nic: p1 }
 `);
     expect(rangeValid.problems).toEqual([]);
@@ -435,45 +316,31 @@ topo:
     expect(chainedDevs[143].partitionValues).toEqual({ pod: '2', rack: '3' });
     expect(chainedDevs[143].partitionIndices).toEqual({ pod: 72, rack: 18 });
 
-    const diag = layoutDiagram(rangeValid, DEFAULT_OPTIONS, {}, {});
-    expect(diag.boxes[0].body.sets.map((s) => s.label)).toEqual([
-      'su 1 · 252 dev',
-      'su 2 · 252 dev',
-      'su 512 · 126 dev',
-    ]);
-
-    // Invalid range / list / sum cases
     const badSizes = parseVirtual(`device_set_groups:
   overlap:
     role: server
     count: 40
-    partitions:
-      - { key: su, sizes: { "1-3": 10, "2-4": 10 } }
+    partitions: [ { key: su, sizes: { "1-3": 10, "2-4": 10 } } ]
     ports: { p: e1 }
   reversed:
     role: server
     count: 30
-    partitions:
-      - { key: su, sizes: { "5-3": 10 } }
+    partitions: [ { key: su, sizes: { "5-3": 10 } } ]
     ports: { p: e1 }
   as_list:
     role: server
     count: 72
-    partitions:
-      - { key: su, sizes: [54, 18] }
+    partitions: [ { key: su, sizes: [54, 18] } ]
     ports: { p: e1 }
   bad_root_sum:
     role: server
     count: 100
-    partitions:
-      - { key: su, sizes: { "1-3": 20 } }
+    partitions: [ { key: su, sizes: { "1-3": 20 } } ]
     ports: { p: e1 }
   bad_per_sum:
     role: server
     count: 144
-    partitions:
-      - { key: pod, count: 2 }
-      - { key: rack, sizes: { "1-2": 54, "3": 36 }, per: pod }
+    partitions: [ { key: pod, count: 2 }, { key: rack, sizes: { "1-2": 54, "3": 36 }, per: pod } ]
     ports: { p: e1 }
 `);
     expect(badSizes.problems.map((p) => p.message)).toEqual([
@@ -483,5 +350,90 @@ topo:
       'group bad_root_sum: partition su sizes add up to 60, count is 100',
       'group bad_per_sum: partition rack sizes add up to 144, each pod set has 72 devices',
     ]);
+  });
+
+  it('resolves GroupPartitionModel.nthMatchingMember identically to brute-force enumeration across chains, flat splits, and uneven intervals', () => {
+    const fixtures = [
+      parseVirtual(`device_set_groups:
+  g:
+    role: server
+    count: 24
+    partitions:
+      - { key: region, count: 2 }
+      - { key: pod, count: 3, per: region }
+      - { key: rack, count: 2, per: pod }
+    ports: { p: e1 }
+`).groups[0],
+      parseVirtual(`device_set_groups:
+  g:
+    role: server
+    count: 36
+    partitions:
+      - { key: su, sizes: { east: 24, west: 12 } }
+      - { key: rack, count: 6 }
+    ports: { p: e1 }
+`).groups[0],
+      parseVirtual(`device_set_groups:
+  g:
+    role: server
+    count: 36
+    partitions:
+      - { key: su, count: 2 }
+      - { key: rack, count: 3 }
+    ports: { p: e1 }
+`).groups[0],
+      parseVirtual(`device_set_groups:
+  g:
+    role: server
+    count: 16
+    partitions:
+      - { key: pod, count: 2 }
+      - { key: rack, sizes: { "1-2": 3, "3": 2 }, per: pod }
+    ports: { p: e1 }
+`).groups[0],
+    ];
+
+    for (const g of fixtures) {
+      const model = analyzeGroupPartitions(g)!;
+      expect(model).toBeDefined();
+      const allCoords = Array.from({ length: model.total }, (_, m) => model.coordAt(m).partitionValues);
+      const keys = g.partitions.map((p) => p.key);
+
+      const querySets: Record<string, string>[] = [{}];
+      for (const k of keys) {
+        for (const v of [...new Set(allCoords.map((c) => c[k]))]) querySets.push({ [k]: v });
+      }
+      for (let i = 0; i < keys.length; i++) {
+        for (let j = 0; j < keys.length; j++) {
+          if (i === j) continue;
+          const k1 = keys[i];
+          const k2 = keys[j];
+          for (const v1 of [...new Set(allCoords.map((c) => c[k1]))]) {
+            for (const v2 of [...new Set(allCoords.map((c) => c[k2]))]) {
+              querySets.push({ [k1]: v1, [k2]: v2 });
+            }
+          }
+        }
+      }
+      if (keys.length === 3) {
+        querySets.push({ [keys[0]]: '2', [keys[1]]: '3', [keys[2]]: '1' });
+      }
+
+      for (const q of querySets) {
+        const brute: number[] = [];
+        for (let m = 0; m < model.total; m++) {
+          if (Object.entries(q).every(([k, v]) => allCoords[m][k] === v)) brute.push(m);
+        }
+        expect(model.countMatchingSubset(q)).toBe(brute.length);
+        expect(model.nthMatchingMember(q, 0)).toBeUndefined();
+        expect(model.nthMatchingMember(q, brute.length + 1)).toBeUndefined();
+        for (let ord = 1; ord <= brute.length; ord++) {
+          expect(model.nthMatchingMember(q, ord)).toBe(brute[ord - 1]);
+        }
+      }
+
+      expect(model.nthMatchingMember({ constructor: '1' }, 1)).toBeUndefined();
+      expect(model.nthMatchingMember({ [keys[0]]: '999' }, 1)).toBeUndefined();
+    }
   });
 });

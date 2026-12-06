@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import * as topoSource from '../topo/source';
-import { BOM_KEYS, VIEW_KEYS } from '../topo/source';
-import * as topoVirtual from '../topo/virtual';
+import * as topoSource from '../domain/topo/source';
+import { BOM_KEYS, VIEW_KEYS } from '../domain/topo/source';
+import * as topoVirtual from '../domain/topo/virtual';
 import {
   DC_KEYS,
   END_KEYS,
@@ -12,25 +12,25 @@ import {
   PATTERN_KEYS,
   POOL_KEYS,
   TOP_KEYS,
-} from '../topo/virtual';
+} from '../domain/topo/virtual';
 
-const rawDocFiles = import.meta.glob(['../../../README.md', '../../../AGENT.md', '../../../spec/**/*.md'], {
+const rawDocFiles = import.meta.glob(['../../README.md', '../../AGENT.md', '../../spec/**/*.md'], {
   query: '?raw',
   import: 'default',
   eager: true,
 }) as Record<string, string>;
 
-const domainModules = import.meta.glob(['../**/*.ts', '!../__tests__/**'], {
+const domainModules = import.meta.glob(['../domain/**/*.ts', '!../domain/__tests__/**', '!../domain/**/*.test.ts'], {
   eager: true,
 }) as Record<string, Record<string, unknown>>;
 
 const DOC_FILES = new Map<string, string>(
   Object.entries(rawDocFiles)
-    .map(([key, content]): [string, string] => [key.startsWith('../../../') ? key.slice('../../../'.length) : key, content])
+    .map(([key, content]): [string, string] => [key.startsWith('../../') ? key.slice('../../'.length) : key, content])
     .sort(([a], [b]) => a.localeCompare(b)),
 );
 
-const REPO_ROOT = new URL('../../../', import.meta.url);
+const REPO_ROOT = new URL('../../', import.meta.url);
 
 async function loadFs() {
   return (await import(/* @vite-ignore */ `${'node:'}fs/promises`)) as {
