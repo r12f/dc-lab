@@ -2,7 +2,7 @@
 
 > Browser-based data center hardware prototyping across L10, L11, and L12 · Frontend UI Map (`标准 Path` + 中文聊天速记): [`spec/app/ui-map.md`](app/ui-map.md)
 
-DC Lab lets engineers model data center hardware from single devices and transceivers up to full multi-colo floor plans and virtual cluster topologies. Everything runs locally in the browser against YAML project folders (`dc-lab/project@2`) and a bundled read-only catalog.
+DC Lab lets engineers model data center hardware from single devices and transceivers up to full multi-colo floor plans and virtual cluster topologies. Everything runs locally in the browser against JSON project folders (`dc-lab/project@2`, with YAML topology files) and a bundled read-only catalog.
 
 ## Integration hierarchy (L10 -> L11 -> L12)
 
@@ -61,7 +61,7 @@ L10 (Catalog)                L11 (Rack)                   L12 (Data Center)
 
 | Area | Level | Purpose | Spec |
 |---|---|---|---|
-| Project folder | project | Entry manifest (`main.dclab.yaml`), sections, globs, data files, minimal save rules, browser I/O, legacy formats | [project/project-folder.md](project/project-folder.md) |
+| Project folder | project | Entry manifest (`main.dclab.json`), sections, globs, data files, minimal save rules, browser I/O, legacy formats | [project/project-folder.md](project/project-folder.md) |
 | Schemas | project | Registry of every `dc-lab/*` schema ID, file form, migration, and validation rule | [project/schemas.md](project/schemas.md) |
 | Built-in catalog | project | Read-only bundled devices, optics, cables, and rack frames; shadowing and overrides | [project/builtin-catalog.md](project/builtin-catalog.md) |
 
