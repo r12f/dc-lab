@@ -134,11 +134,13 @@ Brace expansion (`expandPorts`):
 - Comma alternatives expand in written order (`Ethernet5/{1,7}/1` produces `Ethernet5/1/1`, `Ethernet5/7/1`).
 - Nested lists concatenate their expanded entries in order (`[etp{1-4}{a,c}, etp5a]`). Reversed numeric or character ranges expand to an empty list.
 
-Device port mapping (`portNumber` and `cageOf`):
+Device port mapping (`matchPoolPort`, `portNumber`, and `cageOf`):
 
-- A pool port name parses as `/^(.*?)(\d+)([a-z])?$/`: `prefix`, 1-based integer port number `n`, and optional lowercase lane letter `a..z` (index `0..25`).
-- If `prefix` matches a port group's `id` on `device_type`, `<prefix><n>` targets port `n` of that port group (`be1` targets `be/1`, `osfp32` targets `osfp/32`).
-- Any other prefix indexes all non-power, non-laser device ports (`role !== 'power' && role !== 'laser'`, excluding runtime `passThroughOf` twin groups) sequentially in `device.ports` order (`etp12` targets the 12th data/mgmt/console port).
+- On a group with `device_type`, a pool port name is matched against the device's port group `id`s first, in two forms:
+  - **Delimited**: `<group><sep><n>[<lane>]` where `<sep>` is `/`, `.`, `_`, or `-` (`qsfp28/{1-16}`, `fc2/{1-8}`, `rc1/{1-8}`).
+  - **Undelimited**: `<group><n>[<lane>]`, including port group `id`s that end in a digit (`be1` targets `be/1`, `osfp32` targets `osfp/32`, `qsfp28{1-16}` targets `qsfp28/1`–`qsfp28/16`, `fc2{1-8}` targets `fc2/1`–`fc2/8`).
+- If an undelimited name matches more than one port group on `device_type` with positive port numbers (for example `fc121` on a custom device defining both `fc1` and `fc12`), Topo Builder reports an ambiguity problem instead of guessing; use `/` (`fc1/21` or `fc12/1`) to disambiguate.
+- Any name that does not match a port group parses via `portNumber` (`/^(.*?)(\d+)([a-z])?$/`: `prefix`, 1-based integer port number `n`, optional lowercase lane letter `a..z`, index `0..25`) and indexes the device's `data` port groups sequentially in `device.ports` order (`etp12` targets the 12th data port).
 - Lane letter `a`, `b`, … addresses breakout sub-ports on a split cage (`8x100G` provides `a..h`), or connector sub-ports `1..connectorsPerPort` on a passive multi-connector port (plain name without a letter also addresses connector `1`).
 
 ### `id_format` variables
@@ -399,6 +401,7 @@ Problems shown in `topo.right.problems` are the concatenation of `parseVirtual` 
     - Unknown `device_type`: `group <name>: device type "<id>" is not in the Devices module`
     - Disallowed category (power, cooling, facility, filler): `group <name>: device type "<devName>" (<id>) is <Category> hardware, not a topology device`
     - Pool port without number: `group <name>: pool <pool> port <port> has no port number`
+    - Ambiguous pool port across port groups: `group <name>: pool <pool> port <port> is ambiguous (matches <ref1> or <ref2>; use "/" such as <ref1>)`
     - Pool port out of device range: `group <name>: pool <pool> names <port>, <devName> has no such port (<n> data ports)`
 11. **Pool optics and breakout profile matching**:
     - Unknown pool optic: `group <name>: pool <pool> optic "<id>" is not in Optics & Cables`
@@ -467,7 +470,7 @@ The DSL is edited directly as raw YAML or through structured sidebar forms that 
 - `src/domain/topo/yaml.ts` — topology YAML subset parser (`parseYaml`, `parseInlineYaml`, `YamlError`)
 - `src/domain/topo/yaml-edit.ts` — lossless span-based YAML editor (`setYamlIn`, `renameYamlKey`, `flowYaml`)
 - `src/domain/topo/source.ts` — `TOPOLOGY_SCHEMA`, `VIEW_KEYS`, `BOM_KEYS`, `Topology`, `DiagramView`, `TopoBomSettings`, memoized metadata readers, lossless top-level writers, and legacy header migration
-- `src/domain/topo/virtual.ts` — `TOP_KEYS`, `DC_KEYS`, `GROUP_KEYS`, `PARTITION_KEYS`, `POOL_KEYS`, `LINK_KEYS`, `END_KEYS`, `PATTERN_KEYS`, `MAP_KEYS`, `expandPorts`, `portNumber`, `parseVirtual`
+- `src/domain/topo/virtual.ts` — `TOP_KEYS`, `DC_KEYS`, `GROUP_KEYS`, `PARTITION_KEYS`, `POOL_KEYS`, `LINK_KEYS`, `END_KEYS`, `PATTERN_KEYS`, `MAP_KEYS`, `expandPorts`, `portNumber`, `matchPoolPort`, `parseVirtual`
 - `src/domain/topo/partitions.ts` — `expandSizesMap`, `validateGroupPartitions`, `analyzeGroupPartitions`
 - `src/domain/topo/devices.ts` — `DEFAULT_ID_FORMAT`, `formatDeviceId`, `supportedIdVariables`, `deviceIdProblems`
 - `src/domain/topo/hardware.ts` — `topoHardware`, `rackDesignProblems`, `hardwareProblems`
@@ -490,4 +493,5 @@ The DSL is edited directly as raw YAML or through structured sidebar forms that 
 - `src/domain/__tests__/topo-shared-cage-pool-optics.test.tsx` — shared-cage optic inheritance and conflicts
 - `src/domain/__tests__/topo-multiconnector-passive-housing.test.tsx` — passive multi-connector port pools and lane capacity
 - `src/domain/__tests__/topo-ocs-and-native-fiber.test.tsx` — native fiber / engine / copper port validation
+- `src/domain/__tests__/topo-digit-port-group-names.test.ts` — digit-ending port group ids, delimited notation, breakout port grids, and ambiguity reporting
 - `src/domain/__tests__/examples.test.ts` — shipped `examples/rail-32plane-512su-8x100g` validation

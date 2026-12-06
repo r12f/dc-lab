@@ -29,7 +29,9 @@ import { analyzeGroupPartitions } from './partitions';
 import {
   isSelfInstanceLink,
   keyVars,
+  matchPoolPort,
   portNumber,
+  type GroupPortCandidate,
   type Problem,
   type VEnd,
   type VGroup,
@@ -105,35 +107,52 @@ export function dataPorts(device: DeviceDefinition): DataPorts {
   return getDevicePortsInfo(device).data;
 }
 
-function groupFromPrefix(byGroupId: ReadonlyMap<string, PortGroup>, prefix: string): PortGroup | undefined {
-  const direct = byGroupId.get(prefix);
-  if (direct || !prefix) return direct;
-  const last = prefix.charCodeAt(prefix.length - 1);
-  if (last !== 47 && last !== 46 && last !== 95 && last !== 45) return undefined;
-  return byGroupId.get(prefix.replace(/[/._-]+$/, ''));
-}
+type DevicePoolPortResolution =
+  | {
+      readonly kind: 'resolved';
+      readonly parsed: { prefix: string; n: number; lane?: number };
+      readonly cage: { ref: string; group: PortGroup };
+    }
+  | { readonly kind: 'no-number' }
+  | { readonly kind: 'no-such-port'; readonly parsed: { prefix: string; n: number; lane?: number } }
+  | { readonly kind: 'ambiguous'; readonly candidates: readonly GroupPortCandidate[] };
 
-function cageFromParsed(
+function resolveDevicePoolPort(
   byGroupId: ReadonlyMap<string, PortGroup>,
   data: DataPorts,
-  parsed: { prefix: string; n: number } | undefined,
-): { ref: string; group: PortGroup } | undefined {
-  if (!parsed) return undefined;
-  const own = groupFromPrefix(byGroupId, parsed.prefix);
-  if (own) return parsed.n >= 1 && parsed.n <= own.count ? { ref: `${own.id}/${parsed.n}`, group: own } : undefined;
-  return data[parsed.n - 1];
+  name: string,
+): DevicePoolPortResolution {
+  const matched = matchPoolPort(name, byGroupId);
+  if (matched.kind === 'none') return { kind: 'no-number' };
+  if (matched.kind === 'ambiguous') return { kind: 'ambiguous', candidates: matched.candidates };
+  if (matched.kind === 'group') {
+    const own = byGroupId.get(matched.groupId);
+    const parsed = {
+      prefix: matched.prefix,
+      n: matched.n,
+      ...(matched.lane !== undefined ? { lane: matched.lane } : {}),
+    };
+    if (own && matched.n >= 1 && matched.n <= own.count) {
+      return { kind: 'resolved', parsed, cage: { ref: `${own.id}/${matched.n}`, group: own } };
+    }
+    return { kind: 'no-such-port', parsed };
+  }
+  const cage = data[matched.parsed.n - 1];
+  return cage ? { kind: 'resolved', parsed: matched.parsed, cage } : { kind: 'no-such-port', parsed: matched.parsed };
+}
+
+function formatAmbiguousCandidate(c: GroupPortCandidate): string {
+  return `${c.groupId}/${c.n}${c.lane !== undefined ? String.fromCharCode(97 + c.lane) : ''}`;
 }
 
 /**
- * The device port (cage) a pool port names: `fe1` -> port 1 of port group `fe`; any other prefix -> the data port of
- * that number in front-panel order (`etp12b` -> the 12th). Undefined: no number, or no such port.
+ * The device port (cage) a pool port names: `<groupId><n>` or `<groupId>/<n>` -> port `n` of that port group
+ * (including port group ids ending in a digit such as `qsfp281` or `fc21`); any other prefix -> the data port of that
+ * number in front-panel order (`etp12b` -> the 12th). Undefined: no number, ambiguous, or no such port.
  */
 export function cageOf(device: DeviceDefinition, data: DataPorts, name: string): { ref: string; group: PortGroup } | undefined {
-  const p = portNumber(name);
-  if (!p) return undefined;
-  const own = groupFromPrefix(getDevicePortsInfo(device).byGroupId, p.prefix);
-  if (own) return p.n >= 1 && p.n <= own.count ? { ref: `${own.id}/${p.n}`, group: own } : undefined;
-  return data[p.n - 1];
+  const res = resolveDevicePoolPort(getDevicePortsInfo(device).byGroupId, data, name);
+  return res.kind === 'resolved' ? res.cage : undefined;
 }
 
 /** Port groups of the cages a pool's ports sit in. */
@@ -142,10 +161,10 @@ export function poolCageGroups(device: DeviceDefinition, g: VGroup, pool: string
   const out: PortGroup[] = [];
   const seen = new Set<PortGroup>();
   for (const n of g.poolNames[pool] ?? []) {
-    const cg = cageFromParsed(byGroupId, data, portNumber(n))?.group;
-    if (cg && !seen.has(cg)) {
-      seen.add(cg);
-      out.push(cg);
+    const res = resolveDevicePoolPort(byGroupId, data, n);
+    if (res.kind === 'resolved' && !seen.has(res.cage.group)) {
+      seen.add(res.cage.group);
+      out.push(res.cage.group);
     }
   }
   return out;
@@ -153,11 +172,12 @@ export function poolCageGroups(device: DeviceDefinition, g: VGroup, pool: string
 
 interface ParsedPoolPort {
   name: string;
+  resolution: DevicePoolPortResolution;
   num: { prefix: string; n: number; lane?: number } | undefined;
   cage: { ref: string; group: PortGroup } | undefined;
 }
 
-/** Pool ports that name no device port (no number, or no port of that number). */
+/** Pool ports that name no device port (no number, ambiguous across port groups, or no port of that number). */
 function numberProblems(
   device: DeviceDefinition,
   g: VGroup,
@@ -169,11 +189,21 @@ function numberProblems(
     const entries = parsedByPool.get(pool) ?? [];
     const none: string[] = [];
     const past: string[] = [];
+    const ambigNames: string[] = [];
+    let firstAmbigRefs: string[] | undefined;
     for (const e of entries) {
-      if (!e.num) none.push(e.name);
-      else if (!e.cage) past.push(e.name);
+      if (e.resolution.kind === 'no-number') none.push(e.name);
+      else if (e.resolution.kind === 'ambiguous') {
+        ambigNames.push(e.name);
+        if (!firstAmbigRefs) firstAmbigRefs = e.resolution.candidates.map(formatAmbiguousCandidate);
+      } else if (e.resolution.kind === 'no-such-port') past.push(e.name);
     }
     if (none.length) problems.push({ message: `group ${g.name}: pool ${pool} port ${firstOf(none)} has no port number` });
+    if (ambigNames.length && firstAmbigRefs) {
+      problems.push({
+        message: `group ${g.name}: pool ${pool} port ${firstOf(ambigNames)} is ambiguous (matches ${firstAmbigRefs.join(' or ')}; use "/" such as ${firstAmbigRefs[0]})`,
+      });
+    }
     if (past.length) problems.push({ message: `group ${g.name}: pool ${pool} names ${firstOf(past)}, ${device.name} has no such port (${data.length} data ports)` });
   }
   return problems;
@@ -2522,12 +2552,12 @@ function resolvePoolHardwareInfo(
     const seenCages = new Set<string>();
     let allPortsHaveCage = true;
     for (const name of names) {
-      const num = portNumber(name);
-      const cage = cageFromParsed(devPorts.byGroupId, devPorts.data, num);
-      if (!num || !cage) {
+      const resolved = resolveDevicePoolPort(devPorts.byGroupId, devPorts.data, name);
+      if (resolved.kind !== 'resolved') {
         allPortsHaveCage = false;
         continue;
       }
+      const { parsed: num, cage } = resolved;
       if (!seenCages.has(cage.ref)) {
         seenCages.add(cage.ref);
         cageRefs.push(cage.ref);
@@ -2538,7 +2568,7 @@ function resolvePoolHardwareInfo(
       }
       if (!seenNames.has(name)) {
         seenNames.add(name);
-        inRangeParsed.push({ name, num, cage });
+        inRangeParsed.push({ name, resolution: resolved, num, cage });
       }
     }
 
@@ -2761,9 +2791,9 @@ export function resolveGroupPortOverlaps(
       let allowIntraPoolRepeat: boolean;
 
       if (devPorts && device) {
-        const num = portNumber(portName);
-        const cage = cageFromParsed(devPorts.byGroupId, devPorts.data, num);
-        if (!num || !cage) continue;
+        const resolved = resolveDevicePoolPort(devPorts.byGroupId, devPorts.data, portName);
+        if (resolved.kind !== 'resolved') continue;
+        const { parsed: num, cage } = resolved;
         const passive = cage.group.speedGbps === 0 && !cage.group.opticalEngine;
         if (passive) {
           const maxConnectors = isEnginePort(cage.group) ? Math.max(1, cage.group.connectorsPerPort ?? 1) : 1;
@@ -3152,9 +3182,11 @@ export function topoHardware(lib: Library, v: VirtualTopo): Map<string, GroupHar
     for (const [pool, names] of Object.entries(g.poolNames)) {
       const list: ParsedPoolPort[] = [];
       for (const name of names) {
-        const num = portNumber(name);
-        const cage = cageFromParsed(devPorts.byGroupId, data, num);
-        const item: ParsedPoolPort = { name, num, cage };
+        const resolution = resolveDevicePoolPort(devPorts.byGroupId, data, name);
+        const num =
+          resolution.kind === 'resolved' || resolution.kind === 'no-such-port' ? resolution.parsed : undefined;
+        const cage = resolution.kind === 'resolved' ? resolution.cage : undefined;
+        const item: ParsedPoolPort = { name, resolution, num, cage };
         list.push(item);
         if (!seenPortNames.has(name)) {
           seenPortNames.add(name);
