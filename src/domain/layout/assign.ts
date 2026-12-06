@@ -275,20 +275,24 @@ function buildRowOrderIndex(layout: Pick<DcLayout, 'colos'>): Map<string, number
   return out;
 }
 
-/**
- * Assigns one design to several tiles, each in colo/row order then tile order: every rack starts where its tile is free
- * (after a fractional rack ending inside it). A tile already covered — by an existing rack or one just placed
- * (a 2-tile rack covers the next selected tile) — or where the design does not fit is skipped with the reason.
- */
-export function assignTiles(lib: Library, designs: DesignLookup, layout: DcLayout, tiles: TileRef[], designId: string): AssignResult {
-  if (tiles.length === 0) return { layout, ids: [], skipped: [] };
-  const rowOrderIdx = buildRowOrderIndex(layout);
-  const { rowById, coloByRowId } = buildRowMaps(layout);
-  const order = (r: string) => rowOrderIdx.get(r) ?? -1;
-  const sorted = [...tiles].sort((a, b) => order(a.rowId) - order(b.rowId) || a.tile - b.tile);
-  const targetRows = new Set<string>();
-  for (const t of sorted) targetRows.add(t.rowId);
+export interface AssignTilesIndex {
+  readonly rowById?: ReadonlyMap<string, Row>;
+  readonly byRow?: ReadonlyMap<string, readonly RackAssignment[]>;
+}
+
+function copyRowAssignments(
+  layout: DcLayout,
+  targetRows: ReadonlySet<string>,
+  byRowIndex?: ReadonlyMap<string, readonly RackAssignment[]>,
+): Map<string, RackAssignment[]> {
   const byRow = new Map<string, RackAssignment[]>();
+  if (byRowIndex) {
+    for (const rowId of targetRows) {
+      const existing = byRowIndex.get(rowId);
+      if (existing?.length) byRow.set(rowId, [...existing]);
+    }
+    return byRow;
+  }
   for (const a of layout.assignments) {
     if (!targetRows.has(a.rowId)) continue;
     let list = byRow.get(a.rowId);
@@ -298,6 +302,87 @@ export function assignTiles(lib: Library, designs: DesignLookup, layout: DcLayou
     }
     list.push(a);
   }
+  return byRow;
+}
+
+function walkTilePlacements(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  sorted: readonly TileRef[],
+  designId: string,
+  rowById: ReadonlyMap<string, Row>,
+  coloByRowId: ReadonlyMap<string, Colo> | undefined,
+  byRow: Map<string, RackAssignment[]>,
+  onPlace: (row: Row, colo: Colo | undefined, startTile: number) => RackAssignment,
+  skipped?: string[],
+): void {
+  const placed = new Set<RackAssignment>();
+  for (const t of sorted) {
+    const row = rowById.get(t.rowId);
+    const colo = coloByRowId?.get(t.rowId);
+    if (!row || (coloByRowId && !colo)) continue;
+    let rowList = byRow.get(row.id);
+    if (!rowList) {
+      rowList = [];
+      byRow.set(row.id, rowList);
+    }
+    const taken = assignmentAt(lib, designs, layout, row.id, t.tile, rowList);
+    if (taken) {
+      if (skipped && !placed.has(taken)) {
+        skipped.push(`${displayRowName(row)} tile ${t.tile + 1}: taken by ${displayRackLabel(taken, row, colo)}`);
+      }
+      continue;
+    }
+    const start = startInTile(lib, designs, layout, row.id, t.tile, rowList);
+    const problem = assignmentProblem(lib, designs, layout, row, start, designId, undefined, rowList);
+    if (problem) {
+      if (skipped) skipped.push(`${displayRowName(row)} tile ${t.tile + 1}: ${problem}`);
+      continue;
+    }
+    const created = onPlace(row, colo, start);
+    rowList.push(created);
+    placed.add(created);
+  }
+}
+
+/** Counts how many racks `assignTiles` will place for `designId` across `tiles`. */
+export function countAssignableRacks(
+  lib: Library,
+  designs: DesignLookup,
+  layout: DcLayout,
+  tiles: readonly TileRef[],
+  designId: string,
+  index?: AssignTilesIndex,
+): number {
+  if (tiles.length === 0 || !designs(designId)) return 0;
+  const rowById = index?.rowById ?? buildRowMaps(layout).rowById;
+  const sorted = [...tiles].sort((a, b) => (a.rowId < b.rowId ? -1 : a.rowId > b.rowId ? 1 : a.tile - b.tile));
+  const targetRows = new Set<string>();
+  for (const t of sorted) targetRows.add(t.rowId);
+  const byRow = copyRowAssignments(layout, targetRows, index?.byRow);
+  let count = 0;
+  walkTilePlacements(lib, designs, layout, sorted, designId, rowById, undefined, byRow, (row, _colo, start) => {
+    count++;
+    return { id: '', rowId: row.id, startTile: start, designId, label: '' };
+  });
+  return count;
+}
+
+/**
+ * Assigns one design to several tiles, each in colo/row order then tile order: every rack starts where its tile is free
+ * (after a fractional rack ending inside it). A tile covered by a rack placed earlier in the same call is consumed
+ * silently; a tile already taken by an existing rack or where the design does not fit is skipped with the reason.
+ */
+export function assignTiles(lib: Library, designs: DesignLookup, layout: DcLayout, tiles: TileRef[], designId: string): AssignResult {
+  if (tiles.length === 0) return { layout, ids: [], skipped: [] };
+  const rowOrderIdx = buildRowOrderIndex(layout);
+  const { rowById, coloByRowId } = buildRowMaps(layout);
+  const order = (r: string) => rowOrderIdx.get(r) ?? -1;
+  const sorted = [...tiles].sort((a, b) => order(a.rowId) - order(b.rowId) || a.tile - b.tile);
+  const targetRows = new Set<string>();
+  for (const t of sorted) targetRows.add(t.rowId);
+  const byRow = copyRowAssignments(layout, targetRows);
   const allocRackId = createRackIdAllocator(layout.assignments, sorted.length);
   let usedLabels: Set<string> | undefined;
   let allocSeqLabel: ((base: string) => string) | undefined;
@@ -322,28 +407,25 @@ export function assignTiles(lib: Library, designs: DesignLookup, layout: DcLayou
   const added: RackAssignment[] = [];
   const ids: string[] = [];
   const skipped: string[] = [];
-  for (const t of sorted) {
-    const row = rowById.get(t.rowId);
-    const colo = coloByRowId.get(t.rowId);
-    if (!row || !colo) continue;
-    let rowList = byRow.get(row.id);
-    if (!rowList) {
-      rowList = [];
-      byRow.set(row.id, rowList);
-    }
-    const where = `${displayRowName(row)} tile ${t.tile + 1}`;
-    const taken = assignmentAt(lib, designs, layout, row.id, t.tile, rowList);
-    if (taken) { skipped.push(`${where}: taken by ${displayRackLabel(taken, row, colo)}`); continue; }
-    const start = startInTile(lib, designs, layout, row.id, t.tile, rowList);
-    const problem = assignmentProblem(lib, designs, layout, row, start, designId, undefined, rowList);
-    if (problem) { skipped.push(`${where}: ${problem}`); continue; }
-    const id = allocRackId();
-    const label = allocateLabel(rackLabel(colo.name, row.name, start));
-    const created: RackAssignment = { id, rowId: row.id, startTile: start, designId, label };
-    rowList.push(created);
-    added.push(created);
-    ids.push(id);
-  }
+  walkTilePlacements(
+    lib,
+    designs,
+    layout,
+    sorted,
+    designId,
+    rowById,
+    coloByRowId,
+    byRow,
+    (row, colo, start) => {
+      const id = allocRackId();
+      const label = allocateLabel(rackLabel(colo!.name, row.name, start));
+      const created: RackAssignment = { id, rowId: row.id, startTile: start, designId, label };
+      added.push(created);
+      ids.push(id);
+      return created;
+    },
+    skipped,
+  );
   return {
     layout: added.length ? { ...layout, assignments: [...layout.assignments, ...added] } : layout,
     ids,

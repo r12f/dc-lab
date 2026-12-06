@@ -2418,4 +2418,67 @@ describe('LayoutModule DC overview colo double-click and trace lifecycle', () =>
     expect(container.querySelector('.canvas-zoom')?.style.zoom).toBe('0.25');
     expect(container.querySelector('[data-rack-assignment]') === null).toBe(true);
   });
+
+  it('offers the actual fittable rack count for double-wide racks and omits newly covered tiles from skipped output', async () => {
+    const frame2T = rackFrame({ id: 'frame-2t', name: 'Wide Rack 48RU', widthMm: 1200, depthMm: 1200, units: 48 });
+    const design2T = rackDesign({ id: 't0-wide', name: 'T0 Leaf', abbr: 'T0', templateId: frame2T.id });
+    const r1 = newRow('r1', 'Row 1');
+    const layoutInit = withColo(newLayout('dc-wide', 'Wide Layout'), {
+      rows: [r1],
+      sequence: [r1.id],
+    });
+
+    const { doc, container, getState } = await mountLayoutModule({
+      project: project({ racks: [frame2T], rackDesigns: [design2T], layouts: [layoutInit] }),
+      tab: 'layout',
+      selected: { layout: layoutInit.id },
+    });
+
+    clickColoInSidebar(container, 'C01');
+    const zoomBtn = container.querySelector('.zoom-level');
+    if (zoomBtn && zoomBtn.textContent.trim() !== '100%') click(zoomBtn);
+
+    const svg = container.queryAll((el) => el.tagName === 'svg' && el.classList.contains('drawing'))[0]!;
+    const plan = computeFloorPlan(layoutInit.colos[0]!);
+    const r1Rect = plan.rects.get(r1.id)!;
+    const rowHit = svg.querySelector(`[data-row-hit="${r1.id}"]`)!;
+    const ptTile = (tile: number) =>
+      planPointToClient(svg as unknown as SVGSVGElement, r1Rect.x + r1Rect.widthMm / 2, r1Rect.y + (tile + 0.5) * r1.tileWidthMm);
+
+    act(() => {
+      doc.browserPointerClickSequence(rowHit, { fromX: ptTile(0).clientX, fromY: ptTile(0).clientY });
+    });
+    act(() => {
+      doc.browserPointerClickSequence(rowHit, { fromX: ptTile(19).clientX, fromY: ptTile(19).clientY, shiftKey: true });
+    });
+    expect(container.textContent).toContain('20 tiles selected · 20 free');
+
+    const paletteItem = container.queryAll(
+      (el) => el.classList.contains('palette-item') && el.textContent.includes('T0 · T0 Leaf'),
+    )[0]!;
+    click(paletteItem);
+
+    const assignBtn = container.querySelector('.palette-action button')!;
+    expect(assignBtn.textContent.trim()).toBe('Assign 10 racks');
+    expect(assignBtn.disabled).toBe(false);
+
+    click(assignBtn);
+
+    expect(getState().project.layouts[0]!.assignments).toHaveLength(10);
+    const paletteMsgs = container
+      .queryAll((el) => el.tagName === 'P' && el.classList.contains('pad') && Boolean(el.closest('.palette')))
+      .map((p) => p.textContent.trim());
+    expect(paletteMsgs).toEqual(['10 racks assigned']);
+
+    act(() => {
+      getState().undo();
+    });
+    act(() => {
+      doc.browserPointerClickSequence(rowHit, { fromX: ptTile(19).clientX, fromY: ptTile(19).clientY });
+    });
+    const assignAfter = container.querySelector('.palette-action button')!;
+    expect(assignAfter.textContent.trim()).toBe('Assign rack');
+    expect(assignAfter.disabled).toBe(true);
+    expect(container.querySelector('.palette-action .muted')?.textContent.trim()).toBe('no room in selected tiles');
+  });
 });
