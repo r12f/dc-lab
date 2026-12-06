@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { unitsIn } from '../units';
+import { unitsIn } from './units';
 
 describe('unitsIn', () => {
   it('converts between RU and OU', () => {

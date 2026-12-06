@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { device, library, portGroup, rackDesign, rackFrame } from '../../test/builders';
 import { newPlacement } from '../design/placement';
 import type { PropertyDef } from '../properties/types';
-import { bomToCsv } from './csv';
+import { bomToCsv, bomTreeToCsv } from './csv';
 import { buildRackBom } from './rack-bom';
+import type { BomNode } from './rack-bom-tree';
 
 describe('bomToCsv custom property columns', () => {
   it('renders visible device and rack custom property values, applies defaults, and omits hidden properties', () => {
@@ -85,5 +86,51 @@ describe('bomToCsv custom property columns', () => {
     const csv = bomToCsv(buildRackBom(lib, d), [def]);
     expect(csv).toMatch(/800G OSFP 2xDR4\+ IHS,Optic,[^\n]*,Acme,8,/);
     expect(csv).toMatch(/MPO-12[^\n]*,Cable,[^\n]*,FiberCo,16,/);
+  });
+});
+
+const line = (item: string, qty: number) => ({
+  key: item,
+  kind: 'device' as const,
+  item,
+  category: 'C',
+  vendorModel: 'V',
+  qty,
+  unitW: 0,
+  notes: [],
+});
+
+describe('bomTreeToCsv', () => {
+  it('emits Level column with rack at 0, frame/side elements at 1, devices at 2, and children at 3', () => {
+    const root: BomNode = {
+      key: 'r',
+      label: 'Rack',
+      children: [
+        {
+          key: 'f',
+          label: 'Rack frame (42U)',
+          line: line('Rack frame (42U)', 1),
+          children: [
+            {
+              key: 's',
+              label: 'SW',
+              line: line('SW', 2),
+              children: [{ key: 'o', label: 'Optic', line: line('Optic', 8), children: [] }],
+            },
+          ],
+        },
+      ],
+    };
+    const rows = bomTreeToCsv(root)
+      .split('\n')
+      .map((r) => r.split(','));
+    expect(rows[0]!.slice(0, 2)).toEqual(['Level', 'Item']);
+    expect(rows.slice(1).map((r) => [r[0], r[1]])).toEqual([
+      ['0', 'Rack'],
+      ['1', 'Rack frame (42U)'],
+      ['2', 'SW'],
+      ['3', 'Optic'],
+    ]);
+    expect(rows[1]!.slice(2).every((c) => c === '')).toBe(true);
   });
 });

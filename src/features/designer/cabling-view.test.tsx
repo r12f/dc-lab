@@ -1,20 +1,22 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
-import { planCable, usedConnectors } from '../../domain/design/cable-assign';
+import { describe, expect, it, vi } from 'vitest';
+import { placementConnectors, planCable, usedConnectors } from '../../domain/design/cable-assign';
 import { cableRunEndOrientation } from '../../domain/design/cabling';
 import { endpointKey, reconcileDesignPorts, toggleCrossRack } from '../../domain/design/cross-rack';
 import type { ViewFilter } from '../../domain/design/device-filter';
 import { designIssues } from '../../domain/design/issues';
 import { newPlacement } from '../../domain/design/placement';
-import type { CableEndpoint, CableRun, RackDesign } from '../../domain/design/types';
+import type { CableEndpoint, CableRoute, CableRun, RackDesign } from '../../domain/design/types';
+import type { PortFace } from '../../domain/device/types';
 import { newCable } from '../../domain/optics/factory';
 import type { CableMedia } from '../../domain/optics/types';
-import type { SideSlot } from '../../domain/rack/side-elements';
+import { newSideElement, type SideSlot } from '../../domain/rack/side-elements';
 import { device, library, portGroup, rackDesign, rackFrame } from '../../test/builders';
 import { loadExampleProject } from '../../test/examples';
 import { click, render } from '../../test/ui';
 import { paint } from '../../theme/paint';
+import { cableLinks } from './cable-routes';
 import { routeCablingLines, type LegAnchor } from './cabling-lines';
 import { CablingView, computeCablingLayout } from './cabling-view';
 import { DesignInspector, type InspectorTab } from './design-inspector';
@@ -935,5 +937,677 @@ describe('CablingView interactive sweeps, filters, and Port: any expansion', () 
       () => false,
     );
     expect(directLines).toHaveLength(8);
+  });
+
+  it('renders 18 polylines for an 18x18 straight MMC-16 trunk in CablingView', () => {
+    const frame48 = rackFrame({ id: 'rk-48-trunk', units: 48 });
+    const housing = device({
+      id: 'fh-mmc16',
+      category: 'patch-panel',
+      height: { units: 2 },
+      ports: [
+        portGroup({
+          id: 'ft1',
+          formFactor: 'MMC-16',
+          count: 18,
+          speedGbps: 0,
+          lanes: 16,
+          cableGender: 'male',
+          passThrough: { rearId: 'rt1', rearLabel: 'RT1', rearCableGender: 'female' },
+        }),
+      ],
+    });
+    const lib = library({ racks: [frame48], devices: [housing] });
+    const d = rackDesign({
+      id: 'd-trunk',
+      templateId: frame48.id,
+      placements: [
+        newPlacement('pp1', housing.id, 'PP1', { kind: 'rack', position: 46, face: 'front' }),
+        newPlacement('pp2', housing.id, 'PP2', { kind: 'rack', position: 44, face: 'front' }),
+      ],
+    });
+    const pp1Rear = placementConnectors(lib, d, d.placements[0]!, 'rear').slice(0, 18);
+    const pp2Rear = placementConnectors(lib, d, d.placements[1]!, 'rear').slice(0, 18);
+    const plan = planCable(lib, d, pp1Rear, pp2Rear, 'mmc16-288f-trunk-smf', 'left');
+    expect(plan.error).toBeUndefined();
+    expect(plan.runs).toHaveLength(1);
+
+    const svgHtml = renderToStaticMarkup(
+      <CablingView
+        lib={lib}
+        design={{ ...d, cables: [{ ...plan.runs[0]!, id: 'c1' }] }}
+        editor={noopEditor}
+        onSelectCable={() => {}}
+      />,
+    );
+    expect(svgHtml.match(/<polyline\b/g) ?? []).toHaveLength(18);
+  });
+});
+
+function matchesEndpoint(target: CableEndpoint, candidate: CableEndpoint): boolean {
+  return (
+    target.placementId === candidate.placementId &&
+    target.portRef === candidate.portRef &&
+    (candidate.connector === undefined || target.connector === undefined || target.connector === candidate.connector)
+  );
+}
+
+function assertObstacleFreeCablingLayout(
+  layout: ReturnType<typeof computeCablingLayout>,
+  opts: { checkBounds?: boolean; checkChannelOverlap?: boolean } = {},
+): void {
+  const allLegs = layout.devices.flatMap((d) => d.legs);
+  const leftSet = new Set(layout.leftSide);
+  const rightSet = new Set(layout.rightSide);
+
+  if (opts.checkBounds) {
+    const legKeys = allLegs.map((l) => endpointKey(l.ep));
+    expect(new Set(legKeys).size).toBe(legKeys.length);
+    for (const d of layout.devices) {
+      expect(d.x).toBeGreaterThanOrEqual(0);
+      expect(d.x + d.w).toBeLessThanOrEqual(layout.width);
+      expect(d.y).toBeGreaterThanOrEqual(layout.topY);
+      expect(d.y + d.h).toBeLessThanOrEqual(layout.height);
+    }
+  }
+
+  const ownsCard = (d: (typeof layout.devices)[number], ep: CableEndpoint): boolean =>
+    d.p.id === ep.placementId && d.legs.some((l) => matchesEndpoint(l.ep, ep));
+
+  for (const line of layout.lines) {
+    expect(line.points.length, line.key).toBeGreaterThanOrEqual(4);
+    const [p0, p1] = line.points;
+    expect(p1![0], `${line.key} initial stub x`).toBe(p0![0]);
+    expect(p1![1], `${line.key} initial stub drops below connector`).toBeGreaterThan(p0![1]);
+
+    const pn = line.points.at(-1)!;
+    const pn1 = line.points.at(-2)!;
+    expect(pn1[0], `${line.key} final stub x`).toBe(pn[0]);
+    expect(pn1[1], `${line.key} final stub drops below connector`).toBeGreaterThan(pn[1]);
+
+    for (let i = 0; i + 1 < line.points.length; i++) {
+      const [x1, y1] = line.points[i]!;
+      const [x2, y2] = line.points[i + 1]!;
+      const [loX, hiX] = x1 < x2 ? [x1, x2] : [x2, x1];
+      const [loY, hiY] = y1 < y2 ? [y1, y2] : [y2, y1];
+
+      expect(loY, `${line.key} seg ${i} clears top headings`).toBeGreaterThanOrEqual(19);
+      expect(hiY, `${line.key} seg ${i} clears bottom channel caption`).toBeLessThanOrEqual(layout.height - 14);
+      if (opts.checkBounds) {
+        expect(loX, `${line.key} seg ${i} inside left viewBox`).toBeGreaterThanOrEqual(0);
+        expect(hiX, `${line.key} seg ${i} inside right viewBox`).toBeLessThanOrEqual(layout.width);
+      }
+
+      const crossedLeg = allLegs.find(
+        (l) =>
+          !matchesEndpoint(l.ep, line.a) &&
+          !matchesEndpoint(l.ep, line.b) &&
+          hiX > l.x - 1 &&
+          loX < l.x + l.w + 1 &&
+          hiY > l.y - 1 &&
+          loY < l.y + l.h + 1,
+      );
+      expect(crossedLeg && endpointKey(crossedLeg.ep), `${line.key} seg ${i} connector clearance`).toBeUndefined();
+
+      const crossedCard = layout.devices.find((d) => {
+        if (ownsCard(d, line.a) || ownsCard(d, line.b)) return false;
+        return hiX > d.x + 1 && loX < d.x + d.w + 1 && hiY > d.y - 1 && loY < d.y + d.h + 1;
+      });
+      expect(
+        crossedCard &&
+          `${leftSet.has(crossedCard) ? 'left' : rightSet.has(crossedCard) ? 'right' : crossedCard.face}:${crossedCard.p.label}`,
+        `${line.key} seg ${i} device card clearance`,
+      ).toBeUndefined();
+    }
+  }
+
+  if (opts.checkChannelOverlap) {
+    type Seg = { runId: string; fixed: number; lo: number; hi: number };
+    const vertChannelSegs: Seg[] = [];
+    const horizCrossSegs: Seg[] = [];
+    const channelRanges = [
+      [layout.channels.front.left, layout.channels.front.left + layout.channels.front.width],
+      [layout.channels.front.right, layout.channels.front.right + layout.channels.front.width],
+      [layout.channels.rear.left, layout.channels.rear.left + layout.channels.rear.width],
+      [layout.channels.rear.right, layout.channels.rear.right + layout.channels.rear.width],
+    ] as const;
+    const inAnyChannel = (x: number) => channelRanges.some(([a, b]) => x > a && x < b);
+
+    for (const line of layout.lines) {
+      for (let i = 1; i + 2 < line.points.length; i++) {
+        const [x1, y1] = line.points[i]!;
+        const [x2, y2] = line.points[i + 1]!;
+        if (x1 === x2 && y1 !== y2 && inAnyChannel(x1)) {
+          vertChannelSegs.push({ runId: line.runId, fixed: x1, lo: Math.min(y1, y2), hi: Math.max(y1, y2) });
+        } else if (y1 === y2 && x1 !== x2 && inAnyChannel(x1) && inAnyChannel(x2)) {
+          horizCrossSegs.push({ runId: line.runId, fixed: y1, lo: Math.min(x1, x2), hi: Math.max(x1, x2) });
+        }
+      }
+    }
+    for (const group of [vertChannelSegs, horizCrossSegs]) {
+      for (let i = 0; i < group.length; i++) {
+        for (let j = i + 1; j < group.length; j++) {
+          const a = group[i]!;
+          const b = group[j]!;
+          if (a.runId === b.runId || Math.abs(a.fixed - b.fixed) > 1e-6) continue;
+          expect(Math.min(a.hi, b.hi) - Math.max(a.lo, b.lo)).toBeLessThanOrEqual(0);
+        }
+      }
+    }
+  }
+}
+
+describe('CablingView opposite-channel 0U PDU obstacle detours', () => {
+  const dualPduRack = rackFrame({
+    id: 'rk-48-dual-pdu',
+    units: 48,
+    sideElements: [
+      {
+        id: 'pdu-bay-l',
+        name: 'PDU bay L',
+        side: 'left',
+        widthMm: 100,
+        depthMm: 1000,
+        slots: [{ position: 1, units: 48 }],
+        weightKg: 5,
+        accepts: ['pdu'],
+        faces: 'rear',
+        inside: true,
+      },
+      {
+        id: 'pdu-bay-r',
+        name: 'PDU bay R',
+        side: 'right',
+        widthMm: 100,
+        depthMm: 1000,
+        slots: [{ position: 1, units: 48 }],
+        weightKg: 5,
+        accepts: ['pdu'],
+        faces: 'rear',
+        inside: true,
+      },
+    ],
+  });
+  const srv = device({
+    id: 'srv-2u',
+    name: '2U Server',
+    category: 'server',
+    height: { units: 2 },
+    psus: { count: 2, inlet: 'C14', ratedW: 1200 },
+    ports: [portGroup({ id: 'qsfp28', formFactor: 'QSFP28', count: 2, speedGbps: 100, lanes: 4, face: 'rear' })],
+  });
+  const pdu = device({
+    id: 'pdu-1ph',
+    name: '0U Single-Phase PDU',
+    category: 'pdu',
+    height: { units: 0 },
+    ports: [
+      portGroup({ id: 'bank-a-c13', role: 'outlet', formFactor: 'C13', count: 12, bank: 'A', phase: 'L1', breakerA: 20 }),
+      portGroup({ id: 'bank-b-c13', role: 'outlet', formFactor: 'C13', count: 12, bank: 'B', phase: 'L1', breakerA: 20 }),
+    ],
+  });
+  const lib = library({ racks: [dualPduRack], devices: [srv, pdu] });
+
+  it('detours left-routed PDU2 and right-routed PDU1 cords around REAR cards and PSU boxes without overlap', () => {
+    const run = (id: string, pduId: string, outlet: number, srvId: string, psu: number, route: CableRoute): CableRun => ({
+      id,
+      mediaId: 'power-c13-c14',
+      route,
+      quantity: 1,
+      from: [{ placementId: pduId, portRef: `bank-a-c13/${outlet}` }],
+      to: [{ placementId: srvId, portRef: `psu/${psu}` }],
+    });
+    const design = rackDesign({
+      id: 'd-pdu',
+      templateId: dualPduRack.id,
+      placements: [
+        newPlacement('srv1', srv.id, 'SRV1', { kind: 'rack', position: 1, face: 'front' }),
+        newPlacement('srv2', srv.id, 'SRV2', { kind: 'rack', position: 3, face: 'front' }),
+        newPlacement('srv3', srv.id, 'SRV3', { kind: 'rack', position: 5, face: 'front' }),
+        newPlacement('pdu1', pdu.id, 'PDU1', { kind: 'side', elementId: 'pdu-bay-l', slot: 1 }),
+        newPlacement('pdu2', pdu.id, 'PDU2', { kind: 'side', elementId: 'pdu-bay-r', slot: 1 }),
+      ],
+      cables: [
+        run('c-a3', 'pdu1', 1, 'srv3', 1, 'left'),
+        run('c-b3', 'pdu2', 1, 'srv3', 2, 'left'),
+        run('c-a2', 'pdu1', 3, 'srv2', 1, 'left'),
+        run('c-b2', 'pdu2', 3, 'srv2', 2, 'left'),
+        run('c-a1', 'pdu1', 5, 'srv1', 1, 'left'),
+        run('c-b1', 'pdu2', 5, 'srv1', 2, 'left'),
+      ],
+    });
+    expect(designIssues(lib, design).count).toBe(0);
+
+    for (const faces of [['front', 'rear'], ['rear']] as const) {
+      const layout = computeCablingLayout(lib, design, faces);
+      expect(layout.lines).toHaveLength(6);
+      assertObstacleFreeCablingLayout(layout, { checkChannelOverlap: true });
+
+      const rearCards = layout.devices.filter((d) => d.face === 'rear' && d.p.id.startsWith('srv'));
+      const rearTop = Math.min(...rearCards.map((d) => d.y));
+      const rearBottom = Math.max(...rearCards.map((d) => d.y + d.h));
+      for (const id of ['c-b3', 'c-b2', 'c-b1']) {
+        const ln = layout.lines.find((l) => l.runId === id)!;
+        expect(ln.points).toHaveLength(8);
+        const rightLaneX = ln.points[2]![0];
+        const crossY = ln.points[3]![1];
+        const leftLaneX = ln.points[4]![0];
+        expect(rightLaneX).toBeGreaterThan(layout.channels.rear.right);
+        expect(rightLaneX).toBeLessThan(layout.channels.rear.right + layout.channels.rear.width);
+        expect(leftLaneX).toBeGreaterThan(layout.channels.rear.left);
+        expect(leftLaneX).toBeLessThan(layout.channels.rear.left + layout.channels.rear.width);
+        expect(crossY < rearTop || crossY > rearBottom).toBe(true);
+      }
+    }
+
+    const symmetric: RackDesign = {
+      ...design,
+      cables: [
+        {
+          ...run('r-a3', 'pdu1', 1, 'srv3', 1, 'right'),
+          from: [{ placementId: 'srv3', portRef: 'psu/1' }],
+          to: [{ placementId: 'pdu1', portRef: 'bank-a-c13/1' }],
+        },
+        run('r-a2', 'pdu1', 2, 'srv2', 1, 'right'),
+        run('r-a1', 'pdu1', 5, 'srv1', 1, 'right'),
+        run('r-b3', 'pdu2', 1, 'srv3', 2, 'right'),
+        run('r-b2', 'pdu2', 3, 'srv2', 2, 'right'),
+        run('r-b1', 'pdu2', 5, 'srv1', 2, 'right'),
+      ],
+    };
+    expect(designIssues(lib, symmetric).count).toBe(0);
+    const symLayout = computeCablingLayout(lib, symmetric, ['front', 'rear']);
+    expect(symLayout.lines).toHaveLength(6);
+    assertObstacleFreeCablingLayout(symLayout, { checkChannelOverlap: true });
+  });
+
+  it('nests multiple top-band and bottom-band crossings cleanly in a tall rack with a rear-mounted front-PSU server', () => {
+    const placements = [
+      ...Array.from({ length: 10 }, (_, idx) => {
+        const i = idx + 1;
+        return newPlacement(`srv${i}`, srv.id, `SRV${i}`, {
+          kind: 'rack',
+          position: idx * 2 + 1,
+          face: i === 10 ? 'rear' : 'front',
+        });
+      }),
+      newPlacement('pdu1', pdu.id, 'PDU1', { kind: 'side', elementId: 'pdu-bay-l', slot: 1 }),
+      newPlacement('pdu2', pdu.id, 'PDU2', { kind: 'side', elementId: 'pdu-bay-r', slot: 1 }),
+    ];
+    const design = rackDesign({
+      id: 'd-tall',
+      templateId: dualPduRack.id,
+      placements,
+      cables: [
+        { id: 'top-front', mediaId: 'power-c13-c14', route: 'left', quantity: 1, from: [{ placementId: 'srv10', portRef: 'psu/1' }], to: [{ placementId: 'pdu2', portRef: 'bank-a-c13/1' }] },
+        { id: 'top-rear-1', mediaId: 'power-c13-c14', route: 'left', quantity: 1, from: [{ placementId: 'pdu2', portRef: 'bank-a-c13/2' }], to: [{ placementId: 'srv9', portRef: 'psu/2' }] },
+        { id: 'top-rear-2', mediaId: 'power-c13-c14', route: 'left', quantity: 1, from: [{ placementId: 'pdu2', portRef: 'bank-a-c13/3' }], to: [{ placementId: 'srv8', portRef: 'psu/2' }] },
+        { id: 'top-rear-3', mediaId: 'power-c13-c14', route: 'right', quantity: 1, from: [{ placementId: 'pdu1', portRef: 'bank-a-c13/1' }], to: [{ placementId: 'srv7', portRef: 'psu/1' }] },
+        { id: 'bot-rear-1', mediaId: 'power-c13-c14', route: 'left', quantity: 1, from: [{ placementId: 'pdu2', portRef: 'bank-b-c13/9' }], to: [{ placementId: 'srv2', portRef: 'psu/2' }] },
+        { id: 'bot-rear-2', mediaId: 'power-c13-c14', route: 'left', quantity: 1, from: [{ placementId: 'pdu2', portRef: 'bank-b-c13/11' }], to: [{ placementId: 'srv1', portRef: 'psu/2' }] },
+      ],
+    });
+    expect(designIssues(lib, design).count).toBe(0);
+
+    const layout = computeCablingLayout(lib, design, ['front', 'rear']);
+    expect(layout.lines).toHaveLength(6);
+    expect(layout.topY).toBeGreaterThan(22);
+    assertObstacleFreeCablingLayout(layout, { checkChannelOverlap: true });
+
+    const topCrossYs = ['top-front', 'top-rear-1', 'top-rear-2', 'top-rear-3'].map(
+      (id) => layout.lines.find((l) => l.runId === id)!.points[3]![1],
+    );
+    for (const cy of topCrossYs) {
+      expect(cy).toBeGreaterThanOrEqual(19);
+      expect(cy).toBeLessThan(layout.topY);
+    }
+    expect(new Set(topCrossYs).size).toBe(4);
+
+    const botCrossYs = ['bot-rear-1', 'bot-rear-2'].map(
+      (id) => layout.lines.find((l) => l.runId === id)!.points[3]![1],
+    );
+    for (const cy of botCrossYs) expect(cy).toBeGreaterThan(layout.channels.rear.blockBottom!);
+    expect(new Set(botCrossYs).size).toBe(2);
+
+    const svgHtml = renderToStaticMarkup(
+      <CablingView lib={lib} design={design} editor={noopEditor} onSelectCable={() => {}} />,
+    );
+    expect(svgHtml.match(/<polyline\b/g) ?? []).toHaveLength(6);
+  });
+});
+
+describe('CablingView single-face side-element layout and routing', () => {
+  const rearOobPanel = device({
+    id: 'acme-rear-oob-panel',
+    name: 'Acme Rear OOB Panel',
+    category: 'sidepod-patch-panel',
+    height: { units: 2 },
+    depthMm: 150,
+    weightKg: 3,
+    ports: [portGroup({ id: 'mpo', label: 'RJ45', formFactor: 'RJ45', count: 4, speedGbps: 0, lanes: 1 })],
+  });
+  const passThroughPanel = device({
+    id: 'acme-passthrough-panel',
+    name: 'Acme Pass-Through Panel',
+    category: 'sidepod-patch-panel',
+    height: { units: 2 },
+    depthMm: 150,
+    weightKg: 3,
+    ports: [
+      portGroup({
+        id: 'mpo',
+        label: 'MPO',
+        formFactor: 'MPO-12',
+        count: 4,
+        speedGbps: 0,
+        lanes: 12,
+        cableGender: 'female',
+        passThrough: { rearId: 'mpo-r', rearLabel: 'MPO (rear)', rearCableGender: 'female' },
+      }),
+    ],
+  });
+  const srv = device({
+    id: 'srv-2u-sf',
+    name: '2U Server',
+    category: 'server',
+    height: { units: 2 },
+    psus: { count: 2, inlet: 'C14', ratedW: 1200 },
+    ports: [
+      portGroup({ id: 'qsfp28', formFactor: 'QSFP28', count: 2, speedGbps: 100, lanes: 4, face: 'front' }),
+      portGroup({ id: 'lom', role: 'mgmt', formFactor: 'RJ45', count: 2, speedGbps: 1, lanes: 1, face: 'front' }),
+    ],
+    breakoutProfiles: [
+      { id: 'default', name: 'Default', groupDefaults: { qsfp28: { opticId: 'qsfp28-100g-psm4' } }, overrides: {} },
+    ],
+  });
+  const pdu = device({
+    id: 'pdu-1ph-sf',
+    name: '0U Single-Phase PDU',
+    category: 'pdu',
+    height: { units: 0 },
+    ports: [
+      portGroup({ id: 'bank-a-c13', role: 'outlet', formFactor: 'C13', count: 12, bank: 'A', phase: 'L1', breakerA: 20 }),
+      portGroup({ id: 'bank-b-c13', role: 'outlet', formFactor: 'C13', count: 12, bank: 'B', phase: 'L1', breakerA: 20 }),
+    ],
+  });
+
+  const singleFaceRack = rackFrame({
+    id: 'rk-48-single-face',
+    units: 48,
+    sideElements: [
+      { id: 'pdu-bay-l', name: 'PDU bay L', side: 'left', widthMm: 100, depthMm: 1200, slots: [{ position: 1, units: 48 }], weightKg: 5, accepts: ['pdu'], faces: 'front', inside: true },
+      { id: 'sidepod-l', name: 'Sidepod L', side: 'left', widthMm: 300, depthMm: 1200, slots: [{ position: 47, units: 2 }], weightKg: 40, faces: 'rear' },
+      { id: 'sidepod-r', name: 'Sidepod R', side: 'right', widthMm: 300, depthMm: 1200, slots: [{ position: 47, units: 2 }], weightKg: 40, faces: 'front' },
+    ],
+  });
+
+  it('places Front-only 0U strips and pass-through sidepods on FRONT and Rear-only sidepods on REAR without phantom cards or cross-face detours', () => {
+    const lib = library({ racks: [singleFaceRack], devices: [srv, pdu, rearOobPanel, passThroughPanel] });
+    const design = rackDesign({
+      id: 'single-face-sides',
+      templateId: singleFaceRack.id,
+      placements: [
+        newPlacement('pdu1', pdu.id, 'PDU1', { kind: 'side', elementId: 'pdu-bay-l', slot: 1 }),
+        newPlacement('spp1', rearOobPanel.id, 'SPP1', { kind: 'side', elementId: 'sidepod-l', slot: 1 }),
+        newPlacement('spp2', passThroughPanel.id, 'SPP2', { kind: 'side', elementId: 'sidepod-r', slot: 1 }),
+        newPlacement('srv1', srv.id, 'SRV1', { kind: 'rack', position: 47, face: 'front' }),
+        newPlacement('srv2', srv.id, 'SRV2', { kind: 'rack', position: 45, face: 'rear' }),
+      ],
+      cables: [
+        { id: 'c-pwr-front', mediaId: 'power-c13-c14', route: 'left', quantity: 1, from: [{ placementId: 'pdu1', portRef: 'bank-a-c13/1' }], to: [{ placementId: 'srv2', portRef: 'psu/1' }] },
+        { id: 'c-oob-rear', mediaId: 'cat6a', route: 'left', quantity: 1, from: [{ placementId: 'spp1', portRef: 'mpo/1' }], to: [{ placementId: 'srv2', portRef: 'lom/1' }] },
+        { id: 'c-mpo-front', mediaId: 'mpo12-smf', route: 'right', quantity: 1, from: [{ placementId: 'spp2', portRef: 'mpo-r/1', connector: 1 }], to: [{ placementId: 'srv1', portRef: 'qsfp28/1', connector: 1 }] },
+      ],
+    });
+    expect(designIssues(lib, design).count).toBe(0);
+
+    expect(placementConnectors(lib, design, design.placements[0]!, 'front')).toHaveLength(24);
+    expect(placementConnectors(lib, design, design.placements[0]!, 'rear')).toEqual([]);
+    expect(placementConnectors(lib, design, design.placements[1]!, 'front')).toEqual([]);
+    expect(placementConnectors(lib, design, design.placements[1]!, 'rear')).toHaveLength(4);
+    expect(placementConnectors(lib, design, design.placements[2]!, 'front').map((e) => e.portRef)).toEqual([
+      'mpo/1', 'mpo/2', 'mpo/3', 'mpo/4',
+      'mpo-r/1', 'mpo-r/2', 'mpo-r/3', 'mpo-r/4',
+    ]);
+    expect(placementConnectors(lib, design, design.placements[2]!, 'rear')).toEqual([]);
+
+    const elevFacesByRun = new Map(cableLinks(lib, design).map((l) => [l.runs[0]!.id, l.faces]));
+    expect(elevFacesByRun.get('c-pwr-front')).toEqual(['front']);
+    expect(elevFacesByRun.get('c-oob-rear')).toEqual(['rear']);
+    expect(elevFacesByRun.get('c-mpo-front')).toEqual(['front']);
+
+    const bothLayout = computeCablingLayout(lib, design, ['front', 'rear']);
+    assertObstacleFreeCablingLayout(bothLayout, { checkBounds: true });
+    expect(bothLayout.frontLeftSide.map((d) => [d.p.label, d.face])).toEqual([['PDU1', 'front']]);
+    expect(bothLayout.rearLeftSide).toEqual([]);
+    expect(bothLayout.devices.filter((d) => d.p.label === 'PDU1').map((d) => d.face)).toEqual(['front']);
+    expect(bothLayout.devices.filter((d) => d.p.label === 'SPP1').map((d) => d.face)).toEqual(['rear']);
+    expect(bothLayout.devices.filter((d) => d.p.label === 'SPP2').map((d) => d.face)).toEqual(['front']);
+
+    const spp1Rear = bothLayout.devices.find((d) => d.p.label === 'SPP1')!;
+    expect(spp1Rear.legs).toHaveLength(4);
+    expect(spp1Rear.x).toBeGreaterThanOrEqual(bothLayout.rearX);
+
+    const spp2Front = bothLayout.devices.find((d) => d.p.label === 'SPP2')!;
+    expect(spp2Front.legs.map((l) => l.ep.portRef)).toEqual([
+      'mpo/1', 'mpo/2', 'mpo/3', 'mpo/4',
+      'mpo-r/1', 'mpo-r/2', 'mpo-r/3', 'mpo-r/4',
+    ]);
+    expect(spp2Front.x + spp2Front.w).toBeLessThanOrEqual(bothLayout.channels.front.right);
+
+    expect(bothLayout.topY).toBe(22);
+    expect(bothLayout.lines).toHaveLength(3);
+    for (const ln of bothLayout.lines) {
+      expect(ln.points.every(([, py]) => py > bothLayout.topY), ln.key).toBe(true);
+      if (ln.runId === 'c-oob-rear') {
+        expect(ln.points.every(([px]) => px >= bothLayout.channels.rear.left), ln.key).toBe(true);
+      } else {
+        expect(
+          ln.points.every(([px]) => px <= bothLayout.channels.front.right + bothLayout.channels.front.width),
+          ln.key,
+        ).toBe(true);
+      }
+    }
+
+    const bothMarkup = renderToStaticMarkup(
+      <CablingView lib={lib} design={design} editor={noopEditor} onSelectCable={() => {}} />,
+    );
+    expect(bothMarkup).not.toContain('no rear ports');
+    expect(bothMarkup).not.toContain('no front ports');
+    expect(bothMarkup.match(/<polyline\b/g) ?? []).toHaveLength(3);
+
+    const frontLayout = computeCablingLayout(lib, design, ['front']);
+    assertObstacleFreeCablingLayout(frontLayout, { checkBounds: true });
+    expect(frontLayout.devices.map((d) => d.p.label)).toEqual(['PDU1', 'SRV1', 'SPP2', 'SRV2']);
+    expect(frontLayout.lines.map((l) => l.runId).sort()).toEqual(['c-mpo-front', 'c-pwr-front']);
+
+    const frontMarkup = renderToStaticMarkup(
+      <CablingView lib={lib} design={design} editor={noopEditor} faces={['front']} onSelectCable={() => {}} />,
+    );
+    expect(frontMarkup).toContain('>PDU1<');
+    expect(frontMarkup).toContain('>SPP2<');
+    expect(frontMarkup).not.toContain('>SPP1<');
+    expect(frontMarkup.match(/<polyline\b/g) ?? []).toHaveLength(2);
+
+    const rearLayout = computeCablingLayout(lib, design, ['rear']);
+    assertObstacleFreeCablingLayout(rearLayout, { checkBounds: true });
+    expect(rearLayout.devices.map((d) => d.p.label).sort()).toEqual(['SPP1', 'SRV1', 'SRV2']);
+    const rearSpp1 = rearLayout.devices.find((d) => d.p.label === 'SPP1')!;
+    const rearSrv1 = rearLayout.devices.find((d) => d.p.label === 'SRV1')!;
+    expect(rearSpp1.x + rearSpp1.w).toBeLessThan(rearSrv1.x);
+    expect(rearLayout.lines.map((l) => l.runId)).toEqual(['c-oob-rear']);
+
+    const rearMarkup = renderToStaticMarkup(
+      <CablingView lib={lib} design={design} editor={noopEditor} faces={['rear']} onSelectCable={() => {}} />,
+    );
+    expect(rearMarkup).toContain('>SPP1<');
+    expect(rearMarkup).not.toContain('>PDU1<');
+    expect(rearMarkup).not.toContain('>SPP2<');
+    expect(rearMarkup.match(/<polyline\b/g) ?? []).toHaveLength(1);
+  });
+
+  it('handles simultaneous front/rear 0U strips, both-face 0U pass-through strips, opposite-channel front detours, same-side opposite-face RU holders, and empty single-face states', () => {
+    const zeroUPassThroughPatch = device({
+      id: 'zero-u-pt-patch',
+      name: '0U Pass-Through Fiber Strip',
+      category: 'patch-panel',
+      height: { units: 0 },
+      depthMm: 80,
+      weightKg: 1.5,
+      ports: [
+        portGroup({
+          id: 'mpo',
+          label: 'MPO',
+          formFactor: 'MPO-12',
+          count: 4,
+          speedGbps: 0,
+          lanes: 12,
+          cableGender: 'female',
+          passThrough: { rearId: 'mpo-r', rearLabel: 'MPO Rear', rearCableGender: 'female' },
+        }),
+      ],
+    });
+    const oneRuPatchPanel = device({
+      ...rearOobPanel,
+      id: 'holder-1ru-rj45',
+      name: '1RU Holder Patch Panel',
+      category: 'patch-panel',
+      height: { units: 1 },
+    });
+
+    const host = { depthMm: 1200, units: 48 };
+    const multiBayRack = rackFrame({
+      id: 'custom-multi-bay-48ru',
+      units: 48,
+      depthMm: 1200,
+      sideElements: [
+        newSideElement('holder-front-l', 'patch-panel-holder', 'left', host),
+        { ...newSideElement('sidepod-rear-l', 'sidepod', 'left', host), faces: 'rear' },
+        newSideElement('sidepod-both-l', 'sidepod', 'left', host),
+        { ...newSideElement('pdu-front-r', 'pdu-bay', 'right', host), faces: 'front' },
+        newSideElement('pdu-rear-r', 'pdu-bay', 'right', host),
+      ],
+    });
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const lib = library({
+        racks: [multiBayRack],
+        devices: [srv, pdu, rearOobPanel, zeroUPassThroughPatch, oneRuPatchPanel],
+      });
+      const design = rackDesign({
+        id: 'multi-bay',
+        templateId: multiBayRack.id,
+        placements: [
+          newPlacement('pp-fl', oneRuPatchPanel.id, 'PP1', { kind: 'side', elementId: 'holder-front-l', slot: 1 }),
+          newPlacement('spp-rl', rearOobPanel.id, 'SPP1', { kind: 'side', elementId: 'sidepod-rear-l', slot: 1 }),
+          newPlacement('pt0', zeroUPassThroughPatch.id, 'PT0', { kind: 'side', elementId: 'sidepod-both-l', slot: 1 }),
+          newPlacement('pdu-fr', pdu.id, 'PDU1', { kind: 'side', elementId: 'pdu-front-r', slot: 1 }),
+          newPlacement('pdu-rr', pdu.id, 'PDU2', { kind: 'side', elementId: 'pdu-rear-r', slot: 1 }),
+          newPlacement('srv1', srv.id, 'SRV1', { kind: 'rack', position: 47, face: 'front' }),
+          newPlacement('srv2', srv.id, 'SRV2', { kind: 'rack', position: 1, face: 'rear' }),
+        ],
+        cables: [
+          { id: 'front-opp-pdu', mediaId: 'power-c13-c14', route: 'left', quantity: 1, from: [{ placementId: 'pdu-fr', portRef: 'bank-a-c13/1' }], to: [{ placementId: 'srv2', portRef: 'psu/1' }] },
+          { id: 'cross-face-pdu', mediaId: 'power-c13-c14', route: 'right', quantity: 1, from: [{ placementId: 'pdu-fr', portRef: 'bank-a-c13/2' }], to: [{ placementId: 'srv1', portRef: 'psu/1' }] },
+          { id: 'pt0-front', mediaId: 'mpo12-smf', route: 'left', quantity: 1, from: [{ placementId: 'pt0', portRef: 'mpo/1', connector: 1 }], to: [{ placementId: 'srv1', portRef: 'qsfp28/1', connector: 1 }] },
+          { id: 'pt0-rear', mediaId: 'mpo12-smf', route: 'left', quantity: 1, from: [{ placementId: 'pt0', portRef: 'mpo-r/1', connector: 1 }], to: [{ placementId: 'srv2', portRef: 'qsfp28/1', connector: 1 }] },
+        ],
+      });
+      expect(designIssues(lib, design).count).toBe(0);
+
+      for (const faces of [['front', 'rear'], ['front'], ['rear']] as readonly (readonly PortFace[])[]) {
+        assertObstacleFreeCablingLayout(computeCablingLayout(lib, design, faces), { checkBounds: true });
+      }
+
+      const both = computeCablingLayout(lib, design, ['front', 'rear']);
+      expect(both.frontLeftSide.map((d) => [d.p.label, d.legs.map((l) => l.ep.portRef)])).toEqual([
+        ['PT0', ['mpo/1', 'mpo/2', 'mpo/3', 'mpo/4']],
+      ]);
+      expect(both.rearLeftSide.map((d) => [d.p.label, d.legs.map((l) => l.ep.portRef)])).toEqual([
+        ['PT0', ['mpo-r/1', 'mpo-r/2', 'mpo-r/3', 'mpo-r/4']],
+      ]);
+      expect(both.frontRightSide.map((d) => d.p.label)).toEqual(['PDU1']);
+      expect(both.rearRightSide.map((d) => d.p.label)).toEqual(['PDU2']);
+
+      const pp1 = both.devices.find((d) => d.p.label === 'PP1')!;
+      const spp1 = both.devices.find((d) => d.p.label === 'SPP1')!;
+      expect([pp1.face, spp1.face]).toEqual(['front', 'rear']);
+      expect(pp1.y).toBe(both.topY);
+      expect(spp1.y).toBe(both.topY);
+
+      const html = renderToStaticMarkup(
+        <CablingView lib={lib} design={design} editor={noopEditor} onSelectCable={() => {}} />,
+      );
+      expect(html.match(/>LEFT</g) ?? []).toHaveLength(2);
+      expect(html.match(/>RIGHT</g) ?? []).toHaveLength(2);
+      expect(errSpy).not.toHaveBeenCalled();
+
+      const frontOnlyDesign = rackDesign({
+        id: 'front-only-rack',
+        templateId: multiBayRack.id,
+        placements: [newPlacement('pdu-fr', pdu.id, 'PDU1', { kind: 'side', elementId: 'pdu-front-r', slot: 1 })],
+      });
+      const emptyRearHtml = renderToStaticMarkup(
+        <CablingView lib={lib} design={frontOnlyDesign} editor={noopEditor} faces={['rear']} onSelectCable={() => {}} />,
+      );
+      expect(emptyRearHtml).toContain('No devices on the rear face.');
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('assigns unique title keys for stacked vertical PDU groups and multi-faceRow devices', () => {
+    const rack = rackFrame({
+      id: 'rk-title-keys',
+      units: 42,
+      sideElements: [
+        { id: 'pdu-bay-l', name: 'PDU bay L', side: 'left', widthMm: 100, depthMm: 1000, slots: [{ position: 1, units: 42 }], weightKg: 5, accepts: ['pdu'], faces: 'rear', inside: true },
+      ],
+    });
+    const stackedDev = device({
+      id: 'srv-stacked-rows',
+      category: 'server',
+      height: { units: 2 },
+      ports: [
+        portGroup({ id: 'row0-a', label: 'ROW0', formFactor: 'QSFP28', count: 2, speedGbps: 100, lanes: 4, face: 'front', faceRow: 0 }),
+        portGroup({ id: 'row1-a', label: 'ROW1', formFactor: 'QSFP28', count: 2, speedGbps: 100, lanes: 4, face: 'front', faceRow: 1 }),
+      ],
+    });
+    const multiBankPdu = device({
+      id: 'pdu-multi-bank',
+      category: 'pdu',
+      height: { units: 0 },
+      ports: [
+        portGroup({ id: 'bank-a', role: 'outlet', formFactor: 'C13', count: 4, bank: 'A', phase: 'L1', breakerA: 20 }),
+        portGroup({ id: 'bank-b', role: 'outlet', formFactor: 'C19', count: 4, bank: 'B', phase: 'L2', breakerA: 20 }),
+      ],
+    });
+    const customLib = library({ racks: [rack], devices: [stackedDev, multiBankPdu] });
+    const d = rackDesign({
+      id: 'd-keys',
+      templateId: rack.id,
+      placements: [
+        newPlacement('pdu1', multiBankPdu.id, 'PDU1', { kind: 'side', elementId: 'pdu-bay-l', slot: 1 }),
+        newPlacement('srv1', stackedDev.id, 'SRV1', { kind: 'rack', position: 10, face: 'front' }),
+      ],
+    });
+
+    const layout = computeCablingLayout(customLib, d, ['front', 'rear']);
+    const pduLayout = [...layout.leftSide, ...layout.rightSide].find((x) => x.p.id === 'pdu1')!;
+    expect(pduLayout.titles.length).toBeGreaterThan(1);
+    expect(new Set(pduLayout.titles.map((t) => t.x)).size).toBe(1);
+    expect(new Set(pduLayout.titles.map((t) => t.key)).size).toBe(pduLayout.titles.length);
+
+    const srvFront = layout.devices.find((x) => x.p.id === 'srv1' && x.face === 'front')!;
+    expect(srvFront.titles).toHaveLength(2);
+    expect(new Set(srvFront.titles.map((t) => t.x)).size).toBe(1);
+    expect(new Set(srvFront.titles.map((t) => t.key)).size).toBe(2);
+
+    const svgHtml = renderToStaticMarkup(
+      <CablingView lib={customLib} design={d} editor={noopEditor} onSelectCable={() => {}} />,
+    );
+    expect(svgHtml).toContain('PDU1');
+    expect(svgHtml).toContain('SRV1');
   });
 });

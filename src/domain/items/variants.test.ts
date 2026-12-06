@@ -4,7 +4,9 @@ import { buildRackBom } from '../bom/rack-bom';
 import { computeRackMetrics } from '../design/metrics';
 import { newPlacement } from '../design/placement';
 import type { DeviceDefinition } from '../device/types';
-import { deviceMaxW, deviceTypicalW, withItemSpecs } from './variants';
+import type { ItemVariant } from './types';
+import { CABLE_SCHEMA, OPTIC_SCHEMA, type CableMedia, type OpticDefinition } from '../optics/types';
+import { deviceMaxW, deviceTypicalW, withCableSpecs, withItemSpecs, withOpticSpecs } from './variants';
 
 describe('item variant spec overrides and stale cooling guards', () => {
   const frame = rackFrame({ id: 'rack-42', units: 42 });
@@ -119,5 +121,59 @@ describe('item variant spec overrides and stale cooling guards', () => {
       hiddenBuiltins: [`${sw.id}--generic`],
     });
     expect(deletedGeneric.variants.of(sw.id).map((v) => v.id)).toEqual(['a1']);
+  });
+
+  it('handles 0 W overrides, unset active cable powerWPerEnd, and passive cable safety in withOpticSpecs and withCableSpecs', () => {
+    const optic: OpticDefinition = {
+      schema: OPTIC_SCHEMA,
+      id: 'opt-1',
+      name: 'Optic 1',
+      formFactor: 'OSFP',
+      reach: 'DR8',
+      reachM: 500,
+      speedGbps: 800,
+      packaging: 'module',
+      fiberConnector: 'MPO-12',
+      powerW: 14,
+    };
+    const zeroOpticSku: ItemVariant = {
+      id: 'opt-1-zero',
+      name: 'Zero Optic',
+      target: 'optic',
+      itemId: optic.id,
+      vendor: 'Acme',
+      model: 'OPT-0',
+      properties: {},
+      specs: { typicalW: 0, weightKg: 0.08 },
+    };
+    expect(withOpticSpecs(optic, undefined)).toBe(optic);
+    expect(withOpticSpecs(optic, zeroOpticSku)).toEqual({ ...optic, powerW: 0, weightKg: 0.08 });
+
+    const unsetAec: CableMedia = {
+      schema: CABLE_SCHEMA,
+      id: 'aec-unset',
+      name: 'Unset AEC',
+      type: 'aec',
+      speedGbps: 800,
+      color: '#0ea5e9',
+      mapping: 'straight',
+      ends: { a: { count: 1, connector: 'OSFP' }, b: { count: 1, connector: 'OSFP' } },
+    };
+    const aecSku5W: ItemVariant = {
+      id: 'aec-5w',
+      name: 'AEC 5W',
+      target: 'cable',
+      itemId: unsetAec.id,
+      vendor: 'Acme',
+      model: 'AEC-5',
+      properties: {},
+      specs: { typicalW: 5 },
+    };
+    const aecSku0W: ItemVariant = { ...aecSku5W, id: 'aec-0w', specs: { typicalW: 0 } };
+    expect(withCableSpecs(unsetAec, aecSku5W).powerWPerEnd).toBe(5);
+    expect(withCableSpecs({ ...unsetAec, powerWPerEnd: 3.5 }, aecSku0W).powerWPerEnd).toBeUndefined();
+
+    const passiveCable: CableMedia = { ...unsetAec, id: 'smf-1', type: 'fiber-sm' };
+    expect(withCableSpecs(passiveCable, aecSku5W)).toBe(passiveCable);
   });
 });
