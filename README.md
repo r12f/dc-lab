@@ -65,7 +65,9 @@ my-project/
 └── topologies/              # L12 topology DSL files
 ```
 
-Read [spec/project/project-folder.md](spec/project/project-folder.md) for the full folder contract, autosave merge behavior, and file schemas.
+Projects live only in the folder you save to with **Save** or **Save As**. DC Lab never autosaves projects to the browser. If you reload or close the tab with unsaved changes, the browser prompts before you leave and discards those changes when you confirm. Every page reload starts with an empty project.
+
+Read [spec/project/project-folder.md](spec/project/project-folder.md) for the folder contract, minimal save planning, conflict detection, and browser persistence rules. Read [spec/project/schemas.md](spec/project/schemas.md) for file schemas.
 
 ## Local development
 
