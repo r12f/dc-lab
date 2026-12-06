@@ -21,7 +21,7 @@ import { loadExampleProject } from '../../test/examples';
 import { click, findByLabel, renderModule, selectOptionsOf, setCheckbox, setInputValue, setSelectValue } from '../../test/ui';
 import { buildGeneratedLayoutCommit } from '../topo/generate-layout-dialog';
 import { LayoutCanvas } from './layout-canvas';
-import { LayoutInspector } from './layout-inspector';
+import { DcInspector, LayoutInspector } from './layout-inspector';
 import { LayoutToolbar } from './layout-toolbar';
 import type { LayoutSelection } from './selection';
 import { useLayoutEditor, type LayoutEditor } from './use-layout-editor';
@@ -194,6 +194,19 @@ function commitInspectorInput(input: FakeElement, next: string): void {
     input.focus();
   });
   setInputValue(input, next);
+  act(() => {
+    input.blur();
+  });
+}
+
+function typeDigitsAndBlur(input: FakeElement, text: string): void {
+  act(() => {
+    input.focus();
+  });
+  setInputValue(input, '');
+  for (let i = 1; i <= text.length; i++) {
+    setInputValue(input, text.slice(0, i));
+  }
   act(() => {
     input.blur();
   });
@@ -403,6 +416,155 @@ describe('LayoutInspector room resize and floating tray clamping', () => {
       { id: 'ft-north', widthMm: 300, y: 2450 },
       { id: 'ft-south', widthMm: 300, y: 15700 },
     ]);
+  });
+
+  it('preserves doors, facilities, and floating trays while typing Room width/depth mm in floor plan and DC overview, and while editing clamping element dimensions', async () => {
+    const withDoor = addDoor(newLayout('l1', 'Hall 1')).layout;
+    const initLayout: DcLayout = withColo(withDoor, {
+      rows: [newRow('r1', 'Row 1'), newRow('r2', 'Row 2')],
+      aisles: [newAisle('a1')],
+      sequence: ['r1', 'a1', 'r2'],
+      trays: [newFloatingTray('ft-1', 'r1', 'r2', 12000)],
+      facilities: [newFacility('pdu-1', 'pdu', 17000, 7000, 'PDU 1')],
+    });
+
+    let setSelExternal!: (sel: LayoutSelection | undefined) => void;
+    let capturedEditor!: LayoutEditor;
+    const view = await renderModule(
+      async () => {
+        const { useAppStore } = await import('../../state/store');
+        function Harness() {
+          const proj = useAppStore((s) => s.project);
+          const lib = library(proj);
+          const layout = proj.layouts[0]!;
+          const editor = useLayoutEditor(lib, () => undefined, layout);
+          capturedEditor = editor;
+          const [sel, setSel] = useState<LayoutSelection | undefined>({ kind: 'facility', ids: ['pdu-1'] });
+          setSelExternal = setSel;
+          return (
+            <LayoutInspector
+              lib={lib}
+              designs={() => undefined}
+              layout={layout}
+              editor={editor}
+              selection={sel}
+              onSelect={setSel}
+            />
+          );
+        }
+        return <Harness />;
+      },
+      { project: project({ layouts: [initLayout] }) },
+    );
+
+    const colo = () => view.getState().project.layouts[0]!.colos[0]!;
+    const roomWidthInput = findInputsByLabelPrefix(view.container, 'Room width mm', true)[0]!;
+    const roomDepthInput = findInputsByLabelPrefix(view.container, 'Room depth mm', true)[0]!;
+
+    typeDigitsAndBlur(roomWidthInput, '24000');
+    expect(colo().room).toEqual({ widthMm: 24000, depthMm: 16000 });
+    expect(colo().doors[0]!.offsetMm).toBe(9400);
+    expect(colo().facilities[0]).toMatchObject({ x: 17000, y: 7000 });
+    expect(colo().trays[0]!.y).toBe(12000);
+    expect(view.getState().past).toHaveLength(1);
+
+    act(() => roomDepthInput.focus());
+    for (const partial of ['', '1', '18', '180', '1800', '18000']) {
+      setInputValue(roomDepthInput, partial);
+    }
+    expect(colo().room.depthMm).toBe(16000);
+    act(() => {
+      roomDepthInput.dispatch('keydown', { key: 'Enter', bubbles: true });
+      roomDepthInput.blur();
+    });
+    expect(colo().room).toEqual({ widthMm: 24000, depthMm: 18000 });
+    expect(colo().facilities[0]).toMatchObject({ x: 17000, y: 7000 });
+    expect(colo().trays[0]!.y).toBe(12000);
+    expect(view.getState().past).toHaveLength(2);
+
+    act(() => roomWidthInput.focus());
+    setInputValue(roomWidthInput, '2');
+    act(() => {
+      roomWidthInput.dispatch('keydown', { key: 'Escape', bubbles: true });
+      roomWidthInput.blur();
+    });
+    expect(roomWidthInput.value).toBe('24000');
+    expect(colo().room.widthMm).toBe(24000);
+    expect(colo().doors[0]!.offsetMm).toBe(9400);
+    expect(colo().facilities[0]!.x).toBe(17000);
+
+    typeDigitsAndBlur(roomWidthInput, '0');
+    expect(roomWidthInput.value).toBe('24000');
+    expect(colo().room.widthMm).toBe(24000);
+    expect(colo().doors[0]!.offsetMm).toBe(9400);
+    expect(colo().facilities[0]!.x).toBe(17000);
+
+    typeDigitsAndBlur(roomWidthInput, '5000');
+    expect(colo().room.widthMm).toBe(5000);
+    expect(colo().doors[0]!.offsetMm).toBe(3800);
+    expect(colo().facilities[0]!.x).toBe(3800);
+    act(() => capturedEditor.undo());
+    expect(colo().room.widthMm).toBe(24000);
+    expect(colo().doors[0]!.offsetMm).toBe(9400);
+    expect(colo().facilities[0]!.x).toBe(17000);
+
+    const facWidthInput = findInputsByLabelPrefix(view.container, 'Width mm', true)[1]!;
+    act(() => facWidthInput.focus());
+    setInputValue(facWidthInput, '15200');
+    setInputValue(facWidthInput, '1500');
+    act(() => facWidthInput.blur());
+    expect(colo().facilities[0]).toMatchObject({ x: 17000, widthMm: 1500 });
+
+    act(() => setSelExternal({ kind: 'door', ids: [colo().doors[0]!.id] }));
+    const doorWidthInput = findInputsByLabelPrefix(view.container, 'Width mm', true)[1]!;
+    act(() => doorWidthInput.focus());
+    setInputValue(doorWidthInput, '18200');
+    setInputValue(doorWidthInput, '1800');
+    act(() => doorWidthInput.blur());
+    expect(colo().doors[0]).toMatchObject({ offsetMm: 9400, widthMm: 1800 });
+
+    act(() => setSelExternal({ kind: 'tray', ids: ['ft-1'] }));
+    const trayWidthInput = findInputsByLabelPrefix(view.container, 'Width mm', true)[1]!;
+    act(() => trayWidthInput.focus());
+    setInputValue(trayWidthInput, '15300');
+    setInputValue(trayWidthInput, '600');
+    act(() => trayWidthInput.blur());
+    expect(colo().trays[0]).toMatchObject({ y: 12000, widthMm: 600 });
+    view.unmount();
+
+    const dcView = await renderModule(
+      async () => {
+        const { useAppStore } = await import('../../state/store');
+        function DcHarness() {
+          const proj = useAppStore((s) => s.project);
+          const lib = library(proj);
+          const layout = proj.layouts[0]!;
+          const editor = useLayoutEditor(lib, () => undefined, layout);
+          return (
+            <DcInspector
+              lib={lib}
+              designs={() => undefined}
+              layout={layout}
+              editor={editor}
+              selectedColoIds={[layout.colos[0]!.id]}
+              onSelectColos={() => {}}
+              onOpenColo={() => {}}
+            />
+          );
+        }
+        return <DcHarness />;
+      },
+      { project: project({ layouts: [initLayout] }) },
+    );
+
+    const dcColo = () => dcView.getState().project.layouts[0]!.colos[0]!;
+    typeDigitsAndBlur(findInputsByLabelPrefix(dcView.container, 'Room width mm', true)[0]!, '24000');
+    typeDigitsAndBlur(findInputsByLabelPrefix(dcView.container, 'Room depth mm', true)[0]!, '18000');
+    expect(dcColo().room).toEqual({ widthMm: 24000, depthMm: 18000 });
+    expect(dcColo().doors[0]!.offsetMm).toBe(9400);
+    expect(dcColo().facilities[0]).toMatchObject({ x: 17000, y: 7000 });
+    expect(dcColo().trays[0]!.y).toBe(12000);
+    dcView.unmount();
   });
 });
 

@@ -146,12 +146,14 @@ export function DcInspector({
                 label="Room width mm"
                 value={oneColo.room.widthMm}
                 min={1}
+                commitOnBlur
                 onChange={(widthMm) => editor.setColoRoomById(oneColo.id, { ...oneColo.room, widthMm })}
               />
               <BatchNumber
                 label="Room depth mm"
                 value={oneColo.room.depthMm}
                 min={1}
+                commitOnBlur
                 onChange={(depthMm) => editor.setColoRoomById(oneColo.id, { ...oneColo.room, depthMm })}
               />
             </div>
@@ -271,8 +273,8 @@ export function LayoutInspector(props: Props) {
             />
           </div>
           <div className="row2">
-            <BatchNumber label="Room width mm" value={colo.room.widthMm} min={1} onChange={(widthMm) => editor.setRoom({ ...colo.room, widthMm })} />
-            <BatchNumber label="Room depth mm" value={colo.room.depthMm} min={1} onChange={(depthMm) => editor.setRoom({ ...colo.room, depthMm })} />
+            <BatchNumber label="Room width mm" value={colo.room.widthMm} min={1} commitOnBlur onChange={(widthMm) => editor.setRoom({ ...colo.room, widthMm })} />
+            <BatchNumber label="Room depth mm" value={colo.room.depthMm} min={1} commitOnBlur onChange={(depthMm) => editor.setRoom({ ...colo.room, depthMm })} />
           </div>
         </div>
       </Section>

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Field } from '../../ui/fields';
 
 const COMPLETE_NUMBER_RE = /^-?(?:\d+(?:\.\d+)?|\.\d+)$/;
@@ -22,6 +22,7 @@ export interface BatchNumberProps {
   placeholder?: string;
   min?: number;
   max?: number;
+  commitOnBlur?: boolean;
   onChange(v: number): void;
   /** Called when the user clears the input to empty on an optional numeric field. */
   onClear?(): void;
@@ -30,33 +31,107 @@ export interface BatchNumberProps {
 /**
  * Controlled numeric input for single or multi-element DC Layout inspectors.
  * Keeps a local text draft while focused so Backspace-to-empty, replacement typing, and leading `"-"` on signed
- * fields (`-300`) are never clobbered mid-edit.
+ * fields (`-300`) are never clobbered mid-edit. With `commitOnBlur`, typed drafts wait until blur, Enter, Ctrl/Cmd+S,
+ * or native change (with Escape reverting) so intermediate digits never trigger clamping side effects.
  */
-export function BatchNumber({ label, value, mixed, placeholder, min, max, onChange, onClear }: BatchNumberProps) {
+export function BatchNumber({
+  label,
+  value,
+  mixed,
+  placeholder,
+  min,
+  max,
+  commitOnBlur = false,
+  onChange,
+  onClear,
+}: BatchNumberProps) {
   const showMixed = mixed ?? (value === undefined && !onClear);
-  const [draft, setDraft] = useState(() => (value === undefined ? '' : String(value)));
+  const externalText = value === undefined ? '' : String(value);
+  const [draft, setDraft] = useState<string | undefined>(undefined);
   const [focused, setFocused] = useState(false);
   const [prevValue, setPrevValue] = useState(value);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const dirtyRef = useRef(false);
+  const draftRef = useRef(externalText);
 
   if (value !== prevValue) {
     setPrevValue(value);
     if (!focused) {
-      setDraft(value === undefined ? '' : String(value));
+      setDraft(undefined);
     }
   }
+
+  const commitDraft = (rawDraft: string) => {
+    dirtyRef.current = false;
+    const s = rawDraft.trim();
+    if (s === '') {
+      if (onClear) {
+        draftRef.current = '';
+        setDraft(undefined);
+        if (value !== undefined || showMixed) onClear();
+      } else {
+        draftRef.current = externalText;
+        setDraft(undefined);
+      }
+      return;
+    }
+    if (!COMPLETE_NUMBER_RE.test(s)) {
+      draftRef.current = externalText;
+      setDraft(undefined);
+      return;
+    }
+    const n = Number(s);
+    if (!Number.isFinite(n) || (min !== undefined && n < min)) {
+      draftRef.current = externalText;
+      setDraft(undefined);
+      return;
+    }
+    const committed = max !== undefined && n > max ? max : n;
+    draftRef.current = String(committed);
+    setDraft(undefined);
+    if (committed !== value || showMixed) onChange(committed);
+  };
+
+  const commitDraftRef = useRef(commitDraft);
+  useEffect(() => {
+    commitDraftRef.current = commitDraft;
+  });
+
+  useEffect(() => {
+    if (!commitOnBlur) return;
+    const el = inputRef.current;
+    if (!el) return;
+    const onNativeChange = () => {
+      if (!dirtyRef.current) return;
+      commitDraftRef.current(draftRef.current);
+    };
+    el.addEventListener('change', onNativeChange);
+    return () => el.removeEventListener('change', onNativeChange);
+  }, [commitOnBlur]);
 
   const allowNegative = min === undefined || min < 0;
 
   return (
     <Field label={label}>
       <input
+        ref={inputRef}
         type="text"
         inputMode={allowNegative ? 'text' : 'decimal'}
-        value={draft}
+        value={draft ?? externalText}
         placeholder={showMixed ? 'mixed' : placeholder}
-        onFocus={() => setFocused(true)}
+        onFocus={() => {
+          setFocused(true);
+          dirtyRef.current = false;
+          draftRef.current = externalText;
+        }}
         onChange={(e) => {
           const raw = e.target.value;
+          if (commitOnBlur) {
+            dirtyRef.current = true;
+            draftRef.current = raw;
+            setDraft(raw);
+            return;
+          }
           const s = raw.trim();
           if (s === '') {
             setDraft(raw);
@@ -86,11 +161,45 @@ export function BatchNumber({ label, value, mixed, placeholder, min, max, onChan
         }}
         onBlur={() => {
           setFocused(false);
-          if (draft.trim() === '' && onClear) {
+          if (commitOnBlur) {
+            if (dirtyRef.current) {
+              commitDraft(draftRef.current);
+            } else {
+              draftRef.current = externalText;
+              setDraft(undefined);
+            }
+            return;
+          }
+          if ((draft ?? externalText).trim() === '' && onClear) {
             setDraft('');
             return;
           }
-          setDraft(value === undefined ? '' : String(value));
+          setDraft(undefined);
+        }}
+        onKeyDown={(e) => {
+          if (!commitOnBlur) return;
+          if (e.key === 'Enter') {
+            if (dirtyRef.current) {
+              commitDraft(draftRef.current);
+            } else {
+              draftRef.current = externalText;
+              setDraft(undefined);
+            }
+          } else if (e.key === 'Escape') {
+            if (dirtyRef.current || draft !== undefined) {
+              e.preventDefault();
+              dirtyRef.current = false;
+              draftRef.current = externalText;
+              setDraft(undefined);
+            }
+          } else if (
+            dirtyRef.current &&
+            (e.ctrlKey || e.metaKey) &&
+            !e.altKey &&
+            e.key.toLowerCase() === 's'
+          ) {
+            commitDraft(draftRef.current);
+          }
         }}
       />
     </Field>
