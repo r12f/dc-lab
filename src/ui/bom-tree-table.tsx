@@ -53,10 +53,14 @@ export function BomTreeTable({ root, filename, itemsOf, onPick, onSiAdjustable }
                   if (i === 0) {
                     return (
                       <td key={colKey} style={{ paddingLeft: 4 + depth * 14 }}>
-                        <span className="caret bom-caret" onClick={() => node.children.length && toggle(node.key)}
-                          style={{ cursor: node.children.length ? 'pointer' : undefined }}>{caret}</span>
-                        {node.label}
-                        {!l && node.children.length === 0 && <span className="muted"> — empty</span>}
+                        <div className="bom-item">
+                          <span className="caret bom-caret" onClick={() => node.children.length && toggle(node.key)}
+                            style={{ cursor: node.children.length ? 'pointer' : undefined }}>{caret}</span>
+                          <span className="bom-item-label">
+                            {node.label}
+                            {!l && node.children.length === 0 && <span className="muted"> — empty</span>}
+                          </span>
+                        </div>
                       </td>
                     );
                   }
