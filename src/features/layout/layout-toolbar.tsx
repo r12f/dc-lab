@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '../../ui/button';
 import { isInsideHiddenAncestor, useEscapeLayer } from '../../ui/escape-layer';
-import { useAppStore } from '../../state/store';
+import { UndoButton } from '../../ui/undo-button';
 import type { LayoutEditor } from './use-layout-editor';
 import { isElementSelection, type ElementKind, type LayoutSelection } from './selection';
 import type { DcLayout } from '../../domain/layout/types';
@@ -23,15 +23,6 @@ interface AddMenuItem {
   hint: string;
   disabled?: boolean;
   run(): void;
-}
-
-function UndoButton({ editor }: { editor: LayoutEditor }) {
-  const canUndo = useAppStore((s) => s.past.length > 0);
-  return (
-    <Button disabled={!canUndo} title="Undo (Ctrl+Z)" onClick={() => editor.undo()}>
-      Undo
-    </Button>
-  );
 }
 
 /** Canvas title-bar edit actions: DC overview (`+ Colo`, Duplicate, Delete, Undo) or floor plan (`+ Add ▾`, Duplicate, Delete, Undo). */
@@ -82,7 +73,7 @@ export function LayoutToolbar({
         >
           Delete
         </Button>
-        <UndoButton editor={editor} />
+        <UndoButton />
       </div>
     );
   }
@@ -132,7 +123,7 @@ export function LayoutToolbar({
           else if (racks) editor.unassignAll(racks);
           onSelect(undefined);
         }}>Delete</Button>
-      <UndoButton editor={editor} />
+      <UndoButton />
     </div>
   );
 }

@@ -6,9 +6,11 @@ import { TopBar } from './top-bar';
 import { useApplyTheme } from '../theme/use-theme';
 import { usePreferences } from '../state/preferences';
 import { useEscapeLayer } from '../ui/escape-layer';
+import { useUndoRedoShortcuts } from '../ui/undo-redo-shortcuts';
 
 export function App() {
   useApplyTheme();
+  useUndoRedoShortcuts();
   const tab = useAppStore((s) => s.tab);
   const Active = (MODULES.find((m) => m.id === tab) ?? MODULES[0]).component;
   const maximized = useMaximize((s) => s.maximized);

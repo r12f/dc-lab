@@ -5,6 +5,7 @@ import { newRack, RACK_KINDS } from '../../domain/rack/types';
 import { ModuleLayout } from '../../ui/module-layout';
 import { Sidebar } from '../../ui/sidebar';
 import { CanvasFrame, EmptyCanvas } from '../../ui/canvas-frame';
+import { UndoButton } from '../../ui/undo-button';
 import { RackTemplateDrawing } from './rack-template-drawing';
 import { RackInspector } from './rack-inspector';
 import { useAppStore } from '../../state/store';
@@ -60,7 +61,7 @@ export function RacksModule() {
         onDelete={(id) => { if (variant && rack) { variants.del(variant); ed.select(rack.id); } else ed.del(id); }}
         canDelete={(id) => (variant ? variants.canDelete(variant) : ed.canDelete(id))} />}
       canvas={rack ? (
-        <CanvasFrame title={rack.name} exportName={rack.id}>
+        <CanvasFrame title={rack.name} exportName={rack.id} toolbar={<UndoButton />}>
           {(ref) => <RackTemplateDrawing ref={ref} rack={rack} selectedElementId={elementId} onElementClick={setElementId} />}
         </CanvasFrame>
       ) : <EmptyCanvas text="Select or create a rack template." />}

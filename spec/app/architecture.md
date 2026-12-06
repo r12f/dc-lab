@@ -101,7 +101,7 @@ src/
 1. **Pure domain layer**: Code under `src/domain/` never imports React or browser DOM APIs; all domain tests run in Vitest's `node` environment (`vite.config.ts`).
 2. **Naming convention**: Every source file and directory uses **kebab-case** (`rack-elevation.tsx`, `use-library.ts`, `bom-builder.ts`); exported TypeScript symbols keep standard casing (`RackElevation`, `useLibrary`, `BomBuilder`).
 3. **Standalone SVG drawings**: SVG drawings use presentation attributes and theme CSS variables (`var(--...)`) rather than stylesheet classes so exported `.svg` files render identically outside the app. `exportSvg` (`src/io/export-svg.ts`) clones the `<svg>`, strips `[data-export="skip"]` overlays, sizes width/height to 100 % zoom, attaches the computed `font-family`, and replaces every `var(--name)` via `getComputedStyle`. When a canvas uses low-zoom level-of-detail (such as DC Layout), `CanvasFrame.renderExportSvg` renders a detached 100 %-zoom `<svg>` via `createPortal` + `flushSync` before exporting.
-4. **Undo/redo integrity**: Every project mutation pushes a snapshot onto `past` (capped at `50`) and clears `future`. Compound workflows (`commitCatalogDuplicate`, `commitGeneratedLayout`, `renameItem`) commit as one atomic undo step and keep `folder`, `selected`, `layoutEpochs`, and `useTraces` synchronized on `undo()`/`redo()`. `setProject` (`New`, `Open`, `Reload`) clears `past`, `future`, session traces, and in-flight CSV exports, and increments `projectEpoch`.
+4. **Undo/redo integrity**: Every project mutation pushes a snapshot onto `past` (capped at `50`) and clears `future`. Compound workflows (`commitCatalogDuplicate`, `commitGeneratedLayout`, `renameItem`) commit as one atomic undo step and keep `folder`, `selected`, `layoutEpochs`, and `useTraces` synchronized on `undo()`/`redo()`. `setProject` (`New`, `Open`, `Reload`) clears `past`, `future`, session traces, and in-flight CSV exports, and increments `projectEpoch`. Global `Ctrl/Cmd+Z` (undo) and `Ctrl/Cmd+Shift+Z` / `Ctrl/Cmd+Y` (redo) shortcuts run through the shared registry in `src/ui/undo-redo-shortcuts.ts` (mounted by `App`, ignored in text-editable controls and while modal dialogs or DC Layout trace views are open), and `UndoButton` (`src/ui/undo-button.tsx`) provides a visible Undo control across all six editing modules and `EmptyCanvas`.
 5. **Single-layer `Escape` dismissal**: Pressing unmodified `Escape` invokes only the single highest-priority active handler (most recently mounted on ties) unless the handler explicitly returns `false` (for example when focus is inside an editable `<input>`/`<textarea>`/`<select>` or hidden ancestor).
 6. **Persistent shell mounts while hidden or maximized**: `TopBar` stays mounted with `hidden={maximized}` so project shortcuts (`Ctrl/Cmd+O`, `Ctrl/Cmd+S`, `Ctrl/Cmd+Shift+S`, `Ctrl/Cmd+R`) and the `beforeunload` dirty guard remain active while maximized. Collapsed or maximized `ModuleLayout` side panes also stay mounted inside keyed `hidden` wrappers so local UI state survives toggling (`Ctrl+[` / `Ctrl+]`).
 7. **Canvas zoom and fit**: `CanvasFrame` applies CSS `zoom` so scrollbars scale and SVG pointer math (`getScreenCTM`) remains accurate. `Ctrl/Cmd+wheel` uses a non-passive native listener so it zooms the canvas rather than the browser page. Changing `fitKey` fits the drawing width to the viewport up to `100 %`.
@@ -146,7 +146,7 @@ src/
 **Source & config**
 - `src/main.tsx`, `src/app/app.tsx`, `src/app/modules.ts`, `src/app/top-bar.tsx`, `src/app/brand-logo.tsx`, `src/app/build-info.ts`
 - `src/state/store.ts`, `src/state/project-slice.ts`, `src/state/ui-slice.ts`, `src/state/file-slice.ts`, `src/state/preferences.ts`, `src/state/maximize.ts`, `src/state/merge-persisted.ts`, `src/state/traces.ts`, `src/state/topo-export.ts`, `src/state/use-library.ts`
-- `src/ui/module-layout.tsx`, `src/ui/canvas-frame.tsx`, `src/ui/escape-layer.ts`, `src/ui/sidebar.tsx`, `src/ui/sidebar-tree.ts`, `src/ui/splitter.tsx`
+- `src/ui/module-layout.tsx`, `src/ui/canvas-frame.tsx`, `src/ui/escape-layer.ts`, `src/ui/undo-button.tsx`, `src/ui/undo-redo-shortcuts.ts`, `src/ui/sidebar.tsx`, `src/ui/sidebar-tree.ts`, `src/ui/splitter.tsx`
 - `src/domain/design/memo.ts`, `src/domain/ids.ts`, `src/domain/units.ts`
 - `src/io/export-svg.ts`, `src/io/download.ts`, `src/io/svg-point.ts`
 - `package.json`, `vite.config.ts`, `tsconfig.json`, `eslint.config.js`, `scripts/release-version.mjs`, `.githooks/pre-commit`, `.github/workflows/ci.yml`, `.github/workflows/pages.yml`, `.github/workflows/release.yml`
@@ -155,7 +155,7 @@ src/
 - `src/domain/__tests__/ui-map-sync.test.ts`
 - `src/domain/__tests__/top-bar.test.tsx`
 - `src/domain/__tests__/brand-assets.test.ts`
-- `src/domain/__tests__/escape-layer-precedence.test.tsx`
+- `src/domain/__tests__/escape-layer-precedence.test.tsx`, `src/domain/__tests__/global-undo-redo.test.tsx`
 - `src/domain/__tests__/maximize.test.ts`, `src/domain/__tests__/maximize-project-shortcuts.test.tsx`
 - `src/domain/__tests__/pane-widths.test.ts`, `src/domain/__tests__/canvas-zoom.test.ts`
 - `src/domain/__tests__/design-memo.test.ts`, `src/domain/__tests__/autosave-merge.test.ts`

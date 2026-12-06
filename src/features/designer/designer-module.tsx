@@ -10,6 +10,7 @@ import { ModuleLayout } from '../../ui/module-layout';
 import { Sidebar } from '../../ui/sidebar';
 import { CanvasFrame, EmptyCanvas } from '../../ui/canvas-frame';
 import { Button } from '../../ui/button';
+import { UndoButton } from '../../ui/undo-button';
 import { NewDesignForm } from './new-design-form';
 import { DevicePalette } from './device-palette';
 import { RackElevation } from './rack-elevation';
@@ -230,6 +231,7 @@ export function DesignerModule() {
                   <Button variant="danger" disabled={!elevationPlacement} onClick={deleteSelected}
                     aria-label="Delete device"
                     title={elevationPlacement ? `Delete ${elevationPlacement.label} (Del)` : view === 'cabling' ? 'Select a device in Elevation to delete it' : 'Select a device to delete it'}>✕</Button>
+                  <UndoButton />
                 </span>
               </>
             }

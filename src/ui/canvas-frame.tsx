@@ -2,7 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactElement, type R
 import { createPortal, flushSync } from 'react-dom';
 import { exportSvg } from '../io/export-svg';
 import { Button } from './button';
+import { UndoButton } from './undo-button';
 import { useMaximize } from '../state/maximize';
+import { useAppStore } from '../state/store';
 
 interface Props {
   title: string;
@@ -129,11 +131,19 @@ export function CanvasFrame({ title, exportName, toolbar, viewControls, fitKey, 
 export function EmptyCanvas({ text }: { text: string }) {
   const maximized = useMaximize((s) => s.maximized);
   const setMaximized = useMaximize((s) => s.setMaximized);
-  // Never strand the user in a maximized empty canvas.
+  const canUndo = useAppStore((s) => s.past.length > 0);
+  // Never strand the user in a maximized or empty canvas after deleting the last item.
   return (
     <div className="empty-canvas">
-      {text}
-      {maximized && <Button aria-label="Restore panels" title="Restore panels (Esc)" onClick={() => setMaximized(false)}>⤡</Button>}
+      <div className="empty-canvas-inner">
+        <span>{text}</span>
+        {(canUndo || maximized) && (
+          <span className="toolbar-cluster">
+            {canUndo && <UndoButton />}
+            {maximized && <Button aria-label="Restore panels" title="Restore panels (Esc)" onClick={() => setMaximized(false)}>⤡</Button>}
+          </span>
+        )}
+      </div>
     </div>
   );
 }

@@ -55,6 +55,7 @@ import { deviceIdProblems } from '../../domain/topo/devices';
 import { addGroup, addLink, newGroupName, newLinkName, setLinkField } from '../../domain/topo/edit';
 import { parseYaml, type YamlValue } from '../../domain/topo/yaml';
 import { Button } from '../../ui/button';
+import { UndoButton } from '../../ui/undo-button';
 import { useTraces } from '../../state/traces';
 import { DiagramMenu } from './diagram-menu';
 import { SAMPLE_TOPOLOGY } from '../../domain/topo/sample';
@@ -189,6 +190,7 @@ export const TopoDiagramPane = memo(function TopoDiagramPane({
           >
             Generate Layout
           </Button>
+          <UndoButton />
         </>
       }
       viewControls={<DiagramMenu topo={virtual} options={options} onChange={onOptionsChange} onResetView={onResetView} />}
