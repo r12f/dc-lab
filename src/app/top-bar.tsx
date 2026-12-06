@@ -45,7 +45,6 @@ export function TopBar({ hidden }: { hidden?: boolean } = {}) {
             );
           })}
         </nav>
-        <div className="spacer" />
         <ProjectMenuControls pf={pf} />
         <ThemePicker />
       </header>
