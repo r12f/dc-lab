@@ -332,6 +332,7 @@ export class FakeElement extends FakeNode {
   style = new FakeStyle();
   dataset: Record<string, string> = {};
   disabled = false;
+  readOnly = false;
   open = false;
   checked = false;
   defaultSelected = false;
@@ -487,6 +488,8 @@ export class FakeElement extends FakeNode {
       this.classList.syncFrom(str);
     } else if (name === 'disabled') {
       this.disabled = true;
+    } else if (name.toLowerCase() === 'readonly') {
+      this.readOnly = true;
     } else if (name === 'checked') {
       this.checked = true;
     } else if (name === 'open') {
@@ -529,6 +532,8 @@ export class FakeElement extends FakeNode {
       this.classList.syncFrom('');
     } else if (name === 'disabled') {
       this.disabled = false;
+    } else if (name.toLowerCase() === 'readonly') {
+      this.readOnly = false;
     } else if (name === 'checked') {
       this.checked = false;
     } else if (name === 'open') {
