@@ -7,6 +7,7 @@ export interface DispatchInit {
   buttons?: number;
   detail?: number;
   pointerId?: number;
+  pointerType?: string;
   clientX?: number;
   clientY?: number;
   ctrlKey?: boolean;
@@ -14,6 +15,7 @@ export interface DispatchInit {
   shiftKey?: boolean;
   altKey?: boolean;
   key?: string;
+  isComposing?: boolean;
 }
 
 export interface FakeDomEvent {
@@ -25,12 +27,14 @@ export interface FakeDomEvent {
   buttons: number;
   detail: number;
   pointerId: number;
+  pointerType: string;
   clientX: number;
   clientY: number;
   ctrlKey: boolean;
   metaKey: boolean;
   shiftKey: boolean;
   altKey: boolean;
+  isComposing: boolean;
   key?: string;
   target: unknown;
   srcElement: unknown;
@@ -155,6 +159,10 @@ export class FakeNode {
       child.parentNode = null;
     }
     return child;
+  }
+
+  remove(): void {
+    this.parentNode?.removeChild(this);
   }
 
   get textContent(): string {
@@ -301,6 +309,14 @@ function splitDescendantParts(selector: string): string[] {
   return parts;
 }
 
+function escapeXmlAttr(v: string): string {
+  return v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function escapeXmlText(v: string): string {
+  return v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 export class FakeElement extends FakeNode {
   tagName: string;
   namespaceURI: string;
@@ -315,8 +331,14 @@ export class FakeElement extends FakeNode {
   href = '';
   download = '';
   type = '';
+  clientHeight = 800;
+  scrollTop = 0;
+  scrollLeft = 0;
   oninput: unknown = null;
   onchange: unknown = null;
+  ontoggle: unknown = null;
+  isContentEditable = false;
+  private _hidden = false;
   private _value = '';
   private _selected = false;
   private _className = '';
@@ -339,6 +361,43 @@ export class FakeElement extends FakeNode {
     return this.classList.contains('canvas-scroll') ? 820 : 900;
   }
 
+  get hidden(): boolean {
+    return this._hidden;
+  }
+
+  set hidden(v: boolean) {
+    this._hidden = Boolean(v);
+    if (this._hidden) this.attrs.set('hidden', '');
+    else this.attrs.delete('hidden');
+  }
+
+  get viewBox(): { baseVal: { x: number; y: number; width: number; height: number } } {
+    const raw = this.attrs.get('viewBox') ?? '0 0 0 0';
+    const [x = 0, y = 0, width = 0, height = 0] = raw.trim().split(/\s+/).map(Number);
+    return { baseVal: { x, y, width, height } };
+  }
+
+  cloneNode(deep = false): FakeElement {
+    const isSvg = this.namespaceURI === 'http://www.w3.org/2000/svg';
+    const copy = new FakeElement(this.tagName, this.ownerDocument, isSvg);
+    for (const [k, v] of this.attrs.entries()) copy.setAttribute(k, v);
+    if (deep) {
+      for (const child of this.childNodes) {
+        if (child instanceof FakeElement) copy.appendChild(child.cloneNode(true));
+        else if (child instanceof FakeText) copy.appendChild(new FakeText(child.nodeValue, this.ownerDocument));
+      }
+    }
+    return copy;
+  }
+
+  serializeXml(): string {
+    const attrs = [...this.attrs.entries()].map(([k, v]) => ` ${k}="${escapeXmlAttr(v)}"`).join('');
+    if (!this.childNodes.length) return `<${this.tagName}${attrs}/>`;
+    const inner = this.childNodes
+      .map((c) => (c instanceof FakeElement ? c.serializeXml() : c instanceof FakeText ? escapeXmlText(c.nodeValue) : ''))
+      .join('');
+    return `<${this.tagName}${attrs}>${inner}</${this.tagName}>`;
+  }
   get selected(): boolean {
     return this._selected;
   }
@@ -410,6 +469,10 @@ export class FakeElement extends FakeNode {
       this.type = str;
     } else if (name === 'placeholder') {
       this.placeholder = str;
+    } else if (name === 'hidden') {
+      this._hidden = true;
+    } else if (name === 'contenteditable') {
+      this.isContentEditable = str === 'true' || str === '';
     }
   }
 
@@ -440,6 +503,8 @@ export class FakeElement extends FakeNode {
       this.open = false;
     } else if (name === 'placeholder') {
       this.placeholder = '';
+    } else if (name === 'hidden') {
+      this._hidden = false;
     }
   }
 
@@ -620,12 +685,14 @@ export class FakeElement extends FakeNode {
       buttons: init.buttons ?? 0,
       detail: init.detail ?? (type === 'dblclick' ? 2 : 1),
       pointerId: init.pointerId ?? 1,
+      pointerType: init.pointerType ?? 'mouse',
       clientX: init.clientX ?? 0,
       clientY: init.clientY ?? 0,
       ctrlKey: Boolean(init.ctrlKey),
       metaKey: Boolean(init.metaKey),
       shiftKey: Boolean(init.shiftKey),
       altKey: Boolean(init.altKey),
+      isComposing: Boolean(init.isComposing),
       key: init.key,
       target: this,
       srcElement: this,
@@ -638,6 +705,8 @@ export class FakeElement extends FakeNode {
       },
     };
     if (this.disabled) return ev;
+    ev.currentTarget = this.ownerDocument.defaultView;
+    this.ownerDocument.dispatchWindowEvent(type, ev, true);
     for (let i = chain.length - 1; i >= 0 && !stopped; i -= 1) {
       ev.currentTarget = chain[i]!;
       chain[i]!.invokeListeners(type, true, ev);
@@ -649,7 +718,7 @@ export class FakeElement extends FakeNode {
       }
       if (!stopped) {
         ev.currentTarget = this.ownerDocument.defaultView;
-        this.ownerDocument.dispatchWindowEvent(type, ev);
+        this.ownerDocument.dispatchWindowEvent(type, ev, false);
       }
     } else if (!stopped) {
       ev.currentTarget = this;
@@ -660,6 +729,23 @@ export class FakeElement extends FakeNode {
 }
 
 class FakeIFrameElement extends FakeElement {}
+class FakePointerEvent {}
+
+const DEFAULT_THEME_VARS: Record<string, string> = {
+  '--canvas-paper': '#ffffff',
+  '--canvas-ink': '#111827',
+  '--canvas-ink-muted': '#6b7280',
+  '--canvas-frame': '#e5e7eb',
+  '--canvas-frame-text': '#1f2937',
+  '--canvas-slot': '#f9fafb',
+  '--canvas-selection': '#2563eb',
+  '--general-accent': '#2563eb',
+  '--status-danger': '#dc2626',
+  '--lay-rack-it0': '#a9c8ff',
+  '--lay-rack-it0-line': '#5b8ef0',
+  '--lay-rack-it0-text': '#14275e',
+  '--lay-trace0': '#26c49b',
+};
 
 class FakeResizeObserver {
   observe(): void {}
@@ -684,6 +770,7 @@ export class FakeDocument extends FakeNode {
   activeElement: FakeElement | null = null;
   oninput: null = null;
   onchange: null = null;
+  ontoggle: null = null;
   pointerCaptures = new Map<number, FakeElement>();
   defaultView: Record<string, unknown> & {
     dispatch(type: string, init?: DispatchInit): void;
@@ -705,10 +792,14 @@ export class FakeDocument extends FakeNode {
       HTMLInputElement: FakeElement,
       HTMLSelectElement: FakeElement,
       HTMLTextAreaElement: FakeElement,
+      HTMLDetailsElement: FakeElement,
       HTMLIFrameElement: FakeIFrameElement,
+      PointerEvent: FakePointerEvent,
       SVGElement: FakeElement,
       ResizeObserver: FakeResizeObserver,
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
       navigator: { userAgent: 'node' },
+      getSelection: () => ({ anchorNode: null, anchorOffset: 0, focusNode: null, focusOffset: 0, rangeCount: 0 }),
       addEventListener: (type: string, fn: (e: FakeDomEvent) => void, options?: boolean | { capture?: boolean }) => {
         const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
         const list = this.windowListeners.get(type) ?? [];
@@ -732,12 +823,14 @@ export class FakeDocument extends FakeNode {
           buttons: init.buttons ?? 0,
           detail: init.detail ?? 1,
           pointerId: init.pointerId ?? 1,
+          pointerType: init.pointerType ?? 'mouse',
           clientX: init.clientX ?? 0,
           clientY: init.clientY ?? 0,
           ctrlKey: Boolean(init.ctrlKey),
           metaKey: Boolean(init.metaKey),
           shiftKey: Boolean(init.shiftKey),
           altKey: Boolean(init.altKey),
+          isComposing: Boolean(init.isComposing),
           key: init.key,
           target: this.body,
           srcElement: this.body,
@@ -747,20 +840,30 @@ export class FakeDocument extends FakeNode {
           },
           stopPropagation() {},
         };
-        this.dispatchWindowEvent(type, ev);
+        this.dispatchWindowEvent(type, ev, false);
       },
       confirm: () => true,
       alert: () => {},
-      requestAnimationFrame: (cb: (t: number) => void) => setTimeout(() => cb(0), 0),
-      cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+      requestAnimationFrame: (cb: (t: number) => void) => {
+        const id = setTimeout(() => {
+          pendingRafs.delete(id);
+          cb(0);
+        }, 0);
+        pendingRafs.add(id);
+        return id;
+      },
+      cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => {
+        pendingRafs.delete(id);
+        clearTimeout(id);
+      },
     };
   }
 
-  dispatchWindowEvent(type: string, ev: FakeDomEvent): void {
+  dispatchWindowEvent(type: string, ev: FakeDomEvent, capture = false): void {
     const list = this.windowListeners.get(type);
     if (!list) return;
     for (const entry of [...list]) {
-      if (!entry.capture) entry.fn(ev);
+      if (entry.capture === capture) entry.fn(ev);
     }
   }
 
@@ -869,6 +972,7 @@ export class FakeDocument extends FakeNode {
 }
 
 const savedGlobals = new Map<string, unknown>();
+const pendingRafs = new Set<ReturnType<typeof setTimeout>>();
 
 const GLOBAL_KEYS = [
   'window',
@@ -880,11 +984,15 @@ const GLOBAL_KEYS = [
   'HTMLInputElement',
   'HTMLSelectElement',
   'HTMLTextAreaElement',
+  'HTMLDetailsElement',
   'HTMLIFrameElement',
+  'PointerEvent',
   'Element',
   'Node',
   'SVGElement',
   'ResizeObserver',
+  'getComputedStyle',
+  'XMLSerializer',
   'DOMRect',
   'DOMPoint',
   'requestAnimationFrame',
@@ -929,11 +1037,22 @@ export function installFakeDom(): InstalledFakeDom {
   g.HTMLInputElement = FakeElement;
   g.HTMLSelectElement = FakeElement;
   g.HTMLTextAreaElement = FakeElement;
+  g.HTMLDetailsElement = FakeElement;
   g.HTMLIFrameElement = FakeIFrameElement;
+  g.PointerEvent = FakePointerEvent;
   g.Element = FakeElement;
   g.Node = FakeNode;
   g.SVGElement = FakeElement;
   g.ResizeObserver = FakeResizeObserver;
+  g.getComputedStyle = () => ({
+    fontFamily: 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif',
+    getPropertyValue: (name: string) => DEFAULT_THEME_VARS[name] ?? '#111827',
+  });
+  g.XMLSerializer = class {
+    serializeToString(node: FakeElement): string {
+      return node.serializeXml();
+    }
+  };
   g.requestAnimationFrame = doc.defaultView.requestAnimationFrame;
   g.cancelAnimationFrame = doc.defaultView.cancelAnimationFrame;
   g.DOMRect =
@@ -979,6 +1098,8 @@ export function installFakeDom(): InstalledFakeDom {
 }
 
 export function restoreFakeDomGlobals(): void {
+  for (const id of pendingRafs) clearTimeout(id);
+  pendingRafs.clear();
   const g = globalThis as Record<string, unknown>;
   for (const [k, v] of savedGlobals.entries()) {
     if (v === undefined) delete g[k];

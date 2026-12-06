@@ -121,4 +121,24 @@ describe('fake DOM kit', () => {
     expect(seen).toEqual(['down:10', 'move:25', 'up:25', 'dblclick']);
     expect(target.hasPointerCapture(1)).toBe(false);
   });
+
+  it('supports SVG cloning, removal, viewBox parsing, XMLSerializer, and getComputedStyle', () => {
+    const { doc } = installFakeDom();
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '-10 -20 200 100');
+    const keep = doc.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    keep.setAttribute('fill', 'var(--canvas-ink)');
+    const skip = doc.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    skip.setAttribute('data-export', 'skip');
+    svg.appendChild(keep);
+    svg.appendChild(skip);
+
+    expect(svg.viewBox.baseVal).toEqual({ x: -10, y: -20, width: 200, height: 100 });
+    const clone = svg.cloneNode(true);
+    clone.querySelectorAll('[data-export="skip"]').forEach((n) => n.remove());
+    const xml = new XMLSerializer().serializeToString(clone as unknown as Node);
+    expect(xml).toContain('fill="var(--canvas-ink)"');
+    expect(xml).not.toContain('data-export="skip"');
+    expect(getComputedStyle(svg as unknown as Element).getPropertyValue('--canvas-ink')).toBe('#111827');
+  });
 });
