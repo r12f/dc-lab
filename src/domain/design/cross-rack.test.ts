@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { device, library, portGroup, rackDesign, rackFrame } from '../../test/builders';
 import { planAssignments } from './cable-assign';
-import { crossRackKeys, reconcileCrossRack, toggleCrossRack } from './cross-rack';
+import { crossRackKeys, reconcileCrossRack, reconcileDesignPorts, toggleCrossRack } from './cross-rack';
 import { newPlacement } from './placement';
 import type { CableEndpoint, RackDesign } from './types';
 
@@ -101,5 +101,43 @@ describe('reconcileCrossRack and toggleCrossRack', () => {
     const unmarked = toggleCrossRack({ ...d1Leg, crossRack: marks1Leg }, [{ placementId: 'sw1', portRef: 'osfp/1', connector: 1 }], lib);
     expect(unmarked.error).toBeUndefined();
     expect(unmarked.crossRack).toEqual([]);
+  });
+
+  it('preserves unknown-device placements and cables while dropping cables whose destination port was removed', () => {
+    const knownPlacement = newPlacement('sw1', swOsfp.id, 'SW1', { kind: 'rack', position: 10, face: 'front' });
+    const unknownPlacement = newPlacement('p-unknown', 'missing-device', 'UNK1', { kind: 'rack', position: 1, face: 'front' });
+    const designUnknown = rackDesign({
+      id: 'r-unknown',
+      templateId: 'network-42ru-600',
+      placements: [knownPlacement, unknownPlacement],
+      cables: [
+        {
+          id: 'c-unknown-end',
+          mediaId: 'dac-800g',
+          from: [{ placementId: 'sw1', portRef: 'osfp/1' }],
+          to: [{ placementId: 'p-unknown', portRef: 'osfp/1' }],
+          route: 'left',
+          quantity: 1,
+        },
+      ],
+    });
+    expect(reconcileDesignPorts(lib, designUnknown)).toBe(designUnknown);
+
+    const designRemovedPort = rackDesign({
+      id: 'r-removed-port',
+      templateId: 'network-42ru-600',
+      placements: [knownPlacement],
+      cables: [
+        {
+          id: 'c-removed-end',
+          mediaId: 'dac-800g',
+          from: [{ placementId: 'sw1', portRef: 'osfp/1' }],
+          to: [{ placementId: 'sw1', portRef: 'osfp/99' }],
+          route: 'left',
+          quantity: 1,
+        },
+      ],
+    });
+    expect(reconcileDesignPorts(lib, designRemovedPort).cables).toEqual([]);
   });
 });

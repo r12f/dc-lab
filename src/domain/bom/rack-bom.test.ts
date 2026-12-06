@@ -779,6 +779,41 @@ describe('buildRackBom', () => {
     expect(mmBom.find((l) => l.key === 'portcable:async-octal-68pin-8xrj45')?.qty).toBe(8);
   });
 
+  it('resolves BOM vendor/model and item properties from picked variants or falls back to Generic', () => {
+    const sw = device({ id: 'sw-osfp', name: 'OSFP Switch' });
+    const frame = rackFrame({ id: 'rack-42' });
+    const acme = {
+      id: 'a1',
+      name: 'Acme X',
+      target: 'device' as const,
+      itemId: sw.id,
+      vendor: 'Acme',
+      model: 'SW-6400',
+      properties: { lead: 12 },
+    };
+    const lib = library({
+      devices: [sw],
+      racks: [frame],
+      variants: [acme],
+      builtinProperties: { [`${sw.id}--generic`]: { lead: 3 } },
+    });
+    const d = rackDesign({
+      id: 'd',
+      templateId: frame.id,
+      placements: [
+        newPlacement('p1', sw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }),
+        newPlacement('p2', sw.id, 'SW2', { kind: 'rack', position: 3, face: 'front' }),
+      ],
+    });
+    const lines = (x: typeof d) =>
+      buildRackBom(lib, x)
+        .filter((l) => l.kind === 'device')
+        .map((l) => [l.vendorModel, l.qty, l.properties?.lead, l.pickKey, l.itemId]);
+
+    expect(lines(d)).toEqual([['Generic OSFP Switch', 2, 3, sw.id, `${sw.id}--generic`]]);
+    expect(lines({ ...d, bomItems: { [sw.id]: 'a1' } })).toEqual([['Acme SW-6400', 2, 12, sw.id, 'a1']]);
+  });
+
   it('uses a picked rack template vendor item on the rack frame line in flat and tree BOMs', () => {
     const frame = rackFrame({ id: 'rk-42', name: '42RU Frame', units: 42 });
     const base = library({ racks: [frame] });
