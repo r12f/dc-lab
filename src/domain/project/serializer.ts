@@ -2,7 +2,7 @@ import { DEVICE_SCHEMA, type DeviceDefinition } from '../device/types';
 import { withoutPassThroughTwins } from '../device/ports';
 import { RACK_SCHEMA, type RackTemplate } from '../rack/types';
 import { CABLE_SCHEMA, OPTIC_SCHEMA } from '../optics/types';
-import { DESIGN_SCHEMA } from '../design/types';
+import { DESIGN_SCHEMA, LEGACY_DESIGN_SCHEMA } from '../design/types';
 import { LAYOUT_SCHEMA, LEGACY_LAYOUT_SCHEMA } from '../layout/types';
 import { isGenericVariant, ITEM_SCHEMA, type ItemVariant } from '../items/types';
 import { uniqueName } from '../ids';
@@ -190,7 +190,6 @@ export function serializeRack(
 
 type ListKey = 'devices' | 'racks' | 'optics' | 'cableMedia' | 'variants' | 'rackDesigns' | 'layouts' | 'topologies';
 const LIST_KEYS: ListKey[] = ['devices', 'racks', 'optics', 'cableMedia', 'variants', 'rackDesigns', 'layouts', 'topologies'];
-const LEGACY_DESIGN_SCHEMA = 'dc-lab/design@1';
 
 /** Single-item file schema -> project list it belongs to. */
 const ITEM_SCHEMAS: Record<string, ListKey> = {

@@ -184,6 +184,12 @@ export const PARTITION_KEYS = ['key', 'count', 'sizes', 'per'];
 export const POOL_KEYS = ['ports', 'optic'];
 /** Keys of a link spec, in the order the file writes them. */
 export const LINK_KEYS = ['name', 'from', 'to', 'pattern', 'map', 'cable'];
+/** Keys of a link spec's `from` / `to` end, in the order the file writes them. */
+export const END_KEYS = ['group', 'key', 'ports', 'filters'];
+/** Keys of a link spec's `pattern` map. */
+export const PATTERN_KEYS = ['type', 'per_pair'];
+/** Keys of a link spec's `map[]` entry. */
+export const MAP_KEYS = ['from', 'to'];
 
 /** The keys of a map its schema does not define, as a problem (`<where> takes a, b, not x`). */
 function extraKeys(where: string, m: Obj, keys: string[]): Problem[] {

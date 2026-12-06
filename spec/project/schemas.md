@@ -55,7 +55,7 @@ All 12 schema identifiers recognized by the codebase (10 current, 2 legacy):
 | `dc-lab/rack@1` | `RACK_SCHEMA` (`src/domain/rack/types.ts`) | Current | `rack_frames` | `racks` | Multi-item `{ schema, items }` | [../l11/rack-frames.md](../l11/rack-frames.md) |
 | `dc-lab/item@1` | `ITEM_SCHEMA` (`src/domain/items/types.ts`) | Current | `items` | `variants` | Multi-item `{ schema, items }` | [../l10/items.md](../l10/items.md) |
 | `dc-lab/rack-design@1` | `DESIGN_SCHEMA` (`src/domain/design/types.ts`) | Current | `racks` | `rackDesigns` | Per-design `<id>.yaml` (no `id` field) | [../l11/rack-designer.md](../l11/rack-designer.md) |
-| `dc-lab/design@1` | `LEGACY_DESIGN_SCHEMA` (`src/domain/project/folder.ts`, `serializer.ts`) | Legacy -> `dc-lab/rack-design@1` | `racks` | `rackDesigns` | Migrated on load to `dc-lab/rack-design@1` | [../l11/rack-designer.md](../l11/rack-designer.md) |
+| `dc-lab/design@1` | `LEGACY_DESIGN_SCHEMA` (`src/domain/design/types.ts`) | Legacy -> `dc-lab/rack-design@1` | `racks` | `rackDesigns` | Migrated on load to `dc-lab/rack-design@1` | [../l11/rack-designer.md](../l11/rack-designer.md) |
 | `dc-lab/layout@2` | `LAYOUT_SCHEMA` (`src/domain/layout/types.ts`) | Current | `layouts` | `layouts` | Per-design `<id>.yaml` (no `id` field) | [../l12/dc-layout.md](../l12/dc-layout.md) |
 | `dc-lab/layout@1` | `LEGACY_LAYOUT_SCHEMA` (`src/domain/layout/types.ts`) | Legacy -> `dc-lab/layout@2` | `layouts` | `layouts` | Migrated on load (single room wrapped into `colos: [colo-1]`) | [../l12/dc-layout.md](../l12/dc-layout.md) |
 | `dc-lab/topology@1` | `TOPOLOGY_SCHEMA` (`src/domain/topo/source.ts`) | Current | `topologies` | `topologies` | Per-design `<id>.yaml` raw YAML DSL | [../l12/topology-dsl.md](../l12/topology-dsl.md) |
@@ -154,7 +154,7 @@ Exporting a single device, rack frame, optic, or cable from its inspector emits 
 - `src/domain/project/folder.ts` — `SECTION_SCHEMAS`, `SECTION_ALLOWED_SCHEMAS`, `serializeFolderItem`, `loadProjectFolder`
 - `src/domain/project/serializer.ts` — `ITEM_SCHEMAS`, `parseOpenedFile`, `serializeProject`, `serializeCatalogItem`, `normalizeProject`
 - `src/domain/project/migrate.ts` — `migrateProjectJson` and all entity/schema migrations
-- `src/domain/device/types.ts` (`DEVICE_SCHEMA`), `src/domain/optics/types.ts` (`OPTIC_SCHEMA`, `CABLE_SCHEMA`), `src/domain/items/types.ts` (`ITEM_SCHEMA`), `src/domain/rack/types.ts` (`RACK_SCHEMA`), `src/domain/design/types.ts` (`DESIGN_SCHEMA`), `src/domain/layout/types.ts` (`LAYOUT_SCHEMA`, `LEGACY_LAYOUT_SCHEMA`), `src/domain/topo/source.ts` (`TOPOLOGY_SCHEMA`)
+- `src/domain/device/types.ts` (`DEVICE_SCHEMA`), `src/domain/optics/types.ts` (`OPTIC_SCHEMA`, `CABLE_SCHEMA`), `src/domain/items/types.ts` (`ITEM_SCHEMA`), `src/domain/rack/types.ts` (`RACK_SCHEMA`), `src/domain/design/types.ts` (`DESIGN_SCHEMA`, `LEGACY_DESIGN_SCHEMA`), `src/domain/layout/types.ts` (`LAYOUT_SCHEMA`, `LEGACY_LAYOUT_SCHEMA`), `src/domain/topo/source.ts` (`TOPOLOGY_SCHEMA`)
 - `src/domain/yaml/yaml.ts`, `src/domain/yaml/index.ts`
 
 **Tests**

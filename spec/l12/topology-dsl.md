@@ -466,8 +466,8 @@ The DSL is edited directly as raw YAML or through structured sidebar forms that 
 
 - `src/domain/topo/yaml.ts` — topology YAML subset parser (`parseYaml`, `parseInlineYaml`, `YamlError`)
 - `src/domain/topo/yaml-edit.ts` — lossless span-based YAML editor (`setYamlIn`, `renameYamlKey`, `flowYaml`)
-- `src/domain/topo/source.ts` — `TOPOLOGY_SCHEMA`, `Topology`, `DiagramView`, `TopoBomSettings`, memoized metadata readers, lossless top-level writers, and legacy header migration
-- `src/domain/topo/virtual.ts` — `TOP_KEYS`, `DC_KEYS`, `GROUP_KEYS`, `PARTITION_KEYS`, `POOL_KEYS`, `LINK_KEYS`, `expandPorts`, `portNumber`, `parseVirtual`
+- `src/domain/topo/source.ts` — `TOPOLOGY_SCHEMA`, `VIEW_KEYS`, `BOM_KEYS`, `Topology`, `DiagramView`, `TopoBomSettings`, memoized metadata readers, lossless top-level writers, and legacy header migration
+- `src/domain/topo/virtual.ts` — `TOP_KEYS`, `DC_KEYS`, `GROUP_KEYS`, `PARTITION_KEYS`, `POOL_KEYS`, `LINK_KEYS`, `END_KEYS`, `PATTERN_KEYS`, `MAP_KEYS`, `expandPorts`, `portNumber`, `parseVirtual`
 - `src/domain/topo/partitions.ts` — `expandSizesMap`, `validateGroupPartitions`, `analyzeGroupPartitions`
 - `src/domain/topo/devices.ts` — `DEFAULT_ID_FORMAT`, `formatDeviceId`, `supportedIdVariables`, `deviceIdProblems`
 - `src/domain/topo/hardware.ts` — `topoHardware`, `rackDesignProblems`, `hardwareProblems`

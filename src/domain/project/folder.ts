@@ -1,4 +1,4 @@
-import { DESIGN_SCHEMA } from '../design/types';
+import { DESIGN_SCHEMA, LEGACY_DESIGN_SCHEMA } from '../design/types';
 import { withoutPassThroughTwins } from '../device/ports';
 import { DEVICE_SCHEMA, type DeviceDefinition } from '../device/types';
 import { slugify, uniqueId, uniqueName } from '../ids';
@@ -117,8 +117,6 @@ export const SECTION_SCHEMAS: Readonly<Record<FolderSection, string>> = {
   layouts: LAYOUT_SCHEMA,
   topologies: TOPOLOGY_SCHEMA,
 };
-
-const LEGACY_DESIGN_SCHEMA = 'dc-lab/design@1';
 
 const SECTION_ALLOWED_SCHEMAS: Readonly<Record<FolderSection, readonly string[]>> = {
   devices: [DEVICE_SCHEMA],

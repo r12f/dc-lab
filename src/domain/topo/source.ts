@@ -9,6 +9,12 @@ export interface Topology {
   source: string;
 }
 
+export const VIEW_KEYS = ['offsets', 'collapsed'] as const;
+export const BOM_KEYS = ['items'] as const;
+
+const VIEW_KEY_SET: ReadonlySet<string> = new Set(VIEW_KEYS);
+const BOM_KEY_SET: ReadonlySet<string> = new Set(BOM_KEYS);
+
 /** Per-topology view state, saved in the topology YAML (`view:`): moved and collapsed group boxes. */
 export interface DiagramView {
   /** Group name -> offset from its laid-out position. */
@@ -91,7 +97,7 @@ export function pruneDiagramView(
     return undefined;
   }
 
-  const extraViewKeys = Object.keys(view).some((k) => k !== 'offsets' && k !== 'collapsed');
+  const extraViewKeys = Object.keys(view).some((k) => !VIEW_KEY_SET.has(k));
   if (!offsetsChanged && !collapsedChanged && !extraViewKeys) {
     return view;
   }
@@ -151,7 +157,7 @@ export function pruneTopoBom(bom: TopoBomSettings | undefined): TopoBomSettings 
     bom.items && typeof bom.items === 'object' && !Array.isArray(bom.items) ? bom.items : undefined;
   if (!rawItems) return undefined;
 
-  let changed = Object.keys(bom).some((k) => k !== 'items');
+  let changed = Object.keys(bom).some((k) => !BOM_KEY_SET.has(k));
   const nextItems: Record<string, string> = {};
   let count = 0;
   for (const [k, v] of Object.entries(rawItems)) {
