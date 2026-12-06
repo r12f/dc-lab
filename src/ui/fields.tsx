@@ -203,50 +203,51 @@ export function NumberInput({
   commitOnBlur = false,
 }: Omit<NumberFieldProps, 'label'> & { ariaLabel?: string }) {
   const safeValue = Number.isFinite(value) ? value : 0;
-  const [draft, setDraft] = useState(() => String(safeValue));
+  const externalText = String(safeValue);
+  const [draft, setDraft] = useState<string | undefined>(undefined);
   const [focused, setFocused] = useState(false);
   const [prevValue, setPrevValue] = useState(safeValue);
   const inputRef = useRef<HTMLInputElement>(null);
   const dirtyRef = useRef(false);
-  const draftRef = useRef(String(safeValue));
+  const draftRef = useRef(externalText);
 
   if (safeValue !== prevValue) {
     setPrevValue(safeValue);
     if (!focused) {
-      setDraft(String(safeValue));
+      setDraft(undefined);
     }
   }
 
   const commitDraft = (rawDraft: string, badInput?: boolean) => {
     dirtyRef.current = false;
     if (badInput) {
-      draftRef.current = String(safeValue);
-      setDraft(String(safeValue));
+      draftRef.current = externalText;
+      setDraft(undefined);
       return;
     }
     const s = rawDraft.trim();
     if (s === '') {
       if (min === undefined || min <= 0) {
         draftRef.current = '0';
-        setDraft('0');
+        setDraft(undefined);
         if (safeValue !== 0) onChange(0);
       } else {
         const clamped = clampNumberBounds(safeValue, min, max);
         draftRef.current = String(clamped);
-        setDraft(String(clamped));
+        setDraft(undefined);
         if (clamped !== safeValue) onChange(clamped);
       }
       return;
     }
     const n = Number(s);
-    if (!Number.isFinite(n)) {
-      draftRef.current = String(safeValue);
-      setDraft(String(safeValue));
+    if (!Number.isFinite(n) || (commitOnBlur && min !== undefined && n < min)) {
+      draftRef.current = externalText;
+      setDraft(undefined);
       return;
     }
     const clamped = clampNumberBounds(n, min, max);
     draftRef.current = String(clamped);
-    setDraft(String(clamped));
+    setDraft(undefined);
     if (clamped !== safeValue) onChange(clamped);
   };
 
@@ -272,15 +273,14 @@ export function NumberInput({
       ref={inputRef}
       type="number"
       aria-label={ariaLabel}
-      value={focused ? draft : String(safeValue)}
+      value={draft ?? externalText}
       min={min}
       max={max}
       step={step}
       disabled={disabled}
       onFocus={() => {
         setFocused(true);
-        draftRef.current = String(safeValue);
-        setDraft(String(safeValue));
+        draftRef.current = externalText;
         dirtyRef.current = false;
       }}
       onChange={(e) => {
@@ -325,8 +325,8 @@ export function NumberInput({
           if (dirtyRef.current) {
             commitDraft(draftRef.current, e.currentTarget.validity?.badInput);
           } else {
-            draftRef.current = String(safeValue);
-            setDraft(String(safeValue));
+            draftRef.current = externalText;
+            setDraft(undefined);
           }
           return;
         }
@@ -334,13 +334,22 @@ export function NumberInput({
       }}
       onKeyDown={(e) => {
         if (e.key === 'Enter') {
-          commitDraft(commitOnBlur ? draftRef.current : e.currentTarget.value, e.currentTarget.validity?.badInput);
+          if (commitOnBlur) {
+            if (dirtyRef.current) {
+              commitDraft(draftRef.current, e.currentTarget.validity?.badInput);
+            } else {
+              draftRef.current = externalText;
+              setDraft(undefined);
+            }
+          } else {
+            commitDraft(e.currentTarget.value, e.currentTarget.validity?.badInput);
+          }
         } else if (commitOnBlur && e.key === 'Escape') {
-          if (dirtyRef.current || draft !== String(safeValue)) {
+          if (dirtyRef.current || draft !== undefined) {
             e.preventDefault();
             dirtyRef.current = false;
-            draftRef.current = String(safeValue);
-            setDraft(String(safeValue));
+            draftRef.current = externalText;
+            setDraft(undefined);
           }
         } else if (
           commitOnBlur &&
