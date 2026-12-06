@@ -1,5 +1,6 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useAppStore } from '../../state/store';
+import { layoutSessionKeyOf, useLayoutSession } from '../../state/layout-session';
 import { useLibrary } from '../../state/use-library';
 import { useDesignLookup } from '../../state/use-designs';
 import { newLayout } from '../../domain/layout/factory';
@@ -55,8 +56,8 @@ export function LayoutModule() {
   const select = useAppStore((s) => s.select);
   const upsert = useAppStore((s) => s.upsert);
   const remove = useAppStore((s) => s.remove);
-  /** Canvas mode: the plan, cross-rack cabling, or topo tracing. */
-  const [mode, setMode] = useState<'plan' | 'cabling' | 'tracing'>('plan');
+  const mode = useLayoutSession((s) => s.mode);
+  const setMode = useLayoutSession((s) => s.setMode);
   const cabling = mode === 'cabling';
   const tracing = mode === 'tracing';
   const traceId = useTraces((s) => s.openId);
@@ -66,14 +67,20 @@ export function LayoutModule() {
   const resetOffsets = useTraces((s) => s.resetOffsets);
   const hidePass = useTraces((s) => s.hidePass);
   const setHidePass = useTraces((s) => s.setHidePass);
-  const [hiddenView, setHiddenView] = useState<Set<string>>(new Set());
-  const [picked, setPicked] = useState<string>();
-  const [coloByLayout, setColoByLayout] = useState<Record<string, string>>({});
-  const [coloSubSelected, setColoSubSelected] = useState(false);
+  const hiddenView = useLayoutSession((s) => s.hiddenView);
+  const setHiddenView = useLayoutSession((s) => s.setHiddenView);
+  const picked = useLayoutSession((s) => s.picked);
+  const setPicked = useLayoutSession((s) => s.setPicked);
+  const coloByLayout = useLayoutSession((s) => s.coloByLayout);
+  const setColoForLayout = useLayoutSession((s) => s.setColoForLayout);
+  const coloSubSelected = useLayoutSession((s) => s.coloSubSelected);
+  const setColoSubSelected = useLayoutSession((s) => s.setColoSubSelected);
+  const scoped = useLayoutSession((s) => s.scoped);
+  const updateScoped = useLayoutSession((s) => s.updateScoped);
   const rackDesigns = useAppStore((s) => s.project.rackDesigns);
 
   const coloSessionKey = useCallback(
-    (layoutId: string) => `${projectEpoch}:${layoutId}:${Object.hasOwn(layoutEpochs, layoutId) ? layoutEpochs[layoutId] : 0}`,
+    (layoutId: string) => layoutSessionKeyOf(projectEpoch, layoutEpochs, layoutId),
     [projectEpoch, layoutEpochs],
   );
   const layout = layouts.find((l) => l.id === selectedId);
@@ -81,16 +88,11 @@ export function LayoutModule() {
   const layoutSessionKey = layout ? coloSessionKey(layout.id) : `${projectEpoch}:`;
   const rememberedColoId = layout && Object.hasOwn(coloByLayout, layoutSessionKey) ? coloByLayout[layoutSessionKey] : undefined;
   const activeColo = layout ? findColo(layout, rememberedColoId) : undefined;
-  if (!activeColo && coloSubSelected) setColoSubSelected(false);
+  useEffect(() => {
+    if (!activeColo && coloSubSelected) setColoSubSelected(false);
+  }, [activeColo, coloSubSelected, setColoSubSelected]);
   const dcOverview = Boolean(layout && (!activeColo || (mode === 'plan' && !coloSubSelected)));
 
-  const [scoped, setScoped] = useState<{
-    key: string;
-    coloIds: string[];
-    sel?: LayoutSelection;
-    traceSides: TraceSides;
-    sides: CrossSides;
-  }>({ key: layoutSessionKey, coloIds: [], traceSides: {}, sides: {} });
   const active = scoped.key === layoutSessionKey
     ? scoped
     : { key: layoutSessionKey, coloIds: [], traceSides: {}, sides: {} };
@@ -265,71 +267,37 @@ export function LayoutModule() {
     b: active.sides.b && validAssignmentById?.has(active.sides.b) ? active.sides.b : undefined,
   };
   const setSel = useCallback(
-    (next: LayoutSelection | undefined) =>
-      setScoped((cur) => ({
-        ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, coloIds: [], traceSides: {}, sides: {} }),
-        sel: next,
-      })),
-    [layoutSessionKey],
+    (next: LayoutSelection | undefined) => updateScoped(layoutSessionKey, { sel: next }),
+    [layoutSessionKey, updateScoped],
   );
   const setSelectedColoIds = useCallback(
     (coloIds: string[]) => {
-      setScoped((cur) => ({
-        ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, coloIds: [], traceSides: {}, sides: {} }),
-        coloIds,
-      }));
+      updateScoped(layoutSessionKey, { coloIds });
       if (mode !== 'plan' && coloIds.length === 1 && layout) {
-        setColoByLayout((prev) => ({ ...prev, [layoutSessionKey]: coloIds[0]! }));
+        setColoForLayout(layoutSessionKey, coloIds[0]!);
         setColoSubSelected(true);
       }
     },
-    [layout, layoutSessionKey, mode],
+    [layout, layoutSessionKey, mode, setColoForLayout, setColoSubSelected, updateScoped],
   );
   const setTraceSides = useCallback(
-    (next: TraceSides) =>
-      setScoped((cur) => ({
-        ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, coloIds: [], traceSides: {}, sides: {} }),
-        traceSides: next,
-      })),
-    [layoutSessionKey],
+    (next: TraceSides) => updateScoped(layoutSessionKey, { traceSides: next }),
+    [layoutSessionKey, updateScoped],
   );
   const setSides = useCallback(
-    (next: CrossSides) =>
-      setScoped((cur) => ({
-        ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, coloIds: [], traceSides: {}, sides: {} }),
-        sides: next,
-      })),
-    [layoutSessionKey],
+    (next: CrossSides) => updateScoped(layoutSessionKey, { sides: next }),
+    [layoutSessionKey, updateScoped],
   );
 
   const openColoFloorPlan = useCallback(
     (coloId: string) => {
       if (!layout) return;
-      setColoByLayout((prev) => ({ ...prev, [layoutSessionKey]: coloId }));
+      setColoForLayout(layoutSessionKey, coloId);
       setColoSubSelected(true);
-      setScoped((cur) => ({
-        ...(cur.key === layoutSessionKey ? cur : { key: layoutSessionKey, coloIds: [], traceSides: {}, sides: {} }),
-        coloIds: [coloId],
-        sel: undefined,
-      }));
+      updateScoped(layoutSessionKey, { coloIds: [coloId], sel: undefined });
       openTrace(undefined);
     },
-    [layout, layoutSessionKey, openTrace],
-  );
-
-  const handleRenameLayoutId = useCallback(
-    (oldId: string, newId: string) => {
-      const st = useAppStore.getState();
-      const oldKey = `${projectEpoch}:${oldId}:${Object.hasOwn(layoutEpochs, oldId) ? layoutEpochs[oldId] : 0}`;
-      const newKey = `${st.projectEpoch}:${newId}:${Object.hasOwn(st.layoutEpochs, newId) ? st.layoutEpochs[newId] : 0}`;
-      setColoByLayout((prev) => {
-        if (!Object.hasOwn(prev, oldKey)) return prev;
-        const { [oldKey]: remembered, ...rest } = prev;
-        return { ...rest, [newKey]: remembered };
-      });
-      setScoped((cur) => (cur.key === oldKey ? { ...cur, key: newKey } : cur));
-    },
-    [projectEpoch, layoutEpochs],
+    [layout, layoutSessionKey, openTrace, setColoForLayout, setColoSubSelected, updateScoped],
   );
 
   const crossSides = useMemo(
@@ -399,13 +367,12 @@ export function LayoutModule() {
       if (parsedColo.layoutId !== selectedId) select('layout', parsedColo.layoutId);
       const targetKey = coloSessionKey(parsedColo.layoutId);
       const prevColoId = activeColo?.id;
-      setColoByLayout((prev) => ({ ...prev, [targetKey]: parsedColo.coloId }));
+      setColoForLayout(targetKey, parsedColo.coloId);
       setColoSubSelected(true);
-      setScoped((cur) => ({
-        ...(cur.key === targetKey ? cur : { key: targetKey, coloIds: [], traceSides: {}, sides: {} }),
+      updateScoped(targetKey, {
         coloIds: [parsedColo.coloId],
         ...(parsedColo.layoutId === selectedId && prevColoId !== parsedColo.coloId ? { sel: undefined } : {}),
-      }));
+      });
       openTrace(undefined);
       return;
     }
@@ -425,7 +392,7 @@ export function LayoutModule() {
             : rememberedColoId && selectedColoIds.includes(rememberedColoId)
               ? rememberedColoId
               : selectedColoIds[0]!;
-        setColoByLayout((prev) => ({ ...prev, [layoutSessionKey]: targetColoId }));
+        setColoForLayout(layoutSessionKey, targetColoId);
         if (activeColo.id !== targetColoId) {
           setSel(undefined);
         }
@@ -633,10 +600,9 @@ export function LayoutModule() {
             sides={sides} onSides={setSides} onChange={editor.setCrossCables} />
         : dcOverview || !activeColo
         ? <DcInspector key={`dc:${layoutSessionKey}`} lib={lib} designs={designs} layout={layout} derived={derived} metrics={dcOverviewMetrics} editor={editor}
-            selectedColoIds={selectedColoIds} onSelectColos={setSelectedColoIds} onOpenColo={openColoFloorPlan}
-            onRenameId={handleRenameLayoutId} />
+            selectedColoIds={selectedColoIds} onSelectColos={setSelectedColoIds} onOpenColo={openColoFloorPlan} />
         : <LayoutInspector key={layoutSessionKey} lib={lib} designs={designs} layout={layout} derived={derived} coloId={activeColo.id} editor={editor}
-            selection={sel} onSelect={setSel} onRenameId={handleRenameLayoutId} />)}
+            selection={sel} onSelect={setSel} />)}
     />
   );
 }

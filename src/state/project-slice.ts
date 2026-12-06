@@ -41,6 +41,7 @@ import { normalizeRack, type RackTemplate } from '../domain/rack/types';
 import { normalizeTopology } from '../domain/topo/diagram';
 import { setTopologyBom, topologyBom, type Topology } from '../domain/topo/virtual';
 import type { FileSlice } from './file-slice';
+import { layoutSessionKeyOf, useLayoutSession } from './layout-session';
 import { useTraces } from './traces';
 import { useTopoExport } from './topo-export';
 import type { ModuleTab, UiSlice } from './ui-slice';
@@ -773,6 +774,35 @@ function applyTraceRenames(ops: readonly FolderRenameOp[] | undefined, reverse =
   }
 }
 
+function applyLayoutSessionRenames(
+  projectEpoch: number,
+  beforeEpochs: Readonly<Record<string, number>>,
+  afterEpochs: Readonly<Record<string, number>>,
+  ops: readonly FolderRenameOp[] | undefined,
+  reverse = false,
+): void {
+  if (!ops || ops.length === 0) return;
+  if (reverse) {
+    for (let i = ops.length - 1; i >= 0; i -= 1) {
+      if (ops[i].key === 'layouts') {
+        useLayoutSession.getState().renameSessionKey(
+          layoutSessionKeyOf(projectEpoch, beforeEpochs, ops[i].to),
+          layoutSessionKeyOf(projectEpoch, afterEpochs, ops[i].from),
+        );
+      }
+    }
+  } else {
+    for (const op of ops) {
+      if (op.key === 'layouts') {
+        useLayoutSession.getState().renameSessionKey(
+          layoutSessionKeyOf(projectEpoch, beforeEpochs, op.from),
+          layoutSessionKeyOf(projectEpoch, afterEpochs, op.to),
+        );
+      }
+    }
+  }
+}
+
 function applyFolderRenames(
   folder: ProjectFolder | undefined,
   ops: readonly FolderRenameOp[] | undefined,
@@ -1237,6 +1267,7 @@ export const createProjectSlice: StateCreator<
     const nextProject = syncLayoutCrossCables(pruneMissingVariantRefs(project));
     useTraces.getState().clear();
     useTopoExport.getState().cancel();
+    useLayoutSession.getState().clearProject();
     set((s) => ({
       project: nextProject,
       past: [],
@@ -1463,6 +1494,10 @@ export const createProjectSlice: StateCreator<
           const nextEpochs = renameLayoutEpoch(s.layoutEpochs, id, renamedTo);
           layoutEpochsByPrev.set(s.project, { before: s.layoutEpochs, after: nextEpochs });
           useTraces.getState().renameLayout(id, renamedTo);
+          useLayoutSession.getState().renameSessionKey(
+            layoutSessionKeyOf(s.projectEpoch, s.layoutEpochs, id),
+            layoutSessionKeyOf(s.projectEpoch, nextEpochs, renamedTo),
+          );
         }
       }
       const nextEpochs =
@@ -1499,6 +1534,10 @@ export const createProjectSlice: StateCreator<
           nextEpochs = renameLayoutEpoch(s.layoutEpochs, oldId, newId);
           layoutEpochsByPrev.set(s.project, { before: s.layoutEpochs, after: nextEpochs });
           useTraces.getState().renameLayout(oldId, newId);
+          useLayoutSession.getState().renameSessionKey(
+            layoutSessionKeyOf(s.projectEpoch, s.layoutEpochs, oldId),
+            layoutSessionKeyOf(s.projectEpoch, nextEpochs, newId),
+          );
         }
         return {
           project: CABLING_KEYS.has(key) ? syncLayoutCrossCables(res.project) : res.project,
@@ -1541,6 +1580,7 @@ export const createProjectSlice: StateCreator<
     syncSessionTraces(get().project);
   },
   commitGeneratedLayout: (layout, topoId, nextSource) => {
+    useLayoutSession.getState().resetView();
     set((s) => {
       const exists = s.project.layouts.some((l) => l.id === layout.id);
       const layouts = exists
@@ -1586,6 +1626,7 @@ export const createProjectSlice: StateCreator<
       const layoutEpochs = savedEpochs
         ? savedEpochs.before
         : reconcileLayoutEpochsAfterHistory(s.layoutEpochs, s.project, prev);
+      applyLayoutSessionRenames(s.projectEpoch, s.layoutEpochs, layoutEpochs, ops, true);
       const nextFolder = applyFolderRenames(s.folder, ops, true);
       const mappedSelected = applySelectionRenames(s.selected, ops, true);
       const renamedLayoutIds = ops
@@ -1615,6 +1656,7 @@ export const createProjectSlice: StateCreator<
       const layoutEpochs = savedEpochs
         ? savedEpochs.after
         : reconcileLayoutEpochsAfterHistory(s.layoutEpochs, s.project, next!);
+      applyLayoutSessionRenames(s.projectEpoch, s.layoutEpochs, layoutEpochs, ops, false);
       const nextFolder = applyFolderRenames(s.folder, ops, false);
       const mappedSelected = applySelectionRenames(s.selected, ops, false);
       const renamedLayoutIds = ops

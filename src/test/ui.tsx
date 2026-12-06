@@ -127,9 +127,10 @@ export async function renderModule(
   options: RenderModuleOptions = {},
 ): Promise<MountedModuleView> {
   const { doc, container, restore } = installFakeDom();
-  const [{ createRoot }, { useAppStore }, resolvedElement] = await Promise.all([
+  const [{ createRoot }, { useAppStore }, { useLayoutSession }, resolvedElement] = await Promise.all([
     import('react-dom/client'),
     import('../state/store'),
+    import('../state/layout-session'),
     typeof element === 'function' ? element() : element,
   ]);
   const prev = useAppStore.getState();
@@ -142,8 +143,18 @@ export async function renderModule(
     past: [...prev.past],
     future: [...prev.future],
   };
+  const prevLayout = useLayoutSession.getState();
+  const prevLayoutSnapshot = {
+    mode: prevLayout.mode,
+    hiddenView: new Set(prevLayout.hiddenView),
+    picked: prevLayout.picked,
+    coloByLayout: { ...prevLayout.coloByLayout },
+    coloSubSelected: prevLayout.coloSubSelected,
+    scoped: { ...prevLayout.scoped },
+  };
 
   useAppStore.getState().setProject(options.project ? structuredClone(options.project) : emptyProject());
+  useLayoutSession.getState().reset();
   if (options.tab) {
     useAppStore.getState().setTab(options.tab);
   }
@@ -172,6 +183,7 @@ export async function renderModule(
     if (storeRestored) return;
     storeRestored = true;
     useAppStore.setState(prevSnapshot);
+    useLayoutSession.setState(prevLayoutSnapshot);
   };
   const restoreDomOnce = () => {
     if (domRestored) return;

@@ -2238,4 +2238,135 @@ describe('LayoutModule DC overview colo double-click and trace lifecycle', () =>
     expect(usePreferences.getState().inspectorWidths.layout).toBeUndefined();
     expect(moduleEl.style.gridTemplateColumns).toBe('minmax(0, 260px) 0 minmax(240px, 1fr) 0 minmax(0, 640px)');
   });
+
+  it('preserves open colo, Cabling/Tracing/Layout mode, and A/B rack picks across module tab switches and layout renames', async () => {
+    const { App } = await import('../../app/app');
+    const { frame, sw, srv, swRack } = makeOpticalRackFixture();
+    const unmarkedRack: RackDesign = { ...swRack, crossRack: [] };
+    const layout: DcLayout = {
+      ...newLayout('dc-campus', 'Campus West'),
+      colos: [
+        { ...newColo('colo-1', 'C01', 0, 0), rows: [{ ...newRow('r1', 'Row 1'), tileCount: 6 }], sequence: ['r1'] },
+        { ...newColo('colo-2', 'C02', 25_000, 0), rows: [{ ...newRow('r2', 'Row 1'), tileCount: 6 }], sequence: ['r2'] },
+      ],
+      assignments: [
+        { id: 'rk-1', rowId: 'r1', startTile: 0, designId: unmarkedRack.id, label: 'C01-Row1-01' },
+        { id: 'rk-2', rowId: 'r1', startTile: 1, designId: unmarkedRack.id, label: 'C01-Row1-02' },
+      ],
+    };
+
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { doc, container, getState } = await renderModule(<App />, {
+      project: project({
+        name: 'Tab Roundtrip Project',
+        devices: [sw, srv],
+        racks: [frame],
+        rackDesigns: [unmarkedRack],
+        layouts: [layout],
+      }),
+      tab: 'layout',
+      selected: { layout: layout.id, designer: unmarkedRack.id },
+    });
+
+    clickColoInSidebar(container, 'C01');
+    expect(getCanvasTitle(container)).toBe('Campus West › C01');
+    expect(getActiveSidebarLabels(container)).toEqual(['sub:C01']);
+    expect(container.querySelector('[data-dc-plan]') === null).toBe(true);
+
+    clickButton(container, 'Cabling');
+    clickRackOnCanvas(container, 'C01-Row1-01');
+    clickButton(container, 'Set A = C01-Row1-01');
+    clickRackOnCanvas(container, 'C01-Row1-02');
+    clickButton(container, 'Set B = C01-Row1-02');
+    expect(container.textContent).toContain('No cross-rack connectors in this rack (mark them in the Rack Designer cabling view).');
+
+    clickButton(container, 'Rack Designer');
+    expect(getState().tab).toBe('designer');
+    clickButton(container, 'Cabling');
+    act(() => {
+      getState().update('rackDesigns', unmarkedRack.id, (d) => ({
+        ...d,
+        crossRack: [{ placementId: 'sw1', portRef: 'osfp/1', connector: 1 }],
+      }));
+    });
+
+    clickButton(container, 'DC Layout');
+    expect(getState().tab).toBe('layout');
+    expect(container.querySelector('[data-dc-plan]') === null).toBe(true);
+    expect(getCanvasTitle(container)).toBe('Campus West › C01');
+    expect(getActiveSidebarLabels(container)).toEqual(['sub:C01']);
+    expect(container.textContent).toContain('Cross-rack cabling');
+    const sideHeads = container.queryAll((el) => el.classList.contains('cross-side-head')).map((h) => h.textContent);
+    expect(sideHeads[0]).toContain('C01-Row1-01 · Net Rack');
+    expect(sideHeads[1]).toContain('C01-Row1-02 · Net Rack');
+    expect(container.textContent).not.toContain('No cross-rack connectors in this rack');
+    const crossPorts = container.queryAll(
+      (el) => el.tagName === 'BUTTON' && el.classList.contains('cross-port') && el.textContent.trim() === '1',
+    );
+    expect(crossPorts).toHaveLength(2);
+
+    clickButton(container, 'Tracing');
+    clickRackOnCanvas(container, 'C01-Row1-01');
+    clickButton(container, 'Set A = C01-Row1-01');
+    clickRackOnCanvas(container, 'C01-Row1-02');
+    clickButton(container, 'Set B = C01-Row1-02');
+
+    clickButton(container, 'Racks');
+    clickButton(container, 'DC Layout');
+    expect(container.querySelector('[data-dc-plan]') === null).toBe(true);
+    expect(getCanvasTitle(container)).toBe('Campus West › C01');
+    expect(getActiveSidebarLabels(container)).toEqual(['sub:C01']);
+    expect(container.textContent).toContain('Topo tracing');
+    const traceHeads = container.queryAll((el) => el.classList.contains('cross-side-head')).map((h) => h.textContent);
+    expect(traceHeads[0]).toContain('C01-Row1-01 · Net Rack');
+    expect(traceHeads[1]).toContain('C01-Row1-02 · Net Rack');
+
+    clickColoInSidebar(container, 'C02');
+    clickButton(container, 'Layout');
+    expect(container.querySelector('[data-dc-plan]') === null).toBe(true);
+    expect(getCanvasTitle(container)).toBe('Campus West › C02');
+    expect(getActiveSidebarLabels(container)).toEqual(['sub:C02']);
+
+    clickButton(container, 'Devices');
+    clickButton(container, 'DC Layout');
+    expect(container.querySelector('[data-dc-plan]') === null).toBe(true);
+    expect(getCanvasTitle(container)).toBe('Campus West › C02');
+    expect(getActiveSidebarLabels(container)).toEqual(['sub:C02']);
+
+    act(() => {
+      getState().renameItem('layouts', 'dc-campus', 'dc-west');
+    });
+    expect(getCanvasTitle(container)).toBe('Campus West › C02');
+    clickButton(container, 'Devices');
+    act(() => {
+      doc.defaultView.dispatch('keydown', { key: 'z', ctrlKey: true });
+    });
+    clickButton(container, 'DC Layout');
+    expect(getState().selected.layout).toBe('dc-campus');
+    expect(container.querySelector('[data-dc-plan]') === null).toBe(true);
+    expect(getCanvasTitle(container)).toBe('Campus West › C02');
+
+    clickButton(container, 'Cabling');
+    expect(container.textContent).toContain('Cross-rack cabling');
+    act(() => {
+      getState().commitGeneratedLayout(newLayout('generated-dc', 'Generated DC'), 'missing-topo', '');
+    });
+    expect(getState().selected.layout).toBe('generated-dc');
+    expect(container.querySelector('[data-dc-plan]') !== null).toBe(true);
+    expect(getCanvasTitle(container)).toBe('Generated DC');
+    expect(container.textContent).not.toContain('Cross-rack cabling');
+
+    clickColoInSidebar(container, 'C01');
+    clickButton(container, 'Cabling');
+    expect(container.textContent).toContain('Cross-rack cabling');
+    act(() => {
+      getState().setProject(project({ name: 'Fresh Project', layouts: [newLayout('dc-campus', 'Fresh DC')] }));
+    });
+    expect(getCanvasTitle(container)).toBe('Fresh DC');
+    const clearedHeads = container.queryAll((el) => el.classList.contains('cross-side-head')).map((h) => h.textContent);
+    expect(clearedHeads.every((t) => t.includes('not set'))).toBe(true);
+    clickButton(container, 'Layout');
+    expect(container.querySelector('[data-dc-plan]') !== null).toBe(true);
+    expect(errSpy).not.toHaveBeenCalled();
+  });
 });
