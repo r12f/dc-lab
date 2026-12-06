@@ -880,13 +880,23 @@ describe('Inspector item Source: line (devices.right.source) and selectItemSourc
       },
     });
     expect(selectItemSource(useAppStore.getState(), 'devices', 'gpu-tray-1ru-lc-4x800g')).toBe(
-      'devices/default.yaml',
+      'devices/default.json',
     );
     expect(
       selectItemSource(useAppStore.getState(), 'items', genericVariantId('gpu-tray-1ru-lc-4x800g')),
-    ).toBe('devices/default.yaml');
+    ).toBe('devices/default.json');
+    expect(selectItemSource(useAppStore.getState(), 'optics', 'osfp-800g-2xdr4')).toBe('optics/default.json');
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId('osfp-800g-2xdr4'))).toBe(
+      'optics/default.json',
+    );
+    expect(selectItemSource(useAppStore.getState(), 'cables', 'cat6a')).toBe('cables/default.json');
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId('cat6a'))).toBe('cables/default.json');
+    expect(selectItemSource(useAppStore.getState(), 'rack_frames', 'mgx-48ru')).toBe('rack_frames/default.json');
+    expect(selectItemSource(useAppStore.getState(), 'items', genericVariantId('mgx-48ru'))).toBe(
+      'rack_frames/default.json',
+    );
     expect(extractSourceLines(renderToStaticMarkup(<DevicesModule />))).toEqual([
-      'Source: devices/default.yaml',
+      'Source: devices/default.json',
     ]);
 
     // 2. Saved and unsaved project catalog types across all 4 catalog sections (Devices, Racks, Optics, Cables)

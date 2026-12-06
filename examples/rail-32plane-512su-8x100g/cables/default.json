@@ -1,0 +1,98 @@
+{
+  "schema": "dc-lab/cable@1",
+  "items": [
+    {
+      "id": "cat6a",
+      "name": "Cat6A patch",
+      "type": "other",
+      "color": "#60a5fa",
+      "ends": {
+        "a": {
+          "count": 1,
+          "connector": "RJ45"
+        },
+        "b": {
+          "count": 1,
+          "connector": "RJ45"
+        }
+      },
+      "mapping": "straight"
+    },
+    {
+      "id": "dac-100g",
+      "name": "100G QSFP28 DAC",
+      "type": "copper-dac",
+      "color": "#94a3b8",
+      "ends": {
+        "a": {
+          "count": 1,
+          "connector": "QSFP28"
+        },
+        "b": {
+          "count": 1,
+          "connector": "QSFP28"
+        }
+      },
+      "mapping": "straight",
+      "speedGbps": 100,
+      "maxLengthM": 3
+    },
+    {
+      "id": "mpo8-4x4-shuffle-smf",
+      "name": "4x MPO-8F to 4x MPO-8F SMF shuffle (32F, Type B)",
+      "type": "fiber-sm",
+      "fiberCount": 32,
+      "mapping": "shuffle",
+      "polarity": "B",
+      "color": "#7c3aed",
+      "ends": {
+        "a": {
+          "count": 4,
+          "connector": "MPO-8",
+          "fibers": 8,
+          "gender": "female"
+        },
+        "b": {
+          "count": 4,
+          "connector": "MPO-8",
+          "fibers": 8,
+          "gender": "female"
+        }
+      }
+    },
+    {
+      "id": "power-c13-c14",
+      "name": "C13-C14 power cord",
+      "type": "power",
+      "color": "#a8a29e",
+      "ends": {
+        "a": {
+          "count": 1,
+          "connector": "C13"
+        },
+        "b": {
+          "count": 1,
+          "connector": "C14"
+        }
+      },
+      "mapping": "straight"
+    },
+    {
+      "id": "power-c19-c20",
+      "name": "C19-C20 power cord",
+      "type": "power",
+      "color": "#a8a29e",
+      "ends": {
+        "a": {
+          "count": 1,
+          "connector": "C19"
+        },
+        "b": {
+          "count": 1,
+          "connector": "C20"
+        }
+      },
+      "mapping": "straight"
+    }
+  ]
+}

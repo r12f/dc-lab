@@ -407,7 +407,7 @@ describe('YAML data reader and writer', () => {
   it('round-trips every file and item in examples/rail-32plane-512su-8x100g and the shipped catalog', () => {
     const prefix = `${RAIL_EXAMPLE_FOLDER}/`;
     const exampleFiles = [...EXAMPLE_FILES_BY_REL_PATH.entries()].filter(([p]) => p.startsWith(prefix));
-    expect(exampleFiles.length).toBe(7);
+    expect(exampleFiles.length).toBe(10);
 
     for (const [relPath, rawText] of exampleFiles) {
       const parsed = relPath.endsWith('.json') ? (JSON.parse(rawText) as unknown) : parseYamlData(rawText);

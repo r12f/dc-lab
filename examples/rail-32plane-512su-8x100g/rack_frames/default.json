@@ -1,0 +1,117 @@
+{
+  "schema": "dc-lab/rack@1",
+  "items": [
+    {
+      "id": "cdu-rack-sidecar",
+      "name": "CDU Sidecar Rack 48RU (in-row)",
+      "kind": "cdu",
+      "units": 48,
+      "unitSystem": "RU",
+      "widthMm": 600,
+      "depthMm": 1200,
+      "heightMm": 2260,
+      "emptyWeightKg": 0,
+      "maxLoadKg": 0,
+      "maxPowerW": 0,
+      "sideElements": [],
+      "notes": "Sidecar enclosure is the CDU itself: frame weight 0 and no rating; the full-height CDU device carries weight and power."
+    },
+    {
+      "id": "mgx-48ru",
+      "name": "MGX Rack 48RU",
+      "kind": "mgx",
+      "units": 48,
+      "unitSystem": "RU",
+      "widthMm": 600,
+      "depthMm": 1200,
+      "heightMm": 2260,
+      "emptyWeightKg": 170,
+      "maxLoadKg": 2500,
+      "maxPowerW": 240000,
+      "sideElements": []
+    },
+    {
+      "id": "network-48ru-600-sidepods",
+      "name": "Network Rack 48RU (w/ Sidepods)",
+      "kind": "network",
+      "units": 48,
+      "unitSystem": "RU",
+      "widthMm": 600,
+      "depthMm": 1200,
+      "heightMm": 2260,
+      "emptyWeightKg": 180,
+      "maxLoadKg": 1500,
+      "maxPowerW": 34600,
+      "sideElements": [
+        {
+          "id": "pdu-bay-l",
+          "name": "PDU bay L",
+          "side": "left",
+          "widthMm": 100,
+          "depthMm": 1200,
+          "slots": [
+            {
+              "position": 1,
+              "units": 48
+            }
+          ],
+          "weightKg": 5,
+          "faces": "rear",
+          "inside": true,
+          "accepts": [
+            "pdu"
+          ]
+        },
+        {
+          "id": "sidepod-l",
+          "name": "Sidepod L",
+          "side": "left",
+          "widthMm": 300,
+          "depthMm": 1200,
+          "slots": [
+            {
+              "position": 1,
+              "units": 48
+            }
+          ],
+          "weightKg": 40,
+          "faces": "both"
+        },
+        {
+          "id": "pdu-bay-r",
+          "name": "PDU bay R",
+          "side": "right",
+          "widthMm": 100,
+          "depthMm": 1200,
+          "slots": [
+            {
+              "position": 1,
+              "units": 48
+            }
+          ],
+          "weightKg": 5,
+          "faces": "rear",
+          "inside": true,
+          "accepts": [
+            "pdu"
+          ]
+        },
+        {
+          "id": "sidepod-r",
+          "name": "Sidepod R",
+          "side": "right",
+          "widthMm": 300,
+          "depthMm": 1200,
+          "slots": [
+            {
+              "position": 1,
+              "units": 48
+            }
+          ],
+          "weightKg": 40,
+          "faces": "both"
+        }
+      ]
+    }
+  ]
+}
