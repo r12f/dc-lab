@@ -1668,4 +1668,115 @@ device_set_groups:
       useAppStore.setState({ project: prevProject, selected: prevSelected });
     }
   });
+
+  it('keeps the YAML editor caret in place while renaming a dragged group or a link with a Link BOM pick', async () => {
+    const typeAtLiveCaret = (textarea: FakeElement, text: string) => {
+      const valueSetter = Object.getOwnPropertyDescriptor(FakeElement.prototype, 'value')!.set!;
+      for (const ch of text) {
+        act(() => {
+          const start = textarea.selectionStart ?? textarea.value.length;
+          const end = textarea.selectionEnd ?? start;
+          const next = `${textarea.value.slice(0, start)}${ch}${textarea.value.slice(end)}`;
+          valueSetter.call(textarea, next);
+          textarea.setSelectionRange(start + ch.length, start + ch.length);
+          textarea.dispatch('input', { bubbles: true });
+        });
+      }
+    };
+
+    const draggedSource = setTopologyView(SAMPLE_TOPOLOGY, { offsets: { t2: { dx: 179, dy: 107 } } });
+    const groupView = await renderModule(<TopoModule />, {
+      project: project({ topologies: [{ id: 'topo-dragged', source: draggedSource }] }),
+      tab: 'topo',
+      selected: { topo: 'topo-dragged' },
+    });
+
+    const groupEditor = groupView.container.queryAll(
+      (el) => el.tagName === 'TEXTAREA' && el.getAttribute('aria-label') === 'Topology source (YAML)',
+    )[0]!;
+    groupEditor.focus();
+    const t2Pos = groupEditor.value.indexOf('  t2:') + 4;
+    groupEditor.setSelectionRange(t2Pos, t2Pos);
+
+    typeAtLiveCaret(groupEditor, 'xy');
+
+    expect(groupEditor.value).toContain('  t2xy:');
+    expect(groupEditor.value).not.toContain('\ny');
+    expect(groupEditor.selectionStart).toBe(t2Pos + 2);
+    expect(groupEditor.selectionEnd).toBe(t2Pos + 2);
+    expect(groupView.container.textContent).not.toContain('expected "key: value"');
+    expect(findGroupBoxG(groupView.container, 't2xy')).toBeDefined();
+
+    const mpoItem: ItemVariant = {
+      id: 'mpo12-smf-item',
+      name: 'Acme MPO12-SMF-3M',
+      target: 'cable',
+      itemId: 'mpo12-smf',
+      vendor: 'Acme',
+      model: 'MPO12-SMF-3M',
+      specs: {},
+    };
+    const linkBaseYaml = `schema: dc-lab/topology@1
+name: Link Rename
+
+device_set_groups:
+  server:
+    role: server
+    count: 4
+    ports:
+      nic: { ports: "p{1-2}", optic: osfp-800g-dr4 }
+  leaf:
+    role: tor
+    count: 2
+    ports:
+      down: { ports: "p{1-4}", optic: osfp-800g-dr4-ihs }
+      up: { ports: "p{5-8}", optic: osfp-800g-dr4-ihs }
+  spine:
+    role: spine
+    count: 2
+    ports:
+      down: { ports: "p{1-4}", optic: osfp-800g-dr4-ihs }
+
+topo:
+  - name: server-leaf
+    from: { group: server, ports: nic }
+    to: { group: leaf, ports: down }
+    pattern: { type: mesh, per_pair: 1 }
+    cable: mpo12-smf
+  - name: leaf-spine
+    from: { group: leaf, ports: up }
+    to: { group: spine, ports: down }
+    pattern: { type: mesh, per_pair: 1 }
+    cable: mpo12-smf
+`;
+    const linkPickedSource = setTopologyBom(linkBaseYaml, {
+      items: { [linkPickKey('server-leaf')]: mpoItem.id },
+    });
+    const linkView = await renderModule(<TopoModule />, {
+      project: project({
+        variants: [mpoItem],
+        topologies: [{ id: 'topo-link-bom', source: linkPickedSource }],
+      }),
+      tab: 'topo',
+      selected: { topo: 'topo-link-bom' },
+    });
+
+    const linkEditor = linkView.container.queryAll(
+      (el) => el.tagName === 'TEXTAREA' && el.getAttribute('aria-label') === 'Topology source (YAML)',
+    )[0]!;
+    linkEditor.focus();
+    const linkPos = linkEditor.value.indexOf('- name: server-leaf') + '- name: server-'.length;
+    linkEditor.setSelectionRange(linkPos, linkPos);
+
+    typeAtLiveCaret(linkEditor, 'to-');
+
+    expect(linkEditor.value).toContain('- name: server-to-leaf');
+    expect(linkEditor.value).toContain('link:server-to-leaf: mpo12-smf-item');
+    expect(linkEditor.selectionStart).toBe(linkPos + 3);
+    expect(linkEditor.selectionEnd).toBe(linkPos + 3);
+    expect(linkView.container.textContent).toContain('No problems.');
+    expect(topologyBom(linkView.getState().project.topologies[0]!.source)).toEqual({
+      items: { [linkPickKey('server-to-leaf')]: mpoItem.id },
+    });
+  });
 });
