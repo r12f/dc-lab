@@ -27,26 +27,23 @@ export interface RenderModuleOptions extends RenderOptions {
   selected?: Partial<Record<ModuleTab, string | undefined>>;
 }
 
-interface ActiveMount {
-  unmountRoot(): void;
-  finishCleanup(): void;
-}
-
-const activeUnmounts = new Set<ActiveMount>();
+const activeUnmounts = new Set<{ unmountRoot(): void; restore(): void }>();
 
 export function cleanup(): void {
   for (const entry of [...activeUnmounts]) {
+    activeUnmounts.delete(entry);
     entry.unmountRoot();
-    entry.finishCleanup();
+    entry.restore();
   }
 }
 
 afterEach(async () => {
   const entries = [...activeUnmounts];
   if (entries.length === 0) return;
+  activeUnmounts.clear();
   for (const entry of entries) entry.unmountRoot();
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  for (const entry of entries) entry.finishCleanup();
+  for (const entry of entries) entry.restore();
 });
 
 function wrapStrict(element: ReactElement, strictMode?: boolean): ReactElement {
@@ -64,24 +61,23 @@ export async function render(element: ReactElement, options: RenderOptions = {})
 
   let unmounted = false;
   let restored = false;
-  const entry: ActiveMount = {
-    unmountRoot() {
-      if (unmounted) return;
-      unmounted = true;
-      act(() => {
-        root.unmount();
-      });
-    },
-    finishCleanup() {
-      if (restored) return;
-      restored = true;
-      activeUnmounts.delete(entry);
-      restore();
-    },
+  const unmountRoot = () => {
+    if (unmounted) return;
+    unmounted = true;
+    act(() => {
+      root.unmount();
+    });
   };
+  const restoreOnce = () => {
+    if (restored) return;
+    restored = true;
+    restore();
+  };
+  const entry = { unmountRoot, restore: restoreOnce };
   const unmount = () => {
-    entry.unmountRoot();
-    entry.finishCleanup();
+    activeUnmounts.delete(entry);
+    unmountRoot();
+    restoreOnce();
   };
   activeUnmounts.add(entry);
 
@@ -98,13 +94,14 @@ export async function render(element: ReactElement, options: RenderOptions = {})
 }
 
 export async function renderModule(
-  element: ReactElement,
+  element: ReactElement | (() => ReactElement | Promise<ReactElement>),
   options: RenderModuleOptions = {},
 ): Promise<MountedModuleView> {
   const { doc, container, restore } = installFakeDom();
-  const [{ createRoot }, { useAppStore }] = await Promise.all([
+  const [{ createRoot }, { useAppStore }, resolvedElement] = await Promise.all([
     import('react-dom/client'),
     import('../state/store'),
+    typeof element === 'function' ? element() : element,
   ]);
   const prev = useAppStore.getState();
   const prevSnapshot = {
@@ -129,30 +126,29 @@ export async function renderModule(
 
   const root: Root = createRoot(container as unknown as Element);
   act(() => {
-    root.render(wrapStrict(element, options.strictMode));
+    root.render(wrapStrict(resolvedElement, options.strictMode));
   });
 
   let unmounted = false;
   let restored = false;
-  const entry: ActiveMount = {
-    unmountRoot() {
-      if (unmounted) return;
-      unmounted = true;
-      act(() => {
-        root.unmount();
-      });
-    },
-    finishCleanup() {
-      if (restored) return;
-      restored = true;
-      activeUnmounts.delete(entry);
-      useAppStore.setState(prevSnapshot);
-      restore();
-    },
+  const unmountRoot = () => {
+    if (unmounted) return;
+    unmounted = true;
+    act(() => {
+      root.unmount();
+    });
   };
+  const restoreOnce = () => {
+    if (restored) return;
+    restored = true;
+    useAppStore.setState(prevSnapshot);
+    restore();
+  };
+  const entry = { unmountRoot, restore: restoreOnce };
   const unmount = () => {
-    entry.unmountRoot();
-    entry.finishCleanup();
+    activeUnmounts.delete(entry);
+    unmountRoot();
+    restoreOnce();
   };
   activeUnmounts.add(entry);
 
