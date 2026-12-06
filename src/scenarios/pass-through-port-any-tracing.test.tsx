@@ -15,9 +15,10 @@ import { LayoutModule } from '../features/layout/layout-module';
 import { useTraces } from '../state/traces';
 import { device, library, portGroup, project } from '../test/builders';
 import type { FakeElement } from '../test/dom';
-import { clickButton, renderModule, setCheckbox, setInputValue, setSelectValue } from '../test/ui';
+import { cleanup, clickButton, renderModule, setCheckbox, setInputValue, setSelectValue } from '../test/ui';
 
 afterEach(() => {
+  cleanup();
   useTraces.getState().clear();
   useTraces.getState().setHidePass(false);
 });

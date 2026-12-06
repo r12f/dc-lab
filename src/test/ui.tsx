@@ -27,23 +27,54 @@ export interface RenderModuleOptions extends RenderOptions {
   selected?: Partial<Record<ModuleTab, string | undefined>>;
 }
 
-const activeUnmounts = new Set<{ unmountRoot(): void; restore(): void }>();
+interface ActiveMount {
+  unmountRoot(): void;
+  restoreStore(): void;
+  restoreDom(): void;
+}
+
+const nativeSetImmediate: ((cb: () => void) => unknown) | undefined =
+  typeof (globalThis as { setImmediate?: unknown }).setImmediate === 'function'
+    ? (globalThis as unknown as { setImmediate: (cb: () => void) => unknown }).setImmediate
+    : undefined;
+
+const activeUnmounts = new Set<ActiveMount>();
+const pendingDomRestores = new Set<() => void>();
+
+export async function drainReactScheduler(): Promise<void> {
+  await Promise.resolve();
+  if (nativeSetImmediate) {
+    await new Promise<void>((resolve) => {
+      nativeSetImmediate(resolve);
+    });
+    await new Promise<void>((resolve) => {
+      nativeSetImmediate(resolve);
+    });
+  } else {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+function unmountEntry(entry: ActiveMount): void {
+  activeUnmounts.delete(entry);
+  entry.unmountRoot();
+  entry.restoreStore();
+  pendingDomRestores.add(entry.restoreDom);
+}
 
 export function cleanup(): void {
   for (const entry of [...activeUnmounts]) {
-    activeUnmounts.delete(entry);
-    entry.unmountRoot();
-    entry.restore();
+    unmountEntry(entry);
   }
 }
 
 afterEach(async () => {
-  const entries = [...activeUnmounts];
-  if (entries.length === 0) return;
-  activeUnmounts.clear();
-  for (const entry of entries) entry.unmountRoot();
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  for (const entry of entries) entry.restore();
+  cleanup();
+  if (pendingDomRestores.size === 0) return;
+  const restores = [...pendingDomRestores];
+  pendingDomRestores.clear();
+  await drainReactScheduler();
+  for (const restoreDom of restores) restoreDom();
 });
 
 function wrapStrict(element: ReactElement, strictMode?: boolean): ReactElement {
@@ -73,11 +104,9 @@ export async function render(element: ReactElement, options: RenderOptions = {})
     restored = true;
     restore();
   };
-  const entry = { unmountRoot, restore: restoreOnce };
+  const entry: ActiveMount = { unmountRoot, restoreStore: () => {}, restoreDom: restoreOnce };
   const unmount = () => {
-    activeUnmounts.delete(entry);
-    unmountRoot();
-    restoreOnce();
+    unmountEntry(entry);
   };
   activeUnmounts.add(entry);
 
@@ -130,7 +159,8 @@ export async function renderModule(
   });
 
   let unmounted = false;
-  let restored = false;
+  let storeRestored = false;
+  let domRestored = false;
   const unmountRoot = () => {
     if (unmounted) return;
     unmounted = true;
@@ -138,17 +168,19 @@ export async function renderModule(
       root.unmount();
     });
   };
-  const restoreOnce = () => {
-    if (restored) return;
-    restored = true;
+  const restoreStoreOnce = () => {
+    if (storeRestored) return;
+    storeRestored = true;
     useAppStore.setState(prevSnapshot);
+  };
+  const restoreDomOnce = () => {
+    if (domRestored) return;
+    domRestored = true;
     restore();
   };
-  const entry = { unmountRoot, restore: restoreOnce };
+  const entry: ActiveMount = { unmountRoot, restoreStore: restoreStoreOnce, restoreDom: restoreDomOnce };
   const unmount = () => {
-    activeUnmounts.delete(entry);
-    unmountRoot();
-    restoreOnce();
+    unmountEntry(entry);
   };
   activeUnmounts.add(entry);
 

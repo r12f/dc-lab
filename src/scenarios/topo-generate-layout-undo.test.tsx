@@ -6,9 +6,10 @@ import { newColo, newLayout, newRow } from '../domain/layout/factory';
 import type { Topology } from '../domain/topo/virtual';
 import { useTraces } from '../state/traces';
 import { device, library, portGroup, project, rackDesign, rackFrame } from '../test/builders';
-import { clickButton, findButtonByText, renderModule, setCheckbox, setInputValue } from '../test/ui';
+import { cleanup, clickButton, findButtonByText, renderModule, setCheckbox, setInputValue } from '../test/ui';
 
 afterEach(() => {
+  cleanup();
   useTraces.getState().clear();
 });
 

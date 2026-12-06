@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { newDevice } from '../domain/device/factory';
 import { installFakeDom, restoreFakeDomGlobals, type FakeDocument, type FakeElement } from '../test/dom';
-import { clickButton } from '../test/ui';
+import { clickButton, drainReactScheduler } from '../test/ui';
 
 let activeUnmount: (() => void) | null = null;
 
@@ -61,7 +61,7 @@ async function mountFreshTopBar(env: { doc: FakeDocument; container: FakeElement
 afterEach(async () => {
   activeUnmount?.();
   activeUnmount = null;
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  await drainReactScheduler();
   vi.restoreAllMocks();
   restoreFakeDomGlobals();
 });

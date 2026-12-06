@@ -10,7 +10,7 @@ import { SAMPLE_TOPOLOGY } from '../../domain/topo/sample';
 import { parseVirtual } from '../../domain/topo/virtual';
 import { device, library, portGroup, project } from '../../test/builders';
 import { decodeStream } from '../../test/stream';
-import { click, clickButton, findElements, render, renderModule, selectOptionsOf } from '../../test/ui';
+import { cleanup, click, clickButton, findElements, render, renderModule, selectOptionsOf } from '../../test/ui';
 import { TopoBomActions, TopoBomPane, connectionsExportDisabledReason, deviceBomStem } from './topo-bom';
 import { act, type ReactNode } from 'react';
 import { DEVICE_TEMPLATES } from '../../domain/device/templates';
@@ -339,6 +339,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   useTopoExport.getState().cancel();
 });
 

@@ -31,7 +31,7 @@ import { useAppStore } from '../state/store';
 import { library } from '../test/builders';
 import { installFakeDom, restoreFakeDomGlobals, type FakeElement } from '../test/dom';
 import { loadExampleProject } from '../test/examples';
-import { clickButton, findButtonByText } from '../test/ui';
+import { clickButton, drainReactScheduler, findButtonByText } from '../test/ui';
 
 function clickBtn(scope: FakeElement, label: string): void {
   const btn = findButtonByText(scope, label);
@@ -474,7 +474,7 @@ function resetStore(): void {
 afterEach(async () => {
   activeUnmount?.();
   activeUnmount = null;
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  await drainReactScheduler();
   setCanWriteBackOverride(undefined);
   vi.restoreAllMocks();
   resetStore();

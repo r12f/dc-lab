@@ -7,9 +7,10 @@ import { useMaximize } from '../state/maximize';
 import { useTraces } from '../state/traces';
 import { device, portGroup, project, rackDesign } from '../test/builders';
 import type { FakeDocument, FakeElement } from '../test/dom';
-import { clickButton, renderModule } from '../test/ui';
+import { cleanup, clickButton, renderModule } from '../test/ui';
 
 afterEach(() => {
+  cleanup();
   useMaximize.getState().setMaximized(false);
   useTraces.getState().clear();
 });

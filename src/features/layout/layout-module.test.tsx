@@ -22,7 +22,7 @@ import { useTraces } from '../../state/traces';
 import { device, library, portGroup, project, rackDesign, rackFrame } from '../../test/builders';
 import { FakeElement } from '../../test/dom';
 import { loadExampleProject } from '../../test/examples';
-import { click, clickButton, findButtonByText, renderModule, setInputValue, setSelectValue } from '../../test/ui';
+import { cleanup, click, clickButton, findButtonByText, renderModule, setInputValue, setSelectValue } from '../../test/ui';
 import { buildGeneratedLayoutCommit } from '../topo/generate-layout-dialog';
 import { planPointToClient } from './plan-point';
 
@@ -36,6 +36,7 @@ const mountLayoutModule = (options: Parameters<typeof renderModule>[1]) =>
   );
 
 afterEach(() => {
+  cleanup();
   vi.restoreAllMocks();
   useTraces.getState().clear();
   useTraces.getState().setHidePass(false);

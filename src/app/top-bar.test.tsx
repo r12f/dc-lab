@@ -119,9 +119,8 @@ describe('TopBar standalone Open and New actions', () => {
 });
 
 describe('TopBar Open file and Save conversion', () => {
-  afterEach(async () => {
+  afterEach(() => {
     cleanup();
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     projectFiles.openFolder = origOpenFolder;
     projectFiles.openFile = origOpenFile;
     projectFiles.pickSaveFolder = origPickSaveFolder;

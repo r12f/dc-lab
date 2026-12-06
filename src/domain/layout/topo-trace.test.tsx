@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TraceView } from '../../features/layout/trace-view';
 import { useTraces } from '../../state/traces';
 import { device, library, portGroup, project, rackDesign, rackFrame } from '../../test/builders';
-import { clickButton, renderModule } from '../../test/ui';
+import { cleanup, clickButton, renderModule } from '../../test/ui';
 import { compatibleCableAssemblies } from '../design/cabling';
 import { expandPlacements, newPlacement } from '../design/placement';
 import type { RackDesign } from '../design/types';
@@ -40,6 +40,7 @@ function build4xMpo12To6xMpo8Trunk(mapping: CableMedia['mapping'] = 'straight'):
 }
 
 afterEach(() => {
+  cleanup();
   useTraces.getState().clear();
   useTraces.getState().setHidePass(false);
 });
