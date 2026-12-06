@@ -15,17 +15,22 @@ import { planCrossCables } from './cross-cables';
 import { newLayout } from './factory';
 import { synthesizeDcLayoutFromTopo } from './from-topo';
 import { addRowAfter } from './insert';
+import { buildDcBom } from './metrics';
 import type { DesignLookup } from './tiles';
 import {
   bypassPassThrough,
   cableConnectorPairs,
   cableConnectorSpans,
+  cablePairs,
   defaultCollapsed,
   layoutTraceHeader,
   layoutTraceLines,
   moveBlocks,
+  portConnectorCount,
+  rackPortLayout,
   reconcileLayoutTraces,
   reconcileTrace,
+  topBlockOf,
   TRACE_BOX_MIN_XY,
   TRACE_GEOM,
   traceDisplayName,
@@ -2121,4 +2126,467 @@ describe('multi-thousand-rack tracing scale', () => {
     const drawingAfterUnmark = traceDrawing(lib, designs, crossHall, savedCrossTrace, new Set(), false);
     expect(drawingAfterUnmark.nodes.some((n) => n.assignmentId === t0Racks[1]!.id)).toBe(false);
   }, 15_000);
+});
+
+describe('topo-trace core graph traversal, collapsing, pass-through bypass, and reconciliation', () => {
+  const sw400 = device({
+    id: 'sw-400',
+    category: 'switch',
+    ports: [
+      portGroup({ id: 'qsfpdd', label: 'QSFP-DD', formFactor: 'QSFP-DD', count: 32, speedGbps: 400, lanes: 8 }),
+      portGroup({ id: 'mgmt', role: 'mgmt', formFactor: 'RJ45', count: 1, speedGbps: 1, lanes: 1 }),
+      portGroup({ id: 'console', role: 'console', formFactor: 'RJ45', count: 1, speedGbps: 0, lanes: 1 }),
+    ],
+  });
+  const sw800 = device({
+    id: 'sw-800',
+    category: 'switch',
+    ports: [portGroup({ id: 'osfp', label: 'OSFP', formFactor: 'OSFP', count: 64, speedGbps: 800, lanes: 8, breakoutModes: ['2x400G'] })],
+  });
+  const gpuSrv = device({
+    id: 'srv-8u',
+    category: 'server',
+    height: { units: 8 },
+    ports: [portGroup({ id: 'be', label: 'BE', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8 })],
+  });
+  const fhMmc = device({
+    id: 'fh-mmc',
+    category: 'patch-panel',
+    ports: [
+      portGroup({
+        id: 'fm1',
+        label: 'FM1',
+        formFactor: 'MMC-16',
+        count: 4,
+        speedGbps: 0,
+        lanes: 16,
+        cableGender: 'male',
+        passThrough: { rearId: 'rm1', rearLabel: 'RM1', rearCableGender: 'female' },
+      }),
+    ],
+  });
+  const fhMpo = device({
+    id: 'fh-mpo',
+    category: 'patch-panel',
+    ports: [
+      portGroup({
+        id: 'fc1',
+        label: 'FC1',
+        formFactor: 'MPO-8',
+        count: 24,
+        speedGbps: 0,
+        lanes: 8,
+        cableGender: 'female',
+        passThrough: { rearId: 'rc1', rearLabel: 'RC1', rearCableGender: 'male' },
+      }),
+    ],
+  });
+  const frame42 = rackFrame({ id: 'net-42', units: 42 });
+  const frame48 = rackFrame({ id: 'net-48', units: 48 });
+  const lib = library({ devices: [sw400, sw800, gpuSrv, fhMmc, fhMpo], racks: [frame42, frame48] });
+
+  function makeRack(id: string, withPeer: boolean): RackDesign {
+    const d = rackDesign({
+      id,
+      name: id,
+      templateId: frame42.id,
+      placements: [
+        { ...newPlacement('sw', sw400.id, 'SW1', { kind: 'rack', position: 1, face: 'front' }), portSettings: { 'qsfpdd/1': { reach: 'DR4' } } },
+        newPlacement('fh', fhMmc.id, 'FH1', { kind: 'rack', position: 40, face: 'front' }),
+      ],
+      crossRack: [
+        { placementId: 'fh', portRef: 'rm1/1', connector: 1 },
+        { placementId: 'fh', portRef: 'rm1/2', connector: 1 },
+      ],
+      cables: [
+        { id: 'c1', from: [{ placementId: 'fh', portRef: 'fm1/1', connector: 1 }], to: [{ placementId: 'sw', portRef: 'qsfpdd/1', connector: 1 }], route: 'left', mediaId: 'mmc16-to-mpo8-smf', quantity: 1 },
+      ],
+    });
+    if (withPeer) {
+      d.placements.push(newPlacement('sw2', sw400.id, 'SW2', { kind: 'rack', position: 3, face: 'front' }));
+      d.cables.push({ id: 'c2', from: [{ placementId: 'sw', portRef: 'qsfpdd/2' }], to: [{ placementId: 'sw2', portRef: 'qsfpdd/2' }], route: 'left', mediaId: 'dac-400g-qsfpdd', quantity: 1 });
+    } else {
+      d.placements.push(newPlacement('sw4', sw400.id, 'SW4', { kind: 'rack', position: 5, face: 'front' }));
+    }
+    return d;
+  }
+
+  const d1 = makeRack('d1', true);
+  const d3 = makeRack('d3', false);
+  const designs: DesignLookup = (id) => (id === 'd1' ? d1 : id === 'd3' ? d3 : undefined);
+  const layout = {
+    id: 'l',
+    assignments: [
+      { id: 'r1', rowId: 'x', startTile: 0, designId: 'd1', label: 'R1' },
+      { id: 'r3', rowId: 'x', startTile: 2, designId: 'd3', label: 'R3' },
+    ],
+    crossCables: [{ id: 'xc', mediaId: 'mmc-smf', from: [{ assignmentId: 'r1', placementId: 'fh', portRef: 'rm1/1', connector: 1 }], to: [{ assignmentId: 'r3', placementId: 'fh', portRef: 'rm1/1', connector: 1 }] }],
+  } as unknown as DcLayout;
+  const SW1 = Array.from({ length: 32 }, (_, i) => ({ placementId: 'sw', portRef: `qsfpdd/${i + 1}` }));
+  const key = (a: string, p: string, r: string) => tracePortKey({ assignmentId: a, placementId: p, portRef: r });
+
+  it('pairs cable connectors 1:1, 1:n fan-out, and shuffle all-to-all', () => {
+    expect(cablePairs(2, 2)).toEqual([[0, 0], [1, 1]]);
+    expect(cablePairs(2, 4)).toEqual([[0, 0], [0, 1], [1, 2], [1, 3]]);
+    expect(cablePairs(2, 2, true)).toHaveLength(4);
+  });
+
+  it('traces everything connected to A through pass-through housings and cross-rack trunks when B is omitted', () => {
+    const r = traceTopology(lib, designs, layout, { assignmentId: 'r1', ports: SW1 });
+    const ends = new Set(r.links.flatMap((l) => [l.a, l.b]));
+    expect(ends.has(key('r3', 'sw', 'qsfpdd/1'))).toBe(true);
+    expect(ends.has(key('r1', 'sw2', 'qsfpdd/2'))).toBe(true);
+    expect(r.links.map((l) => l.kind).sort()).toEqual(['cable', 'cable', 'cable', 'cross', 'pass', 'pass']);
+  });
+
+  it('keeps only paths to B and returns empty for an unconnected B', () => {
+    const r = traceTopology(lib, designs, layout, { assignmentId: 'r1', ports: SW1 }, { assignmentId: 'r3', ports: [{ placementId: 'sw', portRef: 'qsfpdd/1' }] });
+    expect(r.links).toHaveLength(5);
+    expect(r.links.some((l) => l.mediaId === 'dac-400g-qsfpdd')).toBe(false);
+    expect(traceTopology(lib, designs, layout, { assignmentId: 'r1', ports: SW1 }, { assignmentId: 'r3', ports: [{ placementId: 'sw4', portRef: 'qsfpdd/1' }] }).links).toEqual([]);
+  });
+
+  it('places A devices and their pass-through housings in column 0 and collapses rack blocks cleanly', () => {
+    const r = traceTopology(lib, designs, layout, { assignmentId: 'r1' });
+    const t: TopoTrace = { id: 't', name: 'R1 → all', layoutId: 'l', a: { assignmentId: 'r1' }, ...r };
+    const open = traceDrawing(lib, designs, layout, t);
+    expect(open.nodes.filter((n) => n.side === 'a').map((n) => n.label).sort()).toEqual(['FH1', 'SW1', 'SW2']);
+    const colOf = (rackId: string, label: string) => open.nodes.find((n) => n.label === label && n.assignmentId === rackId)?.column;
+    expect([colOf('r1', 'SW1'), colOf('r1', 'FH1'), colOf('r3', 'FH1'), colOf('r3', 'SW1')]).toEqual([0, 0, 1, 1]);
+    expect(open.edges.find((e) => e.mediaId === 'dac-400g-qsfpdd')).toMatchObject({
+      cables: 1,
+      count: 1,
+      media: lib.cableMedia.get('dac-400g-qsfpdd')!.name,
+    });
+    expect(new Set(open.edges.map((e) => `${e.a}|${e.b}|${e.mediaId}`)).size).toBe(open.edges.length);
+    expect(open.edges.filter((e) => e.lane !== undefined).length).toBeGreaterThan(0);
+    expect(open.racks.find((x) => x.key === 'r1@0')?.label).toBe('d1 · R1');
+
+    const shut = traceDrawing(lib, designs, layout, t, new Set(['r1@0']));
+    const n = shut.nodes.filter((x) => x.assignmentId === 'r1' && x.column === 0);
+    expect(n).toHaveLength(1);
+    expect(n[0]!.devices).toBe(3);
+    expect(n[0]!.sub).toMatch(/2x .*1x /);
+    expect(shut.edges.some((e) => e.lane !== undefined && e.a.includes('r1') && e.b.includes('r1'))).toBe(false);
+    expect(shut.racks.find((x) => x.key === 'r1@0')).toMatchObject({ collapsed: true, devices: 3 });
+  });
+
+  it('merges racks of the same design in a column into one collapsible design block', () => {
+    const l2 = {
+      ...layout,
+      assignments: [...layout.assignments, { id: 'r3b', rowId: 'x', startTile: 4, designId: 'd3', label: 'R3B' }],
+      crossCables: [...layout.crossCables!, { id: 'xc2', mediaId: 'mmc-smf', from: [{ assignmentId: 'r1', placementId: 'fh', portRef: 'rm1/2', connector: 1 }], to: [{ assignmentId: 'r3b', placementId: 'fh', portRef: 'rm1/1', connector: 1 }] }],
+    } as DcLayout;
+    const r = traceTopology(lib, designs, l2, { assignmentId: 'r1' });
+    const t: TopoTrace = { id: 't', name: 'x', layoutId: 'l', a: { assignmentId: 'r1' }, ...r };
+    const init = defaultCollapsed(lib, designs, l2, t);
+    expect([...init]).toContain('design:d3@1');
+    const d = traceDrawing(lib, designs, l2, t, init);
+    expect(d.racks.find((x) => x.key === 'design:d3@1')).toMatchObject({ racks: 2, label: '2x d3' });
+    expect(d.nodes.filter((n) => n.column === 1)).toHaveLength(1);
+    expect(d.racks.filter((x) => x.key.endsWith('@1')).map((x) => x.key)).toEqual(['design:d3@1']);
+
+    const open = traceDrawing(lib, designs, l2, t, new Set());
+    const g = open.racks.find((x) => x.key === 'design:d3@1')!;
+    const inner = open.racks.filter((x) => x.level === 1 && x.key.endsWith('@1'));
+    expect(inner.map((x) => x.label).sort()).toEqual(['R3', 'R3B']);
+    for (const blk of inner) expect(blk.x > g.x && blk.y > g.y && blk.x + blk.w < g.x + g.w && blk.y + blk.h < g.y + g.h).toBe(true);
+  });
+
+  it('moves a dragged top-level block with its devices and grows drawing bounds', () => {
+    const r = traceTopology(lib, designs, layout, { assignmentId: 'r1' });
+    const t: TopoTrace = { id: 't', name: 'x', layoutId: 'l', a: { assignmentId: 'r1' }, ...r };
+    const d = traceDrawing(lib, designs, layout, t, new Set());
+    const node = d.nodes.find((n) => n.assignmentId === 'r3')!;
+    const blk = topBlockOf(d, node)!;
+    expect(blk.assignmentId).toBe('r3');
+    const m = moveBlocks(d, { [blk.key]: { dx: 50, dy: 400 } });
+    expect(m.racks.find((x) => x.key === blk.key)).toMatchObject({ x: blk.x + 50, y: blk.y + 400 });
+    expect(m.nodes.find((n) => n.key === node.key)).toMatchObject({ x: node.x + 50, y: node.y + 400 });
+    expect(m.nodes.filter((n) => n.assignmentId === 'r1')).toEqual(d.nodes.filter((n) => n.assignmentId === 'r1'));
+    expect(topBlockOf(m, m.nodes.find((n) => n.key === node.key)!)?.key).toBe(blk.key);
+    expect(topBlockOf(m, m.racks.find((x) => x.key === blk.key)!)?.key).toBe(blk.key);
+    expect(m.height).toBeGreaterThan(blk.y + 400 + blk.h);
+  });
+
+  it('counts cables by port when saved links omit a cable id, walks through peer devices, and stops at mgmt endpoints', () => {
+    const r = traceTopology(lib, designs, layout, { assignmentId: 'r1' });
+    const withoutCableIds: TopoTrace = {
+      id: 't',
+      name: 'x',
+      layoutId: 'l',
+      a: { assignmentId: 'r1' },
+      start: r.start,
+      links: r.links.map((l) => {
+        const copy = { ...l };
+        delete copy.cable;
+        return copy;
+      }),
+    };
+    for (const t of [{ ...withoutCableIds, links: r.links }, withoutCableIds]) {
+      const d = traceDrawing(lib, designs, layout, t, new Set());
+      expect(d.edges.length).toBeGreaterThan(0);
+      for (const e of d.edges) expect(e.cables).toBeGreaterThan(0);
+    }
+
+    const viaPeer = traceTopology(
+      lib,
+      designs,
+      layout,
+      { assignmentId: 'r1', ports: [{ placementId: 'sw2', portRef: 'qsfpdd/2' }] },
+      { assignmentId: 'r3', ports: [{ placementId: 'sw', portRef: 'qsfpdd/1' }] },
+    );
+    expect(viaPeer.links.map((l) => l.kind).sort()).toEqual(['cable', 'cable', 'cable', 'cross', 'pass', 'pass']);
+
+    const rackToRack = traceTopology(lib, designs, layout, { assignmentId: 'r1' }, { assignmentId: 'r3' });
+    const devs = new Set(rackToRack.links.flatMap((l) => [l.a, l.b]).filter((k) => k.startsWith('r1#')).map((k) => k.split('#')[1]));
+    expect([...devs].sort()).toEqual(['fh', 'sw', 'sw2']);
+
+    expect(traceTopology(lib, designs, layout, { assignmentId: 'r1', ports: [{ placementId: 'sw', portRef: 'mgmt/1' }] }).links).toEqual([]);
+  });
+
+  it('bypasses pass-through devices into direct links without linking two legs of a Y cable to each other', () => {
+    const r = traceTopology(lib, designs, layout, { assignmentId: 'r1', ports: SW1 }, { assignmentId: 'r3', ports: [{ placementId: 'sw', portRef: 'qsfpdd/1' }] });
+    const by = bypassPassThrough(lib, r.links);
+    expect(by).toHaveLength(1);
+    expect(by[0]).toMatchObject({ a: key('r1', 'sw', 'qsfpdd/1'), b: key('r3', 'sw', 'qsfpdd/1'), kind: 'cross' });
+    const t: TopoTrace = { id: 't', name: 'x', layoutId: 'l', a: { assignmentId: 'r1', ports: SW1 }, ...r };
+    const d = traceDrawing(lib, designs, layout, t, new Set(), true);
+    expect(d.nodes.map((n) => n.label).sort()).toEqual(['SW1', 'SW1']);
+    expect(d.edges).toHaveLength(1);
+    expect(d.nodes.map((n) => n.column).sort()).toEqual([0, 1]);
+
+    const k = (pl: string, pr: string) => tracePortKey({ assignmentId: 'r', placementId: pl, portRef: pr });
+    const yLinks = [
+      { a: k('fh', 'fm1/1'), b: k('s1', 'p/1'), kind: 'cable' as const, mediaId: 'mmc16-2xmpo8-y-smf', cable: 'y' },
+      { a: k('fh', 'fm1/1'), b: k('s2', 'p/1'), kind: 'cable' as const, mediaId: 'mmc16-2xmpo8-y-smf', cable: 'y' },
+      { a: k('fh', 'fm1/1'), b: k('fh', 'rm1/1'), kind: 'pass' as const },
+      { a: k('fh', 'rm1/1'), b: k('sw', 'osfp/1'), kind: 'cable' as const, mediaId: 'mmc-smf', cable: 't' },
+    ];
+    expect(bypassPassThrough(lib, yLinks).map((l) => [l.a, l.b].map((x) => x.split('#')[1]).sort().join('-')).sort()).toEqual(['s1-sw', 's2-sw']);
+  });
+
+  it('lists every cable port in rackPortLayout and omits uncabled devices including pass-through housings', () => {
+    const portLayout = rackPortLayout(lib, d1);
+    expect(portLayout.map((x) => x.placement.label)).toEqual(['FH1', 'SW2', 'SW1']);
+    const swEntry = portLayout.find((x) => x.placement.id === 'sw')!;
+    expect(swEntry.faces.flatMap((f) => f.groups).reduce((n, g) => n + g.count, 0)).toBeGreaterThanOrEqual(34);
+
+    const uncb = rackDesign({
+      id: 'uncb',
+      name: 'Uncabled Rack',
+      templateId: frame48.id,
+      placements: [
+        newPlacement('srv1', gpuSrv.id, 'SRV1', { kind: 'rack', position: 1, face: 'front' }),
+        newPlacement('pp1', fhMpo.id, 'PP1', { kind: 'rack', position: 45, face: 'front' }),
+      ],
+    });
+    const uncbDesigns: DesignLookup = (id) => (id === 'uncb' ? uncb : undefined);
+    const uncbLayout = {
+      id: 'l-uncb',
+      assignments: [{ id: 'row2-03', rowId: 'row2', startTile: 2, designId: 'uncb', label: 'Row2-03' }],
+      crossCables: [],
+    } as unknown as DcLayout;
+
+    const r = traceTopology(lib, uncbDesigns, uncbLayout, { assignmentId: 'row2-03' });
+    expect(r.links).toEqual([]);
+    const emptyTrace: TopoTrace = { id: 't-uncb', name: 'Row2-03 → all', layoutId: 'l-uncb', a: { assignmentId: 'row2-03' }, ...r };
+    expect(traceDrawing(lib, uncbDesigns, uncbLayout, emptyTrace, new Set(), false).nodes).toEqual([]);
+    expect(traceDrawing(lib, uncbDesigns, uncbLayout, emptyTrace, new Set(), true).nodes).toEqual([]);
+
+    uncb.placements.push(newPlacement('sw1', sw800.id, 'SW1', { kind: 'rack', position: 20, face: 'front' }));
+    uncb.cables.push({ id: 'direct-1', from: [{ placementId: 'sw1', portRef: 'osfp/1' }], to: [{ placementId: 'srv1', portRef: 'be/1' }], route: 'left', mediaId: 'dac-800g', quantity: 1 });
+    const rDirect = traceTopology(lib, uncbDesigns, uncbLayout, { assignmentId: 'row2-03' });
+    expect(rDirect.links).toHaveLength(1);
+    const tDirect: TopoTrace = { id: 't-dir', name: 'Row2-03 → all', layoutId: 'l-uncb', a: { assignmentId: 'row2-03' }, ...rDirect };
+    expect(traceDrawing(lib, uncbDesigns, uncbLayout, tDirect, new Set(), false).nodes.map((n) => n.label).sort()).toEqual(['SRV1', 'SW1']);
+  });
+
+  it('counts only cabled housing ports in trunk-only and partially patched structured cabling and hides cleanly', () => {
+    const trunkPorts = Array.from({ length: 20 }, (_, i) => `rc1/${i + 1}`);
+    const buildStructuredPair = (withPatchCords: boolean) => {
+      const leaf = rackDesign({
+        id: 'lfrk',
+        name: 'Leaf Rack',
+        templateId: frame48.id,
+        placements: [
+          { ...newPlacement('sw1', sw800.id, 'SW1', { kind: 'rack', position: 20, face: 'front' }), groupSettings: { osfp: { reach: 'DR4' } } },
+          newPlacement('pp1', fhMpo.id, 'PP1', { kind: 'rack', position: 45, face: 'front' }),
+        ],
+        crossRack: trunkPorts.map((portRef) => ({ placementId: 'pp1', portRef, connector: 1 })),
+      });
+      const gpu = rackDesign({
+        id: 'gpur',
+        name: 'GPU Rack',
+        templateId: frame48.id,
+        placements: [
+          { ...newPlacement('srv1', gpuSrv.id, 'SRV1', { kind: 'rack', position: 1, face: 'front' }), groupSettings: { be: { reach: 'DR4' } } },
+          newPlacement('pp1', fhMpo.id, 'PP1', { kind: 'rack', position: 45, face: 'front' }),
+        ],
+        crossRack: trunkPorts.map((portRef) => ({ placementId: 'pp1', portRef, connector: 1 })),
+      });
+      if (withPatchCords) {
+        for (let i = 1; i <= 4; i++) {
+          leaf.cables.push({ id: `lc-${i}`, from: [{ placementId: 'sw1', portRef: `osfp/${i}` }], to: [{ placementId: 'pp1', portRef: `fc1/${i}` }], route: 'left', mediaId: 'mpo8-smf', quantity: 1 });
+          gpu.cables.push({ id: `gc-${i}`, from: [{ placementId: 'pp1', portRef: `fc1/${i}` }], to: [{ placementId: 'srv1', portRef: `be/${i}` }], route: 'left', mediaId: 'mpo8-smf', quantity: 1 });
+        }
+      }
+      const pairLayout = {
+        id: 'l-sc',
+        assignments: [
+          { id: 'row1-01', rowId: 'row1', startTile: 0, designId: 'lfrk', label: 'Row1-01' },
+          { id: 'row2-01', rowId: 'row2', startTile: 0, designId: 'gpur', label: 'Row2-01' },
+        ],
+        crossCables: [
+          {
+            id: 'trunk-1',
+            mediaId: 'mpo8-160f-trunk-smf',
+            from: trunkPorts.map((portRef) => ({ assignmentId: 'row1-01', placementId: 'pp1', portRef, connector: 1 })),
+            to: trunkPorts.map((portRef) => ({ assignmentId: 'row2-01', placementId: 'pp1', portRef, connector: 1 })),
+          },
+        ],
+      } as unknown as DcLayout;
+      return { lookup: (id: string) => (id === 'lfrk' ? leaf : id === 'gpur' ? gpu : undefined), pairLayout };
+    };
+
+    const trunkOnly = buildStructuredPair(false);
+    const rTrunk = traceTopology(lib, trunkOnly.lookup, trunkOnly.pairLayout, { assignmentId: 'row1-01' }, { assignmentId: 'row2-01' });
+    expect(rTrunk.links).toHaveLength(20);
+    expect(rTrunk.links.every((l) => l.kind === 'cross')).toBe(true);
+    const tTrunk: TopoTrace = { id: 't-trunk', name: 'Row1-01 → Row2-01', layoutId: 'l-sc', a: { assignmentId: 'row1-01' }, b: { assignmentId: 'row2-01' }, ...rTrunk };
+    expect(traceDrawing(lib, trunkOnly.lookup, trunkOnly.pairLayout, tTrunk, new Set(), false).nodes.map((n) => ({ key: n.key, side: n.side, ports: n.ports, column: n.column }))).toEqual([
+      { key: 'row1-01#pp1', side: 'a', ports: 20, column: 0 },
+      { key: 'row2-01#pp1', side: 'b', ports: 20, column: 1 },
+    ]);
+    const dTrunkHidden = traceDrawing(lib, trunkOnly.lookup, trunkOnly.pairLayout, tTrunk, new Set(), true);
+    expect(dTrunkHidden.nodes).toEqual([]);
+    expect(dTrunkHidden.edges).toEqual([]);
+    expect(dTrunkHidden.racks).toEqual([]);
+
+    const rSingleFront = traceTopology(lib, trunkOnly.lookup, trunkOnly.pairLayout, { assignmentId: 'row1-01', ports: [{ placementId: 'pp1', portRef: 'fc1/1' }] }, { assignmentId: 'row2-01' });
+    expect(rSingleFront.links.map((l) => l.kind).sort()).toEqual(['cross', 'pass']);
+
+    const patched = buildStructuredPair(true);
+    const rPatched = traceTopology(lib, patched.lookup, patched.pairLayout, { assignmentId: 'row1-01' }, { assignmentId: 'row2-01' });
+    expect(rPatched.links).toHaveLength(36);
+    expect(rPatched.links.filter((l) => l.kind === 'cable')).toHaveLength(8);
+    expect(rPatched.links.filter((l) => l.kind === 'cross')).toHaveLength(20);
+    expect(rPatched.links.filter((l) => l.kind === 'pass')).toHaveLength(8);
+    const tPatched: TopoTrace = { id: 't-patched', name: 'Row1-01 → Row2-01', layoutId: 'l-sc', a: { assignmentId: 'row1-01' }, b: { assignmentId: 'row2-01' }, ...rPatched };
+    const dPatchedShown = traceDrawing(lib, patched.lookup, patched.pairLayout, tPatched, new Set(), false);
+    expect(Object.fromEntries(dPatchedShown.nodes.map((n) => [n.key, n.ports]))).toEqual({
+      'row1-01#sw1': 4,
+      'row1-01#pp1': 24,
+      'row2-01#pp1': 24,
+      'row2-01#srv1': 4,
+    });
+    const dPatchedHidden = traceDrawing(lib, patched.lookup, patched.pairLayout, tPatched, new Set(), true);
+    expect(dPatchedHidden.nodes.map((n) => ({ key: n.key, ports: n.ports, column: n.column }))).toEqual([
+      { key: 'row1-01#sw1', ports: 4, column: 0 },
+      { key: 'row2-01#srv1', ports: 4, column: 1 },
+    ]);
+    expect(dPatchedHidden.edges).toEqual([expect.objectContaining({ count: 4, cables: 4 })]);
+  });
+
+  it('traces dual-receptacle transceiver legs individually and matches DC BOM cable counts', () => {
+    const spine = rackDesign({
+      id: 'spine-rack',
+      name: 'Spine Rack',
+      templateId: frame42.id,
+      placements: [
+        { ...newPlacement('sw1', sw800.id, 'SW1', { kind: 'rack', position: 40, face: 'front' }), groupSettings: { osfp: { mode: '2x400G', reach: '2xDR4' } } },
+        { ...newPlacement('sw2', sw800.id, 'SW2', { kind: 'rack', position: 38, face: 'front' }), groupSettings: { osfp: { mode: '2x400G', reach: '2xDR4' } } },
+      ],
+    });
+    expect(portConnectorCount(lib, spine, 'sw1', 'osfp/1')).toBe(2);
+
+    const inRackPlan = planCable(
+      lib,
+      spine,
+      [{ placementId: 'sw1', portRef: 'osfp/1', connector: 1 }, { placementId: 'sw1', portRef: 'osfp/1', connector: 2 }],
+      [{ placementId: 'sw2', portRef: 'osfp/1', connector: 1 }, { placementId: 'sw2', portRef: 'osfp/1', connector: 2 }],
+      'mpo8-smf',
+      'left',
+    );
+    expect(inRackPlan.error).toBeUndefined();
+    inRackPlan.runs.forEach((run, idx) => spine.cables.push({ id: `ir-${idx + 1}`, ...run }));
+    spine.crossRack = toggleCrossRack(
+      spine,
+      [{ placementId: 'sw1', portRef: 'osfp/2', connector: 1 }, { placementId: 'sw1', portRef: 'osfp/2', connector: 2 }],
+      lib,
+    ).crossRack;
+
+    const row = addRowAfter(newLayout('dc-spine', 'DC Spine'));
+    const baseSpineLayout: DcLayout = {
+      ...row.layout,
+      assignments: [
+        { id: 'r1', rowId: row.id!, startTile: 0, designId: 'spine-rack', label: 'Row1-01' },
+        { id: 'r2', rowId: row.id!, startTile: 1, designId: 'spine-rack', label: 'Row1-02' },
+      ],
+    };
+    const spineLookup: DesignLookup = (id) => (id === 'spine-rack' ? spine : undefined);
+    const xPlan = planCrossCables(
+      lib,
+      spineLookup,
+      baseSpineLayout,
+      [{ assignmentId: 'r1', placementId: 'sw1', portRef: 'osfp/2', connector: 1 }, { assignmentId: 'r1', placementId: 'sw1', portRef: 'osfp/2', connector: 2 }],
+      [{ assignmentId: 'r2', placementId: 'sw1', portRef: 'osfp/2', connector: 1 }, { assignmentId: 'r2', placementId: 'sw1', portRef: 'osfp/2', connector: 2 }],
+      'mpo8-smf',
+    );
+    expect(xPlan.error).toBeUndefined();
+    const spineLayout: DcLayout = { ...baseSpineLayout, crossCables: xPlan.cables.map((c, idx) => ({ id: `xc-${idx + 1}`, ...c })) };
+
+    const mpo8Qty = buildDcBom(lib, spineLookup, spineLayout).filter((l) => l.itemTypeId === 'mpo8-smf').reduce((s, l) => s + l.qty, 0);
+    expect(mpo8Qty).toBe(6);
+
+    const full = traceTopology(lib, spineLookup, spineLayout, { assignmentId: 'r1' });
+    expect(full.links).toHaveLength(6);
+    expect(full.links.filter((l) => l.kind === 'cable')).toHaveLength(4);
+    expect(full.links.filter((l) => l.kind === 'cross')).toHaveLength(2);
+    const drawing = traceDrawing(lib, spineLookup, spineLayout, { id: 'trace-spine', name: 'Row1-01 → all', layoutId: spineLayout.id, a: { assignmentId: 'r1' }, ...full }, new Set());
+    expect(drawing.edges).toHaveLength(3);
+    for (const e of drawing.edges) expect(e).toMatchObject({ cables: 2, count: 2 });
+
+    const singleLegAB = traceTopology(
+      lib,
+      spineLookup,
+      spineLayout,
+      { assignmentId: 'r1', ports: [{ placementId: 'sw2', portRef: 'osfp/1', connector: 1 }] },
+      { assignmentId: 'r2', ports: [{ placementId: 'sw2', portRef: 'osfp/1', connector: 2 }] },
+    );
+    expect(singleLegAB.links).toHaveLength(4);
+    expect(traceTopology(lib, spineLookup, spineLayout, { assignmentId: 'r1', ports: [{ placementId: 'sw1', portRef: 'osfp/3', connector: 2 }] }).links).toEqual([]);
+  });
+
+  it('drops deleted devices, cables, and cut downstream hops in traceDrawing and reconcileTrace while preserving customName', () => {
+    const r = traceTopology(lib, designs, layout, { assignmentId: 'r1' });
+    const savedTrace: TopoTrace = { id: 't-stale', name: 'R1 → all', layoutId: 'l', a: { assignmentId: 'r1' }, ...r };
+
+    const layoutWithoutTrunk = {
+      ...layout,
+      assignments: layout.assignments.map((a) => (a.id === 'r1' ? { ...a, label: 'Core-01' } : a)),
+      crossCables: [],
+    } as unknown as DcLayout;
+
+    const dAfterCrossRemove = traceDrawing(lib, designs, layoutWithoutTrunk, savedTrace);
+    expect(dAfterCrossRemove.nodes.some((n) => n.assignmentId === 'r3')).toBe(false);
+    expect(dAfterCrossRemove.edges.some((e) => e.mediaId === 'mmc-smf')).toBe(false);
+
+    const reconciled = reconcileTrace(lib, designs, layoutWithoutTrunk, savedTrace);
+    expect(reconciled).toBeDefined();
+    expect(reconciled!.name).toBe('Core-01 → all');
+    expect(reconciled!.links.some((l) => l.kind === 'cross')).toBe(false);
+
+    const customNamed = reconcileTrace(lib, designs, layoutWithoutTrunk, { ...savedTrace, name: 'Pinned Fabric View', customName: true });
+    expect(customNamed?.name).toBe('Pinned Fabric View');
+
+    const emptyD1: RackDesign = { ...d1, cables: [] };
+    const emptyDesigns: DesignLookup = (id) => (id === 'd1' ? emptyD1 : designs(id));
+    expect(traceDrawing(lib, emptyDesigns, layoutWithoutTrunk, savedTrace).edges).toEqual([]);
+    expect(reconcileTrace(lib, emptyDesigns, layoutWithoutTrunk, savedTrace)).toBeUndefined();
+
+    const d3WithoutSw = { ...d3, placements: d3.placements.filter((p) => p.id !== 'sw'), cables: [] };
+    const lookupNoSw: DesignLookup = (id) => (id === 'd3' ? d3WithoutSw : designs(id));
+    expect(traceTopology(lib, lookupNoSw, layout, { assignmentId: 'r1', ports: SW1 }, { assignmentId: 'r3', ports: [{ placementId: 'sw', portRef: 'qsfpdd/1' }] }).links).toEqual([]);
+  });
 });
