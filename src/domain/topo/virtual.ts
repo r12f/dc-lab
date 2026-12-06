@@ -537,6 +537,7 @@ export function parseVirtual(source: string, id = ''): VirtualTopo {
   }
   const byName = new Map(groups.map((g) => [g.name, g]));
   const links: VLink[] = [];
+  const invalidMapLinks = new Set<VLink>();
   const seenLinkNames = new Set<string>();
   const topo = doc.topo;
   if (topo !== undefined && !Array.isArray(topo)) problems.push({ message: 'topo: must be a list' });
@@ -623,12 +624,15 @@ export function parseVirtual(source: string, id = ''): VirtualTopo {
       index, name, from, to, pattern: type === 'round-robin' ? 'round-robin' : 'mesh', perPair, map,
       ...(cable ? { cable } : {}),
     };
+    if (t.map !== undefined && t.map !== null && (!Array.isArray(t.map) || rawMapEntries.length > map.length)) {
+      invalidMapLinks.add(link);
+    }
     links.push(link);
   }
   for (const l of links) {
     const ga = byName.get(l.from.group); const gb = byName.get(l.to.group);
     if (!ga || !gb) continue;
-    const sizing = evaluateLinkSizing(l, ga, gb, byName);
+    const sizing = evaluateLinkSizing(l, ga, gb, byName, invalidMapLinks.has(l));
     if (!sizing) continue;
     l.pairs = sizing.pairs;
     l.links = sizing.links;
@@ -641,6 +645,9 @@ export function parseVirtual(source: string, id = ''): VirtualTopo {
     l.toPortsExact = sizing.toPortsExact;
     if (sizing.sharedIntraPoolPorts !== undefined) {
       sharedIntraPortsCache.set(l, sizing.sharedIntraPoolPorts);
+    }
+    if (sizing.problems?.length) {
+      problems.push(...sizing.problems);
     }
     for (const d of linkPoolDemands(l, byName)) {
       const g = byName.get(d.group);
@@ -1267,6 +1274,247 @@ function pairLinkCount(l: VLink, szA: number, szB: number, sameInst: boolean): n
   return (sameInst ? (szA > 1 ? szA : 0) : szA) * l.perPair;
 }
 
+const MAX_INLINE_UNMATCHED_KEYS = 4;
+const MAX_PREVIEW_UNMATCHED_KEYS = 3;
+
+interface UnmatchedKeysSummary {
+  readonly count: number;
+  readonly samples: readonly string[];
+  readonly last?: string;
+}
+
+function sameUniformLiterals(specA: UniformKeySpec, specB: UniformKeySpec): boolean {
+  return (
+    specA.literals.length === specB.literals.length &&
+    specA.literals.every((lit, i) => lit === specB.literals[i])
+  );
+}
+
+function renderUniformTuple(spec: UniformKeySpec, tuple: readonly number[]): string {
+  let out = spec.literals[0];
+  for (let i = 0; i < tuple.length; i++) {
+    out += String(tuple[i]) + spec.literals[i + 1];
+  }
+  return out;
+}
+
+function stepUniformTuple(tuple: number[], counts: readonly number[]): boolean {
+  for (let i = tuple.length - 1; i >= 0; i--) {
+    if (tuple[i] < counts[i]) {
+      tuple[i]++;
+      for (let j = i + 1; j < tuple.length; j++) tuple[j] = 1;
+      return true;
+    }
+  }
+  return false;
+}
+
+function stepUniformTupleBackward(tuple: number[], counts: readonly number[]): boolean {
+  for (let i = tuple.length - 1; i >= 0; i--) {
+    if (tuple[i] > 1) {
+      tuple[i]--;
+      for (let j = i + 1; j < tuple.length; j++) tuple[j] = counts[j];
+      return true;
+    }
+  }
+  return false;
+}
+
+function sampleUniformKeys(spec: UniformKeySpec, limit: number): string[] {
+  const out: string[] = [];
+  const tuple = spec.counts.map(() => 1);
+  while (out.length < limit) {
+    out.push(renderUniformTuple(spec, tuple));
+    if (!stepUniformTuple(tuple, spec.counts)) break;
+  }
+  return out;
+}
+
+function collectUnmatchedKeys(src: Inst, peerAll: Inst): UnmatchedKeysSummary | undefined {
+  if (src.n <= 0) return undefined;
+
+  if (src.byKey) {
+    let count = 0;
+    const samples: string[] = [];
+    let last: string | undefined;
+    for (const [k, sz] of src.byKey) {
+      if (sz <= 0) continue;
+      if (resolveInstanceSize(peerAll, true, k) > 0) continue;
+      count++;
+      if (samples.length < MAX_INLINE_UNMATCHED_KEYS) samples.push(k);
+      last = k;
+    }
+    return count > 0 ? { count, samples, ...(last !== undefined ? { last } : {}) } : undefined;
+  }
+
+  const specA = src.keySpec;
+  if (!specA) return undefined;
+
+  if (peerAll.keySpec) {
+    const specB = peerAll.keySpec;
+    if (sameUniformLiterals(specA, specB)) {
+      let matched = 1;
+      let rightmostExceed = -1;
+      for (let i = 0; i < specA.counts.length; i++) {
+        matched *= Math.min(specA.counts[i], specB.counts[i]);
+        if (specA.counts[i] > specB.counts[i]) rightmostExceed = i;
+      }
+      const count = src.n - matched;
+      if (count <= 0) return undefined;
+
+      const need = count <= MAX_INLINE_UNMATCHED_KEYS ? count : MAX_PREVIEW_UNMATCHED_KEYS;
+      const samples: string[] = [];
+      const tuple = specA.counts.map(() => 1);
+      while (samples.length < need) {
+        let isMatched = true;
+        for (let i = 0; i < tuple.length; i++) {
+          if (tuple[i] > specB.counts[i]) {
+            isMatched = false;
+            break;
+          }
+        }
+        if (isMatched) {
+          tuple[rightmostExceed] = specB.counts[rightmostExceed] + 1;
+          for (let j = rightmostExceed + 1; j < tuple.length; j++) tuple[j] = 1;
+        }
+        samples.push(renderUniformTuple(specA, tuple));
+        if (!stepUniformTuple(tuple, specA.counts)) break;
+      }
+      const last = renderUniformTuple(specA, specA.counts);
+      return { count, samples, last };
+    }
+
+    const pA = specA.literals[0];
+    const pB = specB.literals[0];
+    const sA = specA.literals[specA.literals.length - 1];
+    const sB = specB.literals[specB.literals.length - 1];
+    if ((!pA.startsWith(pB) && !pB.startsWith(pA)) || (!sA.endsWith(sB) && !sB.endsWith(sA))) {
+      const need = src.n <= MAX_INLINE_UNMATCHED_KEYS ? src.n : MAX_PREVIEW_UNMATCHED_KEYS;
+      return {
+        count: src.n,
+        samples: sampleUniformKeys(specA, need),
+        last: renderUniformTuple(specA, specA.counts),
+      };
+    }
+
+    if (src.n <= MAX_MEMBER_SCAN_DEVICES) {
+      let count = 0;
+      const samples: string[] = [];
+      let last: string | undefined;
+      const tuple = specA.counts.map(() => 1);
+      for (;;) {
+        const k = renderUniformTuple(specA, tuple);
+        if (!hasUniformKey(specB, k)) {
+          count++;
+          if (samples.length < MAX_INLINE_UNMATCHED_KEYS) samples.push(k);
+          last = k;
+        }
+        if (!stepUniformTuple(tuple, specA.counts)) break;
+      }
+      return count > 0 ? { count, samples, ...(last !== undefined ? { last } : {}) } : undefined;
+    }
+
+    const matched = countMatchingUniformKeys(specA, specB);
+    const count = src.n - matched;
+    if (count <= 0) return undefined;
+    const samples: string[] = [];
+    const fwd = specA.counts.map(() => 1);
+    for (let steps = 0; steps < MAX_MEMBER_SCAN_DEVICES && samples.length < MAX_PREVIEW_UNMATCHED_KEYS; steps++) {
+      const k = renderUniformTuple(specA, fwd);
+      if (!hasUniformKey(specB, k)) samples.push(k);
+      if (!stepUniformTuple(fwd, specA.counts)) break;
+    }
+    let last: string | undefined;
+    const bwd = [...specA.counts];
+    for (let steps = 0; steps < MAX_MEMBER_SCAN_DEVICES; steps++) {
+      const k = renderUniformTuple(specA, bwd);
+      if (!hasUniformKey(specB, k)) {
+        last = k;
+        break;
+      }
+      if (!stepUniformTupleBackward(bwd, specA.counts)) break;
+    }
+    return { count, samples, ...(last !== undefined ? { last } : {}) };
+  }
+
+  if (peerAll.byKey) {
+    let matched = 0;
+    for (const [k, sz] of peerAll.byKey) {
+      if (sz > 0 && hasUniformKey(specA, k)) matched++;
+    }
+    const count = src.n - matched;
+    if (count <= 0) return undefined;
+
+    const need = count <= MAX_INLINE_UNMATCHED_KEYS ? count : MAX_PREVIEW_UNMATCHED_KEYS;
+    const samples: string[] = [];
+    const fwd = specA.counts.map(() => 1);
+    while (samples.length < need) {
+      const k = renderUniformTuple(specA, fwd);
+      if ((peerAll.byKey.get(k) ?? 0) <= 0) samples.push(k);
+      if (!stepUniformTuple(fwd, specA.counts)) break;
+    }
+    let last: string | undefined;
+    if (count > MAX_INLINE_UNMATCHED_KEYS) {
+      const bwd = [...specA.counts];
+      for (;;) {
+        const k = renderUniformTuple(specA, bwd);
+        if ((peerAll.byKey.get(k) ?? 0) <= 0) {
+          last = k;
+          break;
+        }
+        if (!stepUniformTupleBackward(bwd, specA.counts)) break;
+      }
+    }
+    return { count, samples, ...(last !== undefined ? { last } : {}) };
+  }
+
+  return undefined;
+}
+
+function linkKeyLabel(key: string): string {
+  const single = /^\$\{([\w.-]+)\}$/.exec(key);
+  return single ? single[1] : `key "${key}"`;
+}
+
+function formatUnmatchedKeys(summary: UnmatchedKeysSummary): string {
+  if (summary.count <= MAX_INLINE_UNMATCHED_KEYS) {
+    return summary.samples.join(', ');
+  }
+  const head = summary.samples.slice(0, MAX_PREVIEW_UNMATCHED_KEYS).join(', ');
+  const tail = summary.last !== undefined ? `, …, ${summary.last}` : ', …';
+  return `${head}${tail} (${summary.count.toLocaleString('en-US')} values)`;
+}
+
+function unmatchedKeyProblems(
+  l: VLink,
+  ga: VGroup,
+  gb: VGroup,
+  a: Inst,
+  b: Inst,
+): Problem[] {
+  if (!l.from.key || !l.to.key || l.map.length > 0 || isSelfInstanceLink(l)) return [];
+  const aAll = Object.keys(l.from.filters).length > 0 ? instances(ga, { ...l.from, filters: {} }) : a;
+  const bAll = Object.keys(l.to.filters).length > 0 ? instances(gb, { ...l.to, filters: {} }) : b;
+  const out: Problem[] = [];
+  if (bAll) {
+    const missingFrom = collectUnmatchedKeys(a, bAll);
+    if (missingFrom) {
+      out.push({
+        message: `${l.name}: ${ga.name} has no matching ${gb.name} instance for ${linkKeyLabel(l.from.key)} ${formatUnmatchedKeys(missingFrom)}`,
+      });
+    }
+  }
+  if (aAll) {
+    const missingTo = collectUnmatchedKeys(b, aAll);
+    if (missingTo) {
+      out.push({
+        message: `${l.name}: ${gb.name} has no matching ${ga.name} instance for ${linkKeyLabel(l.to.key)} ${formatUnmatchedKeys(missingTo)}`,
+      });
+    }
+  }
+  return out;
+}
+
 interface LinkSizing {
   readonly pairs: number;
   readonly links: number;
@@ -1278,6 +1526,7 @@ interface LinkSizing {
   readonly fromPortsExact: boolean;
   readonly toPortsExact: boolean;
   readonly sharedIntraPoolPorts?: number;
+  readonly problems?: readonly Problem[];
 }
 
 /** True when both `from.key` and `to.key` contain at least one `${variable}` token required by `map`. */
@@ -1304,11 +1553,16 @@ function evaluateLinkSizing(
   ga: VGroup,
   gb: VGroup,
   groups: ReadonlyMap<string, VGroup>,
+  invalidMap = false,
 ): LinkSizing | undefined {
   if (l.map.length > 0 && !hasMappedEndKeys(l)) return undefined;
   const a = instances(ga, l.from);
   const b = instances(gb, l.to);
   if (!a || !b) return undefined;
+
+  const keyProblems = invalidMap ? [] : unmatchedKeyProblems(l, ga, gb, a, b);
+  const withProblems = (sizing: LinkSizing): LinkSizing =>
+    keyProblems.length > 0 ? { ...sizing, problems: keyProblems } : sizing;
 
   const fromSize = a.size;
   const toSize = b.size;
@@ -1385,7 +1639,7 @@ function evaluateLinkSizing(
       }
       const links = measured.links;
       const fanIn = l.map.length > 0 ? mapDisplayFanIn(l) : l.from.key && !l.to.key ? a.n : 1;
-      return {
+      return withProblems({
         pairs: measured.pairs,
         links,
         fanIn,
@@ -1396,7 +1650,7 @@ function evaluateLinkSizing(
         fromPortsExact: ga.count <= 0 || links === ga.count * fromPorts,
         toPortsExact: gb.count <= 0 || links === gb.count * toPorts,
         ...(samePool ? { sharedIntraPoolPorts: sharedMax } : {}),
-      };
+      });
     }
   }
 
@@ -1493,7 +1747,7 @@ function evaluateLinkSizing(
     const samePoolIntra = ga.name === gb.name && l.from.ports === l.to.ports
       ? (disjointSameGroupEnds(ga, l) ? Math.max(fromPorts, toPorts) : fromPorts + toPorts)
       : undefined;
-    return {
+    return withProblems({
       pairs,
       links,
       fanIn: 1,
@@ -1504,7 +1758,7 @@ function evaluateLinkSizing(
       fromPortsExact: ga.count <= 0 || links === ga.count * fromPorts,
       toPortsExact: gb.count <= 0 || links === gb.count * toPorts,
       ...(samePoolIntra !== undefined ? { sharedIntraPoolPorts: samePoolIntra } : {}),
-    };
+    });
   }
 
   // 5. Keyed `from` -> Unkeyed `to` (all matched `from` instances share the single `to` pool).

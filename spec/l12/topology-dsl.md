@@ -392,6 +392,7 @@ Problems shown in `topo.right.problems` are the concatenation of `parseVirtual` 
    - Non-map `map[]` entry: `<link>: map entries must be maps ({ from, to })`
    - Non-string `map` value: `<link>: map values must be strings ("1", not 1)`
    - `map` missing endpoint keys: `<link>: map requires from.key and to.key` (or suffixed with `(from.key is not set)` / `(to.key is not set)`)
+   - Unmatched keyed-link instances (both `from.key` and `to.key` set, no `map`, excluding devices deliberately filtered out by `filters`): `<link>: <group> has no matching <peerGroup> instance for <keyLabel> <values>` (where `<keyLabel>` is `<var>` for a single `${<var>}` template or `key "<template>"` otherwise, listing up to 4 values verbatim or `<v1>, <v2>, <v3>, …, <last> (<N> values)` when more than 4)
    - Single-link pool overflow: `<link>: each <group> device needs <ports> ports, pool <pool> has <have>`
    - Cumulative multi-link pool overflow: `group <group>: pool <pool> needs <need> ports per device across <link1>, <link2>, pool <pool> has <have>`
 
@@ -489,6 +490,7 @@ The DSL is edited directly as raw YAML or through structured sidebar forms that 
 - `src/domain/__tests__/topo-edit.test.ts` — lossless in-place YAML edits and cascading renames
 - `src/domain/__tests__/topo-partition-rename.test.tsx` — partition key rename propagation
 - `src/domain/__tests__/topo-map-end-keys.test.tsx` — `map` key requirements and validation
+- `src/domain/__tests__/topo-keyed-link-unmatched-keys.test.tsx` — keyed-link unmatched partition key validation, `filters` exclusions, and trailing diagram ellipses
 - `src/domain/__tests__/topo-overlapping-active-ports.test.tsx` — duplicate/overlapping pool port checks
 - `src/domain/__tests__/topo-shared-cage-pool-optics.test.tsx` — shared-cage optic inheritance and conflicts
 - `src/domain/__tests__/topo-multiconnector-passive-housing.test.tsx` — passive multi-connector port pools and lane capacity
