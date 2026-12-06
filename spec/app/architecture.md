@@ -113,15 +113,16 @@ src/
 9. **Quality gates and deployment**:
    - `npm run check` runs `npm run lint` (`eslint . --max-warnings 0` with `@eslint/js`, `typescript-eslint`, and `eslint-plugin-react-hooks`), `npm run typecheck` (`tsc -b`), and `npm test` (`vitest run`).
    - `.githooks/pre-commit` (configured automatically via `package.json` `prepare`) runs `npm run check` before commits.
-   - `.github/workflows/ci.yml` runs `lint`, `typecheck`, `test`, and `build` on pull requests to `main` (Node 22).
-   - `.github/workflows/pages.yml` runs `test` and `npm run build` (`vite build` with `base: './'` emitting `dist/`) and deploys `dist/` to GitHub Pages on pushes to `main`.
+   - `.github/workflows/ci.yml` runs `actionlint`, `lint`, `typecheck`, `test`, and `build` on pull requests and pushes to `main` (Node 22).
+   - `.github/workflows/pages.yml` checks out full tag history (`fetch-depth: 0`), runs `test` and `npm run build` (`vite build` with `base: './'` emitting `dist/`), and deploys `dist/` to GitHub Pages on pushes to `main`.
+   - `.github/workflows/release.yml` cuts tagged GitHub Releases with packaged site zips (`dc-lab-vX.Y.Z.zip`) on `workflow_dispatch` (see [`release.md`](release.md)).
    - Local dev server binds `host: true`, `port: 5199`, `strictPort: true` (`vite.config.ts`).
 
 ## UI
 
 | Canonical path | Behavior |
 |---|---|
-| `shell.topbar.brand` | `BrandLogo` (three-bar rack mark + `dclab` wordmark). |
+| `shell.topbar.brand` | `BrandLogo` (three-bar rack mark + `dclab` wordmark, build version tooltip on `title`, `aria-label="DC Lab"`). |
 | `shell.topbar.tabs` | Six module tabs grouped into `L10`, `L11`, and `L12` (`MODULE_GROUPS`). |
 | `shell.topbar.project`, `shell.topbar.open-menu`, `shell.topbar.conflict-dialog` | Project folder actions, recent menu, and load/conflict modal dialogs (see [`project-folder.md`](../project/project-folder.md)). |
 | `shell.topbar.theme` | Theme selector (`ThemePicker`, see [`themes.md`](themes.md)). |
@@ -143,12 +144,12 @@ src/
 ## Code & tests
 
 **Source & config**
-- `src/main.tsx`, `src/app/app.tsx`, `src/app/modules.ts`, `src/app/top-bar.tsx`, `src/app/brand-logo.tsx`
+- `src/main.tsx`, `src/app/app.tsx`, `src/app/modules.ts`, `src/app/top-bar.tsx`, `src/app/brand-logo.tsx`, `src/app/build-info.ts`
 - `src/state/store.ts`, `src/state/project-slice.ts`, `src/state/ui-slice.ts`, `src/state/file-slice.ts`, `src/state/preferences.ts`, `src/state/maximize.ts`, `src/state/merge-persisted.ts`, `src/state/traces.ts`, `src/state/topo-export.ts`, `src/state/use-library.ts`
 - `src/ui/module-layout.tsx`, `src/ui/canvas-frame.tsx`, `src/ui/escape-layer.ts`, `src/ui/sidebar.tsx`, `src/ui/sidebar-tree.ts`, `src/ui/splitter.tsx`
 - `src/domain/design/memo.ts`, `src/domain/ids.ts`, `src/domain/units.ts`
 - `src/io/export-svg.ts`, `src/io/download.ts`, `src/io/svg-point.ts`
-- `package.json`, `vite.config.ts`, `tsconfig.json`, `eslint.config.js`, `.githooks/pre-commit`, `.github/workflows/ci.yml`, `.github/workflows/pages.yml`
+- `package.json`, `vite.config.ts`, `tsconfig.json`, `eslint.config.js`, `scripts/release-version.mjs`, `.githooks/pre-commit`, `.github/workflows/ci.yml`, `.github/workflows/pages.yml`, `.github/workflows/release.yml`
 
 **Tests**
 - `src/domain/__tests__/ui-map-sync.test.ts`
@@ -160,5 +161,5 @@ src/
 - `src/domain/__tests__/design-memo.test.ts`, `src/domain/__tests__/autosave-merge.test.ts`
 - `src/domain/__tests__/layout-export-svg-low-zoom.test.tsx`
 - `src/domain/__tests__/topo-connections-stream.test.ts`, `src/domain/__tests__/topo-export-error-and-lock.test.tsx`
-- `src/domain/__tests__/lint-and-hooks.test.ts`, `src/domain/__tests__/ci-workflow.test.ts`
+- `src/domain/__tests__/lint-and-hooks.test.ts`, `src/domain/__tests__/ci-workflow.test.ts`, `src/domain/__tests__/release-version.test.ts`
 - `src/ui/__tests__/sidebar.test.tsx`, `src/ui/__tests__/sidebar-filter-nested-items.test.tsx`

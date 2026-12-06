@@ -80,6 +80,26 @@ npm run check    # run lint, typecheck, and the full Vitest suite
 npm run build    # typecheck and build dist/ for static hosting
 ```
 
+## Releases
+
+Cut a release from the GitHub Actions **Release** workflow (`.github/workflows/release.yml`) on `main`, or trigger it with the GitHub CLI:
+
+```sh
+gh workflow run release.yml -f bump=patch
+gh workflow run release.yml -f bump=patch -f dry_run=true
+```
+
+Choose `patch`, `minor`, or `major` for `bump` (default `patch`). The workflow checks that `main` HEAD has a green `CI` run and no existing `v*` tag, computes the next version from the highest `vMAJOR.MINOR.PATCH` tag (or `package.json` on the first release), runs `npm run check` and `npm run build`, and attaches `dc-lab-vX.Y.Z.zip` to a tagged GitHub Release (`DC Lab vX.Y.Z`). Setting `dry_run=true` prints the version and generated release notes and uploads the zip only as a workflow artifact without creating a tag or release. The version is never committed back to `main`.
+
+Each `dc-lab-vX.Y.Z.zip` archive contains the built static app (`index.html`, icons, and hashed `assets/`) at the zip root together with the bundled `examples/` folder. Extract it and serve the directory from any static HTTP server at the root or under a sub-path:
+
+```sh
+unzip dc-lab-v0.1.0.zip -d dc-lab
+python3 -m http.server 8080 --directory dc-lab
+```
+
+Open `http://localhost:8080/` (or `http://localhost:8080/dc-lab/` when serving a parent directory). Opening `index.html` directly over `file://` is not supported. Hover over the top-bar logo to inspect the built version and short commit. Read [spec/app/release.md](spec/app/release.md) for the release contract and version stamping rules.
+
 ## Documentation
 
 - [spec/README.md](spec/README.md): system overview and index of all L10, L11, L12, project, and app specs.

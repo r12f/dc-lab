@@ -49,7 +49,7 @@ npm run build      # tsc -b && vite build
 ```
 
 - **Pre-commit hook**: `.githooks/pre-commit` runs `npm run check` on every commit. `npm install` configures `core.hooksPath` to `.githooks` through the `prepare` script.
-- **CI**: `.github/workflows/ci.yml` runs `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build` on Node 22 for pull requests targeting `main`.
+- **CI**: `.github/workflows/ci.yml` runs `actionlint`, `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build` on Node 22 for pull requests and pushes targeting `main`.
 
 ## Test conventions
 

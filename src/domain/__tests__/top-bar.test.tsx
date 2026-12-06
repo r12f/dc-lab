@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { BrandLogo } from '../../app/brand-logo';
+import { APP_BUILD_INFO, formatBuildTooltip } from '../../app/build-info';
 import { MODULES, MODULE_GROUPS } from '../../app/modules';
 import { TopBar } from '../../app/top-bar';
 import { useAppStore } from '../../state/store';
@@ -211,5 +213,31 @@ describe('shell.topbar.brand BrandLogo', () => {
     expect(brandRule).toContain('color: var(--general-text)');
     const lightBrandRule = /:root\[data-theme="light"\]\s+\.brand\s*\{([^}]*)\}/.exec(css)?.[1] ?? '';
     expect(lightBrandRule).toContain('color: var(--tab-focused-fg)');
+  });
+
+  it('shows the injected build version and commit in the BrandLogo tooltip while keeping aria-label="DC Lab"', () => {
+    const html = renderToStaticMarkup(<TopBar />);
+    const brandMatch = /<div\s+class="brand"([^>]*)>/.exec(html);
+    expect(brandMatch, 'expected <div class="brand"> in TopBar markup').not.toBeNull();
+
+    const brandAttrs = brandMatch![1];
+    expect(brandAttrs).toContain('aria-label="DC Lab"');
+    const titleMatch = /\btitle="([^"]+)"/.exec(brandAttrs);
+    expect(titleMatch, 'expected title tooltip on BrandLogo').not.toBeNull();
+    expect(APP_BUILD_INFO.version.length).toBeGreaterThan(0);
+    expect(APP_BUILD_INFO.commit).toMatch(/^[0-9a-f]{7,}$/);
+    expect(titleMatch![1]).toBe(formatBuildTooltip(APP_BUILD_INFO.version, APP_BUILD_INFO.commit));
+    expect(titleMatch![1]).toContain(APP_BUILD_INFO.version);
+    expect(titleMatch![1]).toContain(APP_BUILD_INFO.commit);
+
+    const releaseHtml = renderToStaticMarkup(<BrandLogo version="0.1.1" commit="665ee43" />);
+    expect(releaseHtml).toContain('aria-label="DC Lab"');
+    expect(releaseHtml).toContain('title="DC Lab v0.1.1 · 665ee43"');
+
+    const describedHtml = renderToStaticMarkup(<BrandLogo version="v0.1.0-3-g665ee43" commit="665ee43" />);
+    expect(describedHtml).toContain('title="DC Lab v0.1.0-3-g665ee43 · 665ee43"');
+
+    const devHtml = renderToStaticMarkup(<BrandLogo version="dev" commit="" />);
+    expect(devHtml).toContain('title="DC Lab dev"');
   });
 });
