@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { rackFrame } from '../../test/builders';
 import { normalizeProject } from './serializer';
 
 describe('project serializer normalization', () => {
@@ -117,6 +118,13 @@ describe('project serializer normalization', () => {
     });
     expect(proj.devices[0]!.repeatable).toBe(true);
     expect(proj.rackDesigns[0]!.placements[0]!.repeat).toBe(3);
+  });
+
+  it('drops stored footprintTiles from loaded rack templates', () => {
+    const proj = normalizeProject({
+      racks: [{ ...rackFrame({ id: 'x' }), footprintTiles: { wide: 3, deep: 2 } }],
+    });
+    expect(proj.racks[0]).not.toHaveProperty('footprintTiles');
   });
 });
 

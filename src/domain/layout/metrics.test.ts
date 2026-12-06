@@ -10,7 +10,7 @@ import { newPlacement } from '../design/placement';
 import type { ItemVariant } from '../items/types';
 import type { PropertyDef } from '../properties/types';
 import { crossPairLengths, planCrossCables } from './cross-cables';
-import { newColo, newLayout, newRow, withColo } from './factory';
+import { newColo, newFacility, newLayout, newRow, withColo } from './factory';
 import { buildDcBom, buildDcBomGroups, computeDcMetrics } from './metrics';
 import type { DcLayout } from './types';
 import { buildRackBom } from '../bom/rack-bom';
@@ -610,5 +610,158 @@ describe('DC metrics and BOM', () => {
     expect(metrics.rows[0]!.tilesUsed).toBe(1);
     expect(metrics.rows[0]!.hasProblem).toBe(true);
     expect(metrics.warnings).toContain('Row1-01: unknown rack design');
+  });
+
+  it('uses human-readable category labels and device or SKU power on DC floor facilities, keeping DC BOM and DcMetrics aligned', () => {
+    const frame48 = rackFrame({ id: 'rk-48', units: 48 });
+    const gpuServer = device({
+      id: 'gpu-srv',
+      name: '8RU GPU Server',
+      category: 'server',
+      height: { units: 8 },
+      power: { typicalW: 8500, maxW: 10200 },
+      ports: [],
+    });
+    const inRackCdu = device({
+      id: 'cdu-in-rack-70kw-1200w',
+      name: 'In-Rack CDU 70kW (1.2kW Pump)',
+      category: 'cdu',
+      height: { units: 4 },
+      depthMm: 800,
+      weightKg: 65,
+      repeatable: true,
+      power: { typicalW: 0, maxW: 0 },
+      cooling: { capacityKw: 70, pumpW: 1200 },
+    });
+    const inRowChiller = device({
+      id: 'chiller-40kw-pump',
+      name: 'In-Row Chiller 40kW (500W + 800W Pump)',
+      category: 'chiller',
+      height: { units: 48 },
+      depthMm: 1000,
+      weightKg: 180,
+      power: { typicalW: 500, maxW: 700 },
+      cooling: { capacityKw: 40, pumpW: 800 },
+    });
+    const floorPdu = device({
+      id: 'dc-pdu-500kw',
+      name: 'Floor PDU 500kW (1.5kW Loss)',
+      category: 'dc-pdu',
+      height: { units: 0 },
+      depthMm: 800,
+      weightKg: 420,
+      power: { typicalW: 1500, maxW: 2500, capacityW: 500_000 },
+    });
+    const cduVendorSku: ItemVariant = {
+      id: 'cdu-sku-1500w',
+      name: 'CoolCorp CDU-70',
+      target: 'device',
+      itemId: inRackCdu.id,
+      vendor: 'CoolCorp',
+      model: 'CDU-70-PRO',
+      properties: {},
+      specs: { typicalW: 1500, maxW: 1800 },
+    };
+    const floorPduVendorSku: ItemVariant = {
+      id: 'pdu-sku-1100w',
+      name: 'PowerCo FPDU-500',
+      target: 'device',
+      itemId: floorPdu.id,
+      vendor: 'PowerCo',
+      model: 'FPDU-500-HE',
+      properties: {},
+      specs: { typicalW: 1100, maxW: 2000 },
+    };
+    const lib = library({
+      racks: [frame48],
+      devices: [gpuServer, inRackCdu, inRowChiller, floorPdu],
+      variants: [cduVendorSku, floorPduVendorSku],
+    });
+    const design = rackDesign({
+      id: 'd1',
+      name: 'Liquid GPU Rack',
+      abbr: 'LGRK',
+      templateId: frame48.id,
+      placements: [
+        newPlacement('srv1', gpuServer.id, 'SRV1', { kind: 'rack', position: 1, face: 'front' }),
+        newPlacement('cdu1', inRackCdu.id, 'CDU1', { kind: 'rack', position: 9, face: 'front' }),
+      ],
+    });
+    const designs = (id: string) => (id === design.id ? design : undefined);
+
+    const floorLayout: DcLayout = {
+      ...withColo(newLayout('dc1', 'Hall 1'), {
+        rows: [
+          {
+            id: 'r1',
+            name: 'Row 1',
+            tileCount: 8,
+            tileWidthMm: 600,
+            tileDepthMm: 1200,
+            powerBudgetKw: 100,
+            frontFacing: 'east' as const,
+          },
+        ],
+        sequence: ['r1'],
+        facilities: [
+          { ...newFacility('fpdu1', 'pdu', 0, 0), name: 'FPDU-1', deviceId: floorPdu.id, rowIds: ['r1'] },
+          { ...newFacility('fpdu2', 'pdu', 800, 0), name: 'FPDU-2', deviceId: floorPdu.id, rowIds: ['r1'] },
+          { ...newFacility('fcdu', 'cooling', 1600, 0), name: 'FCDU-1', deviceId: inRackCdu.id },
+          { ...newFacility('fch', 'cooling', 2400, 0), name: 'FCH-1', deviceId: inRowChiller.id },
+        ],
+      }),
+      assignments: [
+        { id: 'a1', rowId: 'r1', startTile: 0, designId: design.id, label: 'R1' },
+        { id: 'a2', rowId: 'r1', startTile: 2, designId: design.id, label: 'R2' },
+      ],
+    };
+
+    const groups = buildDcBomGroups(lib, designs, floorLayout);
+    expect(groups.inRack.find((l) => l.key === `device:${inRackCdu.id}`)).toMatchObject({
+      category: 'CDU',
+      qty: 2,
+      unitW: 1200,
+    });
+    expect(
+      groups.dc.facilities.map((l) => ({
+        key: l.key,
+        category: l.category,
+        qty: l.qty,
+        unitW: l.unitW,
+        totalW: lineTotalW(l),
+      })),
+    ).toEqual([
+      { key: `dcfloor:${floorPdu.id}`, category: 'PDU (room-level)', qty: 2, unitW: 1500, totalW: 3000 },
+      { key: `dcfloor:${inRackCdu.id}`, category: 'CDU', qty: 1, unitW: 1200, totalW: 1200 },
+      { key: `dcfloor:${inRowChiller.id}`, category: 'Chiller', qty: 1, unitW: 1300, totalW: 1300 },
+    ]);
+
+    const dcBom = buildDcBom(lib, designs, floorLayout);
+    const dcMetrics = computeDcMetrics(lib, designs, floorLayout);
+    expect(dcMetrics.rows[0]!.typicalW).toBe(19_400);
+    expect(dcMetrics.typicalW).toBe(24_900);
+    expect(dcBom.reduce((sum, l) => sum + lineTotalW(l), 0)).toBe(dcMetrics.typicalW);
+
+    const dcCsv = bomToCsv(dcBom);
+    expect(dcCsv).toContain('Floor PDU 500kW (1.5kW Loss),PDU (room-level),');
+    expect(dcCsv).not.toContain(',dc-pdu,');
+    expect(dcCsv).not.toContain(',cdu,');
+    expect(dcCsv).not.toContain(',chiller,');
+
+    const skuLayout: DcLayout = {
+      ...floorLayout,
+      bomItems: {
+        [floorPdu.id]: floorPduVendorSku.id,
+        [inRackCdu.id]: cduVendorSku.id,
+      },
+    };
+    const skuGroups = buildDcBomGroups(lib, designs, skuLayout);
+    expect(skuGroups.dc.facilities.map((l) => [l.key, l.vendorModel, l.unitW])).toEqual([
+      [`dcfloor:${floorPdu.id}`, 'PowerCo FPDU-500-HE', 1100],
+      [`dcfloor:${inRackCdu.id}`, 'CoolCorp CDU-70-PRO', 1500],
+      [`dcfloor:${inRowChiller.id}`, `Generic ${inRowChiller.name}`, 1300],
+    ]);
+    const skuBom = buildDcBom(lib, designs, skuLayout);
+    expect(skuBom.reduce((sum, l) => sum + lineTotalW(l), 0)).toBe(computeDcMetrics(lib, designs, skuLayout).typicalW);
   });
 });
