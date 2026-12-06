@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { device, library, portGroup, rackDesign, rackFrame } from '../../test/builders';
-import { applicableCables, endpointLeg, pickDefaultCable, placementConnectors, planAssignments, planCable, splitSelection } from './cable-assign';
+import {
+  applicableCables,
+  endFits,
+  endpointLeg,
+  pickDefaultCable,
+  placementConnectors,
+  planAssignments,
+  planCable,
+  splitSelection,
+} from './cable-assign';
 import { designIssues } from './issues';
 import { newPlacement } from './placement';
 import type { CableEndpoint, RackDesign } from './types';
@@ -506,6 +515,87 @@ describe('in-rack cable assignment', () => {
       cables: [{ id: 'c', from: [a[0]!], to: [b[0]!], route: 'left' as const, mediaId: 'lc-smf', quantity: 1 }],
     };
     expect(planAssignments(lib, used, a.slice(0, 1), b.slice(0, 1), 'lc-smf', 'left').error).toMatch(/already connected/);
+  });
+
+  it('ignores stale gender on duplex LC cables in endFits and accepts MTP-12F cables on MPO-12 transceivers', () => {
+    const staleLcCable = {
+      schema: 'dc-lab/cable@1' as const,
+      id: 'lc-with-hidden-gender',
+      name: 'LC SMF',
+      type: 'fiber-sm' as const,
+      mapping: 'straight' as const,
+      color: '#38bdf8',
+      ends: {
+        a: { count: 1, connector: 'LC', gender: 'female' as const },
+        b: { count: 1, connector: 'LC', gender: 'female' as const },
+      },
+    };
+    expect(
+      endFits(staleLcCable, 'a', {
+        connector: 'LC',
+        cableGender: 'male',
+        portGbps: 400,
+        reach: 'FR4',
+        mode: '1x400G',
+        label: 'LC',
+      }),
+    ).toBe(true);
+
+    const mtpCable = {
+      schema: 'dc-lab/cable@1' as const,
+      id: 'mtp12-smf',
+      name: 'MTP-12F SMF patch',
+      type: 'fiber-sm' as const,
+      fiberCount: 12,
+      mapping: 'straight' as const,
+      polarity: 'B' as const,
+      color: '#38bdf8',
+      ends: {
+        a: { count: 1, connector: 'MTP-12', gender: 'female' as const },
+        b: { count: 1, connector: 'MTP-12', gender: 'female' as const },
+      },
+    };
+    const sw = device({
+      id: 'sw-osfp-mtp',
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8, heatSink: 'IHS' })],
+    });
+    const mtpLib = library({ devices: [sw], cableMedia: [mtpCable] });
+    const dr8Optic = mtpLib.optics
+      .items()
+      .find(
+        (o) =>
+          (o.packaging ?? 'module') === 'module' &&
+          /^MPO-12$/i.test(o.fiberConnector) &&
+          o.formFactor === 'OSFP' &&
+          o.speedGbps === 800,
+      )!;
+    const design = rackDesign({
+      id: 'd-mtp',
+      templateId: 'network-42ru-600',
+      placements: [
+        {
+          id: 'sw1',
+          deviceId: sw.id,
+          label: 'SW1',
+          mount: { kind: 'rack', position: 10, face: 'front' },
+          portSettings: {},
+          groupSettings: { osfp: { mode: '1x800G', reach: dr8Optic.reach, opticId: dr8Optic.id } },
+        },
+        {
+          id: 'sw2',
+          deviceId: sw.id,
+          label: 'SW2',
+          mount: { kind: 'rack', position: 14, face: 'front' },
+          portSettings: {},
+          groupSettings: { osfp: { mode: '1x800G', reach: dr8Optic.reach, opticId: dr8Optic.id } },
+        },
+      ],
+    });
+    expect(
+      applicableCables(mtpLib, design, [{ placementId: 'sw1', portRef: 'osfp/2' }], [{ placementId: 'sw2', portRef: 'osfp/2' }]).some(
+        (c) => c.id === mtpCable.id,
+      ),
+    ).toBe(true);
   });
 
   it('splits multi-device selections across grouped, reversed, interleaved, homogeneous, PDU, and server-first breakout orders', () => {

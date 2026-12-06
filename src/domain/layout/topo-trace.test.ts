@@ -2126,6 +2126,70 @@ describe('multi-thousand-rack tracing scale', () => {
     const drawingAfterUnmark = traceDrawing(lib, designs, crossHall, savedCrossTrace, new Set(), false);
     expect(drawingAfterUnmark.nodes.some((n) => n.assignmentId === t0Racks[1]!.id)).toBe(false);
   }, 15_000);
+
+  it('traces a 4x OSFP DAC carrying stale shuffle mapping 1:1 instead of all-to-all', () => {
+    const sw = device({
+      id: 'sw-osfp-dac',
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 8, speedGbps: 800, lanes: 8 })],
+    });
+    const staleDac = {
+      schema: 'dc-lab/cable@1' as const,
+      id: 'dac-stale-shuffle',
+      name: '800G 4x OSFP DAC',
+      type: 'copper-dac' as const,
+      speedGbps: 3200,
+      mapping: 'shuffle' as const,
+      color: '#38bdf8',
+      ends: {
+        a: { count: 4, connector: 'OSFP' },
+        b: { count: 4, connector: 'OSFP' },
+      },
+    };
+    const design: RackDesign = {
+      ...rackDesign({ id: 'd1', name: 'Switch Rack', templateId: 'network-42ru-600' }),
+      placements: [
+        {
+          id: 'sw1',
+          deviceId: sw.id,
+          label: 'SW1',
+          mount: { kind: 'rack', position: 10, face: 'front' },
+          portSettings: {},
+          groupSettings: { osfp: { mode: '1x800G', reach: 'DAC' } },
+        },
+        {
+          id: 'sw2',
+          deviceId: sw.id,
+          label: 'SW2',
+          mount: { kind: 'rack', position: 14, face: 'front' },
+          portSettings: {},
+          groupSettings: { osfp: { mode: '1x800G', reach: 'DAC' } },
+        },
+      ],
+      cables: [
+        {
+          id: 'run-1',
+          mediaId: staleDac.id,
+          route: 'left',
+          quantity: 1,
+          from: [1, 2, 3, 4].map((i) => ({ placementId: 'sw1', portRef: `osfp/${i}` })),
+          to: [1, 2, 3, 4].map((i) => ({ placementId: 'sw2', portRef: `osfp/${i}` })),
+        },
+      ],
+    };
+    const layout: DcLayout = {
+      ...newLayout('l1', 'Hall'),
+      assignments: [{ id: 'r1', rowId: 'row-1', startTile: 0, designId: 'd1', label: 'R1' }],
+    };
+    const lib = library({ devices: [sw], cableMedia: [staleDac], rackDesigns: [design], layouts: [layout] });
+    const trace = traceTopology(lib, (id) => (id === 'd1' ? design : undefined), layout, {
+      assignmentId: 'r1',
+      ports: [{ placementId: 'sw1', portRef: 'osfp/1' }],
+    });
+    expect(trace.links).toHaveLength(4);
+    const touchingPort1 = trace.links.filter((l) => l.a === 'r1#sw1#osfp/1' || l.b === 'r1#sw1#osfp/1');
+    expect(touchingPort1).toHaveLength(1);
+    expect(touchingPort1[0]).toMatchObject({ a: 'r1#sw1#osfp/1', b: 'r1#sw2#osfp/1' });
+  });
 });
 
 describe('topo-trace core graph traversal, collapsing, pass-through bypass, and reconciliation', () => {

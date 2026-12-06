@@ -61,4 +61,23 @@ describe('portLegs', () => {
     const resolved = resolvePort(lib, sw, 'osfp/1', { id: 'p', name: 'P', groupDefaults: { osfp: { reach: '' } }, overrides: {} })!;
     expect(portLegs(resolved.group, resolved).map((l) => l.connector)).toEqual(['OSFP']);
   });
+
+  it('exposes two indexed legs on a fiber port with two stacked MMC-16 connectors', () => {
+    const g = portGroup({
+      id: 'fm1',
+      label: 'M1',
+      formFactor: 'MMC-16',
+      count: 10,
+      speedGbps: 0,
+      lanes: 32,
+      rows: 3,
+      cableGender: 'male',
+      connectorsPerPort: 2,
+      connectorLayout: 'stacked',
+    });
+    expect(portLegs(g, { mode: '' } as never).map((l) => [l.index, l.label])).toEqual([
+      [1, 'MMC-16M'],
+      [2, 'MMC-16M'],
+    ]);
+  });
 });

@@ -12,6 +12,7 @@ import { computeRackMetrics } from '../domain/design/metrics';
 import { newPlacement } from '../domain/design/placement';
 import type { RackDesign } from '../domain/design/types';
 import { newPortGroup, newProfile } from '../domain/device/factory';
+import { DEVICE_TEMPLATES } from '../domain/device/templates';
 import { slugify, uniqueId } from '../domain/ids';
 import { genericVariantId, type ItemVariant } from '../domain/items/types';
 import {
@@ -28,6 +29,7 @@ import { buildDcBom, computeDcMetrics } from '../domain/layout/metrics';
 import { traceTopology } from '../domain/layout/topo-trace';
 import type { DcLayout } from '../domain/layout/types';
 import { isActiveCable } from '../domain/optics/cable-types';
+import { newCable, newOptic } from '../domain/optics/factory';
 import type { CableMedia, OpticDefinition } from '../domain/optics/types';
 import { newPropertyDef } from '../domain/properties/properties';
 import { newRack } from '../domain/rack/types';
@@ -39,6 +41,7 @@ import { computeCablingLayout } from '../features/designer/cabling-view';
 import { device, library, portGroup, project, rackDesign, rackFrame } from '../test/builders';
 import { createProjectSlice, type ProjectSlice } from './project-slice';
 import { useAppStore } from './store';
+import { createUiSlice, type UiSlice } from './ui-slice';
 
 function storeLibrary() {
   return library(useAppStore.getState().project);
@@ -1126,5 +1129,175 @@ describe('projectSlice reconciliation and cleanup', () => {
     p = store.getState().project;
     expect(p.variants.every((v) => Object.keys(v.properties ?? {}).length === 0)).toBe(true);
     expect(p.builtinProperties).toEqual({});
+  });
+});
+
+describe('deleted optic/cable profile cleanup and store-level undo groups', () => {
+  it('scrubs deleted opticId and cableId from device BreakoutProfiles on delete and setProject so recreated IDs never hijack ports', () => {
+    const useStore = create<ProjectSlice>()((...a) => createProjectSlice(...a));
+    const currentLib = () => library(useStore.getState().project);
+
+    const firstOpticId = uniqueId(slugify('new-optic'), currentLib().optics.ids());
+    expect(firstOpticId).toBe('new-optic');
+    useStore.getState().upsert('optics', {
+      ...newOptic(firstOpticId, 'module'),
+      name: 'Acme 800G OSFP DR8',
+      heatSink: 'IHS',
+      powerW: 25,
+    });
+
+    const firstCableId = uniqueId(slugify('new-cable'), currentLib().cableMedia.ids());
+    expect(firstCableId).toBe('new-cable');
+    useStore.getState().upsert('cableMedia', { ...newCable(firstCableId), name: 'Acme Patch Cord' });
+
+    const osfpSw = device({
+      id: 'sw-osfp-64',
+      ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 64, speedGbps: 800, lanes: 8, heatSink: 'IHS' })],
+      defaultProfileId: 'default',
+      breakoutProfiles: [
+        {
+          id: 'default',
+          name: 'Default',
+          groupDefaults: { osfp: { reach: 'DR8', opticId: firstOpticId } },
+          overrides: {
+            'osfp/1': { opticId: firstOpticId },
+            'osfp/2': { reach: '', opticId: '' },
+          },
+        },
+      ],
+    });
+    useStore.getState().upsert('devices', osfpSw);
+
+    const customSw = DEVICE_TEMPLATES.find((t) => t.id === 'switch')!.build('custom-sw');
+    customSw.breakoutProfiles = [
+      {
+        id: 'default',
+        name: 'Default',
+        groupDefaults: { data: { reach: 'DR8', opticId: firstOpticId } },
+        overrides: { 'data/1': { opticId: firstOpticId } },
+      },
+    ];
+    useStore.getState().upsert('devices', customSw);
+
+    const placedSw = newPlacement('p1', osfpSw.id, 'SW1', { kind: 'rack', position: 1, face: 'front' });
+    placedSw.portSettings = { 'osfp/3': { cableId: firstCableId } };
+    placedSw.groupSettings = { osfp: { cableId: firstCableId } };
+    useStore.getState().upsert(
+      'rackDesigns',
+      rackDesign({ id: 'switch-rack', name: 'Switch Rack', templateId: 'network-42ru-600', placements: [placedSw] }),
+    );
+
+    expect(
+      buildRackBom(currentLib(), useStore.getState().project.rackDesigns[0]!).find((l) => l.itemTypeId === firstOpticId)
+        ?.qty,
+    ).toBe(63);
+
+    useStore.getState().remove('optics', firstOpticId);
+    useStore.getState().remove('cableMedia', firstCableId);
+
+    const afterDelete = useStore.getState().project;
+    const swBp = afterDelete.devices.find((d) => d.id === osfpSw.id)!.breakoutProfiles[0]!;
+    expect(swBp.groupDefaults.osfp).toEqual({ reach: 'DR8' });
+    expect('opticId' in swBp.groupDefaults.osfp!).toBe(false);
+    expect(swBp.overrides['osfp/1']).toBeUndefined();
+    expect(swBp.overrides['osfp/2']).toEqual({ reach: '', opticId: '' });
+
+    const customBp = afterDelete.devices.find((d) => d.id === 'custom-sw')!.breakoutProfiles[0]!;
+    expect(customBp.groupDefaults.data).toEqual({ reach: 'DR8' });
+    expect(customBp.overrides['data/1']).toBeUndefined();
+    expect(afterDelete.rackDesigns[0]!.placements[0]!.portSettings).toEqual({});
+    expect(afterDelete.rackDesigns[0]!.placements[0]!.groupSettings).toEqual({});
+
+    const recycledOpticId = uniqueId(slugify('new-optic'), currentLib().optics.ids());
+    expect(recycledOpticId).toBe('new-optic');
+    useStore.getState().upsert('optics', {
+      ...newOptic(recycledOpticId, 'module'),
+      name: 'Acme Experimental Optic',
+      heatSink: 'IHS',
+      powerW: 15,
+    });
+
+    const finalBom = buildRackBom(currentLib(), useStore.getState().project.rackDesigns[0]!);
+    expect(finalBom.find((l) => l.itemTypeId === recycledOpticId)).toBeUndefined();
+    expect(finalBom.find((l) => l.itemTypeId === 'osfp-800g-dr8-ihs')?.qty).toBe(63);
+
+    useStore.getState().setProject(
+      project({
+        name: 'Dirty',
+        devices: [
+          device({
+            id: 'sw-dirty',
+            ports: [portGroup({ id: 'osfp', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8, heatSink: 'IHS' })],
+            defaultProfileId: 'default',
+            breakoutProfiles: [
+              {
+                id: 'default',
+                name: 'Default',
+                groupDefaults: { osfp: { reach: 'DR8', opticId: 'new-optic' } },
+                overrides: { 'osfp/1': { opticId: 'new-optic' } },
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    const healedBp = useStore.getState().project.devices[0]!.breakoutProfiles[0]!;
+    expect(healedBp.groupDefaults.osfp).toEqual({ reach: 'DR8' });
+    expect(healedBp.overrides).toEqual({});
+  });
+
+  it('supports isolated store-level undo groups without affecting ungrouped direct mutations', () => {
+    const useTestStore = create<ProjectSlice & UiSlice>()((...a) => ({
+      ...createProjectSlice(...a),
+      ...createUiSlice(...a),
+    }));
+    const sw = device({ id: 'sw-1', name: 'Switch A', power: { typicalW: 300, maxW: 500 } });
+    useTestStore.getState().setProject(project({ name: 'P', devices: [sw] }));
+
+    useTestStore.getState().renameProject('P1');
+    useTestStore.getState().renameProject('P2');
+    expect(useTestStore.getState().past).toHaveLength(2);
+    useTestStore.getState().undo();
+    expect(useTestStore.getState().project.name).toBe('P1');
+    useTestStore.getState().undo();
+    expect(useTestStore.getState().project.name).toBe('P');
+
+    useTestStore.getState().beginUndoGroup('field-1');
+    useTestStore.getState().upsert('devices', { ...sw, power: { typicalW: 4, maxW: 500 } });
+    useTestStore.getState().upsert('devices', { ...sw, power: { typicalW: 45, maxW: 500 } });
+    useTestStore.getState().upsert('devices', { ...sw, power: { typicalW: 450, maxW: 500 } });
+    useTestStore.getState().endUndoGroup();
+    expect(useTestStore.getState().past).toHaveLength(1);
+    expect(useTestStore.getState().project.devices[0]!.power.typicalW).toBe(450);
+
+    useTestStore.getState().undo();
+    expect(useTestStore.getState().project.devices[0]!.power.typicalW).toBe(300);
+    useTestStore.getState().redo();
+    expect(useTestStore.getState().project.devices[0]!.power.typicalW).toBe(450);
+
+    useTestStore.getState().beginUndoGroup('field-2');
+    useTestStore.getState().upsert('devices', { ...sw, power: { typicalW: 500, maxW: 500 } });
+    useTestStore.getState().remove('devices', sw.id);
+    expect(useTestStore.getState().past).toHaveLength(3);
+    useTestStore.getState().undo();
+    expect(useTestStore.getState().project.devices[0]!.power.typicalW).toBe(500);
+    useTestStore.getState().undo();
+    expect(useTestStore.getState().project.devices[0]!.power.typicalW).toBe(450);
+
+    useTestStore.getState().beginUndoGroup('field-net-zero');
+    useTestStore.getState().upsert('devices', { ...sw, power: { typicalW: 4, maxW: 500 } });
+    useTestStore.getState().upsert('devices', { ...sw, power: { typicalW: 450, maxW: 500 } });
+    useTestStore.getState().remove('devices', sw.id);
+    expect(useTestStore.getState().past).toHaveLength(2);
+    useTestStore.getState().undo();
+    expect(useTestStore.getState().project.devices[0]!.power.typicalW).toBe(450);
+    expect(useTestStore.getState().past).toHaveLength(1);
+
+    useTestStore.getState().beginUndoGroup('field-net-zero-undo');
+    useTestStore.getState().upsert('devices', { ...sw, power: { typicalW: 4, maxW: 500 } });
+    useTestStore.getState().upsert('devices', { ...sw, power: { typicalW: 450, maxW: 500 } });
+    useTestStore.getState().undo();
+    expect(useTestStore.getState().project.devices[0]!.power.typicalW).toBe(300);
+    expect(useTestStore.getState().past).toHaveLength(0);
   });
 });

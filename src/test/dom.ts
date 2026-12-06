@@ -23,6 +23,7 @@ export interface FakeDomEvent {
   bubbles: boolean;
   cancelable: boolean;
   defaultPrevented: boolean;
+  returnValue?: string;
   button: number;
   buttons: number;
   detail: number;
@@ -116,6 +117,14 @@ export class FakeNode {
 
   get parentElement(): FakeElement | null {
     return this.parentNode instanceof FakeElement ? this.parentNode : null;
+  }
+
+  get isConnected(): boolean {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias -- walks ancestor chain to document root
+    for (let cur: FakeNode | null = this; cur; cur = cur.parentNode) {
+      if (cur === this.ownerDocument) return true;
+    }
+    return false;
   }
 
   get firstChild(): FakeNode | null {
@@ -331,6 +340,9 @@ export class FakeElement extends FakeNode {
   href = '';
   download = '';
   type = '';
+  accept = '';
+  webkitdirectory = false;
+  files: File[] | null = null;
   clientHeight = 800;
   scrollTop = 0;
   scrollLeft = 0;
@@ -483,6 +495,8 @@ export class FakeElement extends FakeNode {
       this.placeholder = str;
     } else if (name === 'hidden') {
       this._hidden = true;
+    } else if (name === 'webkitdirectory') {
+      this.webkitdirectory = true;
     } else if (name === 'contenteditable') {
       this.isContentEditable = str === 'true' || str === '';
     }
@@ -666,7 +680,14 @@ export class FakeElement extends FakeNode {
   }
 
   focus(): void {
-    this.ownerDocument.activeElement = this;
+    const prev = this.ownerDocument.activeElement;
+    if (prev && prev !== this) {
+      this.ownerDocument.activeElement = this;
+      prev.dispatch('blur', { bubbles: false });
+      prev.dispatch('focusout', { bubbles: true });
+    } else {
+      this.ownerDocument.activeElement = this;
+    }
     this.dispatch('focus', { bubbles: false });
     this.dispatch('focusin', { bubbles: true });
   }
@@ -678,6 +699,7 @@ export class FakeElement extends FakeNode {
   }
 
   click(): void {
+    this.ownerDocument.onInputClick?.(this);
     this.dispatch('click', { bubbles: true });
   }
 
@@ -785,9 +807,10 @@ export class FakeDocument extends FakeNode {
   oninput: null = null;
   onchange: null = null;
   ontoggle: null = null;
+  onInputClick?: (el: FakeElement) => void;
   pointerCaptures = new Map<number, FakeElement>();
   defaultView: Record<string, unknown> & {
-    dispatch(type: string, init?: DispatchInit): void;
+    dispatch(type: string, init?: DispatchInit): FakeDomEvent;
   };
   private windowListeners = new Map<string, ListenerEntry[]>();
 
@@ -855,6 +878,7 @@ export class FakeDocument extends FakeNode {
           stopPropagation() {},
         };
         this.dispatchWindowEvent(type, ev, false);
+        return ev;
       },
       confirm: () => true,
       alert: () => {},
@@ -992,6 +1016,7 @@ const GLOBAL_KEYS = [
   'window',
   'document',
   'localStorage',
+  'indexedDB',
   'confirm',
   'alert',
   'HTMLElement',

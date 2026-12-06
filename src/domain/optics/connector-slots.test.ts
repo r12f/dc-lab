@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { connectorSlots } from '../optics/connector-slots';
+import { connectorSlots } from './connector-slots';
 
-describe('connector slots', () => {
-  it('short ends show every connector', () => {
+describe('connectorSlots', () => {
+  it('shows every connector on short ends up to 8 connectors', () => {
     expect(connectorSlots(4)).toEqual([0, 1, 2, 3]);
     expect(connectorSlots(8)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
   });
-  it('long ends elide the middle, keeping first and last', () => {
-    // 160F MPO-8 trunk = 20 connectors: A1-A4, 13 more, A18-A20.
+
+  it('elides the middle on long ends while keeping first 4 and last 3 connectors', () => {
     expect(connectorSlots(20)).toEqual([0, 1, 2, 3, { gap: 13 }, 17, 18, 19]);
     expect(connectorSlots(9)).toEqual([0, 1, 2, 3, { gap: 2 }, 6, 7, 8]);
   });
