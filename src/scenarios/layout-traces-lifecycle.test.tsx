@@ -11,11 +11,12 @@ import { projectFiles } from '../io/gateway';
 import { useTraces } from '../state/traces';
 import { device, portGroup, project, rackDesign } from '../test/builders';
 import type { FakeElement } from '../test/dom';
-import { click, clickButton, renderModule } from '../test/ui';
+import { cleanup, click, clickButton, renderModule } from '../test/ui';
 
 const origGatewayOpenFile = projectFiles.openFile;
 
 afterEach(() => {
+  cleanup();
   projectFiles.openFile = origGatewayOpenFile;
   useTraces.getState().clear();
   useTraces.getState().setHidePass(false);

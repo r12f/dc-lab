@@ -5,9 +5,10 @@ import { FolderProblemsDialog, SaveConflictDialog } from '../app/project-folder-
 import { useMaximize } from '../state/maximize';
 import { device, portGroup, project } from '../test/builders';
 import type { FakeElement } from '../test/dom';
-import { renderModule, setInputValue } from '../test/ui';
+import { cleanup, renderModule, setInputValue } from '../test/ui';
 
 afterEach(() => {
+  cleanup();
   useMaximize.getState().setMaximized(false);
 });
 

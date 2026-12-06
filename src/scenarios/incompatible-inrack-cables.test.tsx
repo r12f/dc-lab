@@ -23,9 +23,10 @@ import { TraceView } from '../features/layout/trace-view';
 import { useAppStore } from '../state/store';
 import { useTraces } from '../state/traces';
 import { device, library, portGroup, project, rackDesign } from '../test/builders';
-import { clickButton, render } from '../test/ui';
+import { cleanup, clickButton, render } from '../test/ui';
 
 afterEach(() => {
+  cleanup();
   useTraces.getState().clear();
 });
 

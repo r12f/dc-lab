@@ -6,7 +6,7 @@ import { setCanWriteBackOverride } from '../io/gateway';
 import { useMaximize } from '../state/maximize';
 import { project } from '../test/builders';
 import type { FakeDocument, FakeDomEvent, FakeElement } from '../test/dom';
-import { renderModule } from '../test/ui';
+import { cleanup, renderModule } from '../test/ui';
 
 function notFoundError(message: string): Error {
   const err = new Error(message);
@@ -361,6 +361,7 @@ async function withMountedApp(run: (env: Awaited<ReturnType<typeof mountAppWithF
 }
 
 afterEach(() => {
+  cleanup();
   setCanWriteBackOverride(undefined);
   useMaximize.getState().setMaximized(false);
   vi.restoreAllMocks();

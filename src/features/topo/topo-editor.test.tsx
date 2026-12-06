@@ -8,7 +8,7 @@ import { SAMPLE_TOPOLOGY } from '../../domain/topo/sample';
 import { parseVirtual } from '../../domain/topo/virtual';
 import { device, library, portGroup, rackDesign, rackFrame } from '../../test/builders';
 import { installFakeDom, type FakeElement } from '../../test/dom';
-import { render } from '../../test/ui';
+import { drainReactScheduler, render } from '../../test/ui';
 import { TopoEditor } from './topo-editor';
 
 function typeCharsAtCaret(textarea: FakeElement, chars: string): void {
@@ -191,7 +191,7 @@ describe('TopoEditor gutter scroll sync', () => {
       act(() => {
         root.unmount();
       });
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      await drainReactScheduler();
     } finally {
       dom.restore();
     }

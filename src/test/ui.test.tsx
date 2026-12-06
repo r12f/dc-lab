@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { describe, expect, it } from 'vitest';
+import { useEffect, useState } from 'react';
+import { afterEach, describe, expect, it } from 'vitest';
+import { create } from 'zustand';
 import { emptyProject } from '../domain/project/types';
 import {
   clickButton,
@@ -111,5 +112,57 @@ describe('UI test kit helpers', () => {
     const buttons = findElements(tree, (el) => el.type === 'button');
     expect(buttons).toHaveLength(1);
     expect(buttons[0]!.props.children).toBe('Go');
+  });
+});
+
+describe('UI test kit React scheduler teardown', () => {
+  const useCounter = create<{ count: number; inc(): void; reset(): void }>((set) => ({
+    count: 0,
+    inc: () => set((s) => ({ count: s.count + 1 })),
+    reset: () => set({ count: 0 }),
+  }));
+
+  function SubscribedCounter() {
+    const count = useCounter((s) => s.count);
+    useEffect(() => () => {}, [count]);
+    return <span className="count">{count}</span>;
+  }
+
+  let runRaceResetInAfterEach = false;
+
+  afterEach(async () => {
+    if (!runRaceResetInAfterEach) return;
+    runRaceResetInAfterEach = false;
+    const scheduleImmediate = (globalThis as unknown as { setImmediate?: (cb: () => void) => unknown }).setImmediate;
+    if (scheduleImmediate) {
+      await new Promise<void>((resolve) => {
+        scheduleImmediate(() => resolve());
+        scheduleImmediate(() => {
+          const until = performance.now() + 3;
+          let now = performance.now();
+          while (now < until) {
+            now = performance.now();
+          }
+        });
+      });
+    }
+    useCounter.getState().inc();
+  });
+
+  it('drains React scheduler setImmediate callbacks before restoring DOM globals when afterEach updates a mounted store', async () => {
+    useCounter.getState().reset();
+    runRaceResetInAfterEach = true;
+    const view = await render(<SubscribedCounter />);
+    expect(view.container.textContent).toBe('0');
+  });
+
+  it('keeps DOM globals alive until afterEach drains React scheduler after an explicit synchronous view.unmount()', async () => {
+    expect((globalThis as Record<string, unknown>).window).toBeUndefined();
+    useCounter.getState().reset();
+    const view = await render(<SubscribedCounter />);
+    useCounter.getState().inc();
+    await Promise.resolve();
+    view.unmount();
+    expect(view.container.textContent).toBe('');
   });
 });

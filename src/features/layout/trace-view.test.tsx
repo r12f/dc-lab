@@ -29,7 +29,7 @@ import type { Library } from '../../domain/library/library';
 import { useTraces } from '../../state/traces';
 import { device, library, portGroup, project, rackDesign, rackFrame } from '../../test/builders';
 import type { FakeElement } from '../../test/dom';
-import { click, clickButton, renderModule } from '../../test/ui';
+import { cleanup, click, clickButton, renderModule } from '../../test/ui';
 import { planPointToClient } from './plan-point';
 import { TraceView } from './trace-view';
 
@@ -50,6 +50,7 @@ interface BadgeBox {
 }
 
 afterEach(() => {
+  cleanup();
   useTraces.getState().clear();
   useTraces.getState().setHidePass(false);
   vi.restoreAllMocks();
