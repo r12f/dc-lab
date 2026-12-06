@@ -7,6 +7,7 @@ import {
   addFloatingTray,
   addRowAfter,
   addTrayOver,
+  canAddTray,
   insertAnchor,
 } from './insert';
 import type { DcLayout } from './types';
@@ -86,6 +87,19 @@ describe('insert layout elements relative to selection', () => {
     const addedTray = added.layout.colos[0]!.trays.find((t) => t.id === added.id)!;
     expect(addedTray.y).toBe(15700);
     expect(floorWarnings(added.layout)).toEqual([]);
+  });
+
+  it('supports adding an aisle tray onto a cross-aisle-only layout via addTrayOver and canAddTray', () => {
+    const crossOnly = withColo(newLayout('l-cross', 'Cross Only'), {
+      rows: [newRow('r1', 'Row 1'), newRow('r2', 'Row 2')],
+      aisles: [newCrossAisle('c1')],
+      sequence: ['r1', 'c1', 'r2'],
+    });
+    expect(canAddTray(crossOnly)).toBe(true);
+    const added = addTrayOver(crossOnly);
+    expect(added.id).toBeDefined();
+    expect(added.layout.colos[0]!.trays).toHaveLength(1);
+    expect(added.layout.colos[0]!.trays[0]!.overId).toBe('c1');
   });
 
   it('places facilities next to the selected facility and assigns sequential default names by kind', () => {
