@@ -21,10 +21,18 @@ export function facilityDevice(lib: Library, f: Facility): DeviceDefinition | un
   return d && cats.includes(d.category) ? d : undefined;
 }
 
-/** Normalizes a facility for its `kind`: clears incompatible `deviceId` and inapplicable `rowIds` / `aisleIds`. */
+/** Warning when a PDU or cooling facility references a `deviceId` absent from `lib.devices`. */
+export function facilityUnknownDeviceWarning(lib: Library, f: Facility, prefix?: string): string | undefined {
+  if (!f.deviceId || !FACILITY_ITEM_CATEGORIES[f.kind]) return undefined;
+  if (lib.devices.get(f.deviceId)) return undefined;
+  return `${prefix ?? f.name}: unknown device "${f.deviceId}"`;
+}
+
+/** Normalizes a facility for its `kind`: clears incompatible `deviceId` and inapplicable `rowIds` / `aisleIds`, preserving unknown `deviceId` references. */
 export function normalizeFacilityForKind(lib: Library | undefined, f: Facility): Facility {
   const cats = FACILITY_ITEM_CATEGORIES[f.kind];
-  const validDevice = f.deviceId ? (!cats ? false : lib ? !!facilityDevice(lib, f) : true) : true;
+  const dev = f.deviceId && lib ? lib.devices.get(f.deviceId) : undefined;
+  const validDevice = f.deviceId ? (!cats ? false : !dev || cats.includes(dev.category)) : true;
   const nextDeviceId = validDevice ? f.deviceId : undefined;
   const nextRowIds = f.kind === 'pdu' ? f.rowIds : undefined;
   const nextAisleIds = f.kind === 'cooling' ? f.aisleIds : undefined;
@@ -151,9 +159,11 @@ export function computeFacilityLoads(lib: Library, rawDesigns: DesignLookup, l: 
         const loadKw = shares.reduce((n, s) => n + s.kw, 0);
         const capacityKw = facilityCapacityKw(lib, f);
         facility.set(f.id, { loadKw, capacityKw, shares });
+        const prefix = multiColo ? `${c.name.trim() || c.id} · ${f.name}` : f.name;
+        const unknownWarning = facilityUnknownDeviceWarning(lib, f, prefix);
+        if (unknownWarning) warnings.push(unknownWarning);
         const what = kind === 'pdu' ? 'feeds' : 'cools';
         if (capacityKw !== undefined && loadKw > capacityKw + 1e-9) {
-          const prefix = multiColo ? `${c.name.trim() || c.id} · ${f.name}` : f.name;
           warnings.push(`${prefix}: ${what} ${loadKw.toFixed(1)} kW but max is ${capacityKw} kW`);
         }
       }
