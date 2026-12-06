@@ -2,6 +2,7 @@ import { coloOfBand, findColo, isDcLayout, type Aisle, type CableTray, type Colo
 import { newColo } from '../../domain/layout/factory';
 import type { LayoutEditor } from './use-layout-editor';
 import type { Library } from '../../domain/library/library';
+import { categoryPickerLabel } from '../../domain/device/categories';
 import { FACILITY_ITEM_CATEGORIES, facilityCapacityKw, facilityUnknownDeviceWarning } from '../../domain/layout/facility-load';
 import { BatchNumber, BatchSelect, BatchText, common, isMixed } from './batch-fields';
 
@@ -174,6 +175,11 @@ export function FacilityForm({ lib, facilities, colo: coloProp, layout, editor }
       {unknownWarnings.map((w, idx) => (
         <p key={`${idx}:${w}`} className="warn">{`⚠ ${w}`}</p>
       ))}
+      {cats && items.length === 0 && (
+        <p className="muted">
+          {`No matching devices yet. Create a device in Devices with Category set to ${cats.map(categoryPickerLabel).join(' or ')}.`}
+        </p>
+      )}
       {cats && <p className="muted">Max power empty = the item's capacity. Loads are computed from the linked rows / hot aisles.</p>}
     </>
   );
