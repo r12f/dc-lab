@@ -40,16 +40,24 @@ export function reachOrder(reach: string): number {
 /** Top-level sidebar folders: optic modules first, then cable types in this order. */
 const CABLE_TYPE_ORDER: CableType[] = ['copper-dac', 'aec', 'aoc', 'power', 'fiber-sm', 'fiber-mm', 'other'];
 
-/** Interface folder of a cable: its end connectors (gendered), `A<->B` when the ends differ. */
+/**
+ * Interface folder of a cable: direct-attach cables use connector family (`opticFamily`) prefixed with `Nx` when
+ * `count > 1`; other cables use gendered end connectors. Equal ends collapse to one name, else `A<->B`.
+ */
 export function cableInterface(c: CableMedia): string {
-  const [a, b] = [c.ends.a, c.ends.b].map((e) => genderedConnector(e.connector, e.gender));
+  const direct = isDirectAttach(c.type);
+  const [a, b] = [c.ends.a, c.ends.b].map((e) =>
+    direct
+      ? `${e.count > 1 ? `${e.count}x` : ''}${opticFamily(e.connector)}`
+      : genderedConnector(e.connector, e.gender),
+  );
   return a === b ? a : `${a}<->${b}`;
 }
 
 /**
  * Sidebar folder + order for a cable: one top-level folder per cable type (DAC, AEC, AOC, Power, SMF, MMF,
- * Other), then the interface (`OSFP`, `MMC-16F<->MPO-8F`, `C13<->C14`); direct-attach cables then split by
- * speed (low to high); fiber cables list directly under the interface, fewest connectors first.
+ * Other), then the interface (`OSFP`, `QSFP-DD<->2xQSFP`, `MMC-16F<->MPO-8F`, `C13<->C14`); direct-attach cables
+ * then split by speed (high to low, `Other` last); fiber cables list directly under the interface, fewest connectors first.
  */
 export function cableTreePlacement(c: CableMedia) {
   const i = CABLE_TYPE_ORDER.indexOf(c.type);
@@ -58,8 +66,8 @@ export function cableTreePlacement(c: CableMedia) {
   const pathOrder: (number | string)[] = [1 + (i < 0 ? CABLE_TYPE_ORDER.length : i), iface];
   if (isDirectAttach(c.type)) {
     pathOrder[1] = `${String(familyOrder(opticFamily(c.ends.a.connector))).padStart(3, '0')} ${iface}`;
-    path.push(c.speedGbps ? formatGbps(c.speedGbps) : 'Other');
-    pathOrder.push(c.speedGbps ?? 0);
+    path.push(c.speedGbps && c.speedGbps > 0 ? formatGbps(c.speedGbps) : 'Other');
+    pathOrder.push(c.speedGbps && c.speedGbps > 0 ? -c.speedGbps : 0);
   }
   const fiber = c.type === 'fiber-sm' || c.type === 'fiber-mm';
   return { path, pathOrder, order: fiber ? `${String(c.ends.a.count * 1000 + c.ends.b.count).padStart(7, '0')} ${c.name}` : c.name };
