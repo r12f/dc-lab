@@ -1510,3 +1510,57 @@ describe('DesignerModule Bottom unit deferred commit', () => {
     expect(view.getState().past).toHaveLength(1);
   });
 });
+
+describe('DesignerModule Cabling view toolbar docking', () => {
+  it('docks the Cabling view action bar and help line outside .canvas-scroll and .canvas-zoom so wide drawings cannot clip them', async () => {
+    const sw = device({
+      id: 'sw-800g',
+      name: '64x800G Switch',
+      category: 'switch',
+      height: { units: 2 },
+      ports: [portGroup({ id: 'p', label: 'Ports', formFactor: 'OSFP', count: 4, speedGbps: 800, lanes: 8 })],
+    });
+    const rack = rackFrame({ id: 'rk-48', units: 48 });
+    const d = rackDesign({
+      id: 'd-dock',
+      name: 'Spine Rack',
+      templateId: rack.id,
+      placements: [newPlacement('p-sw', sw.id, 'T1-1', { kind: 'rack', position: 1, face: 'front' })],
+    });
+    const view = await renderModule(<DesignerModule />, {
+      project: project({ devices: [sw], racks: [rack], rackDesigns: [d] }),
+      tab: 'designer',
+      selected: { designer: d.id },
+    });
+
+    const cablingBtn = view.container.queryAll(
+      (el) => el.tagName === 'BUTTON' && el.closest('.canvas-toolbar') !== null && el.textContent.trim() === 'Cabling',
+    )[0]!;
+    click(cablingBtn);
+
+    const frame = view.container.querySelector('.canvas-frame')!;
+    const scroll = frame.querySelector('.canvas-scroll')!;
+    const bar = frame.querySelector('.cabling-bar');
+    const help = frame.queryAll((el) => el.tagName === 'P' && el.textContent.includes('Press on a connector'))[0];
+    const svg = scroll.querySelector('svg');
+
+    expect(Boolean(bar)).toBe(true);
+    expect(Boolean(help)).toBe(true);
+    expect(Boolean(svg)).toBe(true);
+    expect(bar!.closest('.canvas-scroll') === null, 'expected .cabling-bar outside .canvas-scroll').toBe(true);
+    expect(bar!.closest('.canvas-zoom') === null, 'expected .cabling-bar outside .canvas-zoom').toBe(true);
+    expect(help!.closest('.canvas-scroll') === null, 'expected cabling help outside .canvas-scroll').toBe(true);
+    expect(help!.closest('.canvas-zoom') === null, 'expected cabling help outside .canvas-zoom').toBe(true);
+    expect(bar!.queryAll((el) => el.tagName === 'BUTTON').map((b) => b.textContent.trim())).toEqual([
+      'Assign',
+      'Mark cross-rack',
+      'Clear',
+    ]);
+
+    const elevationBtn = view.container.queryAll(
+      (el) => el.tagName === 'BUTTON' && el.closest('.canvas-toolbar') !== null && el.textContent.trim() === 'Elevation',
+    )[0]!;
+    click(elevationBtn);
+    expect(frame.querySelector('.cabling-bar') === null).toBe(true);
+  });
+});
