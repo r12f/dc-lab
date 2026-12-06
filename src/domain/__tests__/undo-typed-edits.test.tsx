@@ -857,7 +857,7 @@ describe('Undo coalesces typed inspector edits into one undo step per field edit
     });
     expect(useAppStore.getState().project.racks[0]!.widthMm).toBe(600);
 
-    // 4. Topo Builder YAML textarea: multi-character typing -> blur -> 1 Undo restores original YAML.
+    // 4. Topo Builder YAML textarea: inline name and count edits coalesce to one undo step each.
     act(() => {
       clickButton(env.container, (el) => el.textContent.trim() === 'Topo Builder', 'Topo Builder tab');
     });
@@ -873,14 +873,47 @@ describe('Undo coalesces typed inspector edits into one undo step per field edit
     const yamlArea = env.container.queryAll(
       (el) => el.tagName === 'TEXTAREA' && el.getAttribute('aria-label') === 'Topology source (YAML)',
     )[0]!;
+
+    // 4a. Append " X1" to "name: New topology" one character at a time, blur, then undo/redo.
+    expect(origYaml).toContain('name: New topology');
     act(() => {
       yamlArea.focus();
     });
-    typeCharacters(yamlArea, '\n# note', origYaml);
+    for (const suffix of [' ', ' X', ' X1']) {
+      typeIncremental(yamlArea, origYaml.replace('name: New topology', `name: New topology${suffix}`));
+    }
     act(() => {
       yamlArea.blur();
     });
-    expect(useAppStore.getState().project.topologies[0]!.source).toBe(`${origYaml}\n# note`);
+    const renamedYaml = origYaml.replace('name: New topology', 'name: New topology X1');
+    expect(useAppStore.getState().project.topologies[0]!.source).toBe(renamedYaml);
+    expect(useAppStore.getState().past).toHaveLength(pastBeforeYaml + 1);
+    act(() => {
+      env.win.dispatchKey('z', { ctrlKey: true });
+    });
+    expect(useAppStore.getState().project.topologies[0]!.source).toBe(origYaml);
+    act(() => {
+      env.win.dispatchKey('Z', { ctrlKey: true, shiftKey: true });
+    });
+    expect(useAppStore.getState().project.topologies[0]!.source).toBe(renamedYaml);
+    act(() => {
+      findVisibleUndoButton(env.container).dispatch('click');
+    });
+    expect(useAppStore.getState().project.topologies[0]!.source).toBe(origYaml);
+
+    // 4b. Replace "count: 64" with "count: 128" one digit at a time, blur, then undo in one step.
+    expect(origYaml).toContain('count: 64');
+    act(() => {
+      yamlArea.focus();
+    });
+    for (const digits of ['1', '12', '128']) {
+      typeIncremental(yamlArea, origYaml.replace('count: 64', `count: ${digits}`));
+    }
+    act(() => {
+      yamlArea.blur();
+    });
+    const resizedYaml = origYaml.replace('count: 64', 'count: 128');
+    expect(useAppStore.getState().project.topologies[0]!.source).toBe(resizedYaml);
     expect(useAppStore.getState().past).toHaveLength(pastBeforeYaml + 1);
     act(() => {
       env.win.dispatchKey('z', { ctrlKey: true });
