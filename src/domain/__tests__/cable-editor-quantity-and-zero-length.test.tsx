@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { cableIssues } from '../design/connectors';
@@ -21,7 +21,7 @@ const noopEditor = {} as DesignEditor;
 
 describe('Rack Designer CableEditor bound-port Quantity and manual Length m = 0 handling', () => {
   it('disallows Quantity > 1 on bound port runs in CableEditor and flags bound runs with quantity > 1 in cableIssues while allowing Port = any runs', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
     const design = newDesign('d1', 'New rack design', 'network-42ru-600');
     const sw1 = newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 10, face: 'front' });
     const sw2 = newPlacement('sw2', 'switch-64x800g-osfp', 'SW2', { kind: 'rack', position: 12, face: 'front' });
@@ -62,7 +62,7 @@ describe('Rack Designer CableEditor bound-port Quantity and manual Length m = 0 
   });
 
   it('requires Length m > 0, flags manual lengthM <= 0, and preserves wired cable BOM and active power via estimated length', () => {
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       variants: [
         {

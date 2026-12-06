@@ -1,9 +1,8 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { newCable } from '../optics/factory';
 import type { CableMedia } from '../optics/types';
 import { newDesign } from '../design/factory';
@@ -44,7 +43,7 @@ describe('Incompatible in-rack cables excluded from Rack/DC BOMs, active power, 
 
   it('excludes OSFP AEC in-rack runs switched to DR8 from designer.right.bom-metrics, layout.right.bom-metrics, CSV exports, and layout.right.trace-panel while preserving warnings', async () => {
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       cableMedia: [acmeAec],
     });
 
@@ -195,7 +194,7 @@ describe('Incompatible in-rack cables excluded from Rack/DC BOMs, active power, 
     const prevProject = useAppStore.getState().project;
     try {
       useAppStore.getState().setProject({
-        ...emptyProject(),
+        ...emptyProjectWithTestDevices(),
         cableMedia: [acmeAec],
         rackDesigns: [baseDesign],
         layouts: [layout],
@@ -425,7 +424,7 @@ describe('Incompatible in-rack cables excluded from Rack/DC BOMs, active power, 
     };
 
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       cableMedia: [acmeAec, aec400, maleMpo16Patch],
     });
 

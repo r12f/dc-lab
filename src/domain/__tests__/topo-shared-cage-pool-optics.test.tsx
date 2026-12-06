@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import type { ItemVariant } from '../items/types';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
@@ -82,7 +82,7 @@ describe('Topo Builder shared-cage breakout pools', () => {
     properties: {},
     specs: { typicalW: 15 },
   };
-  const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), variants: [dr4Sku, fr4Sku] });
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), variants: [dr4Sku, fr4Sku] });
 
   it('counts inherited shared-cage transceivers on an earlier pool and preserves them on a later pool when an earlier pool is incompatible or partially un-opted', () => {
     const stripedPodUnsetDown = `schema: dc-lab/topology@1

@@ -1,9 +1,8 @@
 import { act, useState } from 'react';
 import type { Root } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { buildLayoutDerived } from '../layout/derived';
 import { newFacility, newLayout, withColo } from '../layout/factory';
 import { buildDcBomGroups } from '../layout/metrics';
@@ -445,9 +444,9 @@ afterEach(async () => {
 });
 
 describe('DC Layout facility catalog item selector ((none) clearing & multi-selection mixed state)', () => {
-  const cduSidecar = SHIPPED_CATALOG.devices.find((d) => d.id === 'cdu-in-row-sidecar-110kw')!;
-  const inRowChiller = SHIPPED_CATALOG.devices.find((d) => d.id === 'chiller-in-row')!;
-  const floorPdu = SHIPPED_CATALOG.devices.find((d) => d.id === 'dc-pdu-floor')!;
+  const cduSidecar = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'cdu-in-row-sidecar-110kw')!;
+  const inRowChiller = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'chiller-in-row')!;
+  const floorPdu = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'dc-pdu-floor')!;
 
   it('clears Cooling item to (none) on single selection and shows mixed on multi-selection until cleared or unified', async () => {
     const { container } = installFakeDom();
@@ -461,7 +460,7 @@ describe('DC Layout facility catalog item selector ((none) clearing & multi-sele
     resetStoreFn = () => useAppStore.getState().setProject(initialProject);
 
     const layoutInit: DcLayout = newLayout('dc-1', 'New DC layout');
-    useAppStore.getState().setProject({ ...emptyProject(), layouts: [layoutInit] });
+    useAppStore.getState().setProject({ ...emptyProjectWithTestDevices(), layouts: [layoutInit] });
 
     let setSelExternal!: (sel: LayoutSelection | undefined) => void;
 
@@ -637,8 +636,8 @@ describe('DC Layout facility catalog item selector ((none) clearing & multi-sele
       facilities: [pdu1, pdu2],
     });
     useAppStore.getState().setProject({
-      ...emptyProject(),
-      devices: [ratedFloorPdu],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, ratedFloorPdu],
       layouts: [layoutInit],
     });
 

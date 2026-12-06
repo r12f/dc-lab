@@ -213,7 +213,6 @@ describe('Devices passive patch groups, port-override reconciliation, and Remove
       <BreakoutProfilesEditor
         lib={lib}
         device={expandedPatch}
-        readOnly={false}
         onChange={() => {}}
         onProfileChange={() => {}}
         selectedPorts={new Set(['mpo/1'])}
@@ -242,7 +241,6 @@ describe('Devices passive patch groups, port-override reconciliation, and Remove
       <BreakoutProfilesEditor
         lib={lib}
         device={cpoTpl}
-        readOnly={false}
         onChange={() => {}}
         onProfileChange={() => {}}
         selectedPorts={new Set()}
@@ -304,9 +302,7 @@ describe('Devices passive patch groups, port-override reconciliation, and Remove
             <DeviceInspector
               lib={lib}
               device={sw}
-              readOnly={false}
               onChange={save}
-              onDuplicate={() => {}}
               profileId={undefined}
               onProfileChange={() => {}}
               selectedPorts={selected}
@@ -387,7 +383,6 @@ describe('Devices passive patch groups, port-override reconciliation, and Remove
         <BreakoutProfilesEditor
           lib={lib}
           device={freshSw}
-          readOnly={false}
           onChange={() => {}}
           onProfileChange={() => {}}
           selectedPorts={new Set(['data/1', 'service/1'])}
@@ -407,7 +402,6 @@ describe('Devices passive patch groups, port-override reconciliation, and Remove
           <BreakoutProfilesEditor
             lib={lib}
             device={importedSw}
-            readOnly={false}
             onChange={(next) => {
               importedSw = next;
             }}

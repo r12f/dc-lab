@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import type { CableMedia } from '../optics/types';
 import type { ItemVariant } from '../items/types';
 import type { PropertyDef } from '../properties/types';
@@ -70,7 +70,7 @@ const skuPropDef: PropertyDef = {
   showInBom: true,
 };
 
-const lib = new Library(SHIPPED_CATALOG, {
+const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
   ...emptyProject(),
   cableMedia: [breakoutAec4x100, symShuffleAec2x2],
   variants: [skuBreakout12W],

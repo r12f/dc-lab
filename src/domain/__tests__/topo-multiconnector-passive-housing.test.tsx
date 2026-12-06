@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import type { DeviceDefinition } from '../device/types';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
@@ -25,7 +25,7 @@ function decodeStream(chunks: Iterable<{ chunk: Uint8Array }>): string {
 }
 
 describe('Topo Builder multi-connector passive fiber housings and sidepod patch panels', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   it('validates mmc16-2xmpo8-y-smf breakout and computes exact 1-per-link receptacle and BOM quantities on fiber-housing-80xmmc16', () => {
     const source = `schema: dc-lab/topology@1
@@ -258,7 +258,7 @@ topo: []
       ],
       breakoutProfiles: [],
     };
-    const customLib = new Library(SHIPPED_CATALOG, { ...emptyProject(), devices: [sidepodPanel] });
+    const customLib = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), devices: [sidepodPanel] });
 
     const source = `schema: dc-lab/topology@1
 name: Sidepod Shuffle & Asymmetric Trunk

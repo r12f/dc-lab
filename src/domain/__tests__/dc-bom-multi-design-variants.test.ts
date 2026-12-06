@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import type { ItemVariant } from '../items/types';
 import type { PropertyDef } from '../properties/types';
 import { newDesign } from '../design/factory';
@@ -101,7 +101,7 @@ describe('DC Layout BOM multi-design vendor item and SI-may-adjust preservation'
   };
 
   const baseProject = emptyProject();
-  const lib = new Library(SHIPPED_CATALOG, {
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
     ...baseProject,
     variants: [rackVendorR, swAcmeA, swVendorB, optVendorB, optAcme, aecVendorB, aecAcme],
   });

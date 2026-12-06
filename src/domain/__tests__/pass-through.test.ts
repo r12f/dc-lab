@@ -4,14 +4,14 @@ import { validateDevice } from '../device/validate';
 import { migrateDevice } from '../project/migrate';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import type { DeviceDefinition } from '../device/types';
 
-const lib = new Library(SHIPPED_CATALOG, emptyProject());
+const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
 describe('pass-through port groups', () => {
-  it('every built-in patch panel stores only its front groups, each marked pass-through', () => {
-    for (const d of SHIPPED_CATALOG.devices.filter((x) => x.category === 'patch-panel' && x.ports.length)) {
+  it('every fixture patch panel stores only its front groups, each marked pass-through', () => {
+    for (const d of CATALOG_DEVICE_FIXTURES.filter((x) => x.category === 'patch-panel' && x.ports.length)) {
       expect(d.ports.every((g) => g.face === 'front' && g.passThrough), d.id).toBe(true);
     }
   });

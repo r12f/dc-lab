@@ -115,7 +115,7 @@ function PowerSpec({ lib, v, set, disabled }: { lib: Library; v: ItemVariant; se
 function isBuiltinOwner(lib: Library, v: ItemVariant): boolean {
   switch (v.target) {
     case 'device':
-      return lib.devices.sourceOf(v.itemId) === 'builtin';
+      return false;
     case 'rack':
       return lib.racks.sourceOf(v.itemId) === 'builtin';
     case 'optic':

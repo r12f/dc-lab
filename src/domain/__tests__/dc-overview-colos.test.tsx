@@ -1,9 +1,9 @@
 import { act } from 'react';
 import type { Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { Library } from '../library/library';
-import { emptyProject, type Project } from '../project/types';
+import { type Project } from '../project/types';
 import { newDesign } from '../design/factory';
 import { loadExampleProject } from './example-project';
 import { newPlacement } from '../design/placement';
@@ -438,7 +438,7 @@ function makeOpticalSwitchRack(id: string, name: string, abbr: string): RackDesi
     newPlacement('srv1', 'gpu-tray-1ru-lc-4x800g', 'SRV1', { kind: 'rack', position: 1, face: 'front' }),
     newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 20, face: 'front' }),
   );
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
   const toggled = toggleCrossRack(
     d,
     [
@@ -453,7 +453,7 @@ function makeOpticalSwitchRack(id: string, name: string, abbr: string): RackDesi
 }
 
 function makeCduSidecarDesign(id: string): RackDesign {
-  const cduDev = SHIPPED_CATALOG.devices.find((d) => d.category === 'cdu' && (d.cooling?.capacityKw ?? 0) > 0)!;
+  const cduDev = CATALOG_DEVICE_FIXTURES.find((d) => d.category === 'cdu' && (d.cooling?.capacityKw ?? 0) > 0)!;
   const cduRackTpl = SHIPPED_CATALOG.racks.find((r) => r.kind === 'cdu')!;
   const d = newDesign(id, 'CDU Sidecar', cduRackTpl.id, 'CDU');
   d.placements.push(newPlacement('cdu1', cduDev.id, 'CDU1', { kind: 'rack', position: 1, face: 'front' }));
@@ -464,17 +464,17 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
   it('adds, moves, duplicates, and deletes colos while keeping all IDs/labels unique, remapping/dropping cables, and keeping serves consistent', () => {
     const swRack = makeOpticalSwitchRack('sw-rack', 'Switch Rack', 'SWR');
     const cduDesign = makeCduSidecarDesign('cdu-sidecar');
-    const floorPdu = SHIPPED_CATALOG.devices.find((d) => d.category === 'dc-pdu')!;
-    const floorCooler = SHIPPED_CATALOG.devices.find((d) => d.category === 'chiller' || d.category === 'cdu')!;
+    const floorPdu = CATALOG_DEVICE_FIXTURES.find((d) => d.category === 'dc-pdu')!;
+    const floorCooler = CATALOG_DEVICE_FIXTURES.find((d) => d.category === 'chiller' || d.category === 'cdu')!;
     const aocCable = SHIPPED_CATALOG.cableMedia.find(
       (c) => c.id === 'aoc-800g' || (c.type === 'aoc' && c.ends.a.connector === 'OSFP'),
     )!;
 
     const project: Project = {
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       rackDesigns: [swRack, cduDesign],
     };
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
     const designMap = new Map(project.rackDesigns.map((d) => [d.id, d]));
     const designs = (id: string) => designMap.get(id);
 
@@ -665,13 +665,13 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
       import('../../state/store'),
       import('../../features/layout/layout-module'),
     ]);
-    resetStoreFn = () => useAppStore.getState().setProject(emptyProject());
+    resetStoreFn = () => useAppStore.getState().setProject(emptyProjectWithTestDevices());
 
     const swRack = makeOpticalSwitchRack('net-rack', 'Net Rack', 'NET');
     const aocCable = SHIPPED_CATALOG.cableMedia.find(
       (c) => c.id === 'aoc-800g' || (c.type === 'aoc' && c.ends.a.connector === 'OSFP'),
     )!;
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
     const designs = (id: string) => (id === swRack.id ? swRack : undefined);
 
     // 3-colo DC:
@@ -777,7 +777,7 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
     const initialLen12 = estimateRackPairLengthM(lib, designs, dc, rC1.id, rC2a!.id)!;
 
     useAppStore.getState().setProject({
-      ...emptyProject('Three-Colo Project'),
+      ...emptyProjectWithTestDevices('Three-Colo Project'),
       rackDesigns: [swRack],
       layouts: [dc],
     });
@@ -987,13 +987,13 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
       import('../../state/store'),
       import('../../features/layout/layout-module'),
     ]);
-    resetStoreFn = () => useAppStore.getState().setProject(emptyProject());
+    resetStoreFn = () => useAppStore.getState().setProject(emptyProjectWithTestDevices());
 
     const swRackBase = newDesign('campus-sw-rack', 'Campus Switch Rack', 'network-42ru-600', 'CSR');
     swRackBase.placements.push(
       newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 20, face: 'front' }),
     );
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
     const swRack: RackDesign = {
       ...swRackBase,
       crossRack: toggleCrossRack(
@@ -1121,7 +1121,7 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
 
     // Render `dc2x3` on `DcCanvas` and verify rendered `<polyline>` coordinates match obstacle-free paths
     useAppStore.getState().setProject({
-      ...emptyProject('Campus 2x3 Project'),
+      ...emptyProjectWithTestDevices('Campus 2x3 Project'),
       rackDesigns: [swRack],
       layouts: [dc2x3],
     });
@@ -1210,11 +1210,11 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
       import('../../state/store'),
       import('../../features/layout/layout-module'),
     ]);
-    resetStoreFn = () => useAppStore.getState().setProject(emptyProject());
+    resetStoreFn = () => useAppStore.getState().setProject(emptyProjectWithTestDevices());
 
     const dc = newLayout('dc-layout', 'New DC layout');
     useAppStore.getState().setProject({
-      ...emptyProject('Zero-Colo Mode Switch Project'),
+      ...emptyProjectWithTestDevices('Zero-Colo Mode Switch Project'),
       layouts: [dc],
     });
     useAppStore.getState().setTab('layout');
@@ -1331,7 +1331,7 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
       import('../../features/layout/layout-module'),
       loadExampleProject(),
     ]);
-    resetStoreFn = () => useAppStore.getState().setProject(emptyProject());
+    resetStoreFn = () => useAppStore.getState().setProject(emptyProjectWithTestDevices());
 
     const lib = new Library(
       SHIPPED_CATALOG,
@@ -1438,17 +1438,17 @@ describe('DC overview plan, colo add / move / duplicate / delete + undo, cross-c
       import('../../state/store'),
       import('../../features/layout/layout-module'),
     ]);
-    resetStoreFn = () => useAppStore.getState().setProject(emptyProject());
+    resetStoreFn = () => useAppStore.getState().setProject(emptyProjectWithTestDevices());
 
     const swRack = makeOpticalSwitchRack('net-rack', 'Net Rack', 'NET');
     const aocCable = SHIPPED_CATALOG.cableMedia.find(
       (c) => c.id === 'aoc-800g' || (c.type === 'aoc' && c.ends.a.connector === 'OSFP'),
     )!;
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
     const designs = (id: string) => (id === swRack.id ? swRack : undefined);
 
     useAppStore.getState().setProject({
-      ...emptyProject('Multi-Colo Mode & Sidebar Project'),
+      ...emptyProjectWithTestDevices('Multi-Colo Mode & Sidebar Project'),
       rackDesigns: [swRack],
       layouts: [],
     });

@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_CATALOG_FOR_TESTS, SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { normalizeProject, serializeProject } from '../project/serializer';
@@ -179,7 +179,7 @@ describe('DC Layout row rename, out-of-bounds rack warnings, and DC BOM SI may a
       bomSiAdjustable: { 'switch-64x800g-osfp': true },
     };
     const designs = (id: string) => (id === 'net' ? netDesign : undefined);
-    const floorPdu = SHIPPED_CATALOG.devices.find((d) => d.category === 'dc-pdu')!;
+    const floorPdu = BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.category === 'dc-pdu')!;
     const lib = new Library(
       { ...BUILTIN_CATALOG_FOR_TESTS, devices: [...BUILTIN_CATALOG_FOR_TESTS.devices, floorPdu] },
       emptyProject(),

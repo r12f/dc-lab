@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { create } from 'zustand';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { CATALOG_DEVICE_FIXTURES, SHIPPED_CATALOG } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject, type Project } from '../project/types';
 import { slugify, uniqueId } from '../ids';
@@ -239,9 +239,11 @@ topo:
       name: 'Acme Patch Cord',
     });
 
-    // 2. Pin `new-optic` on built-in `switch-64x800g-osfp` (`builtinProfiles`) and on a custom switch (`project.devices`),
+    // 2. Pin `new-optic` on two project switches (`switch-64x800g-osfp` and a custom switch),
     //    while also keeping an explicit empty-cage override (`opticId: ""`) to verify `""` sentinel preservation:
-    useStore.getState().setBuiltinProfiles('switch-64x800g-osfp', {
+    const baseSw = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'switch-64x800g-osfp')!;
+    useStore.getState().upsert('devices', {
+      ...structuredClone(baseSw),
       defaultProfileId: 'default',
       breakoutProfiles: [
         {
@@ -274,10 +276,10 @@ topo:
     useStore.getState().upsert('devices', customSw);
 
     const design = newDesign('switch-rack', 'Switch Rack', 'network-42ru-600');
-    const placedBuiltin = newPlacement('p1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 1, face: 'front' });
-    placedBuiltin.portSettings = { 'osfp/3': { cableId: firstCableId } };
-    placedBuiltin.groupSettings = { osfp: { cableId: firstCableId } };
-    design.placements.push(placedBuiltin);
+    const placedSw = newPlacement('p1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 1, face: 'front' });
+    placedSw.portSettings = { 'osfp/3': { cableId: firstCableId } };
+    placedSw.groupSettings = { osfp: { cableId: firstCableId } };
+    design.placements.push(placedSw);
     useStore.getState().upsert('rackDesigns', design);
 
     // Initially, 63 ports of `switch-64x800g-osfp` use `Acme 800G OSFP DR8` (`osfp/2` is explicitly empty):
@@ -288,13 +290,13 @@ topo:
     useStore.getState().remove('cableMedia', firstCableId);
 
     const afterDelete = useStore.getState().project;
-    const builtinBp = afterDelete.builtinProfiles['switch-64x800g-osfp']!.breakoutProfiles[0]!;
-    expect(builtinBp.groupDefaults.osfp).toEqual({ reach: 'DR8' });
-    expect('opticId' in builtinBp.groupDefaults.osfp!).toBe(false);
-    expect(builtinBp.overrides['osfp/1']).toBeUndefined();
-    expect(builtinBp.overrides['osfp/2']).toEqual({ reach: '', opticId: '' });
+    const swBp = afterDelete.devices.find((d) => d.id === 'switch-64x800g-osfp')!.breakoutProfiles[0]!;
+    expect(swBp.groupDefaults.osfp).toEqual({ reach: 'DR8' });
+    expect('opticId' in swBp.groupDefaults.osfp!).toBe(false);
+    expect(swBp.overrides['osfp/1']).toBeUndefined();
+    expect(swBp.overrides['osfp/2']).toEqual({ reach: '', opticId: '' });
 
-    const customBp = afterDelete.devices[0]!.breakoutProfiles[0]!;
+    const customBp = afterDelete.devices.find((d) => d.id === 'custom-sw')!.breakoutProfiles[0]!;
     expect(customBp.groupDefaults.data).toEqual({ reach: 'DR8' });
     expect(customBp.overrides['data/1']).toBeUndefined();
 
@@ -316,11 +318,12 @@ topo:
     expect(finalBom.find((l) => l.itemTypeId === recycledOpticId)).toBeUndefined();
     expect(finalBom.find((l) => l.itemTypeId === 'osfp-800g-dr8-ihs')?.qty).toBe(63);
 
-    // 5. Loading a previously saved project with dangling `opticId` in `builtinProfiles` heals on `setProject`:
+    // 5. Loading a previously saved project with dangling `opticId` in device profiles heals on `setProject`:
     const dirtyLoaded: Project = {
       ...emptyProject('Dirty'),
-      builtinProfiles: {
-        'switch-64x800g-osfp': {
+      devices: [
+        {
+          ...structuredClone(baseSw),
           defaultProfileId: 'default',
           breakoutProfiles: [
             {
@@ -331,10 +334,10 @@ topo:
             },
           ],
         },
-      },
+      ],
     };
     useStore.getState().setProject(dirtyLoaded);
-    const healedBp = useStore.getState().project.builtinProfiles['switch-64x800g-osfp']!.breakoutProfiles[0]!;
+    const healedBp = useStore.getState().project.devices[0]!.breakoutProfiles[0]!;
     expect(healedBp.groupDefaults.osfp).toEqual({ reach: 'DR8' });
     expect(healedBp.overrides).toEqual({});
   });

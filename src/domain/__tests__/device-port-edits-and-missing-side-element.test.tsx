@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { BUILTIN_CATALOG } from '../../catalog';
 import { useAppStore } from '../../state/store';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { DEVICE_TEMPLATES } from '../device/templates';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
@@ -54,7 +54,7 @@ const noopEditor: DesignEditor = {
 
 describe('Devices port/PSU edits and Rack side-element removal consistency', () => {
   beforeEach(() => {
-    useAppStore.getState().setProject(emptyProject('Test Project'));
+    useAppStore.getState().setProject(emptyProjectWithTestDevices('Test Project'));
   });
 
   it('prunes phantom cables on removed ports/PSUs, unlocks peer outlets, stops phantom BOM billing, and flags C14->C20 mismatches', () => {
@@ -120,8 +120,8 @@ describe('Devices port/PSU edits and Rack side-element removal consistency', () 
 
     // 1. Direct unreconciled check: shrinking OSFP 32 -> 16 flags missing port in `cableIssues` & unlocks peer outlets in `usedConnectors`.
     const shrunkLib = new Library(BUILTIN_CATALOG, {
-      ...emptyProject(),
-      devices: [
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, 
         {
           ...customSw,
           psus: { ...customSw.psus!, count: 2, inlet: 'Busbar' },

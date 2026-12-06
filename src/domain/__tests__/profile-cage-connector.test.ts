@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { cableConnector, compatibleCables } from '../ports/optic-match';
 import { resolvePort } from '../device/port-settings';
 import { normalizeProject } from '../project/serializer';
@@ -9,7 +9,7 @@ import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { applicableCables } from '../design/cable-assign';
 
-const lib = new Library(SHIPPED_CATALOG, emptyProject());
+const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 const sw = lib.devices.get('switch-64x800g-osfp')!;
 const at = (reach: string) => resolvePort(lib, sw, 'osfp/1', { id: 'x', name: 'x', groupDefaults: { osfp: { reach } }, overrides: {} })!;
 
@@ -26,8 +26,8 @@ describe('breakout profile: cage + cable connector only', () => {
     const r = at('2xDR4');
     expect(cableConnector(r.group, r.optic, r.reach)).toBe('MPO-12');
   });
-  it('shipped profiles and loaded profiles carry no cable', () => {
-    for (const d of SHIPPED_CATALOG.devices) for (const p of d.breakoutProfiles) {
+  it('fixture profiles and loaded profiles carry no cable', () => {
+    for (const d of CATALOG_DEVICE_FIXTURES) for (const p of d.breakoutProfiles) {
       for (const s of [...Object.values(p.groupDefaults), ...Object.values(p.overrides)]) expect(s.cableId, d.id).toBeUndefined();
     }
     const p = normalizeProject({ devices: [{ id: 'd', ports: [], breakoutProfiles: [{ id: 'a', groupDefaults: { g: { mode: '1x800G', cableId: 'x' } }, overrides: {} }] }] });

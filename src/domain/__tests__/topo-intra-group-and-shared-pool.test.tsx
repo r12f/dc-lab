@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { parseVirtual } from '../topo/virtual';
 import { portUse } from '../topo/ports';
 import { estimateTopoBom } from '../topo/bom';
@@ -13,7 +13,7 @@ import { hardwareProblems } from '../topo/hardware';
 import { TopoDiagramView } from '../../features/topo/topo-diagram';
 
 describe('Topo Builder intra-group mesh/round-robin and cumulative shared-pool validation', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   it('counts (n - 1) * per_pair ports per device for intra-group mesh without duplicate errors or optic overcount', () => {
     const exactSrc = `schema: dc-lab/topology@1

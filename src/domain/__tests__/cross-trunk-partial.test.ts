@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { planCrossCables } from '../layout/cross-cables';
 import { cableConnectorPairs, traceTopology } from '../layout/topo-trace';
 import { Library } from '../library/library';
-import { BUILTIN_CATALOG_FOR_TESTS, SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { emptyProject } from '../project/types';
 import { newCable } from '../optics/factory';
 import type { CableMedia } from '../optics/types';
@@ -52,7 +52,7 @@ describe('cross-rack trunk on fewer connectors than its legs', () => {
   });
 
   it('rejects unequal or non-proportional A/B connector counts on trunks, shuffles, and breakouts while accepting proportional partial trunks', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
     let ppAndSw = newDesign('pp-sw', 'Housing & Switch Rack', 'network-48ru-600', 'PSW');
     ppAndSw.placements.push(
@@ -217,7 +217,7 @@ describe('cross-rack trunk on fewer connectors than its legs', () => {
         b: { count: 6, connector: 'MPO-8', gender: 'female', fibers: 8 },
       },
     };
-    const convLib = new Library(SHIPPED_CATALOG, { ...emptyProject(), cableMedia: [convTrunk] });
+    const convLib = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), cableMedia: [convTrunk] });
     const mpo12Rack: RackDesign = {
       ...newDesign('d-m12', 'MPO-12 Switch Rack', 'network-42ru-600', 'M12'),
       placements: [

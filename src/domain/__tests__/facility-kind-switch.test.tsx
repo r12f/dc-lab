@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import * as facilityLoadMod from '../layout/facility-load';
 import { facilityCapacityKw } from '../layout/facility-load';
 import { buildDcBom, buildDcBomGroups, computeDcMetrics } from '../layout/metrics';
@@ -66,9 +66,9 @@ const noopLayoutEditor: LayoutEditor = {
 };
 
 describe('DC Layout facility Kind transitions, item/link cleanup, and Other inspector rendering', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
-  const cduSidecar = SHIPPED_CATALOG.devices.find((d) => d.category === 'cdu' && (d.cooling?.capacityKw ?? 0) > 0)!;
-  const floorPdu = SHIPPED_CATALOG.devices.find((d) => d.category === 'dc-pdu')!;
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
+  const cduSidecar = BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.category === 'cdu' && (d.cooling?.capacityKw ?? 0) > 0)!;
+  const floorPdu = BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.category === 'dc-pdu')!;
   const designs = () => undefined;
 
   function makeTestLayout(facility: Facility): DcLayout {

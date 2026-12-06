@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { toggleCrossRack } from '../design/cross-rack';
@@ -31,7 +31,7 @@ import type { LayoutEditor } from '../../features/layout/use-layout-editor';
 import { ViewRotationContext } from '../../features/layout/view-context';
 import { paint } from '../../theme/paint';
 
-const lib = new Library(SHIPPED_CATALOG, emptyProject());
+const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
 const noopLayoutEditor = {} as unknown as LayoutEditor;
 

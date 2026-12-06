@@ -207,6 +207,23 @@ export function useProjectFile() {
     }
   };
 
+  const syncSingleFileProblems = (fileName: string, problems?: readonly string[]) => {
+    if (problems && problems.length > 0) {
+      setDialog({
+        kind: 'problems',
+        folderName: fileName,
+        opened: true,
+        problems: problems.map((message) => ({
+          kind: 'unknown-device',
+          file: fileName,
+          message,
+        })),
+      });
+    } else {
+      setDialog(undefined);
+    }
+  };
+
   /** Opens a legacy `dc-lab/project@1` file or standalone item JSON (`Open ▾` -> `Open file…`); has no bound folder. */
   const openFile = async () => {
     try {
@@ -216,7 +233,7 @@ export function useProjectFile() {
       applyOpened(parsed);
       const loaded = useAppStore.getState().project;
       bindFile(undefined, loaded, undefined, undefined);
-      setDialog(undefined);
+      syncSingleFileProblems(opened.ref.name, parsed.problems);
       if (parsed.kind === 'project') {
         const fh = fileHandleOf(opened.ref);
         if (fh) void rememberHandle(fh).catch(() => undefined);
@@ -252,7 +269,7 @@ export function useProjectFile() {
       applyOpened(parsed);
       const loaded = useAppStore.getState().project;
       bindFile(undefined, loaded, undefined, undefined);
-      setDialog(undefined);
+      syncSingleFileProblems(fh.name, parsed.problems);
       if (parsed.kind === 'project') {
         void rememberHandle(fh).catch(() => undefined);
       } else {

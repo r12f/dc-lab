@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { newCable } from '../optics/factory';
@@ -72,7 +72,7 @@ const noopEditor = {} as DesignEditor;
 
 describe('Port: any (`portRef === ""`) compatibility and available non-cross-rack port capacity validation', () => {
   it('Scenario A: warns and excludes incompatible Port: any runs (optical DR8 vs AEC, 1.6T speed mismatch, SMF vs MMF) from designer.right.cables, designer.right.bom-metrics, and layout.right.bom-metrics', () => {
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       variants: [acmeAec800Sku, acmeAec1600Sku],
     });
@@ -250,7 +250,7 @@ describe('Port: any (`portRef === ""`) compatibility and available non-cross-rac
   });
 
   it('Scenario B: warns when Port: any Quantity exceeds non-cross-rack compatible port capacity and prevents double-billing alongside port-attached and cross-rack cables', () => {
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       variants: [acmeAec800Sku],
     });
@@ -409,7 +409,7 @@ describe('Port: any (`portRef === ""`) compatibility and available non-cross-rac
 
   it('handles multi-run contention, bound-port priority, same-device loopbacks, multi-leg 2xDR4 connectors, asymmetric reverse fallback, CPO laser cages, and optical reach limits', () => {
     const cpoWithOsfpLaser: DeviceDefinition = {
-      ...SHIPPED_CATALOG.devices.find((d) => d.id === 'switch-64x800g-osfp')!,
+      ...BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.id === 'switch-64x800g-osfp')!,
       id: 'cpo-mmc16-osfp-laser',
       name: '64x800G CPO Switch (MMC-16 + OSFP Laser)',
       ports: [
@@ -444,7 +444,7 @@ describe('Port: any (`portRef === ""`) compatibility and available non-cross-rac
       defaultProfileId: undefined,
     };
 
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       devices: [cpoWithOsfpLaser],
       cableMedia: [breakoutAec4x100],

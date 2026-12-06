@@ -1,18 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { modulesOfType, opticFitsCage, reachOptions } from '../ports/optic-match';
 import { heatSinkOf } from '../ports/form-factors';
 import type { PortGroup } from '../device/types';
 
-const lib = new Library(SHIPPED_CATALOG, emptyProject());
+const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 const osfp = (id: string) => lib.devices.get(id)!.ports.find((g) => g.formFactor === 'OSFP')!;
 
 describe('module heat sink: IHS / RHS', () => {
   it('optics below 800G are RHS; 800G and up ship in both IHS and RHS', () => {
-    for (const o of SHIPPED_CATALOG.optics.filter((x) => x.speedGbps < 800)) expect(heatSinkOf(o), o.id).toBe('RHS');
-    const big = SHIPPED_CATALOG.optics.filter((x) => x.speedGbps >= 800);
+    for (const o of BUILTIN_CATALOG_FOR_TESTS.optics.filter((x) => x.speedGbps < 800)) expect(heatSinkOf(o), o.id).toBe('RHS');
+    const big = BUILTIN_CATALOG_FOR_TESTS.optics.filter((x) => x.speedGbps >= 800);
     for (const o of big.filter((x) => heatSinkOf(x) === 'RHS')) {
       const twin = big.find((x) => x.id === `${o.id}-ihs`);
       expect(twin && [heatSinkOf(twin), twin.reach, twin.speedGbps, twin.name], o.id).toEqual(['IHS', o.reach, o.speedGbps, o.name.replace(/RHS$/, 'IHS')]);

@@ -1,7 +1,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SHIPPED_CATALOG } from '../../../domain/__tests__/catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from '../../../domain/__tests__/catalog-fixture';
 import type { DeviceDefinition } from '../../../domain/device/types';
 import { DeviceGeneralForm, REPEATABLE_TOOLTIP_TEXT } from '../device-general-form';
 import {
@@ -34,7 +34,7 @@ function findElements(
 }
 
 describe('DeviceGeneralForm Repeatable checkbox and InfoTip', () => {
-  const sampleDevice: DeviceDefinition = SHIPPED_CATALOG.devices.find((d) => d.id === 'switch-64x800g-osfp')!;
+  const sampleDevice: DeviceDefinition = BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.id === 'switch-64x800g-osfp')!;
 
   it('renders short "Repeatable" label with non-form-control InfoTip trigger unaffected by <fieldset disabled>', () => {
     const html = renderToStaticMarkup(
@@ -153,7 +153,7 @@ describe('DeviceGeneralForm Repeatable checkbox and InfoTip', () => {
   it('omits Repeatable on Sidepod Patch Panel and 0U devices and clears repeatable when Category or Height makes a device non-repeatable', () => {
     const onChange = vi.fn<(next: DeviceDefinition) => void>();
     const repeatablePatch: DeviceDefinition = {
-      ...SHIPPED_CATALOG.devices.find((d) => d.category === 'patch-panel')!,
+      ...BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.category === 'patch-panel')!,
       id: 'pp-2ru',
       height: { units: 2, system: 'RU' },
       repeatable: true,

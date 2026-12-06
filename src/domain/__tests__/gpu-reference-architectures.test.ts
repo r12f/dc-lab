@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { layoutFace, type Box } from '../../features/devices/drawing/faceplate-layout';
@@ -19,7 +19,7 @@ function boxesOverlap(a: Box, b: Box): boolean {
 }
 
 function assertFaceHasNoOverlaps(deviceId: string) {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
   const device = lib.devices.get(deviceId);
   expect(device, `missing device ${deviceId}`).toBeDefined();
   const f0 = layoutFace(device!, 'front');
@@ -150,7 +150,7 @@ function buildMgx18TrayRack(
 }
 
 describe('Management/fabric switches, 800G DR4+ optics, and 4-gen rack/SU reference architectures', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   describe('shipped catalog optics, switches, port group naming, and faceplate geometry', () => {
     it('ships 800G OSFP DR4+ (MPO-12) optics in both RHS and IHS variants', () => {

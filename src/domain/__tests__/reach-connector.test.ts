@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { compatibleCables, connectorForReach } from '../ports/optic-match';
 import { connectorsMate } from '../optics/connectors';
 import { resolvePort } from '../device/port-settings';
@@ -14,14 +14,14 @@ describe('module reach fixes the cable connector', () => {
     expect(connectorForReach('DAC')).toBeUndefined();
   });
   it('every shipped optic follows the rule', () => {
-    for (const o of SHIPPED_CATALOG.optics) {
+    for (const o of BUILTIN_CATALOG_FOR_TESTS.optics) {
       const want = connectorForReach(o.reach);
       if (!want || !o.fiberConnector) continue;
       expect(connectorsMate(want, o.fiberConnector.replace(/^\d+x\s*/i, '')), `${o.id} ${o.reach} ${o.fiberConnector}`).toBe(true);
     }
   });
   it('cables offered on a port follow its module: DR4 -> MPO only, DR1 -> LC only', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
     const sw = lib.devices.get('switch-64x100g-qsfp28')!;
     const cablesFor = (reach: string) => {
       const r = resolvePort(lib, sw, 'qsfp28/1', { id: 'x', name: 'x', groupDefaults: { qsfp28: { reach } }, overrides: {} })!;

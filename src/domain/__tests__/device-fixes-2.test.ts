@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { BUILTIN_CATALOG_FOR_TESTS, SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { findProfile } from '../device/breakout';
 import { normalizeProject } from '../project/serializer';
 import { newDesign } from '../design/factory';
@@ -10,12 +10,12 @@ import { computeRackMetrics } from '../design/metrics';
 import { buildRackBom } from '../bom/rack-bom';
 
 describe('default breakout profile', () => {
-  it('every shipped device has one, and it is used when nothing is picked', () => {
-    for (const d of SHIPPED_CATALOG.devices) {
+  it('every fixture device has one, and it is used when nothing is picked', () => {
+    for (const d of CATALOG_DEVICE_FIXTURES) {
       expect(d.defaultProfileId, d.id).toBeTruthy();
       expect(d.breakoutProfiles.some((p) => p.id === d.defaultProfileId), d.id).toBe(true);
     }
-    const sw = SHIPPED_CATALOG.devices.find((d) => d.id === 'switch-64x800g-osfp')!;
+    const sw = BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.id === 'switch-64x800g-osfp')!;
     expect(findProfile(sw)?.id).toBe('default');
     expect(findProfile(sw, 'all-2x400g')?.id).toBe('all-2x400g');
     expect(findProfile(sw, 'mixed')?.id).toBe('mixed');
@@ -29,8 +29,8 @@ describe('default breakout profile', () => {
 
 describe('catalog cleanups', () => {
   it('no BBU shelf; the 1.6T switch is named as liquid-cooled', () => {
-    expect(SHIPPED_CATALOG.devices.some((d) => /bbu/i.test(`${d.id} ${d.name}`))).toBe(false);
-    expect(SHIPPED_CATALOG.devices.find((d) => d.id === 'switch-64x1600g-osfp')!.name).toMatch(/LC Switch/);
+    expect(BUILTIN_CATALOG_FOR_TESTS.devices.some((d) => /bbu/i.test(`${d.id} ${d.name}`))).toBe(false);
+    expect(BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.id === 'switch-64x1600g-osfp')!.name).toMatch(/LC Switch/);
   });
 });
 

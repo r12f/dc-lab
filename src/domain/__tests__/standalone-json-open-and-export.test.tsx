@@ -450,9 +450,7 @@ describe('Standalone exported JSON round-trip: custom property definitions, Gene
           <DeviceInspector
             lib={libBeforeExport}
             device={libBeforeExport.devices.get('new-switch')!}
-            readOnly={false}
             onChange={() => {}}
-            onDuplicate={() => {}}
             onProfileChange={() => {}}
             selectedPorts={new Set()}
             onSelectPorts={() => {}}

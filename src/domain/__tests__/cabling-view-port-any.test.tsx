@@ -1,10 +1,9 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { FakeElement, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { newCable } from '../optics/factory';
 import type { CableMedia } from '../optics/types';
 import type { DeviceDefinition } from '../device/types';
@@ -59,7 +58,7 @@ describe('Rack Designer Cabling view support for unbound (`Port: any`) and multi
     const prevSelected = prevState.selected;
 
     try {
-      useAppStore.getState().setProject(emptyProject());
+      useAppStore.getState().setProject(emptyProjectWithTestDevices());
       const root = createRoot(container as unknown as Element);
       unmountActiveRoot = async () => {
         act(() => {
@@ -296,7 +295,7 @@ describe('Rack Designer Cabling view support for unbound (`Port: any`) and multi
         b: { count: 4, connector: 'QSFP28' },
       },
     };
-    const baseTray = SHIPPED_CATALOG.devices.find((d) => d.id === 'gpu-tray-1ru-lc-4x800g')!;
+    const baseTray = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'gpu-tray-1ru-lc-4x800g')!;
     const qsfp28Tray: DeviceDefinition = {
       ...baseTray,
       id: 'compute-tray-4x100g-qsfp28',
@@ -321,8 +320,8 @@ describe('Rack Designer Cabling view support for unbound (`Port: any`) and multi
     };
 
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
-      devices: [qsfp28Tray],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, qsfp28Tray],
       cableMedia: [conversion4x6, breakout4x100],
     });
 

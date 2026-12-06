@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { newDesign } from '../design/factory';
@@ -30,7 +30,7 @@ const noopEditor: DesignEditor = {
 };
 
 describe('Rack Designer Cabling straight trunk routing and multi-device splitSelection', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   it('routes straight multi-connector trunks 1:1 or 1:k (18 lines for 18x18, 20 for 10x20) while keeping N x M for shuffles', () => {
     const d = newDesign('d1', 'Trunk Rack', 'network-48ru-600', 'TRK');

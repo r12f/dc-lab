@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { parseVirtual } from '../topo/virtual';
 import { hardwareProblems } from '../topo/hardware';
 import { estimateTopoBom } from '../topo/bom';
@@ -10,7 +10,7 @@ import { ruleText } from '../topo/rule';
 import { SAMPLE_TOPOLOGY } from '../topo/sample';
 
 describe('Topo Builder keyed <-> unkeyed group pairing, port demand, BOM, and round-robin', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   it('distributes starter SAMPLE_TOPOLOGY t1-t2 round-robin across all 6 filtered T2 spines with matching toPorts = 6', () => {
     const v = parseVirtual(SAMPLE_TOPOLOGY);

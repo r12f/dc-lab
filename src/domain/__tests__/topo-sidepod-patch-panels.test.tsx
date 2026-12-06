@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import type { RackTemplate } from '../rack/types';
@@ -43,7 +43,7 @@ const acmeSidepodPanel: DeviceDefinition = {
 };
 
 function makeTwoSlotLeftSidepodRack(): RackTemplate {
-  const base = SHIPPED_CATALOG.racks.find((r) => r.id === 'network-48ru-600-sidepods')!;
+  const base = BUILTIN_CATALOG_FOR_TESTS.racks.find((r) => r.id === 'network-48ru-600-sidepods')!;
   return {
     ...structuredClone(base),
     id: 'network-48ru-sidepod-2slots',
@@ -65,7 +65,7 @@ function makeTwoSlotLeftSidepodRack(): RackTemplate {
 describe('Sidepod patch panels across Topo Builder compatibility, validation, layout synthesis, and physical mapping', () => {
   it('recognizes mounted sidepod-patch-panel placements in TopoInspector, rackDesignProblems, and GenerateLayoutDialog (both Auto and pinned rack_design)', () => {
     const twoSlotRack = makeTwoSlotLeftSidepodRack();
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       devices: [acmeSidepodPanel],
       racks: [twoSlotRack],
@@ -333,7 +333,7 @@ describe('Sidepod patch panels across Topo Builder compatibility, validation, la
   });
 
   it('disambiguates same-RU left/right sidepod placements across partial racks, sub-rack partitions, co-located groups, and multi-design Auto matching', () => {
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       devices: [acmeSidepodPanel],
     });
@@ -496,7 +496,7 @@ describe('Sidepod patch panels across Topo Builder compatibility, validation, la
   });
 
   it('continues rejecting unmounted side/rail placements and PDU-only racks while matching role: patch without device_type', () => {
-    const base = SHIPPED_CATALOG.racks.find((r) => r.id === 'network-48ru-600-sidepods')!;
+    const base = BUILTIN_CATALOG_FOR_TESTS.racks.find((r) => r.id === 'network-48ru-600-sidepods')!;
     const shortSlotRack: RackTemplate = {
       ...structuredClone(base),
       id: 'short-sidepod-rack',
@@ -505,7 +505,7 @@ describe('Sidepod patch panels across Topo Builder compatibility, validation, la
         el.id.startsWith('sidepod') ? { ...el, slots: [{ position: 48, units: 1 }] } : el,
       ),
     };
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       devices: [acmeSidepodPanel],
       racks: [shortSlotRack],

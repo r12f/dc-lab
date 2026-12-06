@@ -113,12 +113,8 @@ export function prepareCatalogItemDuplicate<T extends CatalogItem>(
     collection.get(id) ??
     (project[key] as unknown as T[]).find((i) => i.id === id);
   if (!src) return undefined;
-  const withProfiles =
-    key === 'devices' && project.builtinProfiles[id]
-      ? ({ ...src, ...project.builtinProfiles[id] } as T)
-      : src;
   const cloned = structuredClone(
-    key === 'devices' ? (withoutPassThroughTwins(withProfiles as never) as T) : withProfiles,
+    key === 'devices' ? (withoutPassThroughTwins(src as never) as T) : src,
   );
   const srcProps = (cloned as T & { properties?: Record<string, PropertyValue> }).properties;
   delete (cloned as T & { properties?: Record<string, PropertyValue> }).properties;

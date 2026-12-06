@@ -19,7 +19,7 @@ import type { DcLayout } from '../layout/types';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { parseVirtual, type Topology } from '../topo/virtual';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 
 const noopEditor = {
   addRow: () => undefined,
@@ -81,7 +81,7 @@ function checkedLabelsInHtml(html: string): string[] {
 
 describe('synthesizeDcLayoutFromTopo multi-sidecar CDU and Power row serves pooling', () => {
   it('binds every CDU sidecar in a row to all liquid-cooled IT racks in that row and keeps remaining racks accounted for on edit or delete', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
     const computeRack: RackDesign = {
       ...newDesign('compute-rack', 'Compute Rack', 'network-48ru-600', 'GPU'),
@@ -298,14 +298,14 @@ describe('synthesizeDcLayoutFromTopo multi-sidecar CDU and Power row serves pool
 
   it('binds 2nd+ Power Rack and 3rd+ CDU sidecars in a row to all row target IT racks and flags supply/cooling deficits when 1st sidecar is deleted', () => {
     const busbarNode = {
-      ...SHIPPED_CATALOG.devices.find((d) => d.id === 'gpu-tray-1ru-lc-4x800g')!,
+      ...BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.id === 'gpu-tray-1ru-lc-4x800g')!,
       id: 'busbar-lc-node-1ou',
       name: '1OU Busbar Liquid-Cooled Compute Tray',
       height: { units: 1, system: 'OU' as const },
       power: { typicalW: 3500, maxW: 4000 },
       psus: { count: 2, inlet: 'Busbar' as const, ratedW: 0 },
     };
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       devices: [busbarNode],
     });
@@ -444,7 +444,7 @@ describe('synthesizeDcLayoutFromTopo multi-sidecar CDU and Power row serves pool
   });
 
   it('renders row-wide Power / CDU pooling (220.0 / 118.4 kW) and Qty 2 DC BOM in DcSummaryPanel for wide-row multi-pod stamps with row_position: ends', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
     const computeRack: RackDesign = {
       ...newDesign('compute-rack', 'Compute Rack', 'mgx-48ru', 'GPU'),

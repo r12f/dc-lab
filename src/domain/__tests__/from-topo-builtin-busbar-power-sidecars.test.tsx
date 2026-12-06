@@ -23,7 +23,7 @@ import type { DesignLookup } from '../layout/tiles';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { parseVirtual, type Topology } from '../topo/virtual';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 
 const noopEditor = {
   addRow: () => undefined,
@@ -79,7 +79,7 @@ const noopEditor = {
 
 describe('Generate DC Layout Power Rack sidecars for built-in busbar-fed GPU trays and switches', () => {
   it('sizes, places, and binds Power Sidecar alongside CDU Sidecars for built-in busbar GPU trays across topo.canvas.toolbar, layout.canvas.viewport, and layout.right.bom-metrics', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
     const computeRack: RackDesign = {
       ...newDesign('compute-rack', 'Compute Rack', 'mgx-48ru', 'GPU'),
@@ -253,7 +253,7 @@ describe('Generate DC Layout Power Rack sidecars for built-in busbar-fed GPU tra
   });
 
   it('recognizes all built-in busbar-fed GPU trays and busbar switches while keeping AC cord-fed IT racks, suppliers, cooling units, and passive panels excluded', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
     const builtinBusbarIds = [
       'gpu-tray-1ru-lc-4x400g',
@@ -366,18 +366,18 @@ describe('Generate DC Layout Power Rack sidecars for built-in busbar-fed GPU tra
 
   it('skips Power Sidecar when in-rack power shelves cover busbar load, but inserts it when shelves are undersized, when only AC PDUs exist, or when optics power a 0W-base busbar chassis', () => {
     const zeroBaseBusbarSw = {
-      ...SHIPPED_CATALOG.devices.find((d) => d.id === 'switch-64x1600g-osfp')!,
+      ...BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.id === 'switch-64x1600g-osfp')!,
       id: 'custom-busbar-sw-0w',
       name: 'Custom Busbar Switch (Optic-Powered)',
       power: { typicalW: 0, maxW: 0 },
     };
     const ratedOptic = {
-      ...SHIPPED_CATALOG.optics.find((o) => o.id === 'osfp-1600g-2xdr4')!,
+      ...BUILTIN_CATALOG_FOR_TESTS.optics.find((o) => o.id === 'osfp-1600g-2xdr4')!,
       id: 'custom-osfp-1600g-30w',
       name: '1.6T OSFP 2xDR4 30W',
       powerW: 30,
     };
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       devices: [zeroBaseBusbarSw],
       optics: [ratedOptic],

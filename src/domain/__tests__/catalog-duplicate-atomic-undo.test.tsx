@@ -2,7 +2,7 @@ import { act } from 'react';
 import type { Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { create } from 'zustand';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { CATALOG_DEVICE_FIXTURES, SHIPPED_CATALOG } from './catalog-fixture';
 import { genericVariantId } from '../items/types';
 import { newLayout } from '../layout/factory';
 import { Library } from '../library/library';
@@ -603,15 +603,24 @@ describe('Atomic catalog item Duplicate + Undo/Redo across Devices, Optics & Cab
     });
 
     // -------------------------------------------------------------------------
-    // A. DEVICES: built-in switch with Generic custom property + 2 vendor SKUs
+    // A. DEVICES: project switch with Generic custom property + 2 vendor SKUs
     // -------------------------------------------------------------------------
     clickTopTab('Devices');
-    const sw = SHIPPED_CATALOG.devices.find((d) => d.id === 'switch-64x800g-osfp') ?? SHIPPED_CATALOG.devices[0]!;
+    const sw = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'switch-64x800g-osfp') ?? CATALOG_DEVICE_FIXTURES[0]!;
     const swCopyName = `${sw.name} (copy)`;
     const swCopyId = `${sw.id}-copy`;
 
     act(() => {
-      useAppStore.getState().setBuiltinProperty(genericVariantId(sw.id), 'asset-tag', 'AT-SW-GENERIC');
+      useAppStore.getState().upsert('devices', structuredClone(sw));
+      useAppStore.getState().upsert('variants', {
+        id: genericVariantId(sw.id),
+        name: `Generic ${sw.name}`,
+        target: 'device',
+        itemId: sw.id,
+        vendor: 'Generic',
+        model: sw.name,
+        properties: { 'asset-tag': 'AT-SW-GENERIC' },
+      });
     });
 
     selectSidebarRow(sw.name);

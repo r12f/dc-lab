@@ -1,7 +1,7 @@
 import { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import type { CableMedia, OpticDefinition } from '../optics/types';
@@ -357,7 +357,7 @@ describe('Port-attached cableId compatibility, UI invalidation pruning, and BOM/
         },
       };
 
-      const baseSw = SHIPPED_CATALOG.devices.find((d) => d.id === 'switch-64x800g-osfp')!;
+      const baseSw = BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.id === 'switch-64x800g-osfp')!;
       const customSw: DeviceDefinition = {
         ...structuredClone(baseSw),
         id: 'sw-64x800g-profiles',
@@ -371,7 +371,7 @@ describe('Port-attached cableId compatibility, UI invalidation pruning, and BOM/
         defaultProfileId: 'empty',
       };
 
-      const lib = new Library(SHIPPED_CATALOG, {
+      const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
         ...emptyProject(),
         devices: [customSw],
         optics: [femalePigtailDr8],
@@ -532,7 +532,7 @@ describe('Port-attached cableId compatibility, UI invalidation pruning, and BOM/
   });
 
   it('surfaces pre-existing or catalog-invalidated stale cableId as (incompatible)/(unknown), allows clearing via inherit/none, and excludes phantom cables and power across Rack Designer and DC Layout', () => {
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       cableMedia: [customAec, customBreakoutAec],
     });

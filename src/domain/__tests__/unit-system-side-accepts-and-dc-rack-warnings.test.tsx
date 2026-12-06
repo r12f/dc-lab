@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import type { RackTemplate } from '../rack/types';
@@ -57,7 +57,7 @@ const noopEditor: DesignEditor = {
 
 describe('RU/OU unit-system & SideElement Accepts invalidation across Rack Designer, Topo Builder, and DC Layout', () => {
   it('treats RU-in-OU, OU-in-RU, and SideElement Accepts-rejected placements as unmounted across Elevation, Cabling, inspector, metrics, and BOM', () => {
-    const baseRack = SHIPPED_CATALOG.racks.find((r) => r.id === 'network-42ru-600')!;
+    const baseRack = BUILTIN_CATALOG_FOR_TESTS.racks.find((r) => r.id === 'network-42ru-600')!;
     const acmeRuRack: RackTemplate = {
       ...structuredClone(baseRack),
       id: 'acme-custom-rack',
@@ -84,7 +84,7 @@ describe('RU/OU unit-system & SideElement Accepts invalidation across Rack Desig
     };
 
     // Baseline before editing `Acme Custom Rack`: 2 RU switch + 34.6 kW PDU mounted cleanly, 0 warnings.
-    const libValid = new Library(SHIPPED_CATALOG, { ...emptyProject(), racks: [acmeRuRack] });
+    const libValid = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), racks: [acmeRuRack] });
     const validMetrics = computeRackMetrics(libValid, leafRack);
     expect(validMetrics.usedUnits).toBe(2);
     expect(validMetrics.deviceCount).toBe(2);
@@ -102,7 +102,7 @@ describe('RU/OU unit-system & SideElement Accepts invalidation across Rack Desig
         e.id === 'pdu-bay-l' ? { ...e, accepts: [] } : e,
       ),
     };
-    const libEdited = new Library(SHIPPED_CATALOG, { ...emptyProject(), racks: [acmeOuNoPduLeft] });
+    const libEdited = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), racks: [acmeOuNoPduLeft] });
 
     // 1. Both placements are unmounted:
     expect(leafRack.placements.map((p) => [p.label, isUnmountedPlacement(libEdited, leafRack, p)])).toEqual([
@@ -226,11 +226,11 @@ describe('RU/OU unit-system & SideElement Accepts invalidation across Rack Desig
       ),
     };
     const zeroUPatch = {
-      ...structuredClone(SHIPPED_CATALOG.devices.find((d) => d.category === 'patch-panel')!),
+      ...structuredClone(BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.category === 'patch-panel')!),
       id: 'patch-0u-custom',
       height: { units: 0, system: 'RU' as const },
     };
-    const libPatch = new Library(SHIPPED_CATALOG, {
+    const libPatch = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       racks: [rackAcceptsPatch],
       devices: [zeroUPatch],
@@ -241,12 +241,12 @@ describe('RU/OU unit-system & SideElement Accepts invalidation across Rack Desig
 
     // 9. Reverse direction (`OU` device in an `RU` rack):
     const ouPowerShelf = {
-      ...structuredClone(SHIPPED_CATALOG.devices.find((d) => d.id === 'power-shelf-mgx-33kw')!),
+      ...structuredClone(BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.id === 'power-shelf-mgx-33kw')!),
       id: 'acme-power-shelf-33kw-ou',
       name: 'Acme 1OU Power Shelf 33kW',
       height: { units: 1, system: 'OU' as const },
     };
-    const libOuShelf = new Library(SHIPPED_CATALOG, { ...emptyProject(), devices: [ouPowerShelf] });
+    const libOuShelf = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), devices: [ouPowerShelf] });
     const ouInRuDesign: RackDesign = {
       ...newDesign('ou-in-ru', 'OU In RU Rack', 'network-42ru-600', 'OIR'),
       placements: [
@@ -263,7 +263,7 @@ describe('RU/OU unit-system & SideElement Accepts invalidation across Rack Desig
   });
 
   it('rejects unit-system-incompatible rack designs in Topo Builder Rack design matching, rackDesignProblems, and Generate DC Layout', () => {
-    const baseRack = SHIPPED_CATALOG.racks.find((r) => r.id === 'network-42ru-600')!;
+    const baseRack = BUILTIN_CATALOG_FOR_TESTS.racks.find((r) => r.id === 'network-42ru-600')!;
     const acmeOuRack: RackTemplate = {
       ...structuredClone(baseRack),
       id: 'acme-custom-rack',
@@ -276,7 +276,7 @@ describe('RU/OU unit-system & SideElement Accepts invalidation across Rack Desig
         newPlacement('sw1', 'switch-64x800g-osfp', 'SW1', { kind: 'rack', position: 1, face: 'front' }),
       ],
     };
-    const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), racks: [acmeOuRack] });
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), racks: [acmeOuRack] });
     const rackDesigns = [leafOuRack];
 
     const autoTopoYaml = [
@@ -370,7 +370,7 @@ describe('RU/OU unit-system & SideElement Accepts invalidation across Rack Desig
   });
 
   it('surfaces active rack-design placement, power/supply overload, and in-rack cable maxLengthM warnings on the DC Layout floorplan, tooltips, and DC totals', () => {
-    const baseRack = SHIPPED_CATALOG.racks.find((r) => r.id === 'network-42ru-600')!;
+    const baseRack = BUILTIN_CATALOG_FOR_TESTS.racks.find((r) => r.id === 'network-42ru-600')!;
     const acmeOuNoPduLeft: RackTemplate = {
       ...structuredClone(baseRack),
       id: 'acme-custom-rack',
@@ -386,7 +386,7 @@ describe('RU/OU unit-system & SideElement Accepts invalidation across Rack Desig
       name: 'Tight Power Rack 42RU',
       maxPowerW: 2000,
     };
-    const lib = new Library(SHIPPED_CATALOG, {
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, {
       ...emptyProject(),
       racks: [acmeOuNoPduLeft, tightPowerRack],
     });

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { BUILTIN_CATALOG } from '../../catalog';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { STREAM_BLOB_REVOKE_DELAY_MS, saveCsvStream } from '../../io/download';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
@@ -21,7 +21,7 @@ import {
   connectionsExportDisabledReason,
 } from '../../features/topo/topo-bom';
 
-const lib = new Library(BUILTIN_CATALOG, emptyProject());
+const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
 const RAIL_SCALE_3_6M_YAML = `schema: dc-lab/topology@1
 name: rail-scale

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CrossCablingPanel, type CrossSides } from '../../features/layout/cross-cabling-panel';
 import { Library } from '../library/library';
-import { BUILTIN_CATALOG_FOR_TESTS, SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { emptyProject } from '../project/types';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
@@ -316,7 +316,7 @@ describe('cross cabling panel', () => {
   });
 
   it('scopes candidate cables to set rack sides and suppresses over-length warnings in layout.right.cabling-panel until connectors are selected on both sides', async () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
     const ocsRack = newDesign('ocs-rack', 'OCS Rack', 'network-42ru-600', 'OCS');
     ocsRack.placements.push(
@@ -582,7 +582,7 @@ describe('cross cabling panel', () => {
   });
 
   it('keeps 1:1 cables selected and surfaces mismatch warnings on unequal A/B MPO-8 switch and patch-housing selections in CrossCablingPanel', async () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
     let mpoRack = newDesign('mpo-rack', 'MPO Spine Rack', 'network-48ru-600', 'MPO');
     mpoRack.placements.push(
@@ -780,7 +780,7 @@ describe('cross cabling panel', () => {
   });
 
   it('renders per-port connector slots in mixed multi-connector, direct-attach, single-connector optic, and empty-cage port groups', async () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
     let mixedRack = newDesign('mixed-rack', 'New rack design', 'network-48ru-600', 'NEW');
     mixedRack.placements.push({

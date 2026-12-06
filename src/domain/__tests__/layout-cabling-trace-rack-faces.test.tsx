@@ -1,10 +1,10 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { CATALOG_DEVICE_FIXTURES, SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 import { FakeElement, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 import { Library } from '../library/library';
-import { emptyProject, type Project } from '../project/types';
+import { type Project } from '../project/types';
 import type { DeviceDefinition, PortFace } from '../device/types';
 import type { RackTemplate } from '../rack/types';
 import { newSideElement } from '../rack/side-elements';
@@ -121,8 +121,8 @@ describe('DC Layout Cross-rack cabling (`layout.right.cabling-panel`) and Topo t
   it('groups rear-mounted rail devices and single-face side-element devices under their physical rack faces matching Rack Designer Cabling view', () => {
     const splitRack = buildSplitFaceRack();
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
-      devices: [acmeFiberHousing, acmeSidepodPanel],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, acmeFiberHousing, acmeSidepodPanel],
       racks: [splitRack],
     });
 
@@ -275,15 +275,15 @@ describe('DC Layout Cross-rack cabling (`layout.right.cabling-panel`) and Topo t
     };
 
     const repeatableSrv: DeviceDefinition = {
-      ...SHIPPED_CATALOG.devices.find((d) => d.id === 'server-2u-2s')!,
+      ...CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'server-2u-2s')!,
       id: 'acme-repeatable-server-2u',
       name: 'Acme Repeatable 2U Server',
       repeatable: true,
     };
 
     const lib = new Library(SHIPPED_CATALOG, {
-      ...emptyProject(),
-      devices: [acmeSidepodPanel, repeatableSrv],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, acmeSidepodPanel, repeatableSrv],
       racks: [customRack],
     });
 
@@ -389,10 +389,10 @@ describe('DC Layout Cross-rack cabling (`layout.right.cabling-panel`) and Topo t
 
   it('wires cross-rack trunks and traces end-to-end paths interactively in LayoutModule across rear-mounted and single-face sidepod panels', async () => {
     const splitRack = buildSplitFaceRack();
-    const baseProject = emptyProject();
+    const baseProject = emptyProjectWithTestDevices();
     const lib = new Library(SHIPPED_CATALOG, {
       ...baseProject,
-      devices: [acmeFiberHousing, acmeSidepodPanel],
+      devices: [...CATALOG_DEVICE_FIXTURES, acmeFiberHousing, acmeSidepodPanel],
       racks: [splitRack],
     });
 
@@ -459,7 +459,7 @@ describe('DC Layout Cross-rack cabling (`layout.right.cabling-panel`) and Topo t
 
     const project: Project = {
       ...baseProject,
-      devices: [acmeFiberHousing, acmeSidepodPanel],
+      devices: [...CATALOG_DEVICE_FIXTURES, acmeFiberHousing, acmeSidepodPanel],
       racks: [splitRack],
       rackDesigns: [sfr],
       layouts: [dcLayout],
@@ -480,7 +480,7 @@ describe('DC Layout Cross-rack cabling (`layout.right.cabling-panel`) and Topo t
         root.unmount();
       });
       await new Promise((r) => setTimeout(r, 0));
-      useAppStore.getState().setProject(emptyProject());
+      useAppStore.getState().setProject(emptyProjectWithTestDevices());
     };
 
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});

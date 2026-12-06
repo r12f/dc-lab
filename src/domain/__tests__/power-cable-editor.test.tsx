@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { allPortRefs, cablePortRefs } from '../device/ports';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
@@ -31,11 +31,11 @@ const noopEditor: DesignEditor = {
 };
 
 describe('Rack Designer power cord CableEditor, psu/1..n EndpointEditor ports, and CablingView React keys', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
-  const srv = SHIPPED_CATALOG.devices.find((d) => d.name.startsWith('2U Server'))!;
-  const pdu0u = SHIPPED_CATALOG.devices.find((d) => d.id === 'pdu-vertical-3ph')!;
-  const rackWithPduBays = SHIPPED_CATALOG.racks.find((r) => r.sideElements.some((e) => e.accepts?.includes('pdu')))!;
+  const srv = BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.name.startsWith('2U Server'))!;
+  const pdu0u = BUILTIN_CATALOG_FOR_TESTS.devices.find((d) => d.id === 'pdu-vertical-3ph')!;
+  const rackWithPduBays = BUILTIN_CATALOG_FOR_TESTS.racks.find((r) => r.sideElements.some((e) => e.accepts?.includes('pdu')))!;
   const pduBay = rackWithPduBays.sideElements.find((e) => e.accepts?.includes('pdu'))!;
 
   it('exposes cablePortRefs including psu/1..n for cordable PSUs while keeping allPortRefs for data/mgmt ports', () => {
@@ -109,7 +109,7 @@ describe('Rack Designer power cord CableEditor, psu/1..n EndpointEditor ports, a
         { ...srv.ports[0], id: 'row1-a', face: 'front' as const, faceRow: 1 },
       ],
     };
-    const customLib = new Library(SHIPPED_CATALOG, { ...emptyProject(), devices: [stackedDev] });
+    const customLib = new Library(BUILTIN_CATALOG_FOR_TESTS, { ...emptyProject(), devices: [stackedDev] });
 
     const d = newDesign('net-pod', 'Net Pod', rackWithPduBays.id);
     d.placements.push(

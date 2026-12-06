@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { create } from 'zustand';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import * as categoriesMod from '../device/categories';
 import type { DeviceDefinition } from '../device/types';
 import { validateDevice } from '../device/validate';
@@ -27,7 +26,7 @@ describe('Devices Category switching normalization, non-0U height enforcement, a
 
     // 1. CDU (7 kW, 1200 W pump) -> Switch (500 W typical, 600 W max)
     const cduCopy: DeviceDefinition = {
-      ...structuredClone(SHIPPED_CATALOG.devices.find((d) => d.id === 'cdu-in-rack-7kw')!),
+      ...structuredClone(CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'cdu-in-rack-7kw')!),
       id: 'cdu-copy',
       name: 'In-Rack CDU (copy)',
       cooling: { capacityKw: 7, pumpW: 1200 },
@@ -41,7 +40,7 @@ describe('Devices Category switching normalization, non-0U height enforcement, a
     expect(JSON.stringify(asSwitch)).not.toContain('cooling');
     expect(JSON.stringify(asSwitch)).not.toContain('pumpW');
 
-    const project = { ...emptyProject(), devices: [asSwitch] };
+    const project = { ...emptyProjectWithTestDevices(), devices: [...CATALOG_DEVICE_FIXTURES, asSwitch] };
     const lib = new Library(SHIPPED_CATALOG, project);
     const design = {
       ...newDesign('d1', 'New rack design', 'network-42ru-600', 'NET'),
@@ -61,7 +60,7 @@ describe('Devices Category switching normalization, non-0U height enforcement, a
 
     // 2. 0U vertical PDU (34.6 kW capacity, 3-phase PDU input, 0 RU) -> Switch
     const vPduCopy: DeviceDefinition = {
-      ...structuredClone(SHIPPED_CATALOG.devices.find((d) => d.id === 'pdu-vertical-3ph')!),
+      ...structuredClone(CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'pdu-vertical-3ph')!),
       id: 'vpdu-copy',
       name: 'Vertical PDU (copy)',
     };
@@ -83,7 +82,7 @@ describe('Devices Category switching normalization, non-0U height enforcement, a
 
   it('defensively ignores stale cooling specs on non-cooling categories in deviceTypicalW, deviceMaxW, withItemSpecs, and computeRackMetrics', () => {
     const staleSwitch: DeviceDefinition = {
-      ...structuredClone(SHIPPED_CATALOG.devices.find((d) => d.id === 'switch-48x1g-mgmt')!),
+      ...structuredClone(CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'switch-48x1g-mgmt')!),
       id: 'stale-switch',
       power: { typicalW: 500, maxW: 600 },
       cooling: { capacityKw: 7, pumpW: 1200 },
@@ -92,7 +91,7 @@ describe('Devices Category switching normalization, non-0U height enforcement, a
     expect(deviceMaxW(staleSwitch)).toBe(600);
     expect(withItemSpecs(staleSwitch, undefined).power).toEqual({ typicalW: 500, maxW: 600 });
 
-    const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), devices: [staleSwitch] });
+    const lib = new Library(SHIPPED_CATALOG, { ...emptyProjectWithTestDevices(), devices: [...CATALOG_DEVICE_FIXTURES, staleSwitch] });
     const design = {
       ...newDesign('d1', 'Rack 1', 'network-42ru-600', 'R1'),
       placements: [newPlacement('p1', staleSwitch.id, 'SW1', { kind: 'rack', position: 1, face: 'front' })],
@@ -104,12 +103,12 @@ describe('Devices Category switching normalization, non-0U height enforcement, a
   });
 
   it('enforces min=1 Height on non-0U categories in DeviceGeneralForm and flags 0U non-allowsZeroU devices in validateDevice while keeping shipped catalog valid', () => {
-    for (const d of SHIPPED_CATALOG.devices) {
+    for (const d of CATALOG_DEVICE_FIXTURES) {
       expect(validateDevice(d)).toEqual([]);
     }
 
-    const sw = SHIPPED_CATALOG.devices.find((d) => d.id === 'switch-64x800g-osfp')!;
-    const vPdu = SHIPPED_CATALOG.devices.find((d) => d.id === 'pdu-vertical-3ph')!;
+    const sw = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'switch-64x800g-osfp')!;
+    const vPdu = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'pdu-vertical-3ph')!;
 
     const swHtml = renderToStaticMarkup(<DeviceGeneralForm device={sw} onChange={() => {}} />);
     expect(swHtml).toMatch(/<span class="field-label">Height<\/span><input type="number"[^>]*min="1"/);
@@ -123,18 +122,18 @@ describe('Devices Category switching normalization, non-0U height enforcement, a
 
   it('flags PDU (room-level) facility devices and 0U non-allowsZeroU devices mounted in Rack Designer rails or sidepods', () => {
     const roomPdu: DeviceDefinition = {
-      ...structuredClone(SHIPPED_CATALOG.devices.find((d) => d.id === 'cdu-in-rack-7kw')!),
+      ...structuredClone(CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'cdu-in-rack-7kw')!),
       id: 'room-pdu-copy',
       category: 'dc-pdu',
       cooling: undefined,
     };
     const zeroUSwitch: DeviceDefinition = {
-      ...structuredClone(SHIPPED_CATALOG.devices.find((d) => d.id === 'switch-48x1g-mgmt')!),
+      ...structuredClone(CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'switch-48x1g-mgmt')!),
       id: 'zero-u-switch',
       height: { units: 0, system: 'RU' },
     };
 
-    const project = { ...emptyProject(), devices: [roomPdu, zeroUSwitch] };
+    const project = { ...emptyProjectWithTestDevices(), devices: [...CATALOG_DEVICE_FIXTURES, roomPdu, zeroUSwitch] };
     const lib = new Library(SHIPPED_CATALOG, project);
 
     const design = {
@@ -164,7 +163,7 @@ describe('Devices Category switching normalization, non-0U height enforcement, a
   it('normalizes device category fields in ProjectSlice upsert/update and clears incompatible DC Layout facility deviceId', () => {
     const useStore = create<ProjectSlice>()((...a) => createProjectSlice(...a));
     const customCdu: DeviceDefinition = {
-      ...structuredClone(SHIPPED_CATALOG.devices.find((d) => d.id === 'cdu-in-rack-7kw')!),
+      ...structuredClone(CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'cdu-in-rack-7kw')!),
       id: 'custom-cdu',
       cooling: { capacityKw: 7, pumpW: 1200 },
     };

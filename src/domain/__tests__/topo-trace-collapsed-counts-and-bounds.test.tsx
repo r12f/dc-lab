@@ -1,4 +1,5 @@
 import { act } from 'react';
+import { emptyProjectWithTestDevices, CATALOG_DEVICE_FIXTURES } from './catalog-fixture';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
@@ -28,7 +29,6 @@ import type { DcLayout } from '../layout/types';
 import { Library } from '../library/library';
 import { newCable } from '../optics/factory';
 import type { CableMedia } from '../optics/types';
-import { emptyProject } from '../project/types';
 import { TraceView } from '../../features/layout/trace-view';
 import { useTraces } from '../../state/traces';
 import { loadExampleProject } from './example-project';
@@ -595,7 +595,7 @@ function assertHeaderAndLegendInsideViewBox(lib: Library, designs: DesignLookup,
 
 describe('DC Layout Topo tracing collapsed cable/port counts and header/legend SVG bounds', () => {
   it('shows 11 cables · 11 ports on collapsed 12-switch rack, keeps counts invariant across fold/unfold, and fits header + 3-cable legend inside viewBox and Export SVG', async () => {
-    const lib = new Library(BUILTIN_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG, emptyProjectWithTestDevices());
     const design = newDesign('new-rack-design', 'New rack design', 'network-42ru-600');
     for (let i = 1; i <= 12; i++) {
       design.placements.push(
@@ -666,10 +666,10 @@ describe('DC Layout Topo tracing collapsed cable/port counts and header/legend S
       import('../../state/store'),
       import('../../features/layout/layout-module'),
     ]);
-    resetAppStore = () => useAppStore.getState().setProject(emptyProject());
+    resetAppStore = () => useAppStore.getState().setProject(emptyProjectWithTestDevices());
 
     useAppStore.getState().setProject({
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       rackDesigns: [design],
       layouts: [layout],
     });
@@ -789,7 +789,7 @@ describe('DC Layout Topo tracing collapsed cable/port counts and header/legend S
         b: { count: 4, connector: 'QSFP28' },
       },
     };
-    const baseTray = BUILTIN_CATALOG.devices.find((d) => d.id === 'gpu-tray-1ru-lc-4x800g')!;
+    const baseTray = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'gpu-tray-1ru-lc-4x800g')!;
     const tray100g: DeviceDefinition = {
       ...baseTray,
       id: 'vendora-1ru-compute-qsfp28',
@@ -813,8 +813,8 @@ describe('DC Layout Topo tracing collapsed cable/port counts and header/legend S
     };
 
     const lib = new Library(BUILTIN_CATALOG, {
-      ...emptyProject(),
-      devices: [tray100g],
+      ...emptyProjectWithTestDevices(),
+      devices: [...CATALOG_DEVICE_FIXTURES, tray100g],
       cableMedia: [breakout4x100],
     });
 
@@ -961,7 +961,7 @@ describe('DC Layout Topo tracing collapsed cable/port counts and header/legend S
         b: { count: 1, connector: 'QSFP28' },
       },
     }));
-    const lib = new Library(BUILTIN_CATALOG, { ...emptyProject(), cableMedia: customMedia });
+    const lib = new Library(BUILTIN_CATALOG, { ...emptyProjectWithTestDevices(), cableMedia: customMedia });
     const design = newDesign('multi-media-rack', 'Multi Media Rack', 'network-42ru-600');
     for (let i = 1; i <= 7; i++) {
       design.placements.push(

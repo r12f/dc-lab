@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { Library } from '../library/library';
 import { emptyProject } from '../project/types';
 import { estimateTopoBom, unifiedTopoBomToCsv } from '../topo/bom';
@@ -24,7 +24,7 @@ function decodeStream(chunks: Iterable<{ chunk: Uint8Array }>): string {
 }
 
 describe('Topo Builder overlapping and duplicate active port validation', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
 
   it('flags cross-pool overlapping active ports in Problems, preserves first-pool ownership in Port grids, and prevents double-wiring in Link BOM and Connections CSV', () => {
     const overlapYaml = `schema: dc-lab/topology@1

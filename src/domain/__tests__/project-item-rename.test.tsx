@@ -2,7 +2,7 @@ import { act } from 'react';
 import type { Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { CATALOG_DEVICE_FIXTURES, SHIPPED_CATALOG } from './catalog-fixture';
 import { createRawDirectory, loadExampleFolder } from './example-project';
 import { FakeElement, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 import { newDesign } from '../design/factory';
@@ -311,15 +311,18 @@ describe('Project item Id and Name editing, reference cascading, validation, und
       void _leafId;
       void _layAId;
       void _layBId;
+      const sw32 = CATALOG_DEVICE_FIXTURES.find((d) => d.id === 'switch-32x400g-qsfpdd')!;
       const loaded = await loadProjectFolder(
         createRawDirectory({
           'main.dclab.yaml': stringifyYamlData({
             schema: PROJECT_FOLDER_SCHEMA,
             name: 'Rename Folder Test',
+            devices: [{ schema: 'dc-lab/device@1', path: 'devices/*.yaml' }],
             racks: [{ schema: 'dc-lab/rack-design@1', path: 'racks/*.yaml' }],
             layouts: [{ schema: 'dc-lab/layout@2', path: 'layouts/*.yaml' }],
             topologies: [{ schema: TOPOLOGY_SCHEMA, path: 'topologies/*.yaml' }],
           }),
+          'devices/default.yaml': stringifyYamlData({ schema: 'dc-lab/device@1', items: [sw32] }),
           'racks/srv-rack.yaml': stringifyYamlData(srvDesignBody),
           'racks/leaf-rack.yaml': stringifyYamlData(leafDesignBody),
           'layouts/dc-alpha.yaml': stringifyYamlData(layoutABody),

@@ -2,9 +2,8 @@ import { act, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { create } from 'zustand';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { newRack, normalizeRack, type RackTemplate } from '../rack/types';
 import { newSideElement } from '../rack/side-elements';
 import { newDesign } from '../design/factory';
@@ -94,7 +93,7 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
       units: 32,
       sideElements: customRack.sideElements.map((e) => ({ ...e, slots: [{ position: 1, units: 32 }] })),
     };
-    const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), racks: [shrunkRack] });
+    const lib = new Library(SHIPPED_CATALOG, { ...emptyProjectWithTestDevices(), racks: [shrunkRack] });
 
     // 1. Domain predicate & geometry bounds:
     expect(design.placements.map((p) => [p.label, isUnmountedPlacement(lib, design, p)])).toEqual([
@@ -203,7 +202,7 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
     // 2. `RackInspector` inputs enforce `min >= 1` on Units / dimensions and `min >= 0` on weights / power:
     const base = newRack('custom-rack');
     let latest = base;
-    const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), racks: [base] });
+    const lib = new Library(SHIPPED_CATALOG, { ...emptyProjectWithTestDevices(), racks: [base] });
     const renderTree = () =>
       RackInspector({
         lib,
@@ -288,7 +287,7 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
   });
 
   it('Move to free unit honors placement repeat stack height (ignoring own current units) and preserves Rear mount face before opposite-face fallback', async () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
 
     // 1. Domain `recoveryMount` — Case A: repeated stack (`Repeat = 4`) skips 1RU gap at U1 below U2–U3 server and picks U4:
     const caseADesign = newDesign('case-a', 'Server Rack', 'network-42ru-600', 'SRV');
@@ -678,7 +677,7 @@ describe('Downsized rack Units / side-element Slots recovery & RackInspector non
     try {
       const store = useAppStore.getState();
       store.setProject({
-        ...emptyProject('Recovery Test'),
+        ...emptyProjectWithTestDevices('Recovery Test'),
         rackDesigns: [structuredClone(caseADesign), structuredClone(caseBDesign)],
       });
       store.select('designer', 'case-a');

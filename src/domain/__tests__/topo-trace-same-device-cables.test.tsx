@@ -1,4 +1,5 @@
 import { act } from 'react';
+import { emptyProjectWithTestDevices } from './catalog-fixture';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_CATALOG } from '../../catalog';
@@ -24,7 +25,6 @@ import {
 import { Library } from '../library/library';
 import { newCable } from '../optics/factory';
 import type { CableMedia } from '../optics/types';
-import { emptyProject } from '../project/types';
 import { TraceView } from '../../features/layout/trace-view';
 import { FakeElement, FakeNode, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 
@@ -255,7 +255,7 @@ function assertLinesNeverCrossSelfLoop(lines: ReturnType<typeof layoutTraceLines
 }
 
 function buildSameDeviceReproFixture() {
-  const lib = new Library(BUILTIN_CATALOG, emptyProject());
+  const lib = new Library(BUILTIN_CATALOG, emptyProjectWithTestDevices());
   const design = newDesign('new-rack-design', 'New rack design', 'network-42ru-600');
   design.placements.push(
     newPlacement('sw1', 'switch-48x1g-4x100g-mgmt', 'SW1', { kind: 'rack', position: 1, face: 'front' }),
@@ -408,7 +408,7 @@ describe('DC Layout Topo tracing same-device loopback and hairpin cables', () =>
 
     useTraces.getState().clear();
     useAppStore.getState().setProject({
-      ...emptyProject(),
+      ...emptyProjectWithTestDevices(),
       rackDesigns: [design],
       layouts: [layout],
     });
@@ -532,7 +532,7 @@ describe('DC Layout Topo tracing same-device loopback and hairpin cables', () =>
         b: { count: 4, connector: 'SFP28' },
       },
     };
-    const lib = new Library(BUILTIN_CATALOG, { ...emptyProject(), cableMedia: [breakout4x25] });
+    const lib = new Library(BUILTIN_CATALOG, { ...emptyProjectWithTestDevices(), cableMedia: [breakout4x25] });
 
     // Peer spine rack in column 0 feeding column 1's middle switch `SW2`, which also connects to `SW1` (above) and `SW3` (below)
     // and carries TWO distinct self-loop cable types (`Cat6A patch` + `100G QSFP28 DAC`).

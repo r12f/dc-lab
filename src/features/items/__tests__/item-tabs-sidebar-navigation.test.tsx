@@ -2,6 +2,7 @@ import { StrictMode, act } from 'react';
 import type { Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_CATALOG } from '../../../catalog';
+import { CATALOG_DEVICE_FIXTURES } from '../../../domain/__tests__/catalog-fixture';
 
 interface FakeEventInit {
   bubbles?: boolean;
@@ -609,8 +610,11 @@ describe('ItemTabs sidebar item selection and All items / Delete item navigation
       useAppStore.getState().setTab('devices');
     });
     const sw =
-      BUILTIN_CATALOG.devices.find((d) => d.name === '32x400G QSFP-DD Switch') ??
-      BUILTIN_CATALOG.devices[0]!;
+      CATALOG_DEVICE_FIXTURES.find((d) => d.name === '32x400G QSFP-DD Switch') ??
+      CATALOG_DEVICE_FIXTURES[0]!;
+    act(() => {
+      useAppStore.getState().upsert('devices', structuredClone(sw));
+    });
     const swGenericLabel = `Generic ${sw.name}`;
 
     clickExpandAll();

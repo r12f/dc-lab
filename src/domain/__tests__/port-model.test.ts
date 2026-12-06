@@ -108,15 +108,20 @@ describe('port connectors', () => {
 describe('QSFP-DD800 removal', () => {
   it('migrates the form factor and the old built-in device id', () => {
     const p = normalizeProject({
-      devices: [{ id: 'x', ports: [{ id: 'q', label: 'QSFP-DD800', formFactor: 'QSFP-DD800', role: 'data' }], breakoutProfiles: [] }],
+      devices: [
+        { id: 'x', ports: [{ id: 'q', label: 'QSFP-DD800', formFactor: 'QSFP-DD800', role: 'data' }], breakoutProfiles: [] },
+        { id: 'switch-32x800g-qsfpdd', name: '32x800G', ports: [], breakoutProfiles: [] },
+      ],
       optics: [{ id: 'o', formFactor: 'QSFP-DD800', packaging: 'module' }],
       rackDesigns: [{ id: 'd', placements: [{ id: 'p', deviceId: 'switch-32x800g-qsfpdd800' }], cables: [] }],
-      hiddenBuiltins: ['switch-32x800g-qsfpdd800'], builtinProperties: { 'switch-32x800g-qsfpdd800': { a: 1 } },
+      hiddenBuiltins: ['switch-32x800g-qsfpdd800'],
+      builtinProperties: { 'switch-32x800g-qsfpdd800': { a: 1 }, 'network-48ru-800': { b: 2 } },
     });
     expect(p.devices[0].ports[0]).toMatchObject({ formFactor: 'QSFP-DD', label: 'QSFP-DD' });
     expect(p.optics[0].formFactor).toBe('QSFP-DD');
     expect(p.rackDesigns[0].placements[0].deviceId).toBe('switch-32x800g-qsfpdd');
     expect(p.hiddenBuiltins).toEqual([]);
-    expect(p.builtinProperties).toEqual({ 'switch-32x800g-qsfpdd': { a: 1 } });
+    expect(p.builtinProperties).toEqual({ 'network-48ru-600': { b: 2 } });
+    expect(p.variants.find((v) => v.id === 'switch-32x800g-qsfpdd--generic')?.properties).toEqual({ a: 1 });
   });
 });

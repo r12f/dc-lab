@@ -29,3 +29,282 @@ items:
         overrides: {}
     defaultProfileId: default
     notes: Powered from the rack busbar (no AC PSUs/inlets). 4x 800G backend, 2x 400G frontend, 2x BMC and 1x LOM RJ45; scale-up links over the rack spine.
+  - id: cdu-in-row-sidecar-110kw
+    name: In-Row Liquid-to-Air CDU Sidecar 110kW
+    category: cdu
+    height: { units: 48, system: RU }
+    depthMm: 1200
+    weightKg: 0
+    power: { typicalW: 0, maxW: 0 }
+    ports: []
+    breakoutProfiles:
+      - id: default
+        name: Default
+        groupDefaults: {}
+        overrides: {}
+    notes: "Full-height in-row sidecar: fills a 48RU CDU rack. Cooling 110 kW; pump power, weight TBD."
+    cooling: { capacityKw: 110, pumpW: 0 }
+    defaultProfileId: default
+  - id: console-server-48
+    name: 48-port Console Server
+    category: console-server
+    height: { units: 1, system: RU }
+    depthMm: 305
+    weightKg: 0
+    power: { typicalW: 0, maxW: 0 }
+    psus: { count: 2, inlet: C14, ratedW: 0 }
+    ports:
+      - { id: async, label: ASYNC, role: console, formFactor: RJ45, count: 48, speedGbps: 0, lanes: 1, face: front, rows: 2, breakoutModes: [] }
+      - { id: uplink-rj45, label: 1G, role: mgmt, formFactor: RJ45, count: 2, speedGbps: 1, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+      - { id: uplink-sfpp, label: SFP+, role: data, formFactor: SFP+, count: 2, speedGbps: 10, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+      - { id: console, label: CONSOLE, role: console, formFactor: RJ45, count: 1, speedGbps: 0, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+    breakoutProfiles:
+      - id: default
+        name: Default
+        groupDefaults: {}
+        overrides: {}
+    defaultProfileId: default
+  - id: leak-tray
+    name: 1RU Leak Tray
+    category: other
+    height: { units: 1, system: RU }
+    depthMm: 0
+    weightKg: 0
+    power: { typicalW: 0, maxW: 0 }
+    ports: []
+    breakoutProfiles:
+      - id: default
+        name: Default
+        groupDefaults: {}
+        overrides: {}
+    defaultProfileId: default
+    notes: Catches coolant leaks; no ports, no power.
+  - id: pdu-vertical-3ph
+    name: 0U 3-Phase PDU 34.6kW 415V 60A
+    category: pdu
+    height: { units: 0, system: RU }
+    depthMm: 60
+    weightKg: 0
+    power: { typicalW: 0, maxW: 0, capacityW: 34600 }
+    pdu: { phases: 3, voltageV: 415, inputCurrentA: 60, inputPlug: IEC 60309 3P+N+E 60A (560P6) }
+    ports:
+      - id: bank-a-c13
+        label: Bank A C13
+        role: outlet
+        formFactor: C13
+        count: 7
+        speedGbps: 0
+        lanes: 1
+        face: front
+        rows: 1
+        breakoutModes: []
+        bank: A
+        phase: L1
+        breakerA: 20
+      - id: bank-a-c19
+        label: Bank A C19
+        role: outlet
+        formFactor: C19
+        count: 7
+        speedGbps: 0
+        lanes: 1
+        face: front
+        rows: 1
+        breakoutModes: []
+        bank: A
+        phase: L1
+        breakerA: 20
+      - id: bank-b-c13
+        label: Bank B C13
+        role: outlet
+        formFactor: C13
+        count: 7
+        speedGbps: 0
+        lanes: 1
+        face: front
+        rows: 1
+        breakoutModes: []
+        bank: B
+        phase: L2
+        breakerA: 20
+      - id: bank-b-c19
+        label: Bank B C19
+        role: outlet
+        formFactor: C19
+        count: 7
+        speedGbps: 0
+        lanes: 1
+        face: front
+        rows: 1
+        breakoutModes: []
+        bank: B
+        phase: L2
+        breakerA: 20
+      - id: bank-c-c13
+        label: Bank C C13
+        role: outlet
+        formFactor: C13
+        count: 7
+        speedGbps: 0
+        lanes: 1
+        face: front
+        rows: 1
+        breakoutModes: []
+        bank: C
+        phase: L3
+        breakerA: 20
+      - id: bank-c-c19
+        label: Bank C C19
+        role: outlet
+        formFactor: C19
+        count: 7
+        speedGbps: 0
+        lanes: 1
+        face: front
+        rows: 1
+        breakoutModes: []
+        bank: C
+        phase: L3
+        breakerA: 20
+      - { id: mgmt, label: MGMT, role: mgmt, formFactor: RJ45, count: 1, speedGbps: 1, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+    breakoutProfiles:
+      - id: default
+        name: Default
+        groupDefaults: {}
+        overrides: {}
+    defaultProfileId: default
+  - id: power-shelf-mgx-110kw
+    name: 3RU 110kW Power Shelf
+    category: power-shelf
+    height: { units: 3, system: RU }
+    depthMm: 800
+    weightKg: 55
+    power: { typicalW: 0, maxW: 0, capacityW: 109800 }
+    psus: { count: 6, inlet: Busbar, ratedW: 18300, layout: row }
+    ports:
+      - { id: bmc, label: BMC, role: mgmt, formFactor: RJ45, count: 1, speedGbps: 1, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+      - { id: sync, label: SYNC, role: mgmt, formFactor: RJ45, count: 2, speedGbps: 0, lanes: 1, face: rear, rows: 1, breakoutModes: [] }
+    breakoutProfiles:
+      - id: default
+        name: Default
+        groupDefaults: {}
+        overrides: {}
+    defaultProfileId: default
+    notes: 6x 18.3kW PSUs with built-in energy storage, front BMC RJ45, and rear shelf-sync RJ45 ports.
+  - id: scaleup-switch-tray-1ru-lc
+    name: 1RU Liquid-Cooled Scale-up Switch Tray
+    category: switch
+    height: { units: 1, system: RU }
+    depthMm: 800
+    weightKg: 24
+    power: { typicalW: 650, maxW: 800 }
+    ports:
+      - { id: console, label: CONSOLE, role: console, formFactor: RJ45, count: 1, speedGbps: 0, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+      - { id: bmc, label: BMC, role: mgmt, formFactor: RJ45, count: 1, speedGbps: 1, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+      - { id: mgmt, label: MGMT, role: mgmt, formFactor: RJ45, count: 2, speedGbps: 1, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+      - { id: leak, label: LEAK, role: console, formFactor: RJ45, count: 1, speedGbps: 0, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+    breakoutProfiles:
+      - id: default
+        name: Default
+        groupDefaults: {}
+        overrides: {}
+    defaultProfileId: default
+    notes: Powered from the rack busbar. Scale-up links to the GPU trays run over the rack spine; front RJ45 ports provide console, BMC, out-of-band management, and leak sensor connectivity.
+  - id: switch-48x1g-4x100g-mgmt-dc
+    name: 48x1G RJ45 + 4x100G QSFP28 Management Switch (Busbar)
+    category: switch
+    height: { units: 1, system: RU }
+    depthMm: 254
+    weightKg: 4.2
+    power: { typicalW: 65, maxW: 120 }
+    ports:
+      - { id: copper, label: RJ45, role: data, formFactor: RJ45, count: 48, speedGbps: 1, lanes: 1, face: front, rows: 2, breakoutModes: [] }
+      - { id: uplink, label: QSFP28, role: data, formFactor: QSFP28, count: 4, speedGbps: 100, lanes: 4, face: front, rows: 2, breakoutModes: [2x50G, 4x25G, 4x10G] }
+      - { id: mgmt, label: MGMT, role: mgmt, formFactor: RJ45, count: 1, speedGbps: 1, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+      - { id: console, label: CONSOLE, role: console, formFactor: RJ45, count: 1, speedGbps: 0, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+    breakoutProfiles:
+      - id: default
+        name: Default (max speed, no module)
+        groupDefaults: {}
+        overrides: {}
+    defaultProfileId: default
+    notes: Powered from the rack busbar (no AC PSUs/inlets).
+  - id: switch-48x1g-mgmt
+    name: 48x1G RJ45 + 4x10G SFP+ Management Switch
+    category: switch
+    height: { units: 1, system: RU }
+    depthMm: 254
+    weightKg: 4.2
+    power: { typicalW: 45, maxW: 90 }
+    psus: { count: 2, inlet: C14, ratedW: 0 }
+    ports:
+      - { id: rj45, label: RJ45, role: data, formFactor: RJ45, count: 48, speedGbps: 1, lanes: 1, face: front, rows: 2, breakoutModes: [] }
+      - { id: sfpp, label: SFP+, role: data, formFactor: SFP+, count: 4, speedGbps: 10, lanes: 1, face: front, rows: 2, breakoutModes: [] }
+      - { id: mgmt, label: MGMT, role: mgmt, formFactor: RJ45, count: 1, speedGbps: 1, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+      - { id: console, label: CONSOLE, role: console, formFactor: RJ45, count: 1, speedGbps: 0, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+    breakoutProfiles:
+      - id: default
+        name: Default (max speed, no module)
+        groupDefaults: {}
+        overrides: {}
+    defaultProfileId: default
+  - id: switch-64x800g-osfp
+    name: 64x800G OSFP Switch (2PSU)
+    category: switch
+    height: { units: 2, system: RU }
+    depthMm: 627
+    weightKg: 28
+    power: { typicalW: 1600, maxW: 2800 }
+    psus: { count: 2, inlet: C20, ratedW: 0 }
+    ports:
+      - id: osfp
+        label: OSFP
+        role: data
+        formFactor: OSFP
+        heatSink: IHS
+        count: 64
+        speedGbps: 800
+        lanes: 8
+        face: front
+        rows: 4
+        breakoutModes: [2x400G, 4x200G, 8x100G]
+      - id: service
+        label: SERVICE
+        role: service
+        formFactor: SFP28
+        count: 2
+        speedGbps: 25
+        lanes: 1
+        face: front
+        rows: 1
+        breakoutModes: []
+      - { id: mgmt, label: MGMT, role: mgmt, formFactor: RJ45, count: 1, speedGbps: 1, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+      - { id: console, label: CONSOLE, role: console, formFactor: RJ45, count: 1, speedGbps: 0, lanes: 1, face: front, rows: 1, breakoutModes: [] }
+    breakoutProfiles:
+      - id: default
+        name: Default (max speed, no module)
+        groupDefaults: {}
+        overrides: {}
+      - id: all-2x400g
+        name: All 2x400G, 2xDR4
+        groupDefaults:
+          osfp: { mode: 2x400G, reach: 2xDR4 }
+        overrides: {}
+      - id: all-4x200g
+        name: All 4x200G, 2xDR4+
+        groupDefaults:
+          osfp: { mode: 4x200G, reach: 2xDR4+ }
+        overrides: {}
+      - id: mixed
+        name: Port 1 8x100G, port 2 4x200G
+        groupDefaults:
+          osfp: { reach: 2xDR4 }
+        overrides:
+          osfp/1: { mode: 8x100G }
+          osfp/2: { mode: 4x200G }
+      - id: all-8x100g
+        name: All 8x100G, 2xDR4+
+        groupDefaults:
+          osfp: { mode: 8x100G, reach: 2xDR4+ }
+        overrides: {}
+    defaultProfileId: default

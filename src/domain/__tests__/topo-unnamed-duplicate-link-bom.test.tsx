@@ -2,7 +2,7 @@ import { act } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ItemVariant } from '../items/types';
 import { Library } from '../library/library';
-import { emptyProject, type Project } from '../project/types';
+import { type Project } from '../project/types';
 import {
   estimateTopoBom,
   linkPickKey,
@@ -14,7 +14,7 @@ import {
 import { deleteGroup, deleteLink, renameGroup, setLinkField } from '../topo/edit';
 import { parseVirtual, setTopologyBom, topologyBom } from '../topo/virtual';
 import { formatPower } from '../units';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 
 interface FakeDomEvent {
   type: string;
@@ -618,7 +618,7 @@ describe('Topo Builder Link BOM SKU picks across unnamed and duplicate-named lin
 
     try {
       const project: Project = {
-        ...emptyProject(),
+        ...emptyProjectWithTestDevices(),
         variants: [sku1m, sku3m],
         topologies: [
           {
@@ -777,7 +777,7 @@ describe('Topo Builder Link BOM SKU picks across unnamed and duplicate-named lin
   });
 
   it('preserves and prunes per-link SKU picks accurately across YAML deletions, insertions, reorderings, group renames, and identical-link inspector deletes', () => {
-    const lib = new Library(SHIPPED_CATALOG, { ...emptyProject(), variants: [sku1m, sku3m] });
+    const lib = new Library(SHIPPED_CATALOG, { ...emptyProjectWithTestDevices(), variants: [sku1m, sku3m] });
 
     // 1. Direct YAML deletion of unnamed link 1 (without UI hint) preserves link 2's SKU under new key `link:link 1`
     const bothPicks = {

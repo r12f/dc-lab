@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG, BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
+import { BUILTIN_CATALOG_FOR_TESTS } from './catalog-fixture';
 import { DcSummaryPanel } from '../../features/layout/dc-summary-panel';
 import { TilePanel } from '../../features/layout/tile-panel';
 import type { LayoutEditor } from '../../features/layout/use-layout-editor';
@@ -340,7 +340,7 @@ describe('duplicate and delete layout elements', () => {
   });
 
   it('drops unselected cross-row Power and CDU serves when duplicating rows, preventing false pooling and preserving supply/cooling overload warnings', () => {
-    const lib = new Library(SHIPPED_CATALOG, emptyProject());
+    const lib = new Library(BUILTIN_CATALOG_FOR_TESTS, emptyProject());
     const rackAt = (u: number) => ({ kind: 'rack' as const, position: u, face: 'front' as const });
 
     const powerRack = {

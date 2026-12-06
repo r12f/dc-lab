@@ -1,10 +1,9 @@
 import { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
-import { SHIPPED_CATALOG } from './catalog-fixture';
+import { SHIPPED_CATALOG, emptyProjectWithTestDevices } from './catalog-fixture';
 import { FakeElement, installFakeDom, restoreFakeDomGlobals } from './layout-pointer-test-dom';
 import { Library } from '../library/library';
-import { emptyProject } from '../project/types';
 import { newDesign } from '../design/factory';
 import { newPlacement } from '../design/placement';
 import { endpointKey } from '../design/cable-assign';
@@ -153,7 +152,7 @@ function assertObstacleFreeCablingLayout(layout: ReturnType<typeof computeCablin
 }
 
 describe('Rack Designer Cabling view obstacle detouring for opposite-channel 0U side-mounted PDUs', () => {
-  const lib = new Library(SHIPPED_CATALOG, emptyProject());
+  const lib = new Library(SHIPPED_CATALOG, emptyProjectWithTestDevices());
 
   it('detours left-routed PDU2 and right-routed PDU1 power cords around REAR device cards and PSU connector boxes without overlap', () => {
     const design = newDesign('d-pdu', 'Dual PDU Server Rack', 'mgx-48ru-pdu-sidepods', 'DPSR');
@@ -318,7 +317,7 @@ describe('Rack Designer Cabling view obstacle detouring for opposite-channel 0U 
     const prevSelected = prevState.selected;
 
     try {
-      useAppStore.getState().setProject(emptyProject());
+      useAppStore.getState().setProject(emptyProjectWithTestDevices());
       const root = createRoot(container as unknown as Element);
       unmountActiveRoot = async () => {
         act(() => {
